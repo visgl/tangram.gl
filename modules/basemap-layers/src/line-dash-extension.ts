@@ -113,14 +113,14 @@ function getPatternTexture(device: Device): Texture {
 const LINE_DASH_PLUGIN = createShaderInjectionPlugin({
   name: 'lineDash',
   vs: /* glsl */ `
-#ifdef HIGH_PRECISION_DASH
+#ifdef DASH_MODE_PATH
 flat out float lineDash_row;
 flat out float lineDash_period;
 flat out float lineDash_offset;
 #endif
 `,
   fs: /* glsl */ `
-#ifdef HIGH_PRECISION_DASH
+#ifdef DASH_MODE_PATH
 uniform highp sampler2D lineDash_patterns;
 flat in float lineDash_row;
 flat in float lineDash_period;
@@ -131,7 +131,7 @@ flat in float lineDash_offset;
     'vs:#main-end': {
       order: 1,
       injection: /* glsl */ `
-#ifdef HIGH_PRECISION_DASH
+#ifdef DASH_MODE_PATH
   // Deck has converted the period into path coordinates and LineBlurExtension has rescaled it.
   lineDash_row = instanceDashArrays.y < 0.0 ? -instanceDashArrays.y - 1.0 : -1.0;
   lineDash_period = pathStyle_dashArray.x;
@@ -142,12 +142,12 @@ flat in float lineDash_offset;
     'fs:#main-start': {
       order: 1,
       injection: /* glsl */ `
-#ifdef HIGH_PRECISION_DASH
+#ifdef DASH_MODE_PATH
   float lineDash_coverage = 1.0;
   bool lineDash_discard = false;
   bool lineDash_valid = lineDash_row >= 0.0 && lineDash_period > 0.0;
   // Use the vertex phase on the geometry outside the segment's endpoints, including caps.
-  float lineDash_along = clamp(vPathPosition.y, vPathBounds.x, vPathBounds.y) + lineDash_offset;
+  float lineDash_along = clamp(vDashSegment.x, 0.0, vDashSegment.y) + lineDash_offset;
   float lineDash_filterWidth = max(fwidth(lineDash_along), 1e-4);
   bool lineDash_round = path.capType > 0.5;
   float lineDash_nearest = 0.0;
@@ -221,7 +221,7 @@ flat in float lineDash_offset;
     'fs:#main-end': {
       order: 1,
       injection: /* glsl */ `
-#ifdef HIGH_PRECISION_DASH
+#ifdef DASH_MODE_PATH
   if (lineDash_valid) {
     if (lineDash_round && !bool(picking.isActive)) {
 #ifdef ANTIALIASING
