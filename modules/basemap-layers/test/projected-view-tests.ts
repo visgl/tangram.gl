@@ -694,7 +694,8 @@ if (DEVICE_TYPE === 'webgl') {
   // Hillshade and color-relief layers are drawn on WebGL only.
   test(`${DEVICE_TYPE}: UTM zone 32N draws a hillshade on the tiles of the zone`, async () => {
     const projection = PROJECTIONS[0];
-    const requests = serveEastwardSlope(-25, 300);
+    // A visible gradient across the whole 60-degree domain, staying below Terrarium's 32,767 m ceiling.
+    const requests = serveEastwardSlope(-23, 480);
     harness = createHarness(projection, {
       version: 8,
       sources: {
