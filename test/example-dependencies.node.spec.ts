@@ -53,7 +53,11 @@ test.each(globSync(['package.json', 'modules/*/package.json', 'examples/**/packa
   for (const section of ['dependencies', 'devDependencies', 'peerDependencies']) {
     for (const [name, version] of Object.entries(manifest[section] || {})) {
       for (const [scope, expected] of Object.entries(versions)) {
-        if (name.startsWith(scope)) expect(version, `${filename}: ${section}.${name}`).toBe(expected);
+        if (!name.startsWith(scope)) continue;
+        const expectedVersion = name === '@deck.gl-community/geo-layers' && section === 'devDependencies'
+          ? `patch:@deck.gl-community/geo-layers@npm%3A${expected}#~/.yarn/patches/@deck.gl-community-geo-layers-npm-${expected}-a65504f588.patch`
+          : expected;
+        expect(version, `${filename}: ${section}.${name}`).toBe(expectedVersion);
       }
     }
   }
