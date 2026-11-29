@@ -8,7 +8,7 @@ import {gzipSync} from 'node:zlib';
 /** These boundaries have different ownership policies; sizes do not imply substitutability. */
 const candidates = [
   ['Tangram mesh tileset', {entryPoints: ['modules/tangram-renderer/src/tile/tangram_tileset_2d.ts']}],
-  ['Published decoded Tileset2D', {stdin: {contents: "export {Tileset2D} from '@loaders.gl/tiles';", resolveDir: process.cwd()}}],
+  ['Published decoded Tileset2D', {stdin: {contents: "export {Tileset2D} from '@loaders.gl/tiles/tileset-2d';", resolveDir: process.cwd()}}],
   ['loaders-backed candidate with adapter', {entryPoints: ['modules/tangram-renderer/test/helpers/loaders_tileset_candidate.ts']}]
 ];
 

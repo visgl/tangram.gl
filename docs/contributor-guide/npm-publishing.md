@@ -28,6 +28,9 @@ For subsequent versions, update all three manifests and the lockfile together,
 verify CI and the packed artifacts, then manually dispatch **Publish npm
 packages** on `master`, supplying the exact version and confirmation `publish`.
 The workflow uses npm's OIDC trusted publishing, not a long-lived npm token.
+Set `publishConfig.tag: "beta"` in all three manifests for prereleases to leave
+`latest` unchanged. For stable releases, remove the tag or set it to `latest`.
+The preflight and packed-artifact checks enforce this before publishing.
 Publishing is not atomic: if a later package fails, inspect which versions were
 published before retrying the remaining packages. npm does not allow
 republishing a version. Use `yarn workspace <package-name> pack --out

@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {expect, test, vi} from 'vitest';
-import {Tileset2D} from '@loaders.gl/tiles';
+import {Tileset2D} from '@loaders.gl/tiles/tileset-2d';
 import TangramTileset2D from '../src/tile/tangram_tileset_2d';
 import TilePyramid from '../src/tile/tile_pyramid';
 import {TileID} from '../src/tile/tile_id';

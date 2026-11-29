@@ -28,7 +28,7 @@
     "bidi-js": "^1.1.0"
   },
   "peerDependencies": {
-    "@deck.gl/core": "10.0.0-alpha.1"
+    "@deck.gl/core": "10.0.0-alpha.3"
   },
   "peerDependenciesMeta": {
     "@deck.gl/core": {
