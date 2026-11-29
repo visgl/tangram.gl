@@ -669,8 +669,8 @@ test(`${DEVICE_TYPE}: UTM zone 32N shows style layers by the zoom of the Web Mer
 });
 
 if (DEVICE_TYPE === 'webgl') {
-  // Terrarium elevation tiles of a plane that rises to the east: 20 meters for each kilometer.
-  const serveEastwardSlope = () =>
+  // Terrarium elevation tiles of a plane that rises to the east, without exceeding the encoding range.
+  const serveEastwardSlope = (longitudeOrigin = 4, metersPerDegree = 1500) =>
     serveFiles(path => {
       const [z, x] = path.replace('.png', '').split('/').map(Number);
       const tile = new OffscreenCanvas(TILE_SIZE, TILE_SIZE);
@@ -678,7 +678,7 @@ if (DEVICE_TYPE === 'webgl') {
       const pixels = context.createImageData(TILE_SIZE, TILE_SIZE);
       for (let column = 0; column < TILE_SIZE; column++) {
         const longitude = ((x + column / TILE_SIZE) / 2 ** z) * 360 - 180;
-        const elevation = 32768 + Math.max(0, Math.min(30000, (longitude - 4) * 1500));
+        const elevation = 32768 + Math.max(0, Math.min(30000, (longitude - longitudeOrigin) * metersPerDegree));
         for (let row = 0; row < TILE_SIZE; row++) {
           const offset = (row * TILE_SIZE + column) * 4;
           pixels.data[offset] = Math.floor(elevation / 256);
@@ -694,7 +694,7 @@ if (DEVICE_TYPE === 'webgl') {
   // Hillshade and color-relief layers are drawn on WebGL only.
   test(`${DEVICE_TYPE}: UTM zone 32N draws a hillshade on the tiles of the zone`, async () => {
     const projection = PROJECTIONS[0];
-    const requests = serveEastwardSlope();
+    const requests = serveEastwardSlope(-25, 300);
     harness = createHarness(projection, {
       version: 8,
       sources: {
