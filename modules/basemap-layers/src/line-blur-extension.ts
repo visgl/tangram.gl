@@ -141,7 +141,7 @@ float lineBlur_widthRatio = 1.0;
   // PathStyleExtension measured the dashes in the drawn stroke's widths, MapLibre in the line's.
   // Offset lines are not widened, and keep the dash phase that the offset shader corrects.
   pathStyle_dashArray *= lineBlur_widthRatio;
-#ifdef HIGH_PRECISION_DASH
+#ifdef DASH_MODE_PATH
   float lineBlur_dashUnit = pathStyle_dashArray.x + pathStyle_dashArray.y;
   float lineBlur_dashPeriod = pathStyle.dashAlignMode == 0.0
     ? lineBlur_dashUnit

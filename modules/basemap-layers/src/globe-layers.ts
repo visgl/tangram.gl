@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import type {GlyphStore} from './glyph-store';
-import {SharedMVTLayer, SharedTile2DLayer, SharedTileset2D} from '@deck.gl-community/geo-layers';
+import {SharedMVTLayer, SharedTile2DLayer, SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
 import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport} from './projected-viewport';
 import {getTileFeaturesInLngLat} from './projected-tile-data';
@@ -21,7 +21,7 @@ import {
 } from '@deck.gl/core';
 import {PathStyleExtension} from '@deck.gl/extensions';
 import {GeoJsonLayer, PolygonLayer, SolidPolygonLayer} from '@deck.gl/layers';
-import {Matrix4} from '@math.gl/core';
+import {Matrix4} from '@math.gl/core/matrix';
 import {ProjectedBackgroundLayer} from './projected-background-layer';
 import {ProjectedBitmapLayer} from './projected-bitmap-layer';
 import {

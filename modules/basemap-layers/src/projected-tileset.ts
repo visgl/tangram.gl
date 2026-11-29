@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {sharedTile2DDeckAdapter} from '@deck.gl-community/geo-layers';
+import {sharedTile2DDeckAdapter} from '@deck.gl-community/layers/geo-layers';
 import type {Viewport} from '@deck.gl/core';
 import {TileLayer, Tileset2D} from '@deck.gl/geo-layers';
 import {

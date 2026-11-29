@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {SharedMVTLayer} from '@deck.gl-community/geo-layers';
+import {SharedMVTLayer} from '@deck.gl-community/layers/geo-layers';
 import {WebMercatorViewport} from '@deck.gl/core';
 import {TileLayer, _getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
 import {setFlagsFromString} from 'node:v8';
