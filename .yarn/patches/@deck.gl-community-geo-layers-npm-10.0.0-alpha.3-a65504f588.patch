@@ -1,0 +1,26 @@
+diff --git a/dist/wind-layer/elevation-layer.js b/dist/wind-layer/elevation-layer.js
+index b87d45861088c201b026236131bb6a7ce3ed73a4..bb8e64369e3f809194d34f0d4a522296a561d62a 100644
+--- a/dist/wind-layer/elevation-layer.js
++++ b/dist/wind-layer/elevation-layer.js
+@@ -4,7 +4,7 @@
+ import { CompositeLayer } from '@deck.gl/core';
+ import { TerrainLayer } from '@deck.gl/geo-layers';
+ import { load } from '@loaders.gl/core';
+-import { TerrainLoader } from '@loaders.gl/raster';
++import { TerrainLoader } from '@loaders.gl/raster/terrain/bundled';
+ /** Loads each resource with its own parser and options, without Deck's URL-only result cache. */
+ const fetchElevationResource = (url, { layer, loaders, loadOptions, signal }) => {
+     const options = loadOptions ?? layer.getLoadOptions();
+diff --git a/src/wind-layer/elevation-layer.ts b/src/wind-layer/elevation-layer.ts
+index f4cd143cf7f804305567bd318410fb36b925a4e6..b16d3adf72743a255bb01654c7082fa31483bb15 100644
+--- a/src/wind-layer/elevation-layer.ts
++++ b/src/wind-layer/elevation-layer.ts
+@@ -5,7 +5,7 @@
+ import {CompositeLayer, type Color, type DefaultProps, type LayerProps} from '@deck.gl/core';
+ import {TerrainLayer} from '@deck.gl/geo-layers';
+ import {load} from '@loaders.gl/core';
+-import {TerrainLoader} from '@loaders.gl/raster';
++import {TerrainLoader} from '@loaders.gl/raster/terrain/bundled';
+ 
+ /** Configuration for the work-in-progress, height-map-based {@link ElevationLayer}. */
+ export type ElevationLayerProps = {

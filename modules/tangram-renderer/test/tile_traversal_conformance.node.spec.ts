@@ -3,8 +3,8 @@
 // Copyright (c) vis.gl contributors
 
 import {expect, test} from 'vitest';
-import {Tileset2D} from '@loaders.gl/tiles';
-import type {Tileset2DAdapter} from '@loaders.gl/tiles';
+import {Tileset2D} from '@loaders.gl/tiles/tileset-2d';
+import type {Tileset2DAdapter} from '@loaders.gl/tiles/tileset-2d';
 import TangramTileset2D from '../src/tile/tangram_tileset_2d';
 import type {ResourceTile} from '../src/tile/tile_resource_cache';
 import TangramTileTraversalAdapter, {getTileGeographicBounds, countProjectedTileCoordinates} from '../src/tile/tile_traversal_adapter';
