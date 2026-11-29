@@ -1,6 +1,6 @@
 {
   "name": "@tangram.gl/basemap-layers",
-  "version": "0.0.1",
+  "version": "10.0.0-alpha.3",
   "description": "Basemap layer and map-style helpers for deck.gl.",
   "license": "MIT",
   "keywords": [
@@ -14,7 +14,8 @@
     "directory": "modules/basemap-layers"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "tag": "beta"
   },
   "type": "module",
   "sideEffects": false,

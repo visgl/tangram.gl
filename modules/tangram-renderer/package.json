@@ -1,6 +1,6 @@
 {
   "name": "@tangram.gl/tangram-renderer",
-  "version": "0.0.1",
+  "version": "10.0.0-alpha.3",
   "description": "Tangram vector-tile scene renderer powered by luma.gl",
   "homepage": "https://vis.gl/tangram.gl/",
   "type": "module",
@@ -46,7 +46,8 @@
   },
   "license": "MIT",
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "tag": "beta"
   },
   "scripts": {
     "build": "yarn build:types && node scripts/build.mjs && yarn build:entry && yarn build:map-logic && yarn build:shader-modules && yarn build:style-schema && yarn generate-style-schema && yarn build:loaders-gl-worker && yarn build:projection-worker && yarn build:size",
