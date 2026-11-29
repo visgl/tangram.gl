@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {SharedMVTLayer} from '@deck.gl-community/geo-layers';
+import {SharedMVTLayer} from '@deck.gl-community/layers/geo-layers';
 import {Layer, type LayerProps} from '@deck.gl/core';
 import {load, parse, type LoaderOptions} from '@loaders.gl/core';
 

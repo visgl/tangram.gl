@@ -12,9 +12,9 @@ Copyright (c) vis.gl contributors
   Standalone Deck, WebXR, projected and terrain pages bundle their npm dependencies
   normally, without import maps, esm.sh or a separate math.gl asset build.
 
-- math.gl 5.x dependencies and browser imports now use `5.0.0-alpha.18`.
-  Targeted resolutions align loaders.gl's older 5.x alpha pins without overriding
-  deck.gl's math.gl 4.x dependencies. Published BVH conformance covers accepted-hit
+- The development stack uses deck.gl `10.0.0-alpha.3`, community `10.0.0-alpha.4`,
+  luma.gl `10.0.0`, math.gl `5.0.5` and loaders.gl `5.0.3`, without legacy
+  dependency resolutions. Published BVH conformance covers accepted-hit
   filtering and ray-distance rounding; the production terrain index is unchanged.
 
 - Terrain ground drawing, physical queries and camera clearance can share the final

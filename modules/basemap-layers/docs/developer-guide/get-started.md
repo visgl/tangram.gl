@@ -12,7 +12,7 @@ Copyright (c) vis.gl contributors
 yarn add @tangram.gl/basemap-layers \
   @deck.gl/core@10.0.0-alpha.3 @deck.gl/layers@10.0.0-alpha.3 \
   @deck.gl/geo-layers@10.0.0-alpha.3 @deck.gl/extensions@10.0.0-alpha.3 \
-  @deck.gl-community/geo-layers@10.0.0-alpha.3 \
+  @deck.gl-community/layers@10.0.0-alpha.4 \
   @luma.gl/core@10.0.0 @luma.gl/engine@10.0.0 \
   @loaders.gl/core@5.0.3
 ```

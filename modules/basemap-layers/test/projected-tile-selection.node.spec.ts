@@ -7,7 +7,7 @@ import {
   _CustomProjectionViewport as CustomProjectionViewport,
   WebMercatorViewport
 } from '@deck.gl/core';
-import {sharedTile2DDeckAdapter} from '@deck.gl-community/geo-layers';
+import {sharedTile2DDeckAdapter} from '@deck.gl-community/layers/geo-layers';
 import {Tileset2D} from '@deck.gl/geo-layers';
 import {projectionEngine} from '@math.gl/geospatial/projection';
 import {

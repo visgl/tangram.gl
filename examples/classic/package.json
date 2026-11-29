@@ -17,8 +17,8 @@
     "@tangram.gl/tangram-renderer": "workspace:^"
   },
   "devDependencies": {
-    "@deck.gl-community/panels": "10.0.0-alpha.3",
-    "@deck.gl-community/playground": "10.0.0-alpha.3",
+    "@deck.gl-community/panels": "10.0.0-alpha.4",
+    "@deck.gl-community/playground": "10.0.0-alpha.4",
     "@deck.gl/core": "10.0.0-alpha.3",
     "@deck.gl/json": "10.0.0-alpha.3",
     "@loaders.gl/core": "5.0.3",

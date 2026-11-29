@@ -45,7 +45,7 @@ test.each(globSync(['package.json', 'modules/*/package.json', 'examples/**/packa
   const manifest = JSON.parse(readFileSync(new URL(`../${filename}`, import.meta.url), 'utf8'));
   const versions = {
     '@deck.gl/': '10.0.0-alpha.3',
-    '@deck.gl-community/': '10.0.0-alpha.3',
+    '@deck.gl-community/': '10.0.0-alpha.4',
     '@luma.gl/': '10.0.0',
     '@loaders.gl/': '5.0.3',
     '@math.gl/': '5.0.5'
@@ -54,10 +54,7 @@ test.each(globSync(['package.json', 'modules/*/package.json', 'examples/**/packa
     for (const [name, version] of Object.entries(manifest[section] || {})) {
       for (const [scope, expected] of Object.entries(versions)) {
         if (!name.startsWith(scope)) continue;
-        const expectedVersion = name === '@deck.gl-community/geo-layers' && section === 'devDependencies'
-          ? `patch:@deck.gl-community/geo-layers@npm%3A${expected}#~/.yarn/patches/@deck.gl-community-geo-layers-npm-${expected}-a65504f588.patch`
-          : expected;
-        expect(version, `${filename}: ${section}.${name}`).toBe(expectedVersion);
+        expect(version, `${filename}: ${section}.${name}`).toBe(expected);
       }
     }
   }
@@ -111,18 +108,14 @@ test('renderer loaders use one pinned stable v5 release and layer math peers mat
   expect(xrPackage.dependencies['@math.gl/core']).toBe(mathVersion);
 });
 
-test('community geo-layers shares luma and loaders with deck.gl but keeps its own math.gl', () => {
+test('community geo-layers shares luma, loaders and math runtimes with deck.gl', () => {
   const deckRequire = createRequire(createRequire(new URL('../modules/basemap-layers/package.json', import.meta.url))
     .resolve('@deck.gl/core'));
   const basemapRequire = createRequire(new URL('../modules/basemap-layers/package.json', import.meta.url));
-  const communityRequire = createRequire(basemapRequire.resolve('@deck.gl-community/geo-layers'));
-  for (const entry of ['@luma.gl/shaders', '@loaders.gl/tiles/mvt', '@loaders.gl/raster']) {
+  const communityRequire = createRequire(basemapRequire.resolve('@deck.gl-community/layers/geo-layers'));
+  for (const entry of ['@luma.gl/shaders', '@loaders.gl/tiles/mvt', '@loaders.gl/raster', '@math.gl/core/matrix', '@math.gl/geospatial/web-mercator']) {
     expect(communityRequire.resolve(entry)).toBe(deckRequire.resolve(entry));
   }
-  // The community alpha.3 release still imports math.gl beta root entry points, which math.gl 5.0 removed.
-  const communityMath = JSON.parse(readFileSync(new URL('../package.json',
-    pathToFileURL(communityRequire.resolve('@math.gl/core'))), 'utf8'));
-  expect(communityMath.version).toMatch(/^5\.0\.0-beta\./);
 });
 
 test('installed workspace dependencies cover the layer and optional WebXR source graphs', () => {

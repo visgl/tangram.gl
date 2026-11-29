@@ -130,7 +130,7 @@ Before cross-repository use, the harness gets two changes from the #975 review:
 - Add the module to the WebGL and WebGPU render matrix. Some effects have no WebGPU
   path today: hillshade, halo blur, line blur and extrusion lighting. The WebGPU
   tests record these gaps as known.
-- Keep `@deck.gl-community/geo-layers` as a peer dependency at first. The package
+- Keep `@deck.gl-community/layers` as a peer dependency at first. The package
   uses its `SharedMVTLayer`, `SharedTileset2D` and `SharedTile2DLayer`.
 
 ### 3. Extract shared map services

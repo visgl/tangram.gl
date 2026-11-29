@@ -4,7 +4,7 @@
 
 import {describe, expect, test, vi} from 'vitest';
 import {log, WebMercatorViewport} from '@deck.gl/core';
-import {SharedTileset2D} from '@deck.gl-community/geo-layers';
+import {SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
 import {BasemapLayer} from '../src/basemap-layer';
 import {getGeoJsonTileFeatures} from '../src/geojson-source';
 
