@@ -35,6 +35,8 @@ const HEIGHT = 384;
 /** Raster tiles are drawn by the test, at this address. */
 const TILE_URL = 'https://tiles.test/';
 const TILE_SIZE = 256;
+// math.gl renders UTM within 30 degrees of its central meridian, beyond its six-degree area of use.
+const UTM_RENDERING_LONGITUDES = [-21, 39];
 
 type Projection = {
   name: string;
@@ -48,6 +50,21 @@ const PROJECTIONS: Projection[] = [
   {name: 'UTM zone 32N', crs: 'EPSG:32632', project: projectUtm32N, center: [10.5, 48]},
   {name: 'Conus Albers', crs: CONUS_ALBERS_PROJ, project: projectConusAlbers, center: [-80, 40]}
 ];
+
+/** Intersects the curved UTM domain meridians with the center screen row using reference formulas. */
+function getUtmDomainRowEdges(projection: Projection, view: Harness['view']): number[] {
+  return UTM_RENDERING_LONGITUDES.map(longitude => {
+    let south = -84;
+    let north = 84;
+    for (let iteration = 0; iteration < 40; iteration++) {
+      const latitude = (south + north) / 2;
+      const pixel = getProjectedPixel(projection.project, [longitude, latitude], view);
+      if (pixel[1] > HEIGHT / 2) south = latitude;
+      else north = latitude;
+    }
+    return getProjectedPixel(projection.project, [longitude, (south + north) / 2], view)[0];
+  });
+}
 
 type Harness = {
   deck: Deck<CustomProjectionView>;
@@ -428,19 +445,26 @@ for (const projection of PROJECTIONS) {
       expect(disc.count).toBeGreaterThan(200);
       expect(Math.abs(disc.center[0] - expected[0])).toBeLessThan(1);
       expect(Math.abs(disc.center[1] - expected[1])).toBeLessThan(1);
-      // The tiles cover the part of the screen that the projection draws: all of it, except
-      // around UTM zone 32N, 6 degrees wide, at zoom 5.
+      // Both projections cover this frame, including positions outside UTM's six-degree area of use.
       const background = findPixels(image, isBackground);
-      if (projection.crs === 'EPSG:32632' && zoom === 5) {
-        expect(isBackground(getPixel(image, 8, HEIGHT / 2))).toBe(true);
-        expect(isBackground(getPixel(image, WIDTH - 8, HEIGHT / 2))).toBe(true);
-        expect(isBackground(getPixel(image, WIDTH / 2 - 60, HEIGHT / 2))).toBe(false);
-      } else {
-        expect(background.count).toBe(0);
-      }
+      expect(background.count).toBe(0);
     }
   );
 }
+
+test(`${DEVICE_TYPE}: UTM raster coverage stops at its rendering domain`, async () => {
+  const projection = PROJECTIONS[0];
+  serveMarkerTiles([], 0);
+  harness = createHarness(projection, createRasterStyle(), 2);
+  const image = await harness.render();
+  expect(isBackground(getPixel(image, 8, HEIGHT / 2))).toBe(true);
+  expect(isBackground(getPixel(image, WIDTH - 8, HEIGHT / 2))).toBe(true);
+  const columns = Array.from({length: WIDTH}, (_, column) => column)
+    .filter(column => !isBackground(getPixel(image, column, HEIGHT / 2)));
+  const domainEdges = getUtmDomainRowEdges(projection, harness.view);
+  expect(Math.abs(columns[0] - domainEdges[0])).toBeLessThan(3);
+  expect(Math.abs(columns[columns.length - 1] + 1 - domainEdges[1])).toBeLessThan(3);
+});
 
 /** The direction of the long axis of a set of pixels, in degrees counter-clockwise from screen x. */
 function getPixelAxisAngle(image: ImageData, matches: (rgb: number[]) => boolean): number {
@@ -645,8 +669,8 @@ test(`${DEVICE_TYPE}: UTM zone 32N shows style layers by the zoom of the Web Mer
 });
 
 if (DEVICE_TYPE === 'webgl') {
-  // Terrarium elevation tiles of a plane that rises to the east: 20 meters for each kilometer.
-  const serveEastwardSlope = () =>
+  // Terrarium elevation tiles of a plane that rises to the east, without exceeding the encoding range.
+  const serveEastwardSlope = (longitudeOrigin = 4, metersPerDegree = 1500) =>
     serveFiles(path => {
       const [z, x] = path.replace('.png', '').split('/').map(Number);
       const tile = new OffscreenCanvas(TILE_SIZE, TILE_SIZE);
@@ -654,7 +678,7 @@ if (DEVICE_TYPE === 'webgl') {
       const pixels = context.createImageData(TILE_SIZE, TILE_SIZE);
       for (let column = 0; column < TILE_SIZE; column++) {
         const longitude = ((x + column / TILE_SIZE) / 2 ** z) * 360 - 180;
-        const elevation = 32768 + Math.max(0, Math.min(30000, (longitude - 4) * 1500));
+        const elevation = 32768 + Math.max(0, Math.min(30000, (longitude - longitudeOrigin) * metersPerDegree));
         for (let row = 0; row < TILE_SIZE; row++) {
           const offset = (row * TILE_SIZE + column) * 4;
           pixels.data[offset] = Math.floor(elevation / 256);
@@ -670,7 +694,8 @@ if (DEVICE_TYPE === 'webgl') {
   // Hillshade and color-relief layers are drawn on WebGL only.
   test(`${DEVICE_TYPE}: UTM zone 32N draws a hillshade on the tiles of the zone`, async () => {
     const projection = PROJECTIONS[0];
-    const requests = serveEastwardSlope();
+    // A visible gradient across the whole 60-degree domain, staying below Terrarium's 32,767 m ceiling.
+    const requests = serveEastwardSlope(-23, 480);
     harness = createHarness(projection, {
       version: 8,
       sources: {
@@ -683,15 +708,13 @@ if (DEVICE_TYPE === 'webgl') {
           paint: {'hillshade-shadow-color': '#ff0000', 'hillshade-highlight-color': '#ff0000',
             'hillshade-accent-color': '#ff0000', 'hillshade-exaggeration': 1}}
       ]
-    }, 5);
+    }, 2);
     const image = await harness.render();
     expect(requests.length).toBeGreaterThan(0);
-    // The slope is shaded in the zone, 6 degrees wide: red is added to the background there.
+    // The slope is shaded across the rendering domain, not just the six-degree area of use.
     const isShaded = ([r, g, b]: number[]) => r > 60 && r > g + 30 && r > b + 20;
     const shaded = findPixels(image, isShaded);
-    const zoneEdges = [6, 12].map(
-      longitude => getProjectedPixel(projection.project, [longitude, 48], harness!.view)[0]
-    );
+    const zoneEdges = getUtmDomainRowEdges(projection, harness.view);
     expect(isShaded(getPixel(image, (zoneEdges[0] + zoneEdges[1]) / 2, HEIGHT / 2))).toBe(true);
     expect(shaded.count).toBeGreaterThan((zoneEdges[1] - zoneEdges[0]) * HEIGHT * 0.8);
     // Each tile image lies in the zone: its west and east edges, at the middle row, to 3 pixels.
@@ -789,7 +812,7 @@ if (DEVICE_TYPE === 'webgl') {
           paint: {'color-relief-color':
             ['interpolate', ['linear'], ['elevation'], 0, '#0000ff', 12000, '#ff0000']}}
       ]
-    }, 5);
+    }, 2);
     const image = await harness.render();
     expect(requests.length).toBeGreaterThan(0);
     // At 9°E the plane is 7500 meters high: 5/8 of the way from blue to red.

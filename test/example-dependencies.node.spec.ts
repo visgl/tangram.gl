@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {existsSync, readFileSync} from 'node:fs';
+import {existsSync, globSync, readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {transpileModule, ModuleKind} from 'typescript';
@@ -38,6 +38,28 @@ const rendererPackage = JSON.parse(readFileSync(new URL('../modules/tangram-rend
 const mathVersion = rendererPackage.dependencies['@math.gl/core'];
 const lumaVersion = rendererPackage.dependencies['@luma.gl/core'].replace(/^\^/, '');
 
+test.each(globSync(['package.json', 'modules/*/package.json', 'examples/**/package.json', 'website/package.json'], {
+  cwd: new URL('../', import.meta.url),
+  exclude: ['**/node_modules/**']
+}))('%s pins the matching deck.gl alpha.3 dependency stack', filename => {
+  const manifest = JSON.parse(readFileSync(new URL(`../${filename}`, import.meta.url), 'utf8'));
+  const versions = {
+    '@deck.gl/': '10.0.0-alpha.3',
+    '@deck.gl-community/': '10.0.0-alpha.4',
+    '@luma.gl/': '10.0.0',
+    '@loaders.gl/': '5.0.3',
+    '@math.gl/': '5.0.5'
+  };
+  for (const section of ['dependencies', 'devDependencies', 'peerDependencies']) {
+    for (const [name, version] of Object.entries(manifest[section] || {})) {
+      for (const [scope, expected] of Object.entries(versions)) {
+        if (!name.startsWith(scope)) continue;
+        expect(version, `${filename}: ${section}.${name}`).toBe(expected);
+      }
+    }
+  }
+});
+
 test('renderer, layer peers and WebXR use one luma release, including the lazy WebGPU adapter', () => {
   const layerPackage = JSON.parse(readFileSync(new URL('../modules/tangram-layers/package.json', import.meta.url), 'utf8'));
   const xrPackage = JSON.parse(readFileSync(new URL('../examples/webxr/package.json', import.meta.url), 'utf8'));
@@ -56,7 +78,7 @@ test('deck.gl and the renderer resolve the same installed luma and math runtimes
   const rendererRequire = createRequire(new URL('../modules/tangram-renderer/package.json', import.meta.url));
   const deckRequire = createRequire(rendererRequire.resolve('@deck.gl/core'));
   expect(deckRequire.resolve('@luma.gl/core')).toBe(rendererRequire.resolve('@luma.gl/core'));
-  expect(deckRequire.resolve('@math.gl/core')).toBe(rendererRequire.resolve('@math.gl/core'));
+  expect(deckRequire.resolve('@math.gl/core/matrix')).toBe(rendererRequire.resolve('@math.gl/core/matrix'));
   const lumaRequire = createRequire(rendererRequire.resolve('@luma.gl/core'));
   const probeVersion = JSON.parse(readFileSync(new URL('../package.json', pathToFileURL(lumaRequire.resolve('probe.gl'))), 'utf8')).version;
   expect(probeVersion).toMatch(/^5\./);
@@ -70,12 +92,12 @@ test('classic playground and deck.gl resolve the same installed loaders core', (
   expect(classicRequire.resolve('@loaders.gl/core')).toBe(deckRequire.resolve('@loaders.gl/core'));
 });
 
-test('renderer loaders use pinned v5 betas and layer math peers match the renderer', () => {
+test('renderer loaders use one pinned stable v5 release and layer math peers match the renderer', () => {
   const loadersVersions = Object.entries(rendererPackage.devDependencies)
     .filter(([name]) => name.startsWith('@loaders.gl/'))
     .map(([, version]) => version);
   expect(loadersVersions.length).toBeGreaterThan(0);
-  for (const version of loadersVersions) expect(version).toMatch(/^5\.0\.0-beta\.\d+$/);
+  for (const version of loadersVersions) expect(version).toMatch(/^5\.\d+\.\d+$/);
   expect(new Set(loadersVersions).size).toBe(1);
   expect(rendererPackage.dependencies['@math.gl/geospatial']).toBe(mathVersion);
   expect(rendererPackage.devDependencies['@math.gl/geospatial']).toBe(mathVersion);
@@ -86,13 +108,13 @@ test('renderer loaders use pinned v5 betas and layer math peers match the render
   expect(xrPackage.dependencies['@math.gl/core']).toBe(mathVersion);
 });
 
-test('math resolutions align only the older v5 alpha', () => {
-  const repositoryPackage = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  const resolutions = Object.entries(repositoryPackage.resolutions).filter(([name]) => name.startsWith('@math.gl/'));
-  expect(resolutions.length).toBeGreaterThan(0);
-  for (const [descriptor, version] of resolutions) {
-    expect(descriptor).toMatch(/^@math\.gl\/[a-z-]+@npm:5\.0\.0-alpha\.15$/);
-    expect(version).toBe(mathVersion);
+test('community geo-layers shares luma, loaders and math runtimes with deck.gl', () => {
+  const deckRequire = createRequire(createRequire(new URL('../modules/basemap-layers/package.json', import.meta.url))
+    .resolve('@deck.gl/core'));
+  const basemapRequire = createRequire(new URL('../modules/basemap-layers/package.json', import.meta.url));
+  const communityRequire = createRequire(basemapRequire.resolve('@deck.gl-community/layers/geo-layers'));
+  for (const entry of ['@luma.gl/shaders', '@loaders.gl/tiles/mvt', '@loaders.gl/raster', '@math.gl/core/matrix', '@math.gl/geospatial/web-mercator']) {
+    expect(communityRequire.resolve(entry)).toBe(deckRequire.resolve(entry));
   }
 });
 

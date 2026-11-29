@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Matrix4} from '@math.gl/core';
+import {Matrix4} from '@math.gl/core/matrix';
 import {CIRCUMFERENCE_METERS} from '@tangram.gl/map-utils/web-mercator';
 import type HostFrame from '../scene/host_frame';
 import type {LabelMesh, LabelTile, MeshLabel} from './main-pass-types';

@@ -3,10 +3,13 @@
 // Copyright (c) vis.gl contributors
 
 import {execFileSync} from 'node:child_process';
+import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 
 const packages = ['tangram-renderer', 'tangram-layers', 'basemap-layers'];
-const expectedVersion = process.env.RELEASE_VERSION || '0.0.1';
+const rendererManifest = new URL('../modules/tangram-renderer/package.json', import.meta.url);
+const expectedVersion =
+  process.env.RELEASE_VERSION || JSON.parse(readFileSync(rendererManifest, 'utf8')).version;
 
 /** Verify exported entry points and dependency metadata in packed artifacts. */
 for (const packageName of packages) {
@@ -18,6 +21,10 @@ for (const packageName of packages) {
   const manifest = JSON.parse(read('package/package.json'));
   if (manifest.name !== `@tangram.gl/${packageName}` || manifest.version !== expectedVersion) {
     throw new Error(`${packageName}: unexpected packed package identity.`);
+  }
+  const expectedTag = expectedVersion.includes('-') ? 'beta' : 'latest';
+  if ((manifest.publishConfig?.tag ?? 'latest') !== expectedTag) {
+    throw new Error(`${packageName}: packed package must use the ${expectedTag} dist-tag.`);
   }
   for (const dependencies of [manifest.dependencies, manifest.peerDependencies]) {
     if (Object.hasOwn(dependencies || {}, '@tangram.gl/map-utils')) {

@@ -72,8 +72,8 @@
  */
 
 import type {Layer, LayersList, UpdateParameters} from '@deck.gl/core';
-import {SharedTile2DLayer, SharedTileset2D} from '@deck.gl-community/geo-layers';
-import type {SharedTile2DLayerProps, SharedTileset2DProps} from '@deck.gl-community/geo-layers';
+import {SharedTile2DLayer, SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
+import type {SharedTile2DLayerProps, SharedTileset2DProps} from '@deck.gl-community/layers/geo-layers';
 import {MERCATOR_RADIUS} from '@tangram.gl/map-utils/web-mercator';
 import {ProjectedBitmapLayer} from './projected-bitmap-layer';
 import {basemapTilesetAdapter} from './projected-tileset';

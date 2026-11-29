@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Matrix4} from '@math.gl/core';
+import {Matrix4} from '@math.gl/core/matrix';
 import {CIRCUMFERENCE_METERS, TILE_SIZE} from '@tangram.gl/map-utils/web-mercator';
 import {calculatePlanarVolumeBounds, type HostCamera, type LegacyHostFrame} from '@tangram.gl/tangram-renderer/core';
 import WebMercatorViewAdapter from './web_mercator_view_adapter.js';

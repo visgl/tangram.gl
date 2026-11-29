@@ -3,7 +3,7 @@
 // Copyright (c) 2013-2016 Brett Camper and Mapzen
 // Copyright (c) 2026 vis.gl contributors
 
-import {lngLatToWorld, worldToLngLat} from '@math.gl/geospatial';
+import {lngLatToWorld, worldToLngLat} from '@math.gl/geospatial/web-mercator';
 
 /** The spherical Earth radius used by EPSG:3857, in meters. */
 export const MERCATOR_RADIUS = 6378137;

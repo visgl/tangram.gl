@@ -4,7 +4,7 @@
 
 import {CompositeLayer, type LayerProps, type UpdateParameters, type Viewport} from '@deck.gl/core';
 import {SimpleMeshLayer} from '@deck.gl/mesh-layers';
-import {Matrix4} from '@math.gl/core';
+import {Matrix4} from '@math.gl/core/matrix';
 import {CIRCUMFERENCE_METERS} from '@tangram.gl/map-utils/web-mercator';
 import {unprojectScreenRay} from '@math.gl/geometry/culling';
 import {TerrainMeshSurface, TerrainSurfaceCollection, sampleTerrainElevation, PROJECTION_CONSTANTS, type TerrainSurfaceHit, type TerrainCollectionHit} from '@tangram.gl/tangram-renderer/core';

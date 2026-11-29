@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Matrix4} from '@math.gl/core';
+import {Matrix4} from '@math.gl/core/matrix';
 import {PlaneShape, SphereShape} from '@math.gl/geometry/culling';
 import {HALF_CIRCUMFERENCE_METERS} from '@tangram.gl/map-utils/web-mercator';
 import {PROJECTION_CONSTANTS, unprojectGlobePosition} from '@tangram.gl/tangram-renderer/core';
