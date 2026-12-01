@@ -9,7 +9,9 @@ Copyright (c) 2026 vis.gl contributors
 
 [![Coverage Status](https://coveralls.io/repos/github/visgl/tangram.gl/badge.svg?branch=master)](https://coveralls.io/github/visgl/tangram.gl?branch=master)
 
-This repository is a vis.gl-oriented monorepo for the Tangram renderer and its
+This repository is a vis.gl-oriented monorepo for deck.gl basemaps. Its
+`BasemapLayer` draws a MapLibre-style basemap with deck.gl layers, without a
+MapLibre map. The repository also contains the classic Tangram renderer and its
 deck.gl integration. It is an experimental Linux Foundation/Mapzen Tangram
 custodian fork; it is not the official Tangram project website.
 
@@ -19,6 +21,10 @@ to GitHub Pages.
 
 ## Packages
 
+- [`@tangram.gl/basemap-layers`](modules/basemap-layers/) contains `BasemapLayer`, a
+  deck.gl layer that draws a MapLibre or Mapbox style. deck.gl draws the basemap
+  with its own layers; no MapLibre map is necessary. See the
+  [style specification support](docs/basemap-layers/developer-guide/style-specification-support.md).
 - [`@tangram.gl/tangram-renderer`](modules/tangram-renderer/) contains the complete
   Tangram scene, tile, style, label, and luma.gl rendering runtime. It preserves
   the classic default Tangram API and additionally exposes named renderer

@@ -15,6 +15,33 @@ module.exports = {
     },
     {
       type: 'category',
+      label: 'BasemapLayer',
+      items: [
+        {type: 'doc', id: 'basemap-layers/README', label: 'Overview'},
+        {type: 'doc', id: 'basemap-layers/whats-new', label: "What's new"},
+        {type: 'doc', id: 'basemap-layers/developer-guide/get-started', label: 'Get started'},
+        {
+          type: 'doc',
+          id: 'basemap-layers/developer-guide/style-specification-support',
+          label: 'Style specification support'
+        },
+        {
+          type: 'category',
+          label: 'API reference',
+          items: [
+            {type: 'doc', id: 'basemap-layers/api-reference/basemap-layer', label: 'BasemapLayer'},
+            {type: 'doc', id: 'basemap-layers/api-reference/map-style', label: 'map-style'},
+            {
+              type: 'doc',
+              id: 'basemap-layers/api-reference/map-style-loader',
+              label: 'MapStyleLoader'
+            }
+          ]
+        }
+      ]
+    },
+    {
+      type: 'category',
       label: 'Developer guide',
       items: [
         'get-started/getting-started',
