@@ -34,6 +34,8 @@ export type CompiledStyleProperty = {
   isFeatureDependent: boolean;
   /** True when the value depends on the feature's state (`["feature-state", ...]`). */
   isStateDependent: boolean;
+  /** True when the value reads the global state (`["global-state", ...]`). */
+  isGlobalStateDependent: boolean;
   /** Interpolation of the outer zoom curve, or null for discrete or zoom-independent values. */
   zoomInterpolation: InterpolationType | null;
   /**
@@ -82,6 +84,9 @@ const compiledFilterCache = new WeakMap<object, {snapshot: string; compiled: Sty
 const warnedValues = new Set<string>();
 /** The global state that `["global-state", ...]` reads, per style layer or filter array. */
 const boundGlobalStates = new WeakMap<object, Readonly<Record<string, unknown>>>();
+/** A number per bound global state object, which changes with each new state (see `bindStyleGlobalState`). */
+const boundGlobalStateIds = new WeakMap<object, number>();
+let lastGlobalStateId = 0;
 
 type StyleFilter = (globalProperties: Record<string, unknown>, feature: StyleFeature) => boolean;
 
@@ -105,6 +110,16 @@ export function bindStyleGlobalState(
   globalState: Readonly<Record<string, unknown>>
 ): void {
   boundGlobalStates.set(target, globalState);
+  boundGlobalStateIds.set(target, ++lastGlobalStateId);
+}
+
+/**
+ * A number that changes each time a global state is bound to `target` (see
+ * `bindStyleGlobalState`), or 0 without one. Accessors that read `["global-state", ...]` take it
+ * in their update triggers: the expression stays the same while the state it reads changes.
+ */
+export function getBoundGlobalStateId(target: object | null | undefined): number {
+  return (target && boundGlobalStateIds.get(target)) || 0;
 }
 
 /** Returns whether a style property is a `layout` or a `paint` property. */
@@ -241,6 +256,7 @@ export function compileStylePropertyValue(
     isZoomDependent: kind === 'camera' || kind === 'composite',
     isFeatureDependent: kind === 'source' || kind === 'composite',
     isStateDependent: Boolean(compiled.isStateDependent),
+    isGlobalStateDependent: Boolean(compiled.globalStateRefs?.size),
     zoomInterpolation,
     evaluate: (zoom, feature, availableImages, featureState) =>
       toPlainValue(

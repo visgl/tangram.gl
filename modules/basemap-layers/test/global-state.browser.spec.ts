@@ -47,7 +47,7 @@ function createTileFetch(tileRequests: string[]) {
       {layerName: 'land', coordinates: halfTile(0.5, 1)}
     ].map(({layerName, coordinates}) => ({
       type: 'Feature',
-      properties: {layerName},
+      properties: {layerName, kind: layerName},
       geometry: {type: 'Polygon', coordinates}
     }));
   };
@@ -80,8 +80,34 @@ const STYLE = {
 
 const VIEW = {longitude: 0, latitude: 0, zoom: 1, pitch: 0, bearing: 0};
 
-function createLayer(globalState: Record<string, unknown> | null, fetch: unknown): BasemapLayer {
-  return new BasemapLayer({id: 'basemap', style: STYLE, globalState, fetch} as any);
+/**
+ * The water's color is data-driven and reads the global state, and no filter reads it: the tile
+ * features of the water are the same array before and after a change.
+ */
+const DATA_DRIVEN_STYLE = {
+  version: 8,
+  state: {water: {default: '#ff0000'}},
+  sources: STYLE.sources,
+  layers: [
+    STYLE.layers[0],
+    {
+      id: 'water',
+      type: 'fill',
+      source: 'tiles',
+      'source-layer': 'water',
+      paint: {
+        'fill-color': ['case', ['has', 'kind'], ['to-color', ['global-state', 'water']], '#000000']
+      }
+    }
+  ]
+};
+
+function createLayer(
+  globalState: Record<string, unknown> | null,
+  fetch: unknown,
+  style: unknown = STYLE
+): BasemapLayer {
+  return new BasemapLayer({id: 'basemap', style, globalState, fetch} as any);
 }
 
 function createDeck(layer: BasemapLayer): void {
@@ -183,6 +209,21 @@ describe('globalState', () => {
     colors = countColors(await settledFrame());
     expect(colors.red).toBeGreaterThan(1000);
     expect(colors.green).toBe(0);
+    expect(tileRequests.slice(requests)).toEqual([]);
+  }, 60_000);
+
+  test('draws a data-driven color again, with no filter that reads the state', async () => {
+    const tileRequests: string[] = [];
+    const fetch = createTileFetch(tileRequests);
+    createDeck(createLayer(null, fetch, DATA_DRIVEN_STYLE));
+    let colors = countColors(await settledFrame());
+    expect(colors.red).toBeGreaterThan(1000);
+    const requests = tileRequests.length;
+
+    deck!.setProps({layers: [createLayer({water: '#0000ff'}, fetch, DATA_DRIVEN_STYLE)]});
+    colors = countColors(await settledFrame());
+    expect(colors.blue).toBeGreaterThan(1000);
+    expect(colors.red).toBe(0);
     expect(tileRequests.slice(requests)).toEqual([]);
   }, 60_000);
 });

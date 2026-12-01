@@ -305,3 +305,82 @@ describe('BasemapLayer', () => {
     expect(query({kind: 'b'})).toEqual(['b']);
   });
 });
+
+describe('a change of global state without a filter that reads it', () => {
+  // Without a filter that reads the global state, the tile features of a style layer are the same
+  // array before and after the change: only the update triggers make deck.gl compute the
+  // attributes again.
+  const point = {
+    type: 'Feature',
+    id: 4,
+    geometry: {type: 'Point', coordinates: [0.5, 0.5]},
+    properties: {layerName: 'poi', kind: 'a'}
+  };
+  const content = [...CONTENT, point];
+  const color = ['case', ['has', 'kind'], ['to-color', ['global-state', 'color']], '#000000'];
+  const style: any = {
+    version: 8,
+    state: {color: {default: '#0000ff'}, height: {default: 10}},
+    sources: STYLE.sources,
+    layers: [
+      {id: 'fill', type: 'fill', source: 'tiles', 'source-layer': 'building', paint: {'fill-color': color}},
+      {
+        id: 'line',
+        type: 'line',
+        source: 'tiles',
+        'source-layer': 'road',
+        paint: {
+          'line-color': ['case', ['has', 'layerName'], ['to-color', ['global-state', 'color']], '#000000'],
+          'line-width': 2
+        }
+      },
+      {id: 'circle', type: 'circle', source: 'tiles', 'source-layer': 'poi', paint: {'circle-color': color}},
+      {
+        id: 'extrusion',
+        type: 'fill-extrusion',
+        source: 'tiles',
+        'source-layer': 'building',
+        paint: {
+          'fill-extrusion-color': '#888888',
+          'fill-extrusion-height': ['case', ['has', 'kind'], ['global-state', 'height'], 0]
+        }
+      }
+    ]
+  };
+
+  function renderWith(globalState: Record<string, unknown> | null, cache: any, state?: any) {
+    const tileLayer = getTileLayer(getStyleWithGlobalState(style, globalState, cache));
+    const result = render(tileLayer, state);
+    if (!state) {
+      result.state.tileset.tiles[0].content = content;
+      result.state.tileLayers.clear();
+      return {state: result.state, layers: tileLayer.renderLayers()};
+    }
+    return result;
+  }
+
+  test.each([
+    ['fill', 'getFillColor', CONTENT[0]],
+    ['line', 'getLineColor', CONTENT[2]],
+    ['circle', 'getFillColor', point],
+    ['extrusion', 'getElevation', CONTENT[0]]
+  ])('computes the %s accessor %s again', (styleLayerId, accessor, feature) => {
+    const cache = createGlobalStateCache();
+    const first = renderWith(null, cache);
+    const second = renderWith({color: '#ff0000', height: 20}, cache, first.state);
+    const before = findSubLayer(first.layers, styleLayerId);
+    const after = findSubLayer(second.layers, styleLayerId);
+    expect(after.props.data).toBe(before.props.data);
+    expect(getAccessorValue(after, accessor, feature)).not.toEqual(
+      getAccessorValue(before, accessor, feature)
+    );
+    expect(after.props.updateTriggers[accessor]).not.toEqual(
+      before.props.updateTriggers[accessor]
+    );
+    // The same state again keeps the trigger.
+    const third = renderWith({color: '#ff0000', height: 20}, cache, second.state);
+    expect(findSubLayer(third.layers, styleLayerId).props.updateTriggers[accessor]).toEqual(
+      after.props.updateTriggers[accessor]
+    );
+  });
+});

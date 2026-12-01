@@ -3,7 +3,12 @@
 // Copyright (c) vis.gl contributors
 
 import type {FeatureStateLookup} from './feature-state';
-import {type CompiledStyleProperty, getCompiledStyleProperty, type StyleFeature} from './style-expression';
+import {
+  type CompiledStyleProperty,
+  getBoundGlobalStateId,
+  getCompiledStyleProperty,
+  type StyleFeature
+} from './style-expression';
 
 type StyleLayerLike = {
   paint?: Record<string, unknown>;
@@ -117,7 +122,8 @@ export type StyleAccessor<T> = {
   value: T | ((feature: StyleFeature) => T);
   /**
    * Set to the evaluation zoom (`getZoomBucket`) when a per-feature value also depends on zoom.
-   * A value that reads feature state takes a string instead, which also changes with the states.
+   * A value that reads feature state takes a string instead, which also changes with the states,
+   * and so does a value that reads the global state, which changes with the state.
    */
   updateTrigger?: number | string;
 };
@@ -128,7 +134,8 @@ export type StyleAccessor<T> = {
  * per-feature functions, with an update trigger when they also depend on zoom. With
  * `featureState`, `["feature-state", ...]` reads each feature's state from it, and the update
  * trigger of a value that reads it changes with the states: only that attribute is computed
- * again, and the geometry is kept.
+ * again, and the geometry is kept. The update trigger of a value that reads `["global-state", ...]`
+ * changes with the state bound to the style layer (see `bindStyleGlobalState`).
  *
  * With `exactZoom`, the accessor evaluates the properties at the supplied zoom. With `stepZoom`,
  * discrete zoom-dependent properties are sampled at that zoom instead.
@@ -163,10 +170,26 @@ export function getStyleAccessor<T>(
         )
       );
     },
-    updateTrigger: state
-      ? `${isZoomDependent ? zoomBucket : ''}:state-${state.token}`
-      : isZoomDependent ? zoomBucket : undefined
+    updateTrigger: withGlobalStateTrigger(
+      state
+        ? `${isZoomDependent ? zoomBucket : ''}:state-${state.token}`
+        : isZoomDependent ? zoomBucket : undefined,
+      properties.some(property => property?.isGlobalStateDependent)
+        ? getBoundGlobalStateId(styleLayer)
+        : 0
+    )
   };
+}
+
+/**
+ * An update trigger with the global state that the accessor reads: `["global-state", ...]` keeps
+ * its expression while the state changes, and the feature data can stay the same array.
+ */
+function withGlobalStateTrigger(
+  trigger: number | string | undefined,
+  globalStateId: number
+): number | string | undefined {
+  return globalStateId ? `${trigger ?? ''}:global-${globalStateId}` : trigger;
 }
 
 /** Converts a style color (alpha 0-1 or 0-255) and opacity into a deck.gl RGBA color. */
