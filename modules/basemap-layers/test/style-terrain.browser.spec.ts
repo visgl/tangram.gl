@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, MapView, _GlobeView as GlobeView} from '@deck.gl/core';
+import {Deck, log, MapView, _GlobeView as GlobeView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test} from 'vitest';
 import {commands} from 'vitest/browser';
@@ -121,7 +121,11 @@ afterEach(release);
 /** The pixels of the basemap, once every tile has loaded and two more frames are the same. */
 function render(
   style: object,
-  {mode = 'map', viewState = VIEW_STATE}: {mode?: 'map' | 'globe'; viewState?: object} = {}
+  {
+    mode = 'map',
+    viewState = VIEW_STATE,
+    layer
+  }: {mode?: 'map' | 'globe'; viewState?: object; layer?: BasemapLayer} = {}
 ): Promise<Uint8ClampedArray> {
   release();
   parent = document.createElement('div');
@@ -165,7 +169,10 @@ function render(
       views:
         mode === 'globe' ? new GlobeView({resolution: 36, id: 'view'}) : new MapView({id: 'view'}),
       viewState: viewState as any,
-      layers: [new BasemapLayer({id: 'basemap', mode, style: structuredClone(style) as any})],
+      layers: [
+        layer?.clone({mode}) ||
+          new BasemapLayer({id: 'basemap', mode, style: structuredClone(style) as any})
+      ],
       onAfterRender: () => {
         if (!isLoaded()) {
           redrawWhenLoaded('load');
@@ -262,6 +269,37 @@ function getTerrainLayers(): any[] {
   return layers.filter((layer: any) => layer instanceof TerrainTileLayer);
 }
 
+/**
+ * A basemap whose terrain is pickable, as when an app or a test clones each of the basemap's tile
+ * layers with `pickable: true` (see `ProbeBasemapLayer` in `reference-render/renderers.ts`).
+ */
+class PickableTerrainBasemapLayer extends BasemapLayer {
+  static layerName = 'PickableTerrainBasemapLayer';
+
+  renderLayers(): any {
+    return (super.renderLayers() as any[]).map(layer =>
+      layer instanceof TerrainTileLayer ? layer.clone({pickable: true}) : layer
+    );
+  }
+}
+
+/** The messages that deck.gl logs as errors while `callback` runs. */
+function recordLogErrors(callback: () => void): string[] {
+  const errors: string[] = [];
+  // deck.gl's log keeps the console methods of when it loaded: its own method is recorded.
+  const {error} = log;
+  log.error = (...args: any[]) => {
+    errors.push(String(args[0]));
+    return error.apply(log, args as any);
+  };
+  try {
+    callback();
+  } finally {
+    log.error = error;
+  }
+  return errors;
+}
+
 describe('style terrain', () => {
   test('draws the basemap on the terrain surface', async () => {
     const flat = await render(getStyle(), {viewState: PITCHED});
@@ -298,5 +336,26 @@ describe('style terrain', () => {
     expect(getTerrainLayers()).toHaveLength(1);
     expect(changedShare(flat, terrain)).toBeGreaterThan(0.2);
     expectDrapedShapes(terrain);
+  }, 120_000);
+
+  test('a pickable terrain does not write a non-existent layer into the picking buffer', async () => {
+    const style = getStyle({source: 'dem', exaggeration: 1.5});
+    const layer = new PickableTerrainBasemapLayer({
+      id: 'basemap',
+      pickable: true,
+      style: structuredClone(style)
+    });
+    await render(style, {viewState: PITCHED, layer});
+    expect(getTerrainLayers()[0]?.props.pickable).toBe(true);
+    let picked: any[] = [];
+    const errors = recordLogErrors(() => {
+      picked = deck!.pickObjects({x: 0, y: 0, width: SIZE, height: SIZE});
+    });
+    // Each pixel of the surface without a draped feature held the alpha 255 of no layer.
+    expect(errors).toEqual([]);
+    // The draped features are still picked.
+    const types = new Set(picked.map(info => info.object?.geometry?.type));
+    expect(types).toContain('Polygon');
+    expect(types).toContain('LineString');
   }, 120_000);
 });

@@ -252,6 +252,10 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
       // Not lit: the draped layers carry their own shading, as in MapLibre.
       material: {unlit: true},
       operation: 'terrain',
+      // The surface has no features of its own: the draped layers are picked. deck.gl draws a
+      // pickable terrain layer into its picking cover, but gives a layer index only to a layer
+      // that also draws (`terrain+draw`). The surface would write the alpha of no layer there.
+      pickable: false,
       parameters: {depthWriteEnabled: true, depthCompare: 'less-equal', cullMode: 'none'}
     } as any);
   }
