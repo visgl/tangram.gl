@@ -8,7 +8,7 @@ import {
   SharedTileset2D,
   type SharedTile2DHeader,
   type SharedTileset2DAdapter
-} from '@deck.gl-community/geo-layers';
+} from '@deck.gl-community/layers/geo-layers';
 import type {RequestScheduler} from '@loaders.gl/core/loader-utils';
 import {TileLayer, type Tile2DHeader} from '@deck.gl/geo-layers';
 import {pickTerrainSurface, type TerrainSurface, type TerrainSurfaceHit} from './terrain-query';

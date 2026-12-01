@@ -120,6 +120,8 @@ test('sourceData moves a GeoJSON shape without loading the other sources again',
       views: new MapView({id: 'view'}),
       initialViewState: {longitude: 0, latitude: 0, zoom: 0},
       layers: [new BasemapLayer({id: 'basemap', style, fetch})],
+      // Advance Deck's normal update/render lifecycle while asynchronous sources settle.
+      _animate: true,
       onError: error => {
         throw error;
       },

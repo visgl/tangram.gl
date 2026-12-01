@@ -26,11 +26,11 @@ The package has eight peer dependencies. Install them with it:
 
 ```sh
 yarn add @tangram.gl/basemap-layers \
-  @deck.gl/core@10.0.0-alpha.1 @deck.gl/layers@10.0.0-alpha.1 \
-  @deck.gl/geo-layers@10.0.0-alpha.1 @deck.gl/extensions@10.0.0-alpha.1 \
-  @deck.gl-community/geo-layers@10.0.0-alpha.1 \
-  @luma.gl/core@10.0.0-alpha.14 @luma.gl/engine@10.0.0-alpha.14 \
-  @loaders.gl/core@5.0.0-beta.8
+  @deck.gl/core@10.0.0-alpha.3 @deck.gl/layers@10.0.0-alpha.3 \
+  @deck.gl/geo-layers@10.0.0-alpha.3 @deck.gl/extensions@10.0.0-alpha.3 \
+  @deck.gl-community/layers@10.0.0-alpha.4 \
+  @luma.gl/core@10.0.0 @luma.gl/engine@10.0.0 \
+  @loaders.gl/core@5.0.3
 ```
 
 ## Main Export
@@ -122,6 +122,8 @@ Selects whether the sublayers draw as a flat map or on a globe. Defaults to `'au
 - `'globe'`: draw globe sublayers. Above zoom 12, `GlobeView` uses a Web Mercator viewport, and the layer draws map sublayers there, as with `'auto'`.
 
 This matches MapLibre GL JS, where the projection of the map selects how the style draws. Here, the deck.gl view is the projection, so most apps do not set `mode`.
+
+On a globe, `circle-translate` hides a circle when the globe occludes either its original center or its translated center. This applies on WebGL and WebGPU.
 
 ### `featureState`
 
@@ -316,7 +318,7 @@ A `BasemapLoadError` is an `Error` with these fields, which match those of the `
 - `url`: the URL that failed, when it is known
 - `status`: the HTTP status of the response, when the server answered
 - `tile`: the `{x, y, z}` index of the tile, for a `tile`
-- `cause`: the error the load failed with
+- `cause`: the error the load failed with. For a `raster-dem` tile, this can be a `DemPixelReadError` when the browser changes canvas reads and `VideoFrame` is missing or also changes the pixels. Import `DemPixelReadError` from `@tangram.gl/basemap-layers` to identify this case.
 
 The layer draws what it can without the failed resource: a source that fails has no layers, a tile that fails is not drawn, and the icons of a sprite that fails are skipped.
 
@@ -696,6 +698,8 @@ Returns the zoom at which a Web Mercator map has the scale of a projected viewpo
 </p>
 
 Generates the deck.gl sublayers for an already-resolved style definition. Use this when you want the sublayers without creating a `BasemapLayer` instance.
+
+The `zoom` option defaults to 0 and controls style evaluation. Supported WebGL fill, line and circle paint follows the viewport zoom within the same 0.25 zoom step as the supplied zoom. Outside that step, the paint uses the supplied zoom.
 
 `BasemapLayer` keeps each source's tiles in a shared tileset across renders. A direct caller that calls `getBasemapLayers` on every render keeps them by passing its own `tilesets` map, keyed by source, and finalizes those tilesets when done.
 
