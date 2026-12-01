@@ -41,7 +41,7 @@ yarn build
 yarn test
 ```
 
-All workspaces are private and unpublished. The root scripts use
+The module packages are published to npm as alpha releases, under the `beta` tag. `@tangram.gl/map-utils` is private. The root scripts use
 [`@vis.gl/dev-tools`](https://github.com/visgl/dev-tools) for build orchestration,
 Vitest testing and Biome linting. Ocular/esbuild produce ES modules and worker
 bundles; generated `dist/` output is not committed. `yarn lint:fix` applies

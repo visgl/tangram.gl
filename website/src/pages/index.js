@@ -67,7 +67,7 @@ export default function Home() {
         <section className="container margin-vert--lg">
           <h2>Classic Tangram renderer</h2>
           <p>
-            A luma.gl-backed Tangram renderer and an experimental deck.gl basemap layer. See{' '}
+            A luma.gl renderer for Tangram scene files, and <code>TangramLayer</code> to draw them in deck.gl. See{' '}
             <Link to="/docs/get-started/getting-started">Getting started</Link>.
           </p>
           <div className="row">

@@ -9,7 +9,7 @@ Copyright (c) vis.gl contributors
 ## Installing
 
 ```sh
-yarn add @tangram.gl/basemap-layers \
+yarn add @tangram.gl/basemap-layers@10.0.0-alpha.3 \
   @deck.gl/core@10.0.0-alpha.3 @deck.gl/layers@10.0.0-alpha.3 \
   @deck.gl/geo-layers@10.0.0-alpha.3 @deck.gl/extensions@10.0.0-alpha.3 \
   @deck.gl-community/layers@10.0.0-alpha.4 \

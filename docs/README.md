@@ -62,7 +62,7 @@ page lists each part. To go on, read:
 
 tangram.gl combines a standalone luma.gl-backed Tangram renderer with a deck.gl
 basemap adapter. It is an experimental custodian fork, not the official Tangram
-website. Both module packages remain private and unpublished.
+website. The module packages are published to npm as alpha releases, under the `beta` tag.
 
 Start with [Getting started](get-started/getting-started.md), try the
 [examples](/tangram.gl/examples), or read [What's new](whats-new.md) and the

@@ -7,8 +7,7 @@ Copyright (c) vis.gl contributors
 # Working with AI agents
 
 Start with the checked-out version and a result you can observe in a browser.
-tangram.gl is experimental; both module packages are private workspaces, not
-npm releases. Current website documentation may be newer than your checkout.
+tangram.gl is experimental. The module packages are published to npm as alpha releases, under the `beta` tag. Current website documentation may be newer than your checkout.
 
 ## Fetch focused documentation
 

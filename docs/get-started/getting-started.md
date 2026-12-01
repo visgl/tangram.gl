@@ -10,8 +10,8 @@ To add a basemap to a deck.gl app, use `BasemapLayer`. Read
 [Get started with BasemapLayer](../basemap-layers/developer-guide/get-started.md).
 This page tells how to run the repository, its examples and the classic renderer.
 
-tangram.gl is experimental. Both module packages are private workspaces, not
-npm releases. Start from a repository clone; use the Node version in `.nvmrc`
+tangram.gl is experimental. The module packages are published to npm as alpha releases, under the `beta` tag.
+To run the examples, start from a repository clone; use the Node version in `.nvmrc`
 and the Yarn version declared in `package.json`.
 
 ```sh
