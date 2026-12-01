@@ -22,6 +22,14 @@ import {DEFAULT_MAX_STRETCH} from './projected-tile-selection';
 import {fetchJson, resolveBasemapStyle, getSourceKey, loadGeoJsonData, type BasemapSource} from './style-resolver';
 import type {BasemapFeatureState} from './feature-state';
 import {
+  createGlobalStateCache,
+  getGlobalStateValues,
+  getStyleWithGlobalState,
+  type BasemapGlobalState,
+  type GlobalStateCache
+} from './global-state';
+import {bindStyleGlobalState} from './style-expression';
+import {
   CompositeLayer,
   log,
   type DefaultProps,
@@ -200,6 +208,13 @@ export type BasemapLayerProps = {
    * attributes of the style layers that read the changed states, and keeps their geometry.
    */
   featureState?: BasemapFeatureState | null;
+  /**
+   * Values of the global state, by name, which `["global-state", name]` reads in paint, layout and
+   * filter expressions, as MapLibre GL JS's `setGlobalStateProperty(name, value)` sets them. They
+   * replace the defaults of the style's `state`; a `null` or `undefined` value gives the default.
+   * Only the style layers that read a changed value update, and the tiles do not load again.
+   */
+  globalState?: BasemapGlobalState | null;
   /**
    * Draws the style's symbol layers (labels and icons). Default `true`. It applies in every mode.
    * With `false`, the tiles do not decode the source layers that only symbol layers read.
@@ -434,6 +449,8 @@ type BasemapLayerState = {
   sourceDataSources: Map<string, SourceDataSource>;
   /** The resolved style with the `sourceData` sources, and the resolved style it was made from. */
   styleWithSourceData: {base: ResolvedBasemapStyle; style: ResolvedBasemapStyle} | null;
+  /** The style with the global state of the `globalState` prop (see `getStyleWithGlobalState`). */
+  globalStateCache: GlobalStateCache;
   /** The extra sublayer props of each style layer, and the style and function they came from. */
   styleLayerProps: {
     style: ResolvedBasemapStyle;
@@ -473,6 +490,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
   static defaultProps: DefaultProps<BasemapLayerProps> = {
     mode: 'auto',
     featureState: null,
+    // Compared by entry: a new object with the same values changes nothing.
+    globalState: {type: 'object', value: null, compare: 1},
     labels: true,
     atmosphere: false,
     globe: null,
@@ -543,6 +562,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       // No style draws no sources: the first report is the first attribution.
       attributions: '[]',
       sourceData: new Map(),
+      globalStateCache: createGlobalStateCache(),
       sourceDataSources: new Map(),
       styleWithSourceData: null,
       styleLayerProps: null,
@@ -1052,6 +1072,13 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     if (!tileset) {
       return [];
     }
+    const filter = options?.filter;
+    if (Array.isArray(filter)) {
+      // `["global-state", ...]` in the filter reads the global state, as in MapLibre GL JS.
+      const filterWithState = [...filter];
+      bindStyleGlobalState(filterWithState, getGlobalStateValues(style, this.props.globalState));
+      options = {...options, filter: filterWithState};
+    }
     return querySourceFeaturesInTiles(tileset.visibleTiles, sourceId, source, options || {});
   }
 
@@ -1319,7 +1346,11 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       this.setInsertedLayers(insertLayers);
       return insertLayers.map(insertion => insertion.layers);
     }
-    const resolvedStyle = this.getStyleWithSourceData(baseStyle);
+    const resolvedStyle = getStyleWithGlobalState(
+      this.getStyleWithSourceData(baseStyle),
+      this.props.globalState,
+      this.state.globalStateCache
+    );
 
     this.state.zoomLoadGate.delay = Math.max(0, Number(this.props.zoomLoadDelay) || 0);
     this.updateSourceTilesets(resolvedStyle);
