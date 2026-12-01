@@ -6,6 +6,10 @@ Copyright (c) vis.gl contributors
 
 # What's New
 
+## December 2026
+
+- `text-translate`, `text-translate-anchor`, `icon-translate` and `icon-translate-anchor` move a symbol's text and icon as MapLibre GL JS moves them: by the offset in pixels on the ground, turned with the map, or with the screen for `viewport`. Labels and icons collide where they are drawn. Zoom expressions are evaluated at the stepped zoom. WebGL only. See [Symbols](./developer-guide/style-specification-support.md#symbols).
+
 ## November 2026
 
 - Geographic `FirstPersonView` scales pixel-sized billboard text, sprite icons and fitted shields together with their collision bounds. Viewport-pitched line text faces the first-person camera and turns with the line. WebGL `MapView` still curves map-aligned text along the line. The first-person background stays local with a distant far plane or wrapped longitudes.
