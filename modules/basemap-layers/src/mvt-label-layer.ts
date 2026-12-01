@@ -53,6 +53,8 @@ import type {FittedIcon, IconTextFit} from './icon-text-fit';
 import {StretchIconLayer} from './stretch-icon-layer';
 import type {ResolvedSpriteIcon, SpriteAtlas} from './sprite';
 import {GlobeHorizonExtension} from './globe-horizon-extension';
+import {getFillTranslateOffset, SymbolTranslateExtension} from './fill-style-extensions';
+import type {FillTranslateExtensionProps} from './fill-style-extensions';
 import {
   FirstPersonLabelSizeExtension,
   GlobeLineAngleExtension,
@@ -354,6 +356,8 @@ const GLOBE_HORIZON_EXTENSION = new GlobeHorizonExtension();
 
 /** Draws each label sublayer's objects where the shared placement placed them. */
 const LABEL_PLACEMENT_EXTENSION = new LabelPlacementExtension();
+/** Shared by every translated text and icon sublayer, so deck.gl does not see their extensions change. */
+const SYMBOL_TRANSLATE_EXTENSION = new SymbolTranslateExtension();
 
 /** `text-overlap` / `icon-overlap`, or `*-allow-overlap` where that is unset, as MapLibre reads them. */
 function getOverlapMode(overlap: unknown, allowOverlap: unknown): OverlapMode {
@@ -451,6 +455,60 @@ function getMercatorDrawnAngle(toScreen: number[], angle: number, keepUpright: b
   const y = ay * Math.cos(angle) - by * Math.sin(angle);
   const projected = Math.atan2(-y, x);
   return keepUpright && x < 0 ? projected + Math.PI : projected;
+}
+
+/**
+ * The screen shift, in pixels, of a symbol whose anchor is at `common` and that `text-translate` or
+ * `icon-translate` moves by `offset` pixels on the ground (x east, y south, already turned for a
+ * `viewport` anchor; see `getFillTranslateOffset`), as `SymbolTranslateExtension` moves it: on a
+ * globe, along the local east and north.
+ */
+function getTranslateScreenShift(
+  viewport: {scale: number; pixelProjectionMatrix: number[]},
+  common: number[],
+  [x, y]: number[],
+  globe: boolean
+): [number, number] {
+  const [cx, cy, cz = 0] = common;
+  const scale = viewport.scale || 1;
+  let moved: number[];
+  if (globe) {
+    const length = Math.hypot(cx, cy, cz) || 1;
+    const up = [cx / length, cy / length, cz / length];
+    const eastLength = Math.hypot(up[0], up[1]);
+    const east = eastLength > 0 ? [-up[1] / eastLength, up[0] / eastLength, 0] : [1, 0, 0];
+    const north = [
+      up[1] * east[2] - up[2] * east[1],
+      up[2] * east[0] - up[0] * east[2],
+      up[0] * east[1] - up[1] * east[0]
+    ];
+    moved = [0, 1, 2].map(k => common[k] + (east[k] * x - north[k] * y) / scale);
+  } else {
+    moved = [cx + x / scale, cy - y / scale, cz];
+  }
+  const m = viewport.pixelProjectionMatrix;
+  const toScreen = ([px, py, pz]: number[]) => {
+    const w = m[3] * px + m[7] * py + m[11] * pz + m[15];
+    return [(m[0] * px + m[4] * py + m[8] * pz + m[12]) / w, (m[1] * px + m[5] * py + m[9] * pz + m[13]) / w];
+  };
+  const [ax, ay] = toScreen([cx, cy, cz]);
+  const [bx, by] = toScreen(moved);
+  return [bx - ax, by - ay];
+}
+
+/** Moves a placement shape by `dx, dy` pixels, in place. */
+function shiftPlacementShape(shape: PlacementShape, dx: number, dy: number): void {
+  if (shape.box) {
+    shape.box[0] += dx;
+    shape.box[1] += dy;
+    shape.box[2] += dx;
+    shape.box[3] += dy;
+  } else {
+    for (let k = 0; k < shape.circles.length; k += 3) {
+      shape.circles[k] += dx;
+      shape.circles[k + 1] += dy;
+    }
+  }
 }
 
 /** What placement needs of a label layer's rows that does not change with the view. */
@@ -1383,6 +1441,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       isGeographicFirstPersonViewport(this.context?.viewport);
     const textFit = this.getStyleProperty('text-field') ? this.getIconTextFit() : 'none';
     const fitted = textFit === 'none' ? null : this.getFittedIconParts(icons, textFit);
+    const iconTranslate = this.getSymbolTranslateProps('icon');
     // Sprite ids are arbitrary strings, so `${id}${idSuffix}` (and a copy's `-overlap`) can repeat
     // another sprite's id; a repeated id gets a number.
     const ids = new Set<string>();
@@ -1417,8 +1476,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             LABEL_PLACEMENT_EXTENSION,
             GLOBE_HORIZON_EXTENSION,
             ...angleExtensions,
-            ...(scaleBillboard ? [FIRST_PERSON_LABEL_SIZE_EXTENSION] : [])
+            ...(scaleBillboard ? [FIRST_PERSON_LABEL_SIZE_EXTENSION] : []),
+            ...iconTranslate.extensions
           ],
+          ...iconTranslate.props,
           ...this.getPlacementProps(1),
           getPosition: (d: LabelRow) => d.position,
           getColor: forOwnRows(feature => this.getIconColor(feature), [0, 0, 0, 0]) as any
@@ -3422,6 +3483,38 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
+   * `text-translate` or `icon-translate` and its anchor at the stepped zoom, as
+   * `SymbolTranslateExtension` takes them, or `null` when the style layer does not set the offset
+   * or the labels draw on WebGPU, where the extension adds no shader code. As in MapLibre GL JS,
+   * the offset cannot depend on feature data.
+   */
+  getSymbolTranslate(part: 'text' | 'icon'): Required<FillTranslateExtensionProps> | null {
+    const translate = this.getStyleProperty(`${part}-translate`);
+    if (!translate || this.context?.device?.type === 'webgpu') {
+      return null;
+    }
+    const zoom = getZoomBucket(this.props.zoom || 0);
+    const anchorName = `${part}-translate-anchor`;
+    const value = translate.evaluate(zoom) as number[] | undefined;
+    const anchor = this.getStyleProperty(anchorName)?.evaluate(zoom);
+    return {
+      fillTranslate: [Number(value?.[0]) || 0, Number(value?.[1]) || 0],
+      fillTranslateAnchor: (anchor ?? getStylePropertyDefault(anchorName)) === 'viewport' ? 'viewport' : 'map'
+    };
+  }
+
+  /** The extension and props of `getSymbolTranslate` for a text or icon sublayer. */
+  getSymbolTranslateProps(part: 'text' | 'icon'): {
+    extensions: SymbolTranslateExtension[];
+    props: FillTranslateExtensionProps;
+  } {
+    const translate = this.getSymbolTranslate(part);
+    return translate
+      ? {extensions: [SYMBOL_TRANSLATE_EXTENSION], props: translate}
+      : {extensions: [], props: {}};
+  }
+
+  /**
    * Each row's slot, by row: `TextLayer` does not hand its character layer the row's index in
    * `data`, so the slot is found from the row itself.
    */
@@ -3713,6 +3806,17 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const spritesLoading = rules.hasIconData && this.props.spriteAtlases === null;
     // Line billboards collide along the direction the shader draws them on screen.
     const textBillboardTurn = this.getLineAngleExtensions(Boolean(lineProps.getAngle), 'text-keep-upright')[0];
+    // `text-translate` and `icon-translate` move the text and the icon on the ground, and they
+    // collide where they are drawn, as in MapLibre GL JS.
+    const getGroundOffset = (part: 'text' | 'icon') => {
+      const translate = this.getSymbolTranslate(part);
+      const offset =
+        translate &&
+        getFillTranslateOffset(translate.fillTranslate, translate.fillTranslateAnchor, viewport.bearing || 0);
+      return offset && (offset[0] || offset[1]) ? offset : null;
+    };
+    const textGround = rules.hasTextData ? getGroundOffset('text') : null;
+    const iconGround = rules.hasIconData ? getGroundOffset('icon') : null;
     const iconGlobeTurn = isGlobe ? iconAngleProps?.extensions[0] : undefined;
 
     // `tiles` rows are in longitude/latitude: their common-space positions, which do not change
@@ -3775,6 +3879,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       if (inMapPlane) {
         common ||= viewport.projectPosition(viewport.unproject([sx, sy])) as number[];
         getMapPlaneToScreen(viewport, common, sx, sy, toScreen);
+      }
+      if (textGround || iconGround) {
+        common ||= this.projectPosition(row.position, {viewport, autoOffset: false});
       }
       const perspective = getFirstPersonLabelPerspective(referenceDepth, anchorDepth);
       const textScale = scaleText ? perspective : 1;
@@ -3879,6 +3986,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           }
         }
       }
+      if (text && textGround && common) {
+        const [dx, dy] = getTranslateScreenShift(viewport, common, textGround, isGlobe);
+        for (const shape of textAnchors?.shapes ?? [text]) {
+          shiftPlacementShape(shape, dx, dy);
+        }
+      }
       let icon: PlacementShape | null = null;
       if (!Number.isNaN(iconBoxes[t])) {
         const iconScale = scaleIcon ? perspective : 1;
@@ -3904,7 +4017,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           iconAngle,
           iconInMapPlane ? toScreen : null
         );
-        icon = {box: [x + bx1, y + by1, x + bx2, y + by2]};
+        const [dx, dy] =
+          iconGround && common ? getTranslateScreenShift(viewport, common, iconGround, isGlobe) : [0, 0];
+        icon = {box: [x + bx1 + dx, y + by1 + dy, x + bx2 + dx, y + by2 + dy]};
       }
       // While the sprites load, a row whose `icon-image` names an image waits for it.
       const iconPending =
@@ -4041,6 +4156,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         const getTextRotate = this.getTextRotateAngle();
         const lineGlyphs = this.getLineGlyphProps();
         updateTriggers.getLineGlyphs = lineGlyphs.trigger;
+        const textTranslate = this.getSymbolTranslateProps('text');
         const textProps = {
           data: this.getRows(),
           extensions: [
@@ -4051,8 +4167,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             ...this.getLineAngleExtensions('getAngle' in lineLabelProps, 'text-keep-upright'),
             ...(firstPerson && labelSizeUnits === 'pixels' && (lineLabelProps.billboard ?? billboard)
               ? [FIRST_PERSON_LABEL_SIZE_EXTENSION]
-              : [])
+              : []),
+            ...textTranslate.extensions
           ],
+          ...textTranslate.props,
           ...this.getPlacementProps(0),
           parameters: LABEL_PARAMETERS,
           billboard,
