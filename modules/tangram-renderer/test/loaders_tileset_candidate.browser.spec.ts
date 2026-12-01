@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {expect, test, vi} from 'vitest';
-import {Tileset2D} from '@loaders.gl/tiles';
+import {Tileset2D} from '@loaders.gl/tiles/tileset-2d';
 import TangramTileTraversalAdapter from '../src/tile/tile_traversal_adapter';
 import type {TangramTraversalState} from '../src/tile/tile_traversal_adapter';
 import {WebMercatorVisibilityAdapter, WebMercatorGlobeVisibilityAdapter} from '../src/scene/visibility_adapter';

@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {SharedMVTLayer} from '@deck.gl-community/geo-layers';
+import {SharedMVTLayer} from '@deck.gl-community/layers/geo-layers';
 import {_GlobeViewport as GlobeViewport, log} from '@deck.gl/core';
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';

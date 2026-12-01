@@ -1,7 +1,7 @@
 {
   "name": "@tangram.gl/tangram-layers",
   "homepage": "https://vis.gl/tangram.gl/",
-  "version": "0.0.1",
+  "version": "10.0.0-alpha.3",
   "description": "deck.gl layers for Tangram basemaps",
   "type": "module",
   "main": "dist/index.js",
@@ -42,7 +42,8 @@
   },
   "license": "MIT",
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "tag": "beta"
   },
   "scripts": {
     "build": "yarn build:types && yarn build:bundle",
@@ -61,16 +62,16 @@
     "vitest": "^4.0.18"
   },
   "dependencies": {
-    "@math.gl/geometry": "5.0.0-beta.8",
+    "@math.gl/geometry": "5.0.5",
     "@tangram.gl/tangram-renderer": "workspace:^"
   },
   "peerDependencies": {
-    "@deck.gl/core": "10.0.0-alpha.1",
-    "@deck.gl/mesh-layers": "10.0.0-alpha.1",
-    "@luma.gl/core": "10.0.0-alpha.14",
-    "@luma.gl/engine": "10.0.0-alpha.14",
-    "@math.gl/core": "5.0.0-beta.8",
-    "@math.gl/geospatial": "5.0.0-beta.8",
+    "@deck.gl/core": "10.0.0-alpha.3",
+    "@deck.gl/mesh-layers": "10.0.0-alpha.3",
+    "@luma.gl/core": "10.0.0",
+    "@luma.gl/engine": "10.0.0",
+    "@math.gl/core": "5.0.5",
+    "@math.gl/geospatial": "5.0.5",
     "mjolnir.js": "^3.1.0"
   },
   "peerDependenciesMeta": {

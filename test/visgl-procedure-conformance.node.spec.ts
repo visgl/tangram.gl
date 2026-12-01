@@ -5,7 +5,7 @@
 import {readFileSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {describe, expect, it} from 'vitest';
-import {MVTWriter} from '@loaders.gl/tiles/mvt';
+import {MVTWriter} from '@loaders.gl/tiles/mvt/bundled';
 import {parseSceneYamlLegacy} from '../modules/tangram-renderer/src/procedures/scene-yaml-legacy.js';
 import {parseSceneYamlWithLoaders} from '../modules/tangram-renderer/src/procedures/scene-yaml-loaders.js';
 import {parseMvtWithLegacy} from '../modules/tangram-renderer/src/procedures/mvt-legacy.js';

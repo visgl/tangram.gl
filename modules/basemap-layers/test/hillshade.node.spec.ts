@@ -9,7 +9,7 @@ import {
   WebMercatorViewport
 } from '@deck.gl/core';
 import {projectionEngine} from '@math.gl/geospatial/projection';
-import {SharedTileset2D} from '@deck.gl-community/geo-layers';
+import {SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
 import {BasemapLayer} from '../src/basemap-layer';
 import {createDemTileset} from '../src';
 import {getBasemapLayers, getStyleLayerRuns} from '../src/globe-layers';

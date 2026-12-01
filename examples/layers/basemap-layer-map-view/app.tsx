@@ -20,7 +20,7 @@ import {
   type SettingsState
 } from '@deck.gl-community/panels';
 import {BoxPanelWidget} from '@deck.gl-community/widgets';
-import {normalizeViewportProps} from '@math.gl/web-mercator';
+import {normalizeViewportProps} from '@math.gl/geospatial/web-mercator';
 
 import '@deck.gl/widgets/stylesheet.css';
 
