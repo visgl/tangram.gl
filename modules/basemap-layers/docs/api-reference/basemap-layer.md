@@ -495,7 +495,24 @@ A style, a sprite or a tile that failed to load counts as loaded.
 
 ## Draping on terrain (experimental)
 
-`BasemapLayer` makes deck.gl layers, so deck.gl's `_TerrainExtension` can drape them on a `TerrainLayer`. The [Draped on terrain example](/examples/basemap-layers/draped-terrain) adds the extension to the layers in a subclass, and draws data layers in the same depth buffer as the basemap and the terrain.
+A style with a root [`terrain`](https://maplibre.org/maplibre-style-spec/terrain/) draws on a 3D surface, as in MapLibre GL JS. The surface is made from the tiles of the `raster-dem` source that `terrain.source` names, with the elevations multiplied by `terrain.exaggeration`. `BasemapLayer` adds deck.gl's `_TerrainExtension` to its sublayers: fills, lines, rasters, hillshades and color reliefs are drawn into a texture of the surface, and labels, icons, circles and extrusions move to the height of the surface. No prop is necessary. To draw the style flat, remove its `terrain`.
+
+```ts
+const style = {
+  version: 8,
+  sources: {
+    dem: {type: 'raster-dem', tiles: ['https://example.com/dem/{z}/{x}/{y}.png'], encoding: 'terrarium'},
+    // ...the basemap sources...
+  },
+  terrain: {source: 'dem', exaggeration: 1.5},
+  layers: [/* ... */]
+};
+new Deck({views: new MapView(), layers: [new BasemapLayer({id: 'basemap', style})]});
+```
+
+The terrain draws in `MapView` and `GlobeView`, on WebGL and WebGPU. A projected view draws the basemap flat. The layers of `insertLayers` do not get the extension: add it to them to put them on the terrain. The view state does not follow the terrain: its center is at the height that `position` gives, not on the surface as in MapLibre. See [Style specification support](../developer-guide/style-specification-support.md#root-properties).
+
+To use a terrain that the style does not give, deck.gl's `_TerrainExtension` can drape the sublayers on a `TerrainLayer`. The [Draped on terrain example](/examples/basemap-layers/draped-terrain) adds the extension to the layers in a subclass, and draws data layers in the same depth buffer as the basemap and the terrain.
 ### `sourceData`
 
 Type: `Record<string, BasemapSourceData | null | undefined> | null`

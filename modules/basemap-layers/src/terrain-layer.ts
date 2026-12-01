@@ -1,0 +1,272 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+import type {Layer, LayersList} from '@deck.gl/core';
+import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
+import {SimpleMeshLayer} from '@deck.gl/mesh-layers';
+import {
+  DemTileLayer,
+  getBorderedElevations,
+  type DemNeighbors,
+  type DemTile,
+  type DemTileHeader,
+  type DemTileLayerProps
+} from './hillshade-layer';
+import type {BasemapSource, ResolvedBasemapStyle} from './style-resolver';
+
+/**
+ * The style's root `terrain`, drawn as MapLibre GL JS draws it: the basemap on a 3D surface made
+ * from the elevations of a `raster-dem` source, multiplied by `exaggeration`.
+ *
+ * The surface is a deck.gl `SimpleMeshLayer` per DEM tile, with `operation: 'terrain'`. deck.gl's
+ * `TerrainExtension` draws the other basemap layers into a texture of each tile (fills, lines,
+ * rasters, hillshades) or moves them to the height of the surface (labels, circles, extrusions).
+ * The surface takes its color only from that texture, as MapLibre's terrain has no color itself.
+ */
+
+/** The style's terrain, with its `raster-dem` source. */
+export type StyleTerrain = {
+  /** The id of the `raster-dem` source. */
+  sourceId: string;
+  source: BasemapSource;
+  /** The factor of the elevations, 1 by default. */
+  exaggeration: number;
+};
+
+/**
+ * The terrain of a style, or null when the style has no `terrain` or its `source` is not a
+ * `raster-dem` source with tiles. MapLibre GL JS also draws the map flat then.
+ */
+export function getStyleTerrain(style: ResolvedBasemapStyle | null | undefined): StyleTerrain | null {
+  const terrain = style?.terrain as {source?: unknown; exaggeration?: unknown} | null | undefined;
+  if (!terrain || typeof terrain !== 'object' || typeof terrain.source !== 'string') {
+    return null;
+  }
+  const source = style!.sources[terrain.source];
+  if (source?.type !== 'raster-dem' || !source.tiles) {
+    return null;
+  }
+  const {exaggeration} = terrain;
+  return {
+    sourceId: terrain.source,
+    source,
+    exaggeration:
+      typeof exaggeration === 'number' && Number.isFinite(exaggeration) && exaggeration >= 0
+        ? exaggeration
+        : 1
+  };
+}
+
+/** The most segments of a terrain tile's mesh along one side, as MapLibre's terrain mesh. */
+const MAX_MESH_SEGMENTS = 128;
+
+/** A terrain tile's mesh, in the format of `SimpleMeshLayer`. */
+export type TerrainMesh = {
+  attributes: {
+    /** Longitude, latitude and exaggerated elevation in meters. */
+    POSITION: {value: Float32Array; size: 3};
+    TEXCOORD_0: {value: Float32Array; size: 2};
+  };
+  indices: {value: Uint32Array; size: 1};
+  header: {vertexCount: number; boundingBox: [number[], number[]]};
+};
+
+/** The tile's box, in degrees. */
+type TileBox = {west: number; south: number; east: number; north: number};
+
+function latitudeToMercatorY(latitude: number): number {
+  return Math.log(Math.tan(Math.PI / 4 + (latitude * Math.PI) / 360));
+}
+
+function mercatorYToLatitude(y: number): number {
+  return (Math.atan(Math.sinh(y)) * 180) / Math.PI;
+}
+
+/**
+ * The mesh of a DEM tile: a grid of at most `MAX_MESH_SEGMENTS` squares on each side, and a skirt
+ * along its edges. Each grid point is at a corner of the DEM pixels, with the mean elevation of
+ * the four pixels around it, as a texture filter samples it there. The pixels past the edges come
+ * from the loaded neighbors (see `getBorderedElevations`), so that adjacent tiles of one zoom
+ * share their edge points. The skirt hangs below the edges, and closes the gaps to tiles of
+ * another zoom. Rows are spaced evenly in Web Mercator, as the pixels of the tile are.
+ */
+export function createTerrainMesh(
+  dem: DemTile,
+  {west, south, east, north}: TileBox,
+  exaggeration: number,
+  getNeighbor: DemNeighbors = () => null
+): TerrainMesh {
+  const {dim} = dem;
+  const getElevation = getBorderedElevations(dem, getNeighbor);
+  const stride = Math.max(1, Math.ceil(dim / MAX_MESH_SEGMENTS));
+  const segments = Math.ceil(dim / stride);
+  const side = segments + 1;
+  const gridCount = side * side;
+  // The grid, then one skirt point below each of the 4 * segments edge points.
+  const vertexCount = gridCount + 4 * segments;
+  const positions = new Float32Array(vertexCount * 3);
+  const texCoords = new Float32Array(vertexCount * 2);
+  const northY = latitudeToMercatorY(north);
+  const southY = latitudeToMercatorY(south);
+
+  let minElevation = Infinity;
+  let maxElevation = -Infinity;
+  for (let row = 0; row < side; row++) {
+    const pixelY = Math.min(row * stride, dim);
+    const v = pixelY / dim;
+    const latitude = mercatorYToLatitude(northY + (southY - northY) * v);
+    for (let column = 0; column < side; column++) {
+      const pixelX = Math.min(column * stride, dim);
+      const u = pixelX / dim;
+      const elevation =
+        ((getElevation(pixelX - 1, pixelY - 1) +
+          getElevation(pixelX, pixelY - 1) +
+          getElevation(pixelX - 1, pixelY) +
+          getElevation(pixelX, pixelY)) /
+          4) *
+        exaggeration;
+      minElevation = Math.min(minElevation, elevation);
+      maxElevation = Math.max(maxElevation, elevation);
+      const index = row * side + column;
+      positions[index * 3] = west + (east - west) * u;
+      positions[index * 3 + 1] = latitude;
+      positions[index * 3 + 2] = elevation;
+      texCoords[index * 2] = u;
+      texCoords[index * 2 + 1] = v;
+    }
+  }
+
+  // The edge points, in order around the tile.
+  const edge: number[] = [];
+  for (let i = 0; i < segments; i++) edge.push(i);
+  for (let i = 0; i < segments; i++) edge.push(segments + i * side);
+  for (let i = 0; i < segments; i++) edge.push(gridCount - 1 - i);
+  for (let i = 0; i < segments; i++) edge.push((segments - i) * side);
+  // Deep enough to reach the surface of a neighbor of another zoom, which differs from this tile
+  // by less than the range of its elevations.
+  const skirtHeight = Math.max(maxElevation - minElevation, 0) + 1;
+  edge.forEach((gridIndex, i) => {
+    const index = gridCount + i;
+    positions[index * 3] = positions[gridIndex * 3];
+    positions[index * 3 + 1] = positions[gridIndex * 3 + 1];
+    positions[index * 3 + 2] = positions[gridIndex * 3 + 2] - skirtHeight;
+    texCoords[index * 2] = texCoords[gridIndex * 2];
+    texCoords[index * 2 + 1] = texCoords[gridIndex * 2 + 1];
+  });
+
+  const indices = new Uint32Array(segments * segments * 6 + edge.length * 6);
+  let offset = 0;
+  for (let row = 0; row < segments; row++) {
+    for (let column = 0; column < segments; column++) {
+      const a = row * side + column;
+      const b = a + 1;
+      const c = a + side;
+      const d = c + 1;
+      indices.set([a, c, b, b, c, d], offset);
+      offset += 6;
+    }
+  }
+  for (let i = 0; i < edge.length; i++) {
+    const a = edge[i];
+    const b = edge[(i + 1) % edge.length];
+    const skirtA = gridCount + i;
+    const skirtB = gridCount + ((i + 1) % edge.length);
+    indices.set([a, skirtA, b, b, skirtA, skirtB], offset);
+    offset += 6;
+  }
+
+  return {
+    attributes: {
+      POSITION: {value: positions, size: 3},
+      TEXCOORD_0: {value: texCoords, size: 2}
+    },
+    indices: {value: indices, size: 1},
+    header: {
+      vertexCount,
+      boundingBox: [
+        [west, south, minElevation - skirtHeight],
+        [east, north, maxElevation]
+      ]
+    }
+  };
+}
+
+/** The mesh of a DEM tile, with the neighbors and the exaggeration it was made with. */
+const terrainMeshes = new WeakMap<DemTile, {key: string; mesh: TerrainMesh}>();
+
+/** Props of a `TerrainTileLayer`. */
+export type TerrainTileLayerProps = DemTileLayerProps & {
+  /** The factor of the elevations. */
+  exaggeration: number;
+};
+
+const SINGLE_INSTANCE = [0];
+
+/** The DEM of a tile without data: one pixel at sea level. */
+const FLAT_DEM: DemTile = {dim: 1, elevations: new Float32Array(1)};
+
+/**
+ * The terrain surface of a style: one mesh per tile of its `raster-dem` source, whose decoded tiles
+ * it shares with the source's `hillshade` and `color-relief` layers (see `DemTileLayer`). Each
+ * mesh is a deck.gl terrain layer (`operation: 'terrain'`): it shows the basemap layers that have
+ * `TerrainExtension`, and no color of its own.
+ */
+export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
+  static layerName = 'TerrainTileLayer';
+  static defaultProps = {
+    ...DemTileLayer.defaultProps,
+    exaggeration: {type: 'number', value: 1}
+  };
+
+  renderSubLayers(props: any): Layer | null | LayersList {
+    const dem = props.data as DemTile | null;
+    const tile = props.tile as DemTileHeader;
+    const bbox = tile.bbox as TileBox;
+    let mesh: TerrainMesh;
+    if (dem) {
+      const {exaggeration} = this.props;
+      const {getNeighbor, key: neighborKey} = this.getDemNeighbors(tile);
+      const key = `${neighborKey}:${exaggeration}`;
+      // Kept with the decoded tile: a tile is meshed again only when a neighbor loads.
+      let cached = terrainMeshes.get(dem);
+      if (cached?.key !== key) {
+        cached = {key, mesh: createTerrainMesh(dem, bbox, exaggeration, getNeighbor)};
+        terrainMeshes.set(dem, cached);
+      }
+      mesh = cached.mesh;
+    } else {
+      // A tile without data, or one that failed to load, is flat, as in MapLibre GL JS: the
+      // basemap still shows there.
+      mesh = createTerrainMesh(FLAT_DEM, bbox, 0);
+    }
+    return new SimpleMeshLayer({
+      ...props,
+      data: SINGLE_INSTANCE,
+      mesh,
+      // The positions are longitudes, latitudes and meters, on a map and on a globe.
+      _instanced: false,
+      coordinateSystem: 'lnglat',
+      getPosition: () => [0, 0, 0],
+      getColor: [0, 0, 0, 0],
+      // Not lit: the draped layers carry their own shading, as in MapLibre.
+      material: {unlit: true},
+      operation: 'terrain',
+      parameters: {depthWriteEnabled: true, depthCompare: 'less-equal', cullMode: 'none'}
+    } as any);
+  }
+}
+
+/** One extension for every draped layer, so that deck.gl does not see their extensions change. */
+const TERRAIN_EXTENSION = new TerrainExtension();
+
+/**
+ * A basemap layer on the terrain: `TerrainExtension` drapes it on the surface, or moves it to the
+ * height of the surface. The layer keeps its own extensions.
+ */
+export function addTerrainExtension(layer: Layer): Layer {
+  const extensions = layer.props.extensions || [];
+  return extensions.includes(TERRAIN_EXTENSION)
+    ? layer
+    : layer.clone({extensions: [...extensions, TERRAIN_EXTENSION]});
+}

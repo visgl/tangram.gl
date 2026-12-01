@@ -1,0 +1,190 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+import {afterEach, describe, expect, test} from 'vitest';
+import {WebMercatorViewport, _CustomProjectionViewport as CustomProjectionViewport} from '@deck.gl/core';
+import {projectionEngine} from '@math.gl/geospatial/projection';
+import {SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
+import {BasemapLayer} from '../src/basemap-layer';
+import type {DemTile} from '../src/hillshade-layer';
+import {createTerrainMesh, getStyleTerrain, TerrainTileLayer} from '../src/terrain-layer';
+
+const DEM_SOURCE = {
+  type: 'raster-dem',
+  tiles: ['https://dem.test/{z}/{x}/{y}.png'],
+  encoding: 'terrarium',
+  tileSize: 256
+};
+
+function getStyle(terrain: unknown): any {
+  return {
+    version: 8,
+    sources: {
+      dem: DEM_SOURCE,
+      streets: {type: 'vector', tiles: ['https://tiles.test/{z}/{x}/{y}.pbf']}
+    },
+    terrain,
+    layers: [
+      {id: 'background', type: 'background', paint: {'background-color': '#ffffff'}},
+      {id: 'water', type: 'fill', source: 'streets', 'source-layer': 'water'}
+    ]
+  };
+}
+
+function demOf(dim: number, getElevation: (x: number, y: number) => number): DemTile {
+  const elevations = new Float32Array(dim * dim);
+  for (let y = 0; y < dim; y++) {
+    for (let x = 0; x < dim; x++) {
+      elevations[y * dim + x] = getElevation(x, y);
+    }
+  }
+  return {dim, elevations};
+}
+
+describe('getStyleTerrain', () => {
+  test('reads the source and the exaggeration', () => {
+    const style = getStyle({source: 'dem', exaggeration: 2.5});
+    expect(getStyleTerrain(style)).toEqual({
+      sourceId: 'dem',
+      source: style.sources.dem,
+      exaggeration: 2.5
+    });
+  });
+
+  test('the exaggeration is 1 by default, and for a value out of range', () => {
+    expect(getStyleTerrain(getStyle({source: 'dem'}))?.exaggeration).toBe(1);
+    expect(getStyleTerrain(getStyle({source: 'dem', exaggeration: -1}))?.exaggeration).toBe(1);
+    expect(getStyleTerrain(getStyle({source: 'dem', exaggeration: '2'}))?.exaggeration).toBe(1);
+    expect(getStyleTerrain(getStyle({source: 'dem', exaggeration: 0}))?.exaggeration).toBe(0);
+  });
+
+  test('no terrain without a raster-dem source', () => {
+    expect(getStyleTerrain(null)).toBeNull();
+    expect(getStyleTerrain(getStyle(undefined))).toBeNull();
+    expect(getStyleTerrain(getStyle({}))).toBeNull();
+    expect(getStyleTerrain(getStyle({source: 'missing'}))).toBeNull();
+    expect(getStyleTerrain(getStyle({source: 'streets'}))).toBeNull();
+  });
+});
+
+describe('createTerrainMesh', () => {
+  const box = {west: 0, south: 0, east: 90, north: 66.51326044311186};
+
+  test('a grid at the corners of the DEM pixels, with exaggerated mean elevations', () => {
+    const dem = demOf(4, x => x * 100);
+    const mesh = createTerrainMesh(dem, box, 2);
+    const positions = mesh.attributes.POSITION.value;
+    // 5 x 5 grid points and a skirt point below each of the 16 edge points.
+    expect(mesh.header.vertexCount).toBe(25 + 16);
+    expect(positions.length).toBe(41 * 3);
+    // Grid point (2, 2) is between pixels 1 and 2 of each row: mean 150 m, exaggerated 300 m.
+    const center = 2 * 5 + 2;
+    expect(positions[center * 3]).toBeCloseTo(45);
+    expect(positions[center * 3 + 2]).toBeCloseTo(300);
+    // The corners and the edges take the nearest edge pixel where no neighbor is loaded.
+    expect(positions[2]).toBeCloseTo(0);
+    expect(positions[4 * 3 + 2]).toBeCloseTo(600);
+    // Rows are spaced evenly in Web Mercator: the middle row of this tile is at latitude 40.98°.
+    expect(positions[center * 3 + 1]).toBeCloseTo(40.97989806962013, 4);
+    expect(positions[1]).toBeCloseTo(box.north, 5);
+    expect(positions[(4 * 5) * 3 + 1]).toBeCloseTo(0, 5);
+    // 4 x 4 squares and 16 skirt squares, two triangles each.
+    expect(mesh.indices.value.length).toBe((16 + 16) * 6);
+    expect(Math.max(...mesh.indices.value)).toBe(40);
+    expect(mesh.header.boundingBox[1]).toEqual([90, box.north, 600]);
+  });
+
+  test('the skirt hangs below the edge by more than the range of elevations', () => {
+    const mesh = createTerrainMesh(demOf(4, x => x * 100), box, 1);
+    const positions = mesh.attributes.POSITION.value;
+    // The first skirt point is below the north-west corner.
+    expect(positions[25 * 3]).toBe(positions[0]);
+    expect(positions[25 * 3 + 2]).toBeLessThan(positions[2] - 300);
+  });
+
+  test('adjacent tiles share their edge elevations', () => {
+    const west = demOf(4, x => x * 10);
+    const east = demOf(4, x => 1000 + x * 10);
+    const westMesh = createTerrainMesh(west, box, 1, dx => (dx === 1 ? east : null));
+    const eastMesh = createTerrainMesh(
+      east,
+      {...box, west: 90, east: 180},
+      1,
+      dx => (dx === -1 ? west : null)
+    );
+    for (let row = 0; row < 5; row++) {
+      const westEdge = westMesh.attributes.POSITION.value[(row * 5 + 4) * 3 + 2];
+      const eastEdge = eastMesh.attributes.POSITION.value[row * 5 * 3 + 2];
+      expect(westEdge).toBe(eastEdge);
+    }
+  });
+
+  test('a large tile has at most 128 squares on a side', () => {
+    const mesh = createTerrainMesh(demOf(512, () => 0), box, 1);
+    expect(mesh.header.vertexCount).toBe(129 * 129 + 4 * 128);
+  });
+
+  test('exaggeration 0 is flat', () => {
+    const mesh = createTerrainMesh(demOf(4, x => x * 100), box, 0);
+    const positions = mesh.attributes.POSITION.value;
+    for (let index = 0; index < 25; index++) {
+      expect(positions[index * 3 + 2]).toBe(0);
+    }
+  });
+});
+
+describe('BasemapLayer terrain', () => {
+  const viewport = new WebMercatorViewport({width: 128, height: 128, zoom: 2});
+
+  let rendered: BasemapLayer | null = null;
+
+  function renderBasemap(style: any, layerViewport: unknown = viewport) {
+    const basemap = new BasemapLayer({id: 'test', style});
+    rendered = basemap;
+    basemap.initializeState();
+    basemap.state.resolvedStyle = style;
+    basemap.context = {viewport: layerViewport} as any;
+    const layers = basemap.renderLayers() as any[];
+    return {basemap, layers};
+  }
+
+  afterEach(() => {
+    rendered?.finalizeState();
+    rendered = null;
+  });
+
+  test('draws the basemap on a surface from the terrain source', () => {
+    const style = getStyle({source: 'dem', exaggeration: 3});
+    const {basemap, layers} = renderBasemap(style);
+    const [surface, ...others] = layers;
+    expect(surface).toBeInstanceOf(TerrainTileLayer);
+    expect(surface.id).toBe('test:terrain');
+    expect(surface.props.exaggeration).toBe(3);
+    expect(surface.props.tileSize).toBe(256);
+    // The surface shares the decoded tiles of the source with its hillshade layers.
+    expect(surface.props.data).toBeInstanceOf(SharedTileset2D);
+    expect(basemap.state.tilesets.get(style.sources.dem)).toBe(surface.props.data);
+    expect(others.length).toBeGreaterThan(0);
+    for (const layer of others) {
+      expect(layer.props.extensions.map((extension: any) => extension.constructor.extensionName)).toContain(
+        'TerrainExtension'
+      );
+    }
+  });
+
+  test('draws flat without terrain', () => {
+    const {layers} = renderBasemap(getStyle(undefined));
+    expect(layers.some(layer => layer instanceof TerrainTileLayer)).toBe(false);
+    for (const layer of layers) {
+      expect(layer.props.extensions).toEqual([]);
+    }
+  });
+
+  test('draws flat in a projected view', async () => {
+    const crs = await projectionEngine.getCRS('EPSG:32632');
+    const projected = new CustomProjectionViewport({crs, center: [0, 0, 0], zoom: 2, width: 128, height: 128});
+    const {layers} = renderBasemap(getStyle({source: 'dem'}), projected);
+    expect(layers.some(layer => layer instanceof TerrainTileLayer)).toBe(false);
+  });
+});

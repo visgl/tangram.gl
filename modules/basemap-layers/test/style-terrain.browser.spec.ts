@@ -1,0 +1,302 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+import {Deck, MapView, _GlobeView as GlobeView} from '@deck.gl/core';
+import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {afterEach, describe, expect, test} from 'vitest';
+import {commands} from 'vitest/browser';
+import {BasemapLayer} from '../src/basemap-layer';
+import {BasemapLoadError} from '../src/basemap-error';
+import {TerrainTileLayer} from '../src/terrain-layer';
+import {toFixtureUrl} from './reference-render/fixtures';
+
+// The style's `terrain` draws the basemap on a surface from a raster-dem source: a color relief of
+// Mount Rainier, from the four recorded terrarium tiles that meet at the center of the view.
+
+const env = (import.meta as any).env || {};
+/** With `VITE_TERRAIN_OUTPUT=1`, each render is written to `reference-render/__output__/`. */
+const OUTPUT = env.VITE_TERRAIN_OUTPUT === '1';
+
+const SIZE = 256;
+const BACKGROUND = [242, 239, 233];
+const VIEW_STATE = {
+  longitude: -121.81640625,
+  latitude: 46.8000594467873,
+  zoom: 10 + Math.log2(300 / 256),
+  pitch: 0,
+  bearing: 0
+};
+/** Pitched toward the north-west, so that the mountain hides some of the land behind it. */
+const PITCHED = {...VIEW_STATE, pitch: 60, bearing: -30};
+
+/** A lake west of the summit, a road across the view and a point on the summit of Mount Rainier. */
+const SHAPES = {
+  type: 'FeatureCollection',
+  features: [
+    {
+      type: 'Feature',
+      properties: {},
+      geometry: {
+        type: 'Polygon',
+        coordinates: [[[-121.9, 46.78], [-121.86, 46.78], [-121.86, 46.81], [-121.9, 46.81], [-121.9, 46.78]]]
+      }
+    },
+    {
+      type: 'Feature',
+      properties: {},
+      geometry: {type: 'LineString', coordinates: [[-121.95, 46.75], [-121.7, 46.85]]}
+    },
+    {type: 'Feature', properties: {}, geometry: {type: 'Point', coordinates: [-121.7603, 46.8528]}}
+  ]
+};
+
+function getStyle(terrain?: object): any {
+  return {
+    version: 8,
+    sources: {
+      dem: {
+        type: 'raster-dem',
+        tiles: [
+          toFixtureUrl('https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png')
+        ],
+        encoding: 'terrarium',
+        tileSize: 256,
+        maxzoom: 11
+      },
+      shapes: {type: 'geojson', data: SHAPES}
+    },
+    ...(terrain && {terrain}),
+    layers: [
+      {id: 'background', type: 'background', paint: {'background-color': `rgb(${BACKGROUND})`}},
+      {
+        id: 'relief',
+        type: 'color-relief',
+        source: 'dem',
+        paint: {
+          'color-relief-color': [
+            'interpolate',
+            ['linear'],
+            ['elevation'],
+            400,
+            '#0b6623',
+            2000,
+            '#e8d68f',
+            4300,
+            '#ffffff'
+          ]
+        }
+      },
+      {id: 'lake', type: 'fill', source: 'shapes', filter: ['==', '$type', 'Polygon'], paint: {'fill-color': '#1e50ff'}},
+      {
+        id: 'road',
+        type: 'line',
+        source: 'shapes',
+        filter: ['==', '$type', 'LineString'],
+        paint: {'line-color': '#ff0000', 'line-width': 4}
+      },
+      {
+        id: 'summit',
+        type: 'circle',
+        source: 'shapes',
+        filter: ['==', '$type', 'Point'],
+        paint: {'circle-color': '#ff00ff', 'circle-radius': 6}
+      }
+    ]
+  };
+}
+
+let deck: Deck<any> | null = null;
+let parent: HTMLDivElement | null = null;
+
+function release() {
+  deck?.finalize();
+  deck = null;
+  parent?.remove();
+  parent = null;
+}
+
+afterEach(release);
+
+/** The pixels of the basemap, once every tile has loaded and two more frames are the same. */
+function render(
+  style: object,
+  {mode = 'map', viewState = VIEW_STATE}: {mode?: 'map' | 'globe'; viewState?: object} = {}
+): Promise<Uint8ClampedArray> {
+  release();
+  parent = document.createElement('div');
+  document.body.append(parent);
+  return new Promise((resolve, reject) => {
+    let settled = 0;
+    let redrawPending = false;
+    const isLoaded = () => {
+      const layers = (deck as any)?.layerManager?.getLayers() || [];
+      const tileLayers = layers.filter((layer: any) => layer.state?.tileset);
+      return (
+        tileLayers.length > 0 &&
+        tileLayers.every((layer: any) => layer.state.tileset.selectedTiles) &&
+        layers.every((layer: any) => layer.isLoaded)
+      );
+    };
+    // As in `hillshade-globe.browser.spec.ts`: at most one browser frame is pending, and it draws
+    // again only once every layer has loaded.
+    const redrawWhenLoaded = (reason: string) => {
+      if (redrawPending) {
+        return;
+      }
+      redrawPending = true;
+      const check = () =>
+        window.requestAnimationFrame(() => {
+          if (deck && !isLoaded()) {
+            check();
+            return;
+          }
+          redrawPending = false;
+          deck?.redraw(reason);
+        });
+      check();
+    };
+    deck = new Deck({
+      parent: parent!,
+      width: SIZE,
+      height: SIZE,
+      useDevicePixels: false,
+      deviceProps: {adapters: [webgl2Adapter]},
+      views:
+        mode === 'globe' ? new GlobeView({resolution: 36, id: 'view'}) : new MapView({id: 'view'}),
+      viewState: viewState as any,
+      layers: [new BasemapLayer({id: 'basemap', mode, style: structuredClone(style) as any})],
+      onAfterRender: () => {
+        if (!isLoaded()) {
+          redrawWhenLoaded('load');
+          return;
+        }
+        // The terrain textures are drawn in the frame after the tiles load.
+        if (settled++ < 3) {
+          redrawWhenLoaded('settle');
+          return;
+        }
+        const copy = document.createElement('canvas');
+        copy.width = SIZE;
+        copy.height = SIZE;
+        const context = copy.getContext('2d')!;
+        context.drawImage(deck!.getCanvas()!, 0, 0);
+        resolve(context.getImageData(0, 0, SIZE, SIZE).data);
+      },
+      onError: error => {
+        // Only the four tiles at the center are recorded. Another tile answers 404: it has no
+        // data, as in the reference renders, and is flat.
+        if (error instanceof BasemapLoadError && error.kind === 'tile' && error.status === 404) {
+          return;
+        }
+        reject(error);
+      }
+    });
+  });
+}
+
+async function writeOutput(name: string, pixels: Uint8ClampedArray) {
+  if (!OUTPUT) {
+    return;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = SIZE;
+  canvas.height = SIZE;
+  canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(pixels), SIZE, SIZE), 0, 0);
+  await commands.writeFile(
+    `modules/basemap-layers/test/reference-render/__output__/terrain-${name}.png`,
+    canvas.toDataURL('image/png').split(',')[1],
+    'base64'
+  );
+}
+
+/** The share of pixels whose summed RGB differences are more than `threshold`. */
+function changedShare(a: Uint8ClampedArray, b: Uint8ClampedArray, threshold = 24): number {
+  let changed = 0;
+  for (let index = 0; index < a.length; index += 4) {
+    let difference = 0;
+    for (let channel = 0; channel < 3; channel++) {
+      difference += Math.abs(a[index + channel] - b[index + channel]);
+    }
+    if (difference > threshold) {
+      changed++;
+    }
+  }
+  return changed / (a.length / 4);
+}
+
+/** The share of pixels that are the clear color: no surface was drawn there. */
+function clearShare(pixels: Uint8ClampedArray): number {
+  let clear = 0;
+  for (let index = 0; index < pixels.length; index += 4) {
+    if (pixels[index + 3] === 0) {
+      clear++;
+    }
+  }
+  return clear / (pixels.length / 4);
+}
+
+/** The number of pixels within 40 (summed RGB) of `color`. */
+function countColor(pixels: Uint8ClampedArray, color: number[]): number {
+  let count = 0;
+  for (let index = 0; index < pixels.length; index += 4) {
+    let difference = 0;
+    for (let channel = 0; channel < 3; channel++) {
+      difference += Math.abs(pixels[index + channel] - color[channel]);
+    }
+    if (difference < 40) {
+      count++;
+    }
+  }
+  return count;
+}
+
+/** The lake and the road are draped on the surface. */
+function expectDrapedShapes(pixels: Uint8ClampedArray) {
+  expect(countColor(pixels, [30, 80, 255]), 'lake pixels').toBeGreaterThan(50);
+  expect(countColor(pixels, [255, 0, 0]), 'road pixels').toBeGreaterThan(20);
+}
+
+function getTerrainLayers(): any[] {
+  const layers = (deck as any)?.layerManager?.getLayers() || [];
+  return layers.filter((layer: any) => layer instanceof TerrainTileLayer);
+}
+
+describe('style terrain', () => {
+  test('draws the basemap on the terrain surface', async () => {
+    const flat = await render(getStyle(), {viewState: PITCHED});
+    await writeOutput('flat', flat);
+    const terrain = await render(getStyle({source: 'dem', exaggeration: 1.5}), {
+      viewState: PITCHED
+    });
+    await writeOutput('map', terrain);
+    expect(getTerrainLayers()).toHaveLength(1);
+    // The basemap covers the view: the surface shows the draped layers.
+    expect(clearShare(terrain)).toBeLessThan(0.02);
+    // The relief moves the colors on screen: the mountain rises toward the camera.
+    expect(changedShare(flat, terrain)).toBeGreaterThan(0.2);
+    expectDrapedShapes(terrain);
+  }, 120_000);
+
+  test('exaggeration 0 draws as the flat map', async () => {
+    const flat = await render(getStyle(), {viewState: PITCHED});
+    const terrain = await render(getStyle({source: 'dem', exaggeration: 0}), {viewState: PITCHED});
+    await writeOutput('exaggeration-0', terrain);
+    expect(getTerrainLayers()).toHaveLength(1);
+    // Only texture resampling differs: the draped layers are drawn into a texture of each tile.
+    expect(changedShare(flat, terrain, 48)).toBeLessThan(0.05);
+  }, 120_000);
+
+  test('draws on a globe', async () => {
+    const flat = await render(getStyle(), {mode: 'globe', viewState: PITCHED});
+    await writeOutput('globe-flat', flat);
+    const terrain = await render(getStyle({source: 'dem', exaggeration: 1.5}), {
+      mode: 'globe',
+      viewState: PITCHED
+    });
+    await writeOutput('globe', terrain);
+    expect(getTerrainLayers()).toHaveLength(1);
+    expect(changedShare(flat, terrain)).toBeGreaterThan(0.2);
+    expectDrapedShapes(terrain);
+  }, 120_000);
+});

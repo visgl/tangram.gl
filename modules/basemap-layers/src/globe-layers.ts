@@ -300,7 +300,7 @@ function logBasemapRuntimeError(message: string, error: unknown, details?: unkno
  * With `missingIsEmpty`, a tile that answers 404 is a tile without data, not a failure, as a vector
  * tile is in MapLibre GL JS.
  */
-function reportTileError(
+export function reportTileError(
   onError: BasemapLoadErrorHandler | null | undefined,
   error: unknown,
   tile: {index?: unknown} | undefined,
