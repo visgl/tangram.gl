@@ -56,11 +56,11 @@ const CASES: PatternCase[] = [
 /**
  * The most the median 8 x 8 pixel block both renderers draw on may differ, as the sum of its mean
  * RGB differences. Blocks, as the image's fine stripes fall a pixel apart between the renderers.
- * Measured: 60 to 80. MapLibre draws the closest surface only, so its image's translucent pixels show
- * the black background, where this layer shows the buildings behind. In fill-extrusion-color:
- * 265 to 313.
+ * Measured: 5.5 to 6.2. Both draw the closest surface only, so the image's translucent pixels show
+ * the black background, not the buildings behind; with the buildings behind: 60 to 80. In
+ * fill-extrusion-color: 265 to 313.
  */
-const MEDIAN_BLOCK_TOLERANCE = 100;
+const MEDIAN_BLOCK_TOLERANCE = 20;
 
 /** The least share of the pixels either renderer draws on that both draw on. Measured: 0.94 to 0.96. */
 const MIN_OVERLAP = 0.9;

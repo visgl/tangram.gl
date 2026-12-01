@@ -89,7 +89,7 @@ function extensionTypes(layer: any): unknown[] {
 
 describe('fill-extrusion-pattern', () => {
   test('draws the image from the sprite on the roofs and walls, shaded by the light', () => {
-    const [layer] = renderExtrusions({
+    const [, layer] = renderExtrusions({
       'fill-extrusion-pattern': 'bricks',
       'fill-extrusion-color': '#ff0000',
       'fill-extrusion-opacity': 0.5
@@ -112,7 +112,7 @@ describe('fill-extrusion-pattern', () => {
   });
 
   test('the pattern is one CSS pixel per image pixel at the integer zoom', () => {
-    const [layer] = renderExtrusions({'fill-extrusion-pattern': 'bricks'}, [building()], {
+    const [, layer] = renderExtrusions({'fill-extrusion-pattern': 'bricks'}, [building()], {
       zoom: 15.6
     });
     expect(layer.props.getFillPatternScale).toBe(2 ** -15 / 2);
@@ -133,12 +133,29 @@ describe('fill-extrusion-pattern', () => {
       building({pattern: 'tiles'})
     ];
     const layers = renderExtrusions({'fill-extrusion-pattern': ['get', 'pattern']}, features);
+    // First the depth of every sprite's buildings, then their colors.
     expect(layers.map(layer => layer.id)).toEqual([
+      'test-tile-"building"-pattern-0-depth',
+      'test-tile-"building"-pattern-1-depth',
       'test-tile-"building"-pattern-0',
       'test-tile-"building"-pattern-1'
     ]);
-    expect(layers[0].props.data).toEqual([features[0], features[3]]);
-    expect(layers[1].props.data).toEqual([features[1]]);
+    expect(layers[2].props.data).toEqual([features[0], features[3]]);
+    expect(layers[3].props.data).toEqual([features[1]]);
+  });
+
+  test('draws the depth of all patterned extrusions before their colors, as MapLibre does', () => {
+    const [depth, drawn] = renderExtrusions({'fill-extrusion-pattern': 'bricks'});
+    expect(depth.id).toBe(`${drawn.id}-depth`);
+    // Only depth, before the drawn sublayers of the style layer in every tile.
+    expect(depth.props.parameters.colorMask).toBe(0);
+    expect(depth.props.pickable).toBe(false);
+    expect(depth.props.styleLayerIndex).toBe((drawn.props.styleLayerIndex ?? 0) - 0.5);
+    expect(drawn.props.parameters.colorMask).toBeUndefined();
+    expect(drawn.props.parameters.depthCompare).toBe('less-equal');
+    // The same vertex shader, so that both passes compute the same depth.
+    expect(depth.props.extensions).toEqual(drawn.props.extensions);
+    expect(depth.props.data).toBe(drawn.props.data);
   });
 
   test('a patterned extrusion has an id of its own, also with one sprite', () => {

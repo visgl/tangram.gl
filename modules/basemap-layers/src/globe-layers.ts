@@ -466,10 +466,9 @@ const EXTRUSION_PARAMETERS = {
 } as any;
 
 /**
- * A pattern's transparent pixels show what lies behind a face. As in MapLibre GL JS, the faces
- * that look away from the camera are not drawn, so they do not show the inside of the building.
- * deck.gl winds the faces in the data's coordinates: where the model matrix mirrors them, as in a
- * map's tile coordinates, whose y grows south, a face that looks out turns clockwise on the screen.
+ * As in MapLibre GL JS, the faces that look away from the camera are not drawn. deck.gl winds the
+ * faces in the data's coordinates: where the model matrix mirrors them, as in a map's tile
+ * coordinates, whose y grows south, a face that looks out turns clockwise on the screen.
  */
 const PATTERN_EXTRUSION_PARAMETERS = {
   ...EXTRUSION_PARAMETERS,
@@ -479,6 +478,14 @@ const PATTERN_EXTRUSION_PARAMETERS = {
 const MIRRORED_PATTERN_EXTRUSION_PARAMETERS = {
   ...PATTERN_EXTRUSION_PARAMETERS,
   frontFace: 'cw'
+} as any;
+/**
+ * The first pass of a patterned extrusion, which writes only depth (see `createExtrusionSubLayers`).
+ */
+const PATTERN_EXTRUSION_DEPTH_PARAMETERS = {...PATTERN_EXTRUSION_PARAMETERS, colorMask: 0} as any;
+const MIRRORED_PATTERN_EXTRUSION_DEPTH_PARAMETERS = {
+  ...MIRRORED_PATTERN_EXTRUSION_PARAMETERS,
+  colorMask: 0
 } as any;
 
 /** Whether a column-major model matrix mirrors the ground plane: its x-y part has a negative determinant. */
@@ -4367,6 +4374,12 @@ type ExtrusionSubLayerOptions = {
  * Draws a `fill-extrusion` style layer. With `fill-extrusion-pattern`, it draws a sublayer per
  * sprite of the features' images (see `getFillPatternGroups`), and nothing for features whose
  * image is in no loaded sprite, as in MapLibre GL JS; it draws nothing while the sprites load.
+ *
+ * A pattern's images can be translucent. As MapLibre does, a patterned extrusion draws in two
+ * passes, so that only the closest surface is colored, in any draw order: a sublayer per sprite
+ * that writes only depth, before the drawn sublayers of the style layer in every tile (see
+ * `sortTileSubLayers`), then the drawn sublayers. Through a transparent pixel, the map below shows,
+ * and not the buildings behind.
  */
 function createExtrusionSubLayers(options: ExtrusionSubLayerOptions) {
   const {styleLayer, features, zoom, spriteAtlases} = options;
@@ -4380,8 +4393,10 @@ function createExtrusionSubLayers(options: ExtrusionSubLayerOptions) {
     spriteAtlases,
     'fill-extrusion-pattern'
   );
-  return groups.map(pattern =>
-    createExtrusionSubLayer({...options, features: pattern.features}, pattern)
+  return [true, false].flatMap(depthOnly =>
+    groups.map(pattern =>
+      createExtrusionSubLayer({...options, features: pattern.features}, pattern, depthOnly)
+    )
   );
 }
 
@@ -4400,7 +4415,9 @@ function createExtrusionSubLayer(
     light = DEFAULT_FILL_EXTRUSION_LIGHT,
     featureState
   }: ExtrusionSubLayerOptions,
-  pattern?: FillPatternGroup
+  pattern?: FillPatternGroup,
+  /** Whether the sublayer is the first pass of a patterned extrusion, which writes only depth. */
+  depthOnly = false
 ) {
   const paint = getPaint(styleLayer, zoom);
   const color = getStyleAccessor(
@@ -4432,12 +4449,28 @@ function createExtrusionSubLayer(
   const translates = styleLayer.paint?.['fill-extrusion-translate'] !== undefined;
 
   const id = getStyleSubLayerId(props.id, styleLayer.id);
+  const mirrored = isMirroringMatrix(props.modelMatrix);
+  let parameters = EXTRUSION_PARAMETERS;
+  if (pattern) {
+    parameters = depthOnly
+      ? mirrored
+        ? MIRRORED_PATTERN_EXTRUSION_DEPTH_PARAMETERS
+        : PATTERN_EXTRUSION_DEPTH_PARAMETERS
+      : mirrored
+        ? MIRRORED_PATTERN_EXTRUSION_PARAMETERS
+        : PATTERN_EXTRUSION_PARAMETERS;
+  }
 
   return getTileGeoJsonLayer(props, {
     ...baseProps,
     // A patterned sublayer never takes the id of a plain one: deck.gl adds an extension's
     // attributes only to a new layer, so a style that adds a pattern needs a new sublayer.
-    id: pattern ? `${id}-pattern-${pattern.atlasIndex}` : id,
+    id: pattern ? `${id}-pattern-${pattern.atlasIndex}${depthOnly ? '-depth' : ''}` : id,
+    // The depth pass draws before the drawn sublayers of its style layer in all tiles. Its vertex
+    // shader is the drawn sublayer's, so that both passes compute the same depth.
+    ...(depthOnly
+      ? {[STYLE_LAYER_INDEX]: (baseProps[STYLE_LAYER_INDEX] ?? 0) - 0.5, pickable: false}
+      : {}),
     [STYLE_LAYER_IDS]: [styleLayer.id],
     data: getRaisedFeatures(features, styleLayer, base),
     opacity: (baseProps.opacity ?? 1) * (paint['fill-extrusion-opacity'] ?? 1),
@@ -4458,11 +4491,7 @@ function createExtrusionSubLayer(
     },
     getPointRadius: 0,
     pointRadiusMinPixels: 0,
-    parameters: !pattern
-      ? EXTRUSION_PARAMETERS
-      : isMirroringMatrix(props.modelMatrix)
-        ? MIRRORED_PATTERN_EXTRUSION_PARAMETERS
-        : PATTERN_EXTRUSION_PARAMETERS,
+    parameters,
     extensions: [
       ...(baseProps.extensions || []),
       // The pattern before the light, which shades it in the fragment stage on WebGPU.

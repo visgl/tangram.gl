@@ -25,7 +25,11 @@ const BUILDING = box(-0.0001, -0.0001, 0.0001, 0.0001);
 const VIEW_STATE = {longitude: 0, latitude: 0.00012, zoom: ZOOM, pitch: 50, bearing: 0};
 
 /** The sublayers that a fill-extrusion style layer draws for one tile of `features`. */
-function extrusionTile(paint: Record<string, unknown>, spriteAtlases: SpriteAtlas[]): any[] {
+function extrusionTile(
+  paint: Record<string, unknown>,
+  spriteAtlases: SpriteAtlas[],
+  features: unknown[] = [BUILDING]
+): any[] {
   const layers = getBasemapLayers({
     idPrefix: 'test',
     mode: 'map',
@@ -58,7 +62,7 @@ function extrusionTile(paint: Record<string, unknown>, spriteAtlases: SpriteAtla
       highlightColor: [0, 0, 128, 128],
       wrapLongitude: false,
       id: 'test-tiles-tile',
-      data: [BUILDING],
+      data: features,
       tile: {index: {x: 0, y: 0, z: ZOOM}}
     })
   ].flat();
@@ -75,6 +79,33 @@ async function createSolidSprite(color: number[]): Promise<SpriteAtlas> {
     image: await createImageBitmap(canvas),
     mapping: {solid: {x: 0, y: 0, width: 8, height: 8, mask: false, pixelRatio: 1}}
   };
+}
+
+/** A sprite with `solid`, an 8 x 8 image of one color, and `clear`, a transparent one. */
+async function createSolidAndClearSprite(color: number[]): Promise<SpriteAtlas> {
+  const canvas = new OffscreenCanvas(16, 8);
+  const context = canvas.getContext('2d')!;
+  context.fillStyle = `rgb(${color.join(', ')})`;
+  context.fillRect(0, 0, 8, 8);
+  return {
+    id: 'default',
+    image: await createImageBitmap(canvas),
+    mapping: {
+      solid: {x: 0, y: 0, width: 8, height: 8, mask: false, pixelRatio: 1},
+      clear: {x: 8, y: 0, width: 8, height: 8, mask: false, pixelRatio: 1}
+    }
+  };
+}
+
+/** The indices of the pixels that are not white. */
+function getDrawnPixels(image: ImageData): Set<number> {
+  const drawn = new Set<number>();
+  for (let i = 0; i < image.data.length; i += 4) {
+    if (image.data[i] + image.data[i + 1] + image.data[i + 2] < 750) {
+      drawn.add(i / 4);
+    }
+  }
+  return drawn;
 }
 
 /** The light vector of the style spec's default light, at bearing 0. */
@@ -152,6 +183,52 @@ export function defineExtrusionPatternTests(options: BackendPaintTestOptions): v
           faces.some(face => isNear(face, referencePatternShade(COLOR, normal), 2)),
           message
         ).toBe(true);
+      }
+    });
+
+    test('colors only the closest surface, as MapLibre does', async () => {
+      // A building whose image is transparent stands in front of a taller one, whose image is
+      // solid. MapLibre GL JS draws the depth of all extrusions first, then colors only the
+      // closest surface: the transparent building shows the ground, not the building behind, in
+      // whichever order the buildings are drawn.
+      const sprite = await createSolidAndClearSprite([200, 160, 120]);
+      const paint = {
+        'fill-extrusion-pattern': ['get', 'pattern'],
+        'fill-extrusion-height': ['get', 'height'],
+        'fill-extrusion-vertical-gradient': false
+      };
+      const near = (pattern: string) => ({
+        ...BUILDING,
+        properties: {pattern, height: HEIGHT}
+      });
+      const far = {
+        ...box(-0.00005, 0.0002, 0.00005, 0.0003),
+        properties: {pattern: 'solid', height: 3 * HEIGHT}
+      };
+      const nearPixels = getDrawnPixels(
+        await render(extrusionTile(paint, [sprite], [near('solid')]))
+      );
+      const farPixels = getDrawnPixels(await render(extrusionTile(paint, [sprite], [far])));
+      const hidden = [...farPixels].filter(index => nearPixels.has(index));
+      const shown = [...farPixels].filter(index => !nearPixels.has(index));
+      // The far building rises above the near one, and the near one hides part of it.
+      expect(hidden.length).toBeGreaterThan(200);
+      expect(shown.length).toBeGreaterThan(200);
+      for (const features of [
+        [near('clear'), far],
+        [far, near('clear')]
+      ]) {
+        const drawn = getDrawnPixels(await render(extrusionTile(paint, [sprite], features)));
+        const order = features[0] === far ? 'far first' : 'near first';
+        // Edge pixels can differ by antialiasing.
+        expect(
+          hidden.filter(index => drawn.has(index)).length,
+          `${order}: far pixels behind the transparent building`
+        ).toBeLessThan(0.05 * hidden.length);
+        expect(
+          shown.filter(index => drawn.has(index)).length,
+          `${order}: far pixels above the transparent building`
+        ).toBeGreaterThan(0.95 * shown.length);
       }
     });
 
