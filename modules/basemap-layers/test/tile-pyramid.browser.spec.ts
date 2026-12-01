@@ -101,10 +101,12 @@ function getVectorLayers(): any[] {
 async function renderGlobe(viewState: {longitude: number; latitude: number; zoom: number}, layers: any[], waitForVectorFill = false): Promise<ImageData> {
   parent = document.createElement('div');
   document.body.append(parent);
+  // A ready frame has no layer update pending, so a few in a row are enough. A busy browser can
+  // draw about one frame a second: in CI, a fixed count of 20 frames timed out after 14 frames,
+  // and next to the long `line-glyph-work` spec the vector tiles took 35 seconds to draw.
   const frame = stableFrames.waitForStableFrame({
-    frames: 1,
-    afterFrames: 20,
-    timeout: 30_000,
+    frames: 3,
+    timeout: 60_000,
     isReady: current =>
       !waitForVectorFill ||
       (current as any).layerManager
@@ -133,7 +135,7 @@ async function renderGlobe(viewState: {longitude: number; latitude: number; zoom
   return frame;
 }
 
-describe('tile sources on a globe below zoom 0', () => {
+describe('tile sources on a globe below zoom 0', {timeout: 90_000}, () => {
   // `GlobeView` lowers the zoom with the latitude, so that the globe keeps its size on screen:
   // looking over a pole, a globe that fits the canvas has a zoom below 0.
   const POLE = {longitude: 167.79, latitude: 76.15, zoom: -1.16, pitch: 30};
