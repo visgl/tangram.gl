@@ -49,7 +49,8 @@ export default function Home() {
           <p className="homepage-introduction">
             <code>BasemapLayer</code> from <code>@tangram.gl/basemap-layers</code> gives a deck.gl
             app a basemap. It reads a MapLibre or Mapbox style and draws the style with deck.gl
-            layers. There is no MapLibre map: deck.gl owns the view, the controller and the canvas.
+            layers. The app needs no second map library: deck.gl owns the view, the controller and
+            the canvas.
           </p>
           <CodeBlock language="ts">{BASEMAP_LAYER_SNIPPET}</CodeBlock>
           <p>

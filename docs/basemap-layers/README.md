@@ -14,8 +14,8 @@ import useBaseUrl from '@docusaurus/useBaseUrl';
 </p>
 
 `BasemapLayer` gives a deck.gl app a basemap. It reads a MapLibre or Mapbox
-style and draws the style with deck.gl layers. There is no MapLibre map: deck.gl
-owns the view, the controller and the canvas. The layer implements a subset of
+style and draws the style with deck.gl layers. The app needs no second map
+library: deck.gl owns the view, the controller and the canvas. The layer implements a subset of
 the [Mapbox Style Specification][mapbox_style_spec]. The
 [style specification support](./developer-guide/style-specification-support.md)
 page lists each part. To move an app from react-map-gl or MapLibre, read

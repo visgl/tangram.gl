@@ -30,7 +30,8 @@ tiles in the terrain POC by Mapterhorn. These acknowledgements do not replace
 
 `BasemapLayer` from `@tangram.gl/basemap-layers` gives a deck.gl app a basemap.
 It reads a MapLibre or Mapbox style and draws the style with deck.gl layers.
-There is no MapLibre map: deck.gl owns the view, the controller and the canvas.
+The app needs no second map library: deck.gl owns the view, the controller and
+the canvas.
 
 ```ts
 import {Deck, MapView} from '@deck.gl/core';
