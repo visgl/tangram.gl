@@ -4381,7 +4381,7 @@ function createExtrusionSubLayers(options: ExtrusionSubLayerOptions) {
     'fill-extrusion-pattern'
   );
   return groups.map(pattern =>
-    createExtrusionSubLayer({...options, features: pattern.features}, pattern, groups.length > 1)
+    createExtrusionSubLayer({...options, features: pattern.features}, pattern)
   );
 }
 
@@ -4400,8 +4400,7 @@ function createExtrusionSubLayer(
     light = DEFAULT_FILL_EXTRUSION_LIGHT,
     featureState
   }: ExtrusionSubLayerOptions,
-  pattern?: FillPatternGroup,
-  suffixPatternId?: boolean
+  pattern?: FillPatternGroup
 ) {
   const paint = getPaint(styleLayer, zoom);
   const color = getStyleAccessor(
@@ -4436,7 +4435,9 @@ function createExtrusionSubLayer(
 
   return getTileGeoJsonLayer(props, {
     ...baseProps,
-    id: suffixPatternId && pattern ? `${id}-pattern-${pattern.atlasIndex}` : id,
+    // A patterned sublayer never takes the id of a plain one: deck.gl adds an extension's
+    // attributes only to a new layer, so a style that adds a pattern needs a new sublayer.
+    id: pattern ? `${id}-pattern-${pattern.atlasIndex}` : id,
     [STYLE_LAYER_IDS]: [styleLayer.id],
     data: getRaisedFeatures(features, styleLayer, base),
     opacity: (baseProps.opacity ?? 1) * (paint['fill-extrusion-opacity'] ?? 1),

@@ -141,6 +141,18 @@ describe('fill-extrusion-pattern', () => {
     expect(layers[1].props.data).toEqual([features[1]]);
   });
 
+  test('a patterned extrusion has an id of its own, also with one sprite', () => {
+    // deck.gl initializes an extension's attributes only on a new layer: a style that adds a
+    // pattern to an extrusion must not hand the pattern to the extrusion's earlier sublayer.
+    const [plain] = renderExtrusions({'fill-extrusion-color': '#ff0000'});
+    const patterned = renderExtrusions({'fill-extrusion-pattern': 'bricks'});
+    expect(patterned.length).toBeGreaterThan(0);
+    for (const layer of patterned) {
+      expect(layer.id).not.toBe(plain.id);
+    }
+    expect(patterned.map(layer => layer.id)).toContain('test-tile-"building"-pattern-0');
+  });
+
   test('an extrusion without a pattern keeps its color and extensions', () => {
     const [layer] = renderExtrusions({'fill-extrusion-color': '#ff0000'});
     expect(extensionTypes(layer)).toEqual([FillExtrusionLightingExtension]);
