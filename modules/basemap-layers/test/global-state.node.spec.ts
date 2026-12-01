@@ -384,3 +384,73 @@ describe('a change of global state without a filter that reads it', () => {
     );
   });
 });
+
+describe('a style layer edited in place', () => {
+  test('filters with the edited filter, which reads the global state', () => {
+    const style = structuredClone(STYLE);
+    const cache = createGlobalStateCache();
+    const first = render(getTileLayer(getStyleWithGlobalState(style, null, cache)));
+    expect(findSubLayer(first.layers, 'building').props.data.map((f: any) => f.id)).toEqual([1]);
+    style.layers[0].filter[0] = '!=';
+    const second = render(getTileLayer(getStyleWithGlobalState(style, null, cache)), first.state);
+    expect(findSubLayer(second.layers, 'building').props.data.map((f: any) => f.id)).toEqual([2]);
+  });
+
+  test('reads the global state in a value that reads it after the edit', () => {
+    const style = structuredClone(STYLE);
+    const cache = createGlobalStateCache();
+    expect(getStyleWithGlobalState(style, {w: 9}, cache).layers[2]).toBe(style.layers[2]);
+    style.layers[2].paint['line-width'] = ['global-state', 'w'];
+    const casing = getStyleWithGlobalState(style, {w: 9}, cache).layers[2];
+    expect(getCompiledStyleProperty(casing, 'line-width')?.evaluate(4)).toBe(9);
+  });
+
+  test('takes an edited layout value next to an expression visibility', () => {
+    const style = structuredClone(STYLE);
+    const cache = createGlobalStateCache();
+    getStyleWithGlobalState(style, null, cache);
+    style.layers[1].layout['line-cap'] = 'round';
+    expect(getStyleWithGlobalState(style, null, cache).layers[1].layout?.['line-cap']).toBe(
+      'round'
+    );
+  });
+});
+
+describe('values of the global state', () => {
+  test('that JSON writes the same are not the same', () => {
+    const style = {
+      version: 8,
+      sources: STYLE.sources,
+      layers: [
+        {
+          id: 'road',
+          type: 'line',
+          source: 'tiles',
+          'source-layer': 'road',
+          paint: {'line-width': ['coalesce', ['global-state', 'w'], 3]}
+        }
+      ]
+    } as any;
+    const cache = createGlobalStateCache();
+    const width = (globalState: Record<string, unknown> | null) =>
+      getCompiledStyleProperty(
+        getStyleWithGlobalState(style, globalState, cache).layers[0],
+        'line-width'
+      )?.evaluate(4);
+    expect(width({w: Infinity})).toBe(Infinity);
+    expect(width(null)).toBe(3);
+    // A value edited in place is read again.
+    const list = [1];
+    const listStyle = structuredClone(style);
+    listStyle.layers[0].paint['line-width'] = ['at', 0, ['global-state', 'list']];
+    const listCache = createGlobalStateCache();
+    const at = () =>
+      getCompiledStyleProperty(
+        getStyleWithGlobalState(listStyle, {list}, listCache).layers[0],
+        'line-width'
+      )?.evaluate(4);
+    expect(at()).toBe(1);
+    list[0] = 5;
+    expect(at()).toBe(5);
+  });
+});
