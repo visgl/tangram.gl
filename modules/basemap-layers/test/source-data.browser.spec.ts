@@ -125,8 +125,6 @@ test('sourceData moves a GeoJSON shape without loading the other sources again',
       onError: error => {
         throw error;
       },
-      // The deck draws every frame, after it has updated its layers (see `./stable-frame`).
-      _animate: true,
       onAfterRender: () => {
         if (!check || !isFrameReady(deck!)) {
           return;
