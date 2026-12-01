@@ -266,11 +266,12 @@ const TERRAIN_EXTENSION = new TerrainExtension();
 
 /**
  * A basemap layer on the terrain: `TerrainExtension` drapes it on the surface, or moves it to the
- * height of the surface. The layer keeps its own extensions.
+ * height of the surface. The layer keeps its own extensions, and a `TerrainExtension` among them
+ * (from the basemap's `extensions` prop): a second one would do the same work again.
  */
 export function addTerrainExtension(layer: Layer): Layer {
   const extensions = layer.props.extensions || [];
-  return extensions.includes(TERRAIN_EXTENSION)
+  return extensions.some(extension => extension instanceof TerrainExtension)
     ? layer
     : layer.clone({extensions: [...extensions, TERRAIN_EXTENSION]});
 }

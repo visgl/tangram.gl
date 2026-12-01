@@ -6,6 +6,7 @@ import {afterEach, describe, expect, test} from 'vitest';
 import {WebMercatorViewport, _CustomProjectionViewport as CustomProjectionViewport} from '@deck.gl/core';
 import {projectionEngine} from '@math.gl/geospatial/projection';
 import {SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
+import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {BasemapLayer} from '../src/basemap-layer';
 import type {DemTile} from '../src/hillshade-layer';
 import {createTerrainMesh, getStyleTerrain, TerrainTileLayer} from '../src/terrain-layer';
@@ -139,8 +140,8 @@ describe('BasemapLayer terrain', () => {
 
   let rendered: BasemapLayer | null = null;
 
-  function renderBasemap(style: any, layerViewport: unknown = viewport) {
-    const basemap = new BasemapLayer({id: 'test', style});
+  function renderBasemap(style: any, layerViewport: unknown = viewport, props: object = {}) {
+    const basemap = new BasemapLayer({id: 'test', style, ...props});
     rendered = basemap;
     basemap.initializeState();
     basemap.state.resolvedStyle = style;
@@ -170,6 +171,19 @@ describe('BasemapLayer terrain', () => {
       expect(layer.props.extensions.map((extension: any) => extension.constructor.extensionName)).toContain(
         'TerrainExtension'
       );
+    }
+  });
+
+  test('a basemap with its own TerrainExtension gets no second one', () => {
+    const extension = new TerrainExtension();
+    const {layers} = renderBasemap(getStyle({source: 'dem'}), viewport, {extensions: [extension]});
+    const [, ...others] = layers;
+    expect(others.length).toBeGreaterThan(0);
+    for (const layer of others) {
+      const terrainExtensions = layer.props.extensions.filter(
+        (other: any) => other.constructor.extensionName === 'TerrainExtension'
+      );
+      expect(terrainExtensions).toEqual([extension]);
     }
   });
 
