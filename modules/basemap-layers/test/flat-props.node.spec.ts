@@ -52,11 +52,11 @@ function getSubLayerNames(layer: any): string[] {
 afterEach(() => vi.restoreAllMocks());
 
 describe('BasemapLayer labels and atmosphere props', () => {
-  test('default to labels on and atmosphere off', () => {
+  test('default to labels and atmosphere on', () => {
     expect(BasemapLayer.defaultProps.labels).toBe(true);
-    expect(BasemapLayer.defaultProps.atmosphere).toBe(false);
+    expect(BasemapLayer.defaultProps.atmosphere).toBe(true);
     expect(basemap().getStyleConfig()).toEqual({
-      config: {labels: true, atmosphere: false, basemap: true}
+      config: {labels: true, atmosphere: true, basemap: true}
     });
   });
 
@@ -70,9 +70,8 @@ describe('BasemapLayer labels and atmosphere props', () => {
   });
 
   test('atmosphere sets the atmosphere toggle of the basemap helpers', () => {
-    // The atmosphere layers themselves are placeholders that draw nothing yet.
-    expect(basemap({atmosphere: true}).getStyleConfig().config.atmosphere).toBe(true);
-    expect(basemap().getStyleConfig().config.atmosphere).toBe(false);
+    expect(basemap({atmosphere: false}).getStyleConfig().config.atmosphere).toBe(false);
+    expect(basemap().getStyleConfig().config.atmosphere).toBe(true);
   });
 
   test('the config keeps its identity while the props do not change', () => {
@@ -91,8 +90,8 @@ describe('the deprecated globe.config prop', () => {
     expect(basemap({labels: false, globe: {config: {labels: true}}}).getStyleConfig().config.labels)
       .toBe(true);
     // A field it leaves out keeps the flat prop.
-    expect(basemap({labels: false, globe: {config: {atmosphere: true}}}).getStyleConfig()).toEqual({
-      config: {labels: false, atmosphere: true, basemap: true}
+    expect(basemap({labels: false, globe: {config: {atmosphere: false}}}).getStyleConfig()).toEqual({
+      config: {labels: false, atmosphere: false, basemap: true}
     });
   });
 

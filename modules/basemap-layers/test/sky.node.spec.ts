@@ -1,0 +1,235 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+import {
+  FirstPersonViewport,
+  _GlobeViewport as GlobeViewport,
+  OrthographicViewport,
+  WebMercatorViewport
+} from '@deck.gl/core';
+import {describe, expect, test} from 'vitest';
+import {
+  BasemapSkyLayer,
+  SKY_MODE_ATMOSPHERE,
+  SKY_MODE_GLOBE,
+  SKY_MODE_MAP,
+  getAtmosphereAltitudeBlend,
+  getSkyUniforms,
+  getSunDirection
+} from '../src/atmosphere-layer';
+import {getBasemapLayers} from '../src/index';
+import {evaluateStyleSky} from '../src/style-expression';
+
+const SKY = {
+  'sky-color': '#199EF3',
+  'horizon-color': '#ffffff',
+  'sky-horizon-blend': 0.5,
+  'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 1, 10, 1, 12, 0]
+};
+
+const STYLE: any = {
+  version: 8,
+  sources: {},
+  sky: SKY,
+  layers: [{id: 'background', type: 'background', paint: {'background-color': '#ffeedd'}}]
+};
+
+const LIGHT = {anchor: 'viewport', position: [1.15, 210, 30]} as const;
+
+describe('evaluateStyleSky', () => {
+  test('takes the style spec defaults for a sky without properties', () => {
+    expect(evaluateStyleSky({}, 0)).toEqual({
+      'sky-color': [136, 198, 252, 1],
+      'horizon-color': [255, 255, 255, 1],
+      'fog-color': [255, 255, 255, 1],
+      'sky-horizon-blend': 0.8,
+      'horizon-fog-blend': 0.8,
+      'fog-ground-blend': 0.5,
+      'atmosphere-blend': 0.8
+    });
+  });
+
+  test('evaluates constants and zoom expressions', () => {
+    const sky = evaluateStyleSky(SKY, 11);
+    expect(sky['sky-color']).toEqual([25, 158, 243, 1]);
+    expect(sky['sky-horizon-blend']).toBe(0.5);
+    expect(sky['atmosphere-blend']).toBeCloseTo(0.5);
+    expect(evaluateStyleSky(SKY, 13)['atmosphere-blend']).toBe(0);
+    expect(
+      evaluateStyleSky({'sky-color': ['interpolate', ['linear'], ['zoom'], 0, '#000000', 10, '#ffffff']}, 5)[
+        'sky-color'
+      ].map(Math.round)
+    ).toEqual([128, 128, 128, 1]);
+  });
+
+  test('takes the default for an invalid value', () => {
+    const sky = evaluateStyleSky({'sky-color': 'not a color', 'fog-ground-blend': 'high'}, 0);
+    expect(sky['sky-color']).toEqual([136, 198, 252, 1]);
+    expect(sky['fog-ground-blend']).toBe(0.5);
+  });
+
+  test('keeps a transparent color transparent', () => {
+    expect(evaluateStyleSky({'horizon-color': 'rgba(0, 0, 0, 0)'}, 0)['horizon-color']).toEqual([
+      0, 0, 0, 0
+    ]);
+  });
+});
+
+describe('the sky layers of getBasemapLayers', () => {
+  const getLayers = (options: Record<string, unknown> = {}) =>
+    getBasemapLayers({idPrefix: 'test', styleDefinition: STYLE, zoom: 5, ...options} as any);
+  const skyLayers = (layers: any[]) => layers.filter(layer => layer instanceof BasemapSkyLayer);
+
+  test('on a map, draw the sky first', () => {
+    const layers = getLayers({mode: 'map'});
+    expect(layers[0]).toBeInstanceOf(BasemapSkyLayer);
+    expect(skyLayers(layers).map(layer => layer.props.pass)).toEqual(['sky']);
+    expect(layers[0].props.sky['sky-color']).toEqual([25, 158, 243, 1]);
+    expect(layers[0].props.light).toEqual(LIGHT);
+  });
+
+  test('on a globe, draw the sky first and the atmosphere over the style layers', () => {
+    const layers = getLayers({mode: 'globe'});
+    expect(layers[0]).toBeInstanceOf(BasemapSkyLayer);
+    expect(skyLayers(layers).map(layer => layer.props.pass)).toEqual(['sky', 'atmosphere']);
+    const atmosphere = layers.findIndex(layer => layer.props.pass === 'atmosphere');
+    expect(atmosphere).toBeGreaterThan(layers.findIndex(layer => layer.id === 'test-background'));
+  });
+
+  test('draw no sky for a style without sky, as MapLibre GL JS', () => {
+    const style = {...STYLE, sky: undefined};
+    expect(skyLayers(getLayers({mode: 'globe', styleDefinition: style}))).toEqual([]);
+  });
+
+  test('draw no sky with atmosphere: false, or in projected and first-person views', () => {
+    expect(skyLayers(getLayers({mode: 'globe', globe: {config: {atmosphere: false}}}))).toEqual([]);
+    expect(skyLayers(getLayers({projected: true}))).toEqual([]);
+    expect(skyLayers(getLayers({firstPerson: true}))).toEqual([]);
+  });
+
+  test('draw the sky with basemap: false', () => {
+    const layers = getLayers({mode: 'globe', globe: {config: {basemap: false}}});
+    expect(skyLayers(layers)).toHaveLength(2);
+  });
+});
+
+describe('getSkyUniforms', () => {
+  const sky = evaluateStyleSky(SKY, 5);
+
+  test('places the horizon line of a map as MapLibre GL JS does', () => {
+    for (const pitch of [0, 60, 70, 80, 85]) {
+      const viewport = new WebMercatorViewport({width: 400, height: 300, zoom: 5, pitch});
+      const uniforms = getSkyUniforms(viewport, {pass: 'sky', sky, light: LIGHT})!;
+      // MapLibre's camera-to-center distance for its default field of view, in pixels.
+      const cameraToCenter = 150 / Math.tan(Math.atan(0.5 / 1.5));
+      const pitchRadians = (pitch * Math.PI) / 180;
+      const horizon =
+        cameraToCenter *
+        Math.min(
+          Math.tan(Math.PI / 2 - pitchRadians) * 0.85,
+          Math.tan((89.25 * Math.PI) / 180 - pitchRadians)
+        );
+      expect(uniforms.options[0]).toBe(SKY_MODE_MAP);
+      expect(uniforms.screen[0]).toBe(300);
+      expect(uniforms.screen[1]).toBeCloseTo(cameraToCenter, 6);
+      expect(uniforms.screen[2]).toBeCloseTo(150 + horizon, 4);
+      expect(uniforms.screen[3]).toBe(0.5 * 150);
+      expect(uniforms.skyColor.map(value => Math.round(value * 255))).toEqual([25, 158, 243, 255]);
+    }
+  });
+
+  test('gives the ground plane in view space', () => {
+    const viewport = new WebMercatorViewport({width: 400, height: 300, zoom: 5, pitch: 75});
+    const {ground, options, inverseProjection} = getSkyUniforms(viewport, {pass: 'sky', sky, light: LIGHT})!;
+    const ray = (y: number) => {
+      const near = inverseProjection.transform([0, y, -1, 1]) as number[];
+      return [near[0] / near[3], near[1] / near[3], near[2] / near[3]];
+    };
+    // The ray through the center of the view meets the ground at the camera-to-center distance.
+    const center = ray(0);
+    const facing = ground[0] * center[0] + ground[1] * center[1] + ground[2] * center[2];
+    expect(facing).toBeLessThan(0);
+    const distance = ground[3] / facing;
+    // deck.gl's camera is 1.5 view heights from the center, in view space units.
+    expect(distance * Math.hypot(...center)).toBeCloseTo(1.5, 6);
+    // The ray through the top of the view meets the ground beyond the far plane, or not at all.
+    const top = ray(1);
+    const topFacing = ground[0] * top[0] + ground[1] * top[1] + ground[2] * top[2];
+    expect(topFacing >= 0 || -top[2] * (ground[3] / topFacing) > options[1]).toBe(true);
+  });
+
+  test('draws the atmosphere only on a globe, and the sky on a map or a globe', () => {
+    const map = new WebMercatorViewport({width: 400, height: 300, zoom: 5, pitch: 60});
+    expect(getSkyUniforms(map, {pass: 'atmosphere', sky, light: LIGHT})).toBeNull();
+    const globe = new GlobeViewport({width: 400, height: 300, zoom: 2});
+    expect(getSkyUniforms(globe, {pass: 'sky', sky, light: LIGHT})!.options[0]).toBe(SKY_MODE_GLOBE);
+    expect(getSkyUniforms(globe, {pass: 'atmosphere', sky, light: LIGHT})!.options[0]).toBe(
+      SKY_MODE_ATMOSPHERE
+    );
+  });
+
+  test('draws nothing in other views', () => {
+    const views = [
+      new OrthographicViewport({width: 400, height: 300}),
+      new FirstPersonViewport({width: 400, height: 300, longitude: 0, latitude: 0, pitch: 10})
+    ];
+    for (const viewport of views) {
+      expect(getSkyUniforms(viewport, {pass: 'atmosphere', sky, light: LIGHT})).toBeNull();
+    }
+    expect(getSkyUniforms(views[0], {pass: 'sky', sky, light: LIGHT})).toBeNull();
+  });
+
+  test('gives the globe in view space, and fades the atmosphere in with altitude', () => {
+    const near = new GlobeViewport({width: 400, height: 300, zoom: 9});
+    const far = new GlobeViewport({width: 400, height: 300, zoom: 1});
+    const nearUniforms = getSkyUniforms(near, {pass: 'sky', sky, light: LIGHT})!;
+    const farUniforms = getSkyUniforms(far, {pass: 'sky', sky, light: LIGHT})!;
+    for (const {globe} of [nearUniforms, farUniforms]) {
+      // The globe is straight ahead of the camera, below the center of the view.
+      expect(Math.abs(globe[0])).toBeLessThan(1e-9);
+      expect(globe[2]).toBeLessThan(0);
+      expect(Math.hypot(globe[0], globe[1], globe[2])).toBeGreaterThan(globe[3]);
+    }
+    expect(farUniforms.sun[3]).toBeCloseTo(sky['atmosphere-blend'], 6);
+    expect(nearUniforms.sun[3]).toBeLessThan(farUniforms.sun[3]);
+    // Close to the globe, the atmosphere is not drawn.
+    const closest = new GlobeViewport({width: 400, height: 300, zoom: 11.5});
+    expect(getSkyUniforms(closest, {pass: 'atmosphere', sky, light: LIGHT})).toBeNull();
+  });
+});
+
+describe('getAtmosphereAltitudeBlend', () => {
+  test('rises from one to ten atmosphere heights above the globe', () => {
+    const radius = 6371;
+    expect(getAtmosphereAltitudeBlend(50, radius)).toBe(0);
+    expect(getAtmosphereAltitudeBlend(100, radius)).toBe(0);
+    expect(getAtmosphereAltitudeBlend(550, radius)).toBeCloseTo(0.5);
+    expect(getAtmosphereAltitudeBlend(1000, radius)).toBe(1);
+  });
+});
+
+describe('getSunDirection', () => {
+  test('places the sun of the viewport anchor opposite the light position', () => {
+    // MapLibre's default light: azimuthal 210 and polar 30 degrees.
+    const sun = getSunDirection(LIGHT, []);
+    const azimuthal = (300 * Math.PI) / 180;
+    const polar = (30 * Math.PI) / 180;
+    expect(sun[0]).toBeCloseTo(-Math.cos(azimuthal) * Math.sin(polar));
+    expect(sun[1]).toBeCloseTo(-Math.sin(azimuthal) * Math.sin(polar));
+    expect(sun[2]).toBeCloseTo(-Math.cos(polar));
+  });
+
+  test('turns the sun of the map anchor with the globe', () => {
+    // Polar angle 0: a light on MapLibre's globe z axis, above longitude 0 and latitude 0.
+    const light = {anchor: 'map' as const, position: [1, 0, 0] as [number, number, number]};
+    const view = (longitude: number, latitude: number) =>
+      new GlobeViewport({width: 400, height: 300, zoom: 2, longitude, latitude}).viewMatrix;
+    // Over longitude 0, the sun is on the far side of the globe: straight ahead of the camera.
+    expect(getSunDirection(light, view(0, 0))[2]).toBeCloseTo(-1);
+    // Over longitude 180, it is behind the camera.
+    expect(getSunDirection(light, view(180, 0))[2]).toBeCloseTo(1);
+    // Over the north pole, north up, longitude 180 is at the top of the view.
+    expect(getSunDirection(light, view(0, 90))[1]).toBeCloseTo(1);
+  });
+});

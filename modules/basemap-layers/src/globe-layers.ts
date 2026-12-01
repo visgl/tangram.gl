@@ -31,7 +31,7 @@ import {
   isDrawableImageSource,
   type ImageSourceCorners
 } from './image-source-layer';
-import {getGlobeAtmosphereLayer, getGlobeAtmosphereSkyLayer} from './atmosphere-layer';
+import {BasemapSkyLayer, type BasemapSkyLayerProps} from './atmosphere-layer';
 import {createCircleSubLayer} from './circle-layer';
 import {
   createHeatmapSubLayer,
@@ -112,6 +112,7 @@ import {
 } from './style-accessor';
 import {
   evaluateStyleLight,
+  evaluateStyleSky,
   getCompiledStyleProperty,
   getStylePropertyDefault,
   getZoomInterpolationFactor
@@ -410,7 +411,7 @@ const SUPPORTED_TYPES = new Set([
   'heatmap',
   'color-relief'
 ]);
-const DEFAULT_CONFIG: BasemapLayerConfig = {atmosphere: false, basemap: true, labels: true};
+const DEFAULT_CONFIG: BasemapLayerConfig = {atmosphere: true, basemap: true, labels: true};
 const DEFAULT_TEXT_COLOR = [0, 0, 0, 1];
 // The style spec's default `line-color` and `fill-extrusion-color`.
 const DEFAULT_COLOR = [0, 0, 0, 1];
@@ -2790,7 +2791,10 @@ export function getBasemapLayers({
     sourceCount: Object.keys(styleDefinition.sources || {}).length
   });
 
-  layers.push(...getGlobePreLayers({idPrefix, mode, config, styleLayers, zoom}));
+  // The sky draws in Web Mercator and globe views only, not in projected or first-person views.
+  const sky =
+    config.atmosphere && !projected && !firstPerson ? getSkyProps(styleDefinition, zoom) : null;
+  layers.push(...getGlobePreLayers({idPrefix, mode, config, styleLayers, zoom, sky}));
 
   if (config.basemap) {
     layers.push(
@@ -2824,7 +2828,7 @@ export function getBasemapLayers({
     layers.push(...insertions.map(insertion => insertion.layers));
   }
 
-  layers.push(...getGlobePostLayers({idPrefix, mode, config, styleLayers, zoom}));
+  layers.push(...getGlobePostLayers({idPrefix, mode, config, styleLayers, zoom, sky}));
   layers.push(topLayers);
 
   return (layers.flat(Infinity) as unknown[]).filter(layer => Boolean(layer)) as any[];
@@ -2893,9 +2897,12 @@ export function getGlobeBaseLayers({
   return getBasemapLayers({...options, idPrefix, mode: 'globe'});
 }
 
-/** The layers drawn over the globe: the atmosphere, when `globe.config.atmosphere` is set. */
-export function getGlobeTopLayers({globe}: {globe?: {config?: BasemapGlobeConfig}} = {}) {
-  return getConfig(globe).atmosphere ? [getGlobeAtmosphereLayer()] : [];
+/**
+ * The layers drawn over the globe. None: `getBasemapLayers` draws the atmosphere of the style's
+ * `sky` with the other layers.
+ */
+export function getGlobeTopLayers(_options: {globe?: {config?: BasemapGlobeConfig}} = {}) {
+  return [];
 }
 
 function createSymbolSubLayer({
@@ -4914,23 +4921,41 @@ function getStyleLayers({
   return layers;
 }
 
+/**
+ * The props of the sky layers of a style: its `sky` and `light` at the stepped zoom, or null for a
+ * style without `sky`, which draws no sky, as in MapLibre GL JS.
+ */
+function getSkyProps(
+  styleDefinition: ResolvedBasemapStyle,
+  zoom: number
+): Omit<BasemapSkyLayerProps, 'pass'> | null {
+  const {sky} = styleDefinition;
+  if (!sky || typeof sky !== 'object') {
+    return null;
+  }
+  const {anchor, position} = getFillExtrusionLight(styleDefinition, zoom);
+  return {sky: evaluateStyleSky(sky, getZoomBucket(zoom)), light: {anchor, position}};
+}
+
 function getGlobePreLayers({
   idPrefix,
   mode,
   config,
   styleLayers,
-  zoom
+  zoom,
+  sky
 }: {
   idPrefix: string;
   mode: BasemapMode;
   config: BasemapLayerConfig;
   styleLayers: BasemapStyleLayer[];
   zoom: number;
+  sky: Omit<BasemapSkyLayerProps, 'pass'> | null;
 }) {
   const layers = [];
 
-  if (mode === 'globe' && config.atmosphere) {
-    layers.push(getGlobeAtmosphereSkyLayer());
+  if (sky) {
+    layers.push(new BasemapSkyLayer({id: `${idPrefix}-root-sky`, pass: 'sky', ...sky}));
   }
 
   // A hidden or out-of-range background draws nothing, so it does not replace the fallback.
@@ -4959,13 +4984,15 @@ function getGlobePostLayers({
   mode,
   config,
   styleLayers,
-  zoom
+  zoom,
+  sky
 }: {
   idPrefix: string;
   mode: BasemapMode;
   config: BasemapLayerConfig;
   styleLayers: BasemapStyleLayer[];
   zoom: number;
+  sky: Omit<BasemapSkyLayerProps, 'pass'> | null;
 }) {
   const layers = [];
 
@@ -4983,8 +5010,8 @@ function getGlobePostLayers({
     );
   }
 
-  if (mode === 'globe' && config.atmosphere) {
-    layers.push(getGlobeAtmosphereLayer());
+  if (mode === 'globe' && sky) {
+    layers.push(new BasemapSkyLayer({id: `${idPrefix}-root-atmosphere`, pass: 'atmosphere', ...sky}));
   }
 
   return layers;

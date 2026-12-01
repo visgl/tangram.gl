@@ -1,0 +1,171 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+import {MapView, _GlobeView as GlobeView} from '@deck.gl/core';
+import {describe, expect, test} from 'vitest';
+import {BasemapLayer} from '../src/basemap-layer';
+import {
+  SIZE,
+  createBackendRenderer,
+  expectColor,
+  pixel,
+  type BackendPaintTestOptions,
+  type RenderView
+} from './backend-paint-tests';
+
+const SKY_COLOR = [25, 158, 243];
+const HORIZON_COLOR = [255, 220, 160];
+const BACKGROUND_COLOR = [60, 110, 60];
+const SKY_HORIZON_BLEND = 0.5;
+
+/** A style with a background, a sky with `sky` over its properties, and a `light`. */
+function skyBasemap(
+  sky: Record<string, unknown> | null = {},
+  props: Record<string, unknown> = {},
+  light?: Record<string, unknown>
+) {
+  return new BasemapLayer({
+    id: 'sky-basemap',
+    ...props,
+    style: {
+      version: 8,
+      sources: {},
+      ...(light ? {light} : {}),
+      ...(sky
+        ? {
+            sky: {
+              'sky-color': `rgb(${SKY_COLOR.join(', ')})`,
+              'horizon-color': `rgb(${HORIZON_COLOR.join(', ')})`,
+              'sky-horizon-blend': SKY_HORIZON_BLEND,
+              ...sky
+            }
+          }
+        : {}),
+      layers: [
+        {
+          id: 'background',
+          type: 'background',
+          paint: {'background-color': `rgb(${BACKGROUND_COLOR.join(', ')})`}
+        }
+      ]
+    } as any
+  });
+}
+
+/**
+ * MapLibre GL JS's sky color in the pixel row `row` from the top of a `SIZE` view at `pitch`:
+ * `sky_frag.glsl` with the horizon line of `getMercatorHorizon`, for deck.gl's default field of
+ * view, which is MapLibre's. Null below the horizon line, and in the `margin` pixels above it.
+ */
+function referenceSkyColor(row: number, pitch: number, margin = 0): number[] | null {
+  const focalLength = (SIZE / 2) * 3;
+  const pitchRadians = (pitch * Math.PI) / 180;
+  const horizon =
+    focalLength *
+    Math.min(
+      Math.tan(Math.PI / 2 - pitchRadians) * 0.85,
+      Math.tan((89.25 * Math.PI) / 180 - pitchRadians)
+    );
+  const blend = SIZE - (row + 0.5) - (SIZE / 2 + horizon);
+  const band = (SKY_HORIZON_BLEND * SIZE) / 2;
+  if (blend <= margin) {
+    return null;
+  }
+  if (blend >= band) {
+    return SKY_COLOR;
+  }
+  const t = (1 - blend / band) ** 2;
+  return SKY_COLOR.map((value, i) => value + (HORIZON_COLOR[i] - value) * t);
+}
+
+/** Registers the tests of the style's `sky` for one GPU backend. */
+export function defineSkyTests(options: BackendPaintTestOptions): void {
+  const {deviceType} = options;
+  const render = createBackendRenderer(options);
+
+  describe(`${deviceType}: sky on a map`, () => {
+    const PITCH = 80;
+    const VIEW: RenderView = {
+      view: new MapView({id: 'sky-map'}),
+      viewState: {longitude: 0, latitude: 0, zoom: 5, pitch: PITCH, bearing: 0}
+    };
+
+    test('draws the sky and the horizon above the horizon line, as MapLibre does', async () => {
+      const image = await render([skyBasemap()], VIEW);
+      const column = SIZE / 2;
+      let checked = 0;
+      for (let row = 0; row < SIZE; row++) {
+        // deck.gl's far plane ends the ground up to 2 pixels above MapLibre's horizon line.
+        const expected = referenceSkyColor(row, PITCH, 3);
+        if (expected) {
+          expectColor(pixel(image, column, row).slice(0, 3), expected, 3);
+          checked++;
+        }
+      }
+      // The sky color, the band and the horizon line are all in the view.
+      expect(referenceSkyColor(0, PITCH)).toEqual(SKY_COLOR);
+      expect(checked).toBeGreaterThan(25);
+      // The ground below.
+      expectColor(pixel(image, column, SIZE - 1).slice(0, 3), BACKGROUND_COLOR);
+    });
+
+    test('draws no sky without a style sky, or with atmosphere: false', async () => {
+      for (const layer of [skyBasemap(null), skyBasemap({}, {atmosphere: false})]) {
+        const image = await render([layer], VIEW);
+        expectColor(pixel(image, SIZE / 2, 0).slice(0, 3), [255, 255, 255]);
+        expectColor(pixel(image, SIZE / 2, SIZE - 1).slice(0, 3), BACKGROUND_COLOR);
+      }
+    });
+
+    test('draws nothing over a map seen from above', async () => {
+      const image = await render([skyBasemap()], {...VIEW, viewState: {...VIEW.viewState, pitch: 0}});
+      for (const row of [0, SIZE / 2, SIZE - 1]) {
+        expectColor(pixel(image, SIZE / 2, row).slice(0, 3), BACKGROUND_COLOR);
+      }
+    });
+  });
+
+  describe(`${deviceType}: sky and atmosphere on a globe`, () => {
+    const view = new GlobeView({id: 'sky-globe'});
+
+    test('draws the atmosphere over and around the globe from far away', async () => {
+      const viewState = {longitude: 0, latitude: 0, zoom: -0.5, pitch: 0, bearing: 0};
+      const plain = await render([skyBasemap(null)], {view, viewState});
+      // The sun behind the camera lights the air in front of the globe.
+      const image = await render(
+        [skyBasemap({'atmosphere-blend': 1}, {}, {anchor: 'viewport', position: [1.15, 0, 180]})],
+        {view, viewState}
+      );
+      const center = SIZE / 2;
+      // Air between the camera and the ground: the ground is lighter and bluer.
+      const ground = pixel(plain, center, center);
+      const hazy = pixel(image, center, center);
+      expectColor(ground.slice(0, 3), BACKGROUND_COLOR);
+      expect(hazy[2]).toBeGreaterThan(ground[2] + 10);
+      // Far from the globe, the rays miss the air.
+      expectColor(pixel(image, 0, 0).slice(0, 3), [255, 255, 255]);
+      // Around the globe, the air glows.
+      const glow = [...Array(center).keys()].map(x => pixel(image, x, center));
+      expect(glow.some(([r, g, b]) => b > r + 10 && r + g + b < 750)).toBe(true);
+    });
+
+    test('draws the sky above the horizon close to the ground', async () => {
+      const viewState = {longitude: 0, latitude: 0, zoom: 9, pitch: 80, bearing: 0};
+      const plain = await render([skyBasemap(null)], {view, viewState});
+      const image = await render([skyBasemap()], {view, viewState});
+      // The sky draws where the page shows through without it, from the horizon up.
+      let sky = 0;
+      for (let row = 0; row < SIZE; row++) {
+        const [r, g, b] = pixel(plain, SIZE / 2, row);
+        if (r + g + b === 765) {
+          const color = pixel(image, SIZE / 2, row);
+          if (color[0] + color[1] + color[2] < 750) {
+            sky++;
+          }
+        }
+      }
+      expect(sky).toBeGreaterThan(0);
+    });
+  });
+}

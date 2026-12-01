@@ -376,7 +376,7 @@ Draws the style's symbol layers (labels and icons). Defaults to `true`. It appli
 
 Type: `boolean`
 
-Draws the atmosphere around the globe in globe mode. Defaults to `false`. The atmosphere layers are placeholders that draw nothing yet.
+Draws the style's [`sky`](https://maplibre.org/maplibre-style-spec/sky/) as MapLibre GL JS draws it. Defaults to `true`. On a pitched map, the sky and the horizon are drawn above the horizon line. On a globe, the sky is drawn around the globe when the camera is near the ground, and the atmosphere is drawn over and around the globe when the camera is far from it. A style without `sky` draws no sky, as in MapLibre GL JS. To draw the default sky and atmosphere, add `sky: {}` to the style. Set `atmosphere` to `false` to draw no sky for a style that has one.
 
 ### `globe` (deprecated)
 
@@ -744,7 +744,7 @@ Deprecated: use `getBasemapLayers({...options, mode: 'globe'})`. It logs a depre
   <img src="https://img.shields.io/badge/stability-experimental-orange.svg?style=flat-square" alt="experimental" />
 </p>
 
-Returns the globe overlay layers that should render after the base globe content: the atmosphere, when `globe.config.atmosphere` is set. `options` and `globe` are optional.
+Returns an empty list. `getBasemapLayers` draws the atmosphere of the style's `sky` with the other layers. `options` and `globe` are optional.
 
 ### `pickTerrainSurface(viewport, pixel, surface, commonToSurface)`
 

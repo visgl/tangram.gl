@@ -196,7 +196,7 @@ changes only a root property that is not supported changes nothing.
 | `name`, `metadata`                                             | Supported     | Kept in the resolved style. They have no effect on drawing, as in MapLibre.                                                                                                                                                                                                                                                                             |
 | `center`, `centerAltitude`, `zoom`, `bearing`, `pitch`, `roll` | Not supported | The deck.gl view state sets the camera. Copy the values into `initialViewState` to start at the style's camera.                                                                                                                                                                                                                                         |
 | [`light`][light]                                               | Supported     | `anchor`, `position`, `color` and `intensity`, with zoom expressions, shade `fill-extrusion` layers as in MapLibre. On a globe, the light keeps its position relative to the ground under each building. On WebGL and WebGPU.                                                                                                                           |
-| [`sky`][sky]                                                   | Not supported | No sky, horizon, fog or atmosphere is drawn from the style. The `atmosphere` prop draws nothing yet.                                                                                                                                                                                                                                                    |
+| [`sky`][sky]                                                   | Partial       | The sky, the horizon and the globe's atmosphere are drawn as in MapLibre, on WebGL and WebGPU. Fog is not drawn. See [Sky](#sky).                                                                                                                                                                                                                       |
 | [`projection`][projection]                                     | Not supported | Use deck.gl's `MapView` or `GlobeView`. The default `mode: 'auto'` reads the projection from the view, not from the style. `GlobeView` draws as a flat map above zoom 12, as MapLibre's `globe` projection does.                                                                                                                                        |
 | [`terrain`][terrain]                                           | Not supported | The layers are drawn flat. A `raster-dem` source is used only by `hillshade` and `color-relief` layers. To drape the basemap on terrain, add deck.gl's `TerrainExtension` to its sublayers, as the draped-terrain example does.                                                                                                                         |
 | `sources`                                                      | Partial       | See [Sources](#sources).                                                                                                                                                                                                                                                                                                                                |
@@ -207,12 +207,35 @@ changes only a root property that is not supported changes nothing.
 | [`state`][state]                                               | Not supported | No global state is kept. `["global-state", ...]` evaluates to `null`, so a property takes its default or the fallback of its expression, and a filter that compares global state matches no features.                                                                                                                                                   |
 | `layers`                                                       | Supported     | Drawn in style order, with legacy `ref` layers resolved. Each layer type has its own status: see [Layer types](#layer-types).                                                                                                                                                                                                                           |
 
+### Sky
+
+The style's `sky` is drawn by `BasemapLayer` as MapLibre GL JS draws it. Its properties take zoom
+expressions. A style without `sky` draws no sky, as in MapLibre. Set the
+[`atmosphere`](/docs/modules/basemap-layers/api-reference/basemap-layer#atmosphere) prop to `false`
+to draw no sky for a style that has one.
+
+- In a `MapView`, `sky-color`, `horizon-color` and `sky-horizon-blend` draw the sky above
+  MapLibre's horizon line, behind the style layers. The sky shows when the pitch is more than
+  about 69 degrees. Away from the horizon line, the pixels are the same as MapLibre's. Near the
+  line, the ground ends at a different row: deck.gl's far plane ends it up to 3% of the view
+  height above the line, and MapLibre's tiles can end it below the line, with a band of neither
+  sky nor ground. Where the ground of `BasemapLayer` ends below the line, the gap takes
+  `horizon-color`.
+- In a `GlobeView` below zoom 12, the sky is drawn around the globe when the camera is near the
+  ground. `atmosphere-blend` sets the strength of the atmosphere over and around the globe, which
+  shows when the camera is far from the globe. The sun of the atmosphere is opposite the `light`
+  position, as in MapLibre.
+- `fog-color`, `fog-ground-blend` and `horizon-fog-blend` draw nothing. MapLibre applies fog only
+  to terrain, which is not supported.
+- A change of the sky applies at once. It does not fade.
+- The sky is not drawn in projected and first-person views.
+
 ## Rendering
 
 | Feature    | Status  | Notes                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Draw order | Partial | Style layers draw in style order across sources and tiles, as in MapLibre: each layer draws in every tile before the next, so a tile's fills do not cover a neighbouring tile's labels. A vector source split by another source's layers draws as one tile layer per run, and the runs share one cache of decoded tiles per source. A flat layer after a `fill-extrusion` layer is hidden behind the buildings. |
-| Globe view | Partial | The layer draws on deck.gl's `GlobeView` (the default `mode: 'auto'` reads it from the view). The [`atmosphere`](/docs/modules/basemap-layers/api-reference/basemap-layer#atmosphere) prop draws nothing yet. Labels and icons whose anchor is beyond the globe's horizon are hidden, on WebGL only; they disappear at once, where MapLibre GL JS fades them out. |
+| Globe view | Partial | The layer draws on deck.gl's `GlobeView` (the default `mode: 'auto'` reads it from the view). The style's [`sky`][sky] draws the atmosphere. Labels and icons whose anchor is beyond the globe's horizon are hidden, on WebGL only; they disappear at once, where MapLibre GL JS fades them out.                                                                                                                |
 
 [spec]: https://maplibre.org/maplibre-style-spec/
 [layers]: https://maplibre.org/maplibre-style-spec/layers/
