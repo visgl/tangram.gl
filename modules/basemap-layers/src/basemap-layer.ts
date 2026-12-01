@@ -1338,10 +1338,10 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     const {viewport} = this.context;
     // In a projected view, the zoom of the Web Mercator map of the same scale.
     const zoom = getStyleZoom(viewport);
-    this.updateAttributions(baseStyle, zoom);
     // Recorded without setState: this only tracks what the current sublayers were built from.
     this.state.renderedStyle = baseStyle;
     if (!baseStyle) {
+      this.updateAttributions(null, zoom);
       const insertLayers = this.props.insertLayers || [];
       this.setInsertedLayers(insertLayers);
       return insertLayers.map(insertion => insertion.layers);
@@ -1351,6 +1351,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       this.props.globalState,
       this.state.globalStateCache
     );
+    // A `visibility` that reads the global state is evaluated in `resolvedStyle`.
+    this.updateAttributions(resolvedStyle, zoom);
 
     this.state.zoomLoadGate.delay = Math.max(0, Number(this.props.zoomLoadDelay) || 0);
     this.updateSourceTilesets(resolvedStyle);
