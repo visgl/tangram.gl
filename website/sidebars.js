@@ -22,6 +22,11 @@ module.exports = {
         {type: 'doc', id: 'basemap-layers/developer-guide/get-started', label: 'Get started'},
         {
           type: 'doc',
+          id: 'basemap-layers/developer-guide/replace-react-map-gl',
+          label: 'Replace react-map-gl and MapLibre'
+        },
+        {
+          type: 'doc',
           id: 'basemap-layers/developer-guide/style-specification-support',
           label: 'Style specification support'
         },

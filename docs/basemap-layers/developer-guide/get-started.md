@@ -64,6 +64,11 @@ yarn --cwd modules/basemap-layers test
 yarn lint
 ```
 
+## Replace react-map-gl or MapLibre
+
+To move an app from react-map-gl or a MapLibre map to `BasemapLayer`, read
+[Replace react-map-gl and MapLibre with BasemapLayer](./replace-react-map-gl.md).
+
 ## Compare with MapLibre
 
 The [split view example](/examples/basemap-layers/split-view) renders the same

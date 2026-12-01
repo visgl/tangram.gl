@@ -57,7 +57,11 @@ export default function Home() {
             <Link to="/docs/basemap-layers/developer-guide/style-specification-support">
               style specification support
             </Link>{' '}
-            for each part.
+            for each part. To move an app from react-map-gl or MapLibre, read{' '}
+            <Link to="/docs/basemap-layers/developer-guide/replace-react-map-gl">
+              Replace react-map-gl and MapLibre with BasemapLayer
+            </Link>
+            .
           </p>
         </section>
         <section className="container margin-vert--lg">

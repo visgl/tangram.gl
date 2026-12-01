@@ -55,6 +55,7 @@ page lists each part. To go on, read:
 
 - [BasemapLayer overview](basemap-layers/README.md)
 - [Get started with BasemapLayer](basemap-layers/developer-guide/get-started.md)
+- [Replace react-map-gl and MapLibre with BasemapLayer](basemap-layers/developer-guide/replace-react-map-gl.md)
 - [BasemapLayer API](basemap-layers/api-reference/basemap-layer.md)
 
 ## Classic Tangram renderer

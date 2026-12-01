@@ -18,7 +18,8 @@ style and draws the style with deck.gl layers. There is no MapLibre map: deck.gl
 owns the view, the controller and the canvas. The layer implements a subset of
 the [Mapbox Style Specification][mapbox_style_spec]. The
 [style specification support](./developer-guide/style-specification-support.md)
-page lists each part.
+page lists each part. To move an app from react-map-gl or MapLibre, read
+[Replace react-map-gl and MapLibre with BasemapLayer](./developer-guide/replace-react-map-gl.md).
 
 ```ts
 import {Deck, MapView} from '@deck.gl/core';
