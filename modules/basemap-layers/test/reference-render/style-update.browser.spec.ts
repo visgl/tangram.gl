@@ -97,6 +97,8 @@ test('a new water color draws as MapLibre draws the new style, and loads nothing
   const water = updated.layers.find((layer: any) => layer.id === 'water');
   expect(water.type).toBe('fill');
   water.paint = {...water.paint, 'fill-color': WATER};
+  // The final frame is measured: the change applies at once, without a paint transition.
+  updated.transition = {duration: 0, delay: 0};
 
   const reference = await renderMapLibre(structuredClone(updated), SCENE);
   let update: {pixels: Uint8ClampedArray; requests: number} | null = null;
