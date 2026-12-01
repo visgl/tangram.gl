@@ -175,6 +175,15 @@ describe('getWallDistances', () => {
     ]);
   });
 
+  test('measures a wall across the antimeridian the short way round', () => {
+    // On a globe, positions are measured in Web Mercator from their longitude, which jumps from
+    // 180 to -180: x from 512 to 0 common units.
+    const positions = [511.5, 0, 0, 0.5, 0, 0, 0.5, 1, 0, 511.5, 1, 0, 511.5, 0, 0];
+    expect([...getWallDistances(positions, [1, 1, 1, 1, 0], flat)]).toEqual([
+      0, 1, 1, 2, 2, 3, 3, 4, 4, 4
+    ]);
+  });
+
   test('handles no positions', () => {
     expect(getWallDistances([], [], flat)).toEqual(new Float32Array(0));
   });

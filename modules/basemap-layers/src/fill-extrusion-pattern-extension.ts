@@ -64,7 +64,7 @@ export function getWallDistances(
     result[index * 2] = distance;
     const next = index + 1 < count ? project(positions, index + 1) : null;
     if (vertexValid[index] && current && next) {
-      distance += Math.hypot(next[0] - current[0], next[1] - current[1]);
+      distance += Math.hypot(wrapWorld(next[0] - current[0]), next[1] - current[1]);
     } else {
       distance = 0;
     }
@@ -74,12 +74,23 @@ export function getWallDistances(
   return result;
 }
 
+/** The size of the world in common units. */
+const WORLD_SIZE = 512;
+
+/**
+ * An x difference the short way round the world. On a globe, x comes from a longitude that jumps
+ * from 180 to -180 degrees; no wall is half the world long.
+ */
+function wrapWorld(dx: number): number {
+  return dx - WORLD_SIZE * Math.round(dx / WORLD_SIZE);
+}
+
 /** The Web Mercator common position of a longitude and latitude, in degrees. */
 function lngLatToCommon(longitude: number, latitude: number): number[] {
   const phi = (latitude * Math.PI) / 180;
   return [
-    ((longitude + 180) / 360) * 512,
-    ((Math.PI + Math.log(Math.tan(Math.PI / 4 + phi / 2))) / (2 * Math.PI)) * 512
+    ((longitude + 180) / 360) * WORLD_SIZE,
+    ((Math.PI + Math.log(Math.tan(Math.PI / 4 + phi / 2))) / (2 * Math.PI)) * WORLD_SIZE
   ];
 }
 
