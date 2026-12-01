@@ -124,8 +124,15 @@ function render(
   {
     mode = 'map',
     viewState = VIEW_STATE,
-    layer
-  }: {mode?: 'map' | 'globe'; viewState?: object; layer?: BasemapLayer} = {}
+    layer,
+    basemapProps
+  }: {
+    mode?: 'map' | 'globe';
+    viewState?: object;
+    layer?: BasemapLayer;
+    /** More props of the `BasemapLayer`. */
+    basemapProps?: object;
+  } = {}
 ): Promise<Uint8ClampedArray> {
   release();
   parent = document.createElement('div');
@@ -171,7 +178,12 @@ function render(
       viewState: viewState as any,
       layers: [
         layer?.clone({mode}) ||
-          new BasemapLayer({id: 'basemap', mode, style: structuredClone(style) as any})
+          new BasemapLayer({
+            id: 'basemap',
+            mode,
+            style: structuredClone(style) as any,
+            ...basemapProps
+          })
       ],
       onAfterRender: () => {
         if (!isLoaded()) {
@@ -300,6 +312,18 @@ function recordLogErrors(callback: () => void): string[] {
   return errors;
 }
 
+/** A terrarium PNG tile of 256 pixels at one elevation. */
+async function getFlatTerrariumTile(elevation: number): Promise<Blob> {
+  const value = elevation + 32768;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const context = canvas.getContext('2d')!;
+  context.fillStyle = `rgb(${Math.floor(value / 256)}, ${Math.floor(value) % 256}, 0)`;
+  context.fillRect(0, 0, 256, 256);
+  return new Promise(resolve => canvas.toBlob(blob => resolve(blob!), 'image/png'));
+}
+
 describe('style terrain', () => {
   test('draws the basemap on the terrain surface', async () => {
     const flat = await render(getStyle(), {viewState: PITCHED});
@@ -357,5 +381,22 @@ describe('style terrain', () => {
     const types = new Set(picked.map(info => info.object?.geometry?.type));
     expect(types).toContain('Polygon');
     expect(types).toContain('LineString');
+  }, 120_000);
+
+  test('the skirts close the gaps between tiles of very different heights', async () => {
+    // A checkerboard of plateaus at 2000 m and tiles without data, which are flat at 0 m.
+    const plateau = await getFlatTerrariumTile(2000);
+    const fetch = async (url: string) => {
+      const match = /\/(\d+)\/(\d+)\/(\d+)\.png/.exec(String(url));
+      return match && (Number(match[2]) + Number(match[3])) % 2 === 0
+        ? new Response(plateau, {headers: {'Content-Type': 'image/png'}})
+        : new Response(null, {status: 404});
+    };
+    const pixels = await render(getStyle({source: 'dem'}), {
+      viewState: PITCHED,
+      basemapProps: {loadOptions: {fetch}}
+    });
+    await writeOutput('skirts', pixels);
+    expect(clearShare(pixels)).toBeLessThan(0.02);
   }, 120_000);
 });

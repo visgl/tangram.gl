@@ -61,6 +61,9 @@ export function getStyleTerrain(style: ResolvedBasemapStyle | null | undefined):
 /** The most segments of a terrain tile's mesh along one side, as MapLibre's terrain mesh. */
 const MAX_MESH_SEGMENTS = 128;
 
+/** The circumference of the Web Mercator sphere, in meters. */
+const EARTH_CIRCUMFERENCE = 2 * Math.PI * 6378137;
+
 /** A terrain tile's mesh, in the format of `SimpleMeshLayer`. */
 export type TerrainMesh = {
   attributes: {
@@ -89,7 +92,7 @@ function mercatorYToLatitude(y: number): number {
  * the four pixels around it, as a texture filter samples it there. The pixels past the edges come
  * from the loaded neighbors (see `getBorderedElevations`), so that adjacent tiles of one zoom
  * share their edge points. The skirt hangs below the edges, and closes the gaps to tiles of
- * another zoom. Rows are spaced evenly in Web Mercator, as the pixels of the tile are.
+ * another zoom and to tiles without data. Rows are spaced evenly in Web Mercator, as the pixels of the tile are.
  */
 export function createTerrainMesh(
   dem: DemTile,
@@ -143,14 +146,16 @@ export function createTerrainMesh(
   for (let i = 0; i < segments; i++) edge.push(segments + i * side);
   for (let i = 0; i < segments; i++) edge.push(gridCount - 1 - i);
   for (let i = 0; i < segments; i++) edge.push((segments - i) * side);
-  // Deep enough to reach the surface of a neighbor of another zoom, which differs from this tile
-  // by less than the range of its elevations.
-  const skirtHeight = Math.max(maxElevation - minElevation, 0) + 1;
+  // Deep enough to reach the surface of a neighbor of another zoom, and of a neighbor without data,
+  // which is flat at sea level: below sea level and the tile, by a fifth of the tile width, as the
+  // skirt of MapLibre GL JS.
+  const skirtLength = (EARTH_CIRCUMFERENCE * Math.abs(east - west)) / 360 / 5;
+  const skirtBottom = Math.min(minElevation, 0) - skirtLength;
   edge.forEach((gridIndex, i) => {
     const index = gridCount + i;
     positions[index * 3] = positions[gridIndex * 3];
     positions[index * 3 + 1] = positions[gridIndex * 3 + 1];
-    positions[index * 3 + 2] = positions[gridIndex * 3 + 2] - skirtHeight;
+    positions[index * 3 + 2] = skirtBottom;
     texCoords[index * 2] = texCoords[gridIndex * 2];
     texCoords[index * 2 + 1] = texCoords[gridIndex * 2 + 1];
   });
@@ -185,7 +190,7 @@ export function createTerrainMesh(
     header: {
       vertexCount,
       boundingBox: [
-        [west, south, minElevation - skirtHeight],
+        [west, south, skirtBottom],
         [east, north, maxElevation]
       ]
     }

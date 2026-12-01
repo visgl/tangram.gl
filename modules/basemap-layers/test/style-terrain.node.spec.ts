@@ -104,6 +104,22 @@ describe('createTerrainMesh', () => {
     expect(positions[25 * 3 + 2]).toBeLessThan(positions[2] - 300);
   });
 
+  test('the skirt reaches a flat neighbor at sea level, and lower neighbors', () => {
+    // A plateau tile of zoom 11, beside tiles without data, which are flat at 0 m.
+    const size = 360 / 2 ** 11;
+    const zoom11 = {west: 0, south: 0, east: size, north: size};
+    const plateau = createTerrainMesh(demOf(4, () => 2000), zoom11, 1).attributes.POSITION.value;
+    const flat = createTerrainMesh(demOf(1, () => 0), zoom11, 0).attributes.POSITION.value;
+    // As MapLibre GL JS: a skirt of at least a fifth of the tile width, below sea level.
+    const skirtLength = (2 * Math.PI * 6378137) / 2 ** 11 / 5;
+    for (let index = 25; index < 41; index++) {
+      expect(plateau[index * 3 + 2]).toBeLessThanOrEqual(-skirtLength);
+    }
+    for (let index = 4; index < 8; index++) {
+      expect(flat[index * 3 + 2]).toBeLessThanOrEqual(-skirtLength);
+    }
+  });
+
   test('adjacent tiles share their edge elevations', () => {
     const west = demOf(4, x => x * 10);
     const east = demOf(4, x => 1000 + x * 10);
