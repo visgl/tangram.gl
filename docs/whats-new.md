@@ -8,6 +8,10 @@ Copyright (c) vis.gl contributors
 
 ## 1.0.0-alpha.0 — vis.gl integration line
 
+- `BasemapLayer` draws `fill-extrusion-pattern` on WebGL and WebGPU. The sprite
+  image repeats on the roofs and along and up the walls, as in MapLibre GL JS, and
+  the style's `light` shades it.
+
 - Website examples lazy-load installed workspace modules through Docusaurus.
   Standalone Deck, WebXR, projected and terrain pages bundle their npm dependencies
   normally, without import maps, esm.sh or a separate math.gl asset build.

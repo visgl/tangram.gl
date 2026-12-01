@@ -122,6 +122,10 @@ import {
   FillExtrusionLightingExtension
 } from './fill-extrusion-lighting-extension';
 import {
+  FillExtrusionPatternExtension,
+  getPatternRowOffset
+} from './fill-extrusion-pattern-extension';
+import {
   MAX_ZOOM_PAINT_PARTS,
   ZOOM_PAINT_FILL_COLOR_ROW,
   ZOOM_PAINT_INTERPOLATION_ROW,
@@ -460,6 +464,27 @@ const EXTRUSION_PARAMETERS = {
   depthCompare: 'less-equal',
   cullMode: 'none'
 } as any;
+
+/**
+ * A pattern's transparent pixels show what lies behind a face. As in MapLibre GL JS, the faces
+ * that look away from the camera are not drawn, so they do not show the inside of the building.
+ * deck.gl winds the faces in the data's coordinates: where the model matrix mirrors them, as in a
+ * map's tile coordinates, whose y grows south, a face that looks out turns clockwise on the screen.
+ */
+const PATTERN_EXTRUSION_PARAMETERS = {
+  ...EXTRUSION_PARAMETERS,
+  cullMode: 'back',
+  frontFace: 'ccw'
+} as any;
+const MIRRORED_PATTERN_EXTRUSION_PARAMETERS = {
+  ...PATTERN_EXTRUSION_PARAMETERS,
+  frontFace: 'cw'
+} as any;
+
+/** Whether a column-major model matrix mirrors the ground plane: its x-y part has a negative determinant. */
+function isMirroringMatrix(matrix: ArrayLike<number> | null | undefined): boolean {
+  return Boolean(matrix) && matrix![0] * matrix![5] - matrix![1] * matrix![4] < 0;
+}
 
 /** The latest evaluated paint per style layer, reused across tiles within one zoom step. */
 const paintCache = new WeakMap<
@@ -2325,7 +2350,15 @@ function createStyledVectorSubLayer({
   }
 
   if (styleLayer.type === 'fill-extrusion') {
-    return createExtrusionSubLayer({props, styleLayer, features, zoom, light, featureState});
+    return createExtrusionSubLayers({
+      props,
+      styleLayer,
+      features,
+      zoom,
+      light,
+      featureState,
+      spriteAtlases
+    });
   }
 
   if (styleLayer.type === 'line') {
@@ -4318,19 +4351,7 @@ function getExtrusionBounds(height: unknown, base: unknown): [number, number] {
   return [Math.min(Math.max(0, Number(base ?? 0) || 0), top), top];
 }
 
-/**
- * Draws a `fill-extrusion` style layer as extruded polygons, from `fill-extrusion-base` to
- * `fill-extrusion-height`, in meters. `fill-extrusion-opacity` applies to the whole layer, as in
- * MapLibre, and the alpha of `fill-extrusion-color` is ignored.
- */
-function createExtrusionSubLayer({
-  props,
-  styleLayer,
-  features,
-  zoom,
-  light = DEFAULT_FILL_EXTRUSION_LIGHT,
-  featureState
-}: {
+type ExtrusionSubLayerOptions = {
   props: any;
   styleLayer: BasemapStyleLayer;
   features: any[];
@@ -4338,7 +4359,50 @@ function createExtrusionSubLayer({
   light?: FillExtrusionLight;
   /** The feature states the style layer's paint reads, if it reads any. */
   featureState?: FeatureStateLookup;
-}) {
+  /** The sprites of `fill-extrusion-pattern`. */
+  spriteAtlases?: SpriteAtlas[] | null;
+};
+
+/**
+ * Draws a `fill-extrusion` style layer. With `fill-extrusion-pattern`, it draws a sublayer per
+ * sprite of the features' images (see `getFillPatternGroups`), and nothing for features whose
+ * image is in no loaded sprite, as in MapLibre GL JS; it draws nothing while the sprites load.
+ */
+function createExtrusionSubLayers(options: ExtrusionSubLayerOptions) {
+  const {styleLayer, features, zoom, spriteAtlases} = options;
+  if (styleLayer.paint?.['fill-extrusion-pattern'] === undefined) {
+    return createExtrusionSubLayer(options);
+  }
+  const groups = getFillPatternGroups(
+    features,
+    styleLayer,
+    zoom,
+    spriteAtlases,
+    'fill-extrusion-pattern'
+  );
+  return groups.map(pattern =>
+    createExtrusionSubLayer({...options, features: pattern.features}, pattern, groups.length > 1)
+  );
+}
+
+/**
+ * Draws a `fill-extrusion` style layer as extruded polygons, from `fill-extrusion-base` to
+ * `fill-extrusion-height`, in meters. `fill-extrusion-opacity` applies to the whole layer, as in
+ * MapLibre, and the alpha of `fill-extrusion-color` is ignored. With a `pattern`, the roofs and
+ * walls draw its images in place of `fill-extrusion-color`, shaded by the light.
+ */
+function createExtrusionSubLayer(
+  {
+    props,
+    styleLayer,
+    features,
+    zoom,
+    light = DEFAULT_FILL_EXTRUSION_LIGHT,
+    featureState
+  }: ExtrusionSubLayerOptions,
+  pattern?: FillPatternGroup,
+  suffixPatternId?: boolean
+) {
   const paint = getPaint(styleLayer, zoom);
   const color = getStyleAccessor(
     styleLayer,
@@ -4368,9 +4432,11 @@ function createExtrusionSubLayer({
   // `fill-extrusion-translate` moves the whole extrusion, walls and roof, on the ground.
   const translates = styleLayer.paint?.['fill-extrusion-translate'] !== undefined;
 
+  const id = getStyleSubLayerId(props.id, styleLayer.id);
+
   return getTileGeoJsonLayer(props, {
     ...baseProps,
-    id: getStyleSubLayerId(props.id, styleLayer.id),
+    id: suffixPatternId && pattern ? `${id}-pattern-${pattern.atlasIndex}` : id,
     [STYLE_LAYER_IDS]: [styleLayer.id],
     data: getRaisedFeatures(features, styleLayer, base),
     opacity: (baseProps.opacity ?? 1) * (paint['fill-extrusion-opacity'] ?? 1),
@@ -4379,20 +4445,37 @@ function createExtrusionSubLayer({
     stroked: false,
     drawsLineStrings: false,
     wireframe: false,
-    getFillColor: color.value as any,
+    // A pattern's images supply the colors, and the light multiplies them.
+    getFillColor: pattern ? PATTERN_EXTRUSION_COLOR : (color.value as any),
     getElevation: elevation.value as any,
     updateTriggers: {
-      getFillColor: color.updateTrigger,
-      getElevation: elevation.updateTrigger
+      getFillColor: pattern ? undefined : color.updateTrigger,
+      getElevation: elevation.updateTrigger,
+      ...(pattern
+        ? {getFillPatternScale: Math.floor(zoom), getFillPatternOffset: Math.floor(zoom)}
+        : {})
     },
     getPointRadius: 0,
     pointRadiusMinPixels: 0,
-    parameters: EXTRUSION_PARAMETERS,
+    parameters: !pattern
+      ? EXTRUSION_PARAMETERS
+      : isMirroringMatrix(props.modelMatrix)
+        ? MIRRORED_PATTERN_EXTRUSION_PARAMETERS
+        : PATTERN_EXTRUSION_PARAMETERS,
     extensions: [
       ...(baseProps.extensions || []),
+      // The pattern before the light, which shades it in the fragment stage on WebGPU.
+      ...(pattern ? [FILL_PATTERN_EXTENSION] : []),
       FILL_EXTRUSION_LIGHTING_EXTENSION,
+      ...(pattern ? [FILL_EXTRUSION_PATTERN_EXTENSION] : []),
       ...(translates ? [FILL_TRANSLATE_EXTENSION] : [])
     ],
+    ...(pattern
+      ? {
+          ...getFillPatternProps(pattern, zoom),
+          getFillPatternOffset: getPatternRowOffset(pattern, zoom)
+        }
+      : {}),
     ...(translates ? getTranslateProps(styleLayer, zoom, 'fill-extrusion') : {}),
     fillExtrusionLight: light,
     fillExtrusionVerticalGradient: paint['fill-extrusion-vertical-gradient'] ?? true
@@ -4401,6 +4484,10 @@ function createExtrusionSubLayer({
 
 /** Shared by every extrusion sublayer, so deck.gl does not see their extensions change. */
 const FILL_EXTRUSION_LIGHTING_EXTENSION = new FillExtrusionLightingExtension();
+/** The color of a patterned extrusion, which the light shades and the pattern multiplies. */
+const PATTERN_EXTRUSION_COLOR = [255, 255, 255, 255];
+/** `fill-extrusion-pattern`'s walls and light, shared by every patterned extrusion. */
+const FILL_EXTRUSION_PATTERN_EXTENSION = new FillExtrusionPatternExtension();
 
 /** The latest evaluated `light` per style `light` object, reused within one zoom step. */
 const fillExtrusionLightCache = new WeakMap<
