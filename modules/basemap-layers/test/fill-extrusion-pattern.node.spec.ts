@@ -184,6 +184,19 @@ describe('getWallDistances', () => {
     ]);
   });
 
+  test('reads only the vertices in use of a pooled buffer', () => {
+    // deck.gl reuses typed arrays: past the vertices in use, a buffer holds older values.
+    const positions = [0, 0, 0, 3, 0, 0, 0, 0, 0, 1e9, 1e9, 0];
+    const vertexValid = [1, 1, 0, 1];
+    const project = (values: ArrayLike<number>, index: number) => {
+      if (values[index * 3] > 1e6) {
+        throw new Error('invalid latitude');
+      }
+      return flat(values, index);
+    };
+    expect([...getWallDistances(positions, vertexValid, project, 3)]).toEqual([0, 3, 3, 6, 6, 6]);
+  });
+
   test('handles no positions', () => {
     expect(getWallDistances([], [], flat)).toEqual(new Float32Array(0));
   });

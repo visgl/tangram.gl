@@ -48,15 +48,15 @@ export type FlatPositionProjector = (positions: ArrayLike<number>, index: number
  * The distance along its ring at the start and at the end of the wall from each vertex to the
  * next, in the units of `project`, two values per vertex. A ring starts at 0, as in MapLibre GL
  * JS, after each vertex whose `vertexValid` is 0 (the end of a ring, or an edge that draws no
- * wall), which has no wall: its start and end are equal.
+ * wall), which has no wall: its start and end are equal. `count` is the number of vertices in use:
+ * deck.gl reuses typed arrays, which can hold older values past them.
  */
 export function getWallDistances(
   positions: ArrayLike<number>,
   vertexValid: ArrayLike<number>,
   project: FlatPositionProjector,
-  positionSize = 3
+  count = Math.floor(positions.length / 3)
 ): Float32Array {
-  const count = Math.floor(positions.length / positionSize);
   const result = new Float32Array(count * 2);
   let distance = 0;
   let current = count > 0 ? project(positions, 0) : null;
@@ -128,7 +128,8 @@ function calculateWallDistances(this: Layer, attribute: any): void {
   attribute.value = getWallDistances(
     polygonTesselator.get('positions'),
     polygonTesselator.get('vertexValid'),
-    getFlatPositionProjector(this)
+    getFlatPositionProjector(this),
+    polygonTesselator.instanceCount
   );
 }
 
