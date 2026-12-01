@@ -6,6 +6,10 @@ Copyright (c) vis.gl contributors
 
 # What's New
 
+## December 2026
+
+- Point labels with `text-rotation-alignment: map` turn with the map, as MapLibre GL JS draws them. With `map` or `auto` `text-pitch-alignment`, the text lies flat in the map plane along the map's east. With `viewport` pitch alignment, it is an upright billboard turned to the map's east on the screen, also on a globe. Collision boxes turn and tilt with the text. Before, such labels were upright billboards that did not turn. See [Style specification support](./developer-guide/style-specification-support.md#symbols).
+
 ## November 2026
 
 - Geographic `FirstPersonView` scales pixel-sized billboard text, sprite icons and fitted shields together with their collision bounds. Viewport-pitched line text faces the first-person camera and turns with the line. WebGL `MapView` still curves map-aligned text along the line. The first-person background stays local with a distant far plane or wrapped longitudes.
