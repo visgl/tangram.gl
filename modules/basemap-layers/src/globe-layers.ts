@@ -464,7 +464,7 @@ const EXTRUSION_PARAMETERS = {
 /** The latest evaluated paint per style layer, reused across tiles within one zoom step. */
 const paintCache = new WeakMap<
   BasemapStyleLayer,
-  {zoomBucket: number; paint: Record<string, any>}
+  {zoomBucket: number; input: unknown; paint: Record<string, any>}
 >();
 
 /**
@@ -474,14 +474,15 @@ const paintCache = new WeakMap<
 function getPaint(layer: BasemapStyleLayer, zoom: number): Record<string, any> {
   const zoomBucket = getZoomBucket(zoom);
   const cached = paintCache.get(layer);
-  if (cached && cached.zoomBucket === zoomBucket) {
+  // A paint transition gives its layer a new `paint` object at each frame.
+  if (cached && cached.zoomBucket === zoomBucket && cached.input === layer.paint) {
     return cached.paint;
   }
   const properties = parseProperties(layer, {zoom: zoomBucket});
   const paint = Object.fromEntries(
     properties.map(entry => [Object.keys(entry)[0], Object.values(entry)[0]])
   );
-  paintCache.set(layer, {zoomBucket, paint});
+  paintCache.set(layer, {zoomBucket, input: layer.paint, paint});
   return paint;
 }
 

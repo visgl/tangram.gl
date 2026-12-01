@@ -105,6 +105,10 @@ style applies in the same update, without a load, and the next frame draws it. A
 source, the sprite or the glyphs loads the style as above. Give a new style object for each
 change: the same object again does nothing, also when it was changed in place.
 
+A paint value that changes this way goes to its new value over the style's `transition`, as in
+MapLibre GL JS: 300 ms with no delay by default, or the `duration` and `delay` of the property's
+`<property>-transition`. A style that loads draws its values at once.
+
 On WebGL, the line dash atlas holds up to 4,096 distinct patterns per loaded module, with up to 32 dashes per pattern. When the atlas is full, the layer logs a warning once and new patterns draw as one dash and one gap per period. Each keeps the total dash and gap lengths. Patterns longer than 32 dashes and all WebGPU patterns use the same merged rendering.
 
 ### `mode`
@@ -491,7 +495,8 @@ not draw an attribution control. Defaults to `null`.
 
 `BasemapLayer.isLoaded`, and thus deck.gl's `Deck.isLoaded`, is `false` while the style resolves,
 while its sprites load, and while the tiles of the current viewport load, as `TileLayer.isLoaded`.
-A style, a sprite or a tile that failed to load counts as loaded.
+It is also `false` while a paint transition runs, as MapLibre GL JS's `loaded()`. A style, a
+sprite or a tile that failed to load counts as loaded.
 
 ## Draping on terrain (experimental)
 
