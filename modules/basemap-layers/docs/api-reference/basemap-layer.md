@@ -14,14 +14,14 @@ Copyright (c) vis.gl contributors
 
 Recommended example:
 
-- [BasemapLayer MapView](/examples/layers/basemap-layer-map-view) for validating the standard 2D `MapView` render path
+- [BasemapLayer MapView](/examples/basemap-layers/map-view) for validating the standard 2D `MapView` render path
 
 ## Installation
 
 The package has eight peer dependencies. Install them with it:
 
 ```sh
-yarn add @tangram.gl/basemap-layers \
+yarn add @tangram.gl/basemap-layers@10.0.0-alpha.3 \
   @deck.gl/core@10.0.0-alpha.3 @deck.gl/layers@10.0.0-alpha.3 \
   @deck.gl/geo-layers@10.0.0-alpha.3 @deck.gl/extensions@10.0.0-alpha.3 \
   @deck.gl-community/layers@10.0.0-alpha.4 \
@@ -225,7 +225,7 @@ Type: `string | ((fontStack: string[]) => string | Partial<LabelFont> | null) | 
 
 Draws labels with the browser's fonts instead of the style's `glyphs`. By default, labels are
 drawn with the style's glyphs, and a style without `glyphs` maps each symbol layer's `text-font`
-to a CSS font (see [Label fonts](/docs/modules/basemap-layers#label-fonts)). Defaults to `null`.
+to a CSS font (see [Label fonts](https://vis.gl/tangram.gl/docs/basemap-layers#label-fonts)). Defaults to `null`.
 
 - A string replaces the CSS family list for every label. The weight and style still come from
   `text-font`. `'Monaco, monospace'` restores the font used before `text-font` was read.
@@ -752,7 +752,7 @@ Queries a caller-owned displayed terrain surface. See [Terrain queries](#terrain
 
 ### `getLabelFont(fontStack)`
 
-Returns the CSS font (`fontFamily`, `fontWeight` and `fontStyle`) that a `text-font` stack maps to, when the style has no `glyphs` (see [Label fonts](/docs/modules/basemap-layers#label-fonts)).
+Returns the CSS font (`fontFamily`, `fontWeight` and `fontStyle`) that a `text-font` stack maps to, when the style has no `glyphs` (see [Label fonts](https://vis.gl/tangram.gl/docs/basemap-layers#label-fonts)).
 
 ### `GlyphStore`
 
@@ -834,4 +834,4 @@ new Deck({
 });
 ```
 
-For a flat-map reference implementation that avoids globe-specific behavior, see the [BasemapLayer MapView example](/examples/layers/basemap-layer-map-view).
+For a flat-map reference implementation that avoids globe-specific behavior, see the [BasemapLayer MapView example](/examples/basemap-layers/map-view).
