@@ -9,6 +9,7 @@ Copyright (c) vis.gl contributors
 ## December 2026
 
 - `text-translate`, `text-translate-anchor`, `icon-translate` and `icon-translate-anchor` move a symbol's text and icon as MapLibre GL JS moves them: by the offset in pixels on the ground, turned with the map, or with the screen for `viewport`. Labels and icons collide where they are drawn. Zoom expressions are evaluated at the stepped zoom. WebGL only. See [Symbols](./developer-guide/style-specification-support.md#symbols).
+- Point labels with `text-rotation-alignment: map` turn with the map, as MapLibre GL JS draws them. With `map` or `auto` `text-pitch-alignment`, the text lies flat in the map plane along the map's east. With `viewport` pitch alignment, it is an upright billboard turned to the map's east on the screen, also on a globe. Collision boxes turn and tilt with the text. Before, such labels were upright billboards that did not turn. See [Style specification support](./developer-guide/style-specification-support.md#symbols).
 
 ## November 2026
 
