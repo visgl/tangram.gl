@@ -520,8 +520,39 @@ describe('circle layers', () => {
     expect(layer.props.parameters.depthWriteEnabled).toBe(false);
   });
 
-  test('circles face the viewer on a globe, whatever their pitch alignment', () => {
-    const layers = [circle({'circle-pitch-alignment': 'map'})];
-    expect(render(layers, [point()], 12, {mode: 'globe'})[0].props.billboard).toBe(true);
+  test('on a globe, circles lie on the sphere with a map pitch alignment', () => {
+    const render$ = (paint: Record<string, unknown>) =>
+      render([circle(paint)], [point()], 12, {mode: 'globe'})[0].props;
+    expect(render$({'circle-pitch-alignment': 'map'}).billboard).toBe(false);
+    expect(render$({'circle-pitch-alignment': 'viewport'}).billboard).toBe(true);
+    expect(render$({}).billboard).toBe(true);
+    // Back-face culling hides the circles on the sphere that lie past the horizon.
+    expect(render$({'circle-pitch-alignment': 'map'}).parameters.cullMode).toBe('back');
+  });
+
+  test.each([
+    ['webgl', 'glsl', /size \*= circlePitchScale_center\.w \/ project\.focalDistance;/],
+    ['webgpu', 'wgsl', /\*size = \*size \* \(center\.w \/ project\.focalDistance\);/]
+  ] as const)('a viewport circle-pitch-scale scales the size by the depth of the center on %s', (
+    type,
+    language,
+    source
+  ) => {
+    const pitchScale = (paint: Record<string, unknown>) =>
+      (props(paint).extensions || []).filter(
+        (extension: LayerExtension) =>
+          (extension.constructor as any).extensionName === 'CirclePitchScaleViewportExtension'
+      );
+    expect(pitchScale({})).toEqual([]);
+    expect(pitchScale({'circle-pitch-scale': 'map'})).toEqual([]);
+    const [extension] = pitchScale({'circle-pitch-scale': 'viewport'});
+    // Every sublayer shares one instance, so its extensions do not change between tiles.
+    expect(pitchScale({'circle-pitch-scale': 'viewport', 'circle-radius': 3})[0]).toBe(extension);
+    const layer: any = {context: {device: {type}}};
+    const {plugins} = extension.getShaders.call(layer, extension);
+    expect(plugins.map((plugin: any) => plugin.name)).toEqual(['circlePitchScaleViewport']);
+    expect(plugins[0].injections).toContainEqual(
+      expect.objectContaining({stage: 'vertex', target: 'DECKGL_FILTER_SIZE', [language]: expect.stringMatching(source)})
+    );
   });
 });

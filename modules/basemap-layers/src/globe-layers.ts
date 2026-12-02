@@ -2341,7 +2341,6 @@ function createStyledVectorSubLayer({
       features,
       zoom,
       featureState,
-      globe: mode === 'globe',
       webgpu: Boolean(props[WEBGPU_DEVICE]),
       styleProps,
       translate:
@@ -2350,7 +2349,8 @@ function createStyledVectorSubLayer({
           : getTranslateProps(styleLayer, zoom, 'circle'),
       // Depth-tested against the globe without writing depth: a circle's quad, blur and
       // antialiased edge included, would otherwise cut holes in the circles drawn after it.
-      // Circles face the viewer, so back-face culling does not hide those on the far side.
+      // Back-face culling hides the circles that lie on the globe past its horizon. Billboards face
+      // the viewer, so ScatterplotLayer's shader hides those.
       parameters: {
         ...getTileParameters(mode),
         depthCompare: 'less-equal',
@@ -3054,8 +3054,8 @@ export const MIN_GAP_LINE_CENTER = 0.01;
  * `width` pixels wide, that is, no `lineWidthMinPixels`/`lineWidthMaxPixels` clamp applies.
  *
  * deck.gl offsets by widening the stroke and masking it across the line, not by offsetting the
- * path, so the outside of a sharp corner breaks open and the two lines of a gap end in separate
- * stubs rather than one cap. Offsetting the path belongs in deck.gl's `PathStyleExtension`.
+ * path. On WebGL, `GapCapOffsetExtension` cuts the joins and caps of the wide stroke to the offset
+ * line's own, and a gap's round caps are drawn by a sublayer of their own.
  */
 export function getLineOffset(
   offset: number,
@@ -4088,19 +4088,26 @@ function createGeometrySubLayer({
 
   const offsetValue = lineOffset?.value;
   const drawsGap = gapWidth && (typeof gapWidth.value === 'function' || gapWidth.value > 0);
-  const takesSquareGapCap = drawsGap && lineShape?.lineCapSquare;
   const getOffsetValues = (feature: any) =>
     typeof offsetValue === 'function' ? offsetValue(feature) : offsetValue!;
   const getOffset = (side: number) => (feature: any) => {
     const [offset, gap, width, blur] = getOffsetValues(feature);
     return getLineOffset(offset, gap, width, side, blur);
   };
-  const getSquareGapCap = (feature: any) => {
+  // How far the outer edge of a gap's line is from the gap's center: the reach of a square cap,
+  // and of the gap's joins (see GapCapOffsetExtension).
+  const getGapEdge = (side: number) => (feature: any) => {
     const [, gap, width] = getOffsetValues(feature);
-    return gap > 0 && width > 0 ? gap / 2 + width : 0;
+    return gap > 0 && width > 0 ? side * (gap / 2 + width) : 0;
   };
   const offsetTrigger =
     typeof offsetValue === 'function' ? lineOffset?.updateTrigger : offsetValue;
+  // MapLibre draws a gap as one stroke with a hole, whose round caps join the gap's two lines in a
+  // half ring. The two lines end flat, and a third sublayer draws the rings (WebGL only, and not
+  // between dashes).
+  const drawsCapRing = Boolean(
+    drawsGap && lineShape?.lineCapRounded && !dashArray && !isFill && !props[WEBGPU_DEVICE]
+  );
   const getBlurGap = (side: number) =>
     gapOffset && typeof gapOffset.value !== 'function'
       ? {blurGapSide: side, blurGapOffset: gapOffset.value}
@@ -4216,7 +4223,7 @@ function createGeometrySubLayer({
       : {}),
     ...(translatesLine ? getTranslateProps(first.styleLayer, zoom, 'line') : {}),
     ...(offsetValue ? {getOffset: getOffset(1)} : {}),
-    ...(takesSquareGapCap ? {getSquareGapCap} : {}),
+    ...(drawsGap ? {getGapEdge: getGapEdge(1)} : {}),
     ...(lineDashArray
       ? {
           getDashArray: lineDashArray.value as any,
@@ -4251,7 +4258,7 @@ function createGeometrySubLayer({
         : {}),
       getDashArray: lineDashArray?.updateTrigger,
       getOffset: offsetTrigger,
-      getSquareGapCap: takesSquareGapCap ? offsetTrigger : undefined,
+      getGapEdge: drawsGap ? offsetTrigger : undefined,
       getBlur: lineBlur?.updateTrigger,
       getLinePattern: linePattern ? Math.floor(zoom) : undefined,
       getLinePatternWidth: linePatternWidth?.updateTrigger,
@@ -4262,6 +4269,7 @@ function createGeometrySubLayer({
     lineCapRounded: false,
     lineJointRounded: false,
     ...lineShape,
+    ...(drawsCapRing ? {lineCapRounded: false} : {}),
     getPointRadius: 0,
     pointRadiusMinPixels: 0,
     parameters: getTileParameters(mode, depthTested)
@@ -4275,12 +4283,43 @@ function createGeometrySubLayer({
   // objects and indices stay those of the features. Features without a gap draw only once.
   const getGap = gapWidth.value;
   const getWidth = styles[0].lineWidth.value;
+  // A gap's lines of no width draw no ring: MapLibre's stroke then ends inside its own hole.
+  const getRingWidth = (feature: any) => {
+    const [, gap, width] = getOffsetValues(feature);
+    return gap > 0 && width > 0 ? gap + 2 * width : width;
+  };
+  const capRing = drawsCapRing
+    ? [
+        getTileGeoJsonLayer(props, {
+          ...layerProps,
+          id: `${layerProps.id}-gap-cap`,
+          lineCapRounded: true,
+          offsetCapRing: true,
+          // Centered on the gap, as wide as the gap and its two lines, with the gap as its hole.
+          getLineWidth: getRingWidth,
+          getOffset: (feature: any) => {
+            const ringWidth = getRingWidth(feature);
+            return ringWidth > 0 ? getOffsetValues(feature)[0] / ringWidth : 0;
+          },
+          getGapEdge: (feature: any) => Math.max(0, getOffsetValues(feature)[1]) / 2,
+          blurGapSide: 0,
+          blurGapOffset: 0,
+          updateTriggers: {
+            ...layerProps.updateTriggers,
+            getLineWidth: offsetTrigger,
+            getOffset: offsetTrigger,
+            getGapEdge: offsetTrigger
+          }
+        })
+      ]
+    : [];
   return [
     layer,
     getTileGeoJsonLayer(props, {
       ...layerProps,
       id: `${layerProps.id}-gap`,
       getOffset: getOffset(-1),
+      getGapEdge: getGapEdge(-1),
       ...getBlurGap(-1),
       ...(typeof getGap === 'function'
         ? {
@@ -4300,7 +4339,8 @@ function createGeometrySubLayer({
             }
           }
         : {})
-    })
+    }),
+    ...capRing
   ];
 }
 
