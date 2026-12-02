@@ -11,6 +11,7 @@ import {BasemapLayer} from '@tangram.gl/basemap-layers';
 import {defineBackendPaintTests} from '../../modules/basemap-layers/test/backend-paint-tests';
 import {defineExtrusionPatternTests} from '../../modules/basemap-layers/test/extrusion-pattern-tests';
 import {defineFillStyleTests} from '../../modules/basemap-layers/test/fill-style-tests';
+import {defineSkyTests} from '../../modules/basemap-layers/test/sky-tests';
 import {defineTranslateTests} from '../../modules/basemap-layers/test/translate-tests';
 import {RenderingHarness, readCanvasPixels} from './harness';
 
@@ -27,6 +28,7 @@ defineBackendPaintTests(options);
 defineFillStyleTests(options);
 defineExtrusionPatternTests(options);
 defineTranslateTests(options);
+defineSkyTests(options);
 
 test(`${__TEST_DEVICE__}: viewport-pitched road text billboards and follows the line in FirstPersonView`, async () => {
   const harness = new RenderingHarness('first-person');

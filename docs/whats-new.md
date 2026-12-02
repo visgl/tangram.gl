@@ -109,6 +109,10 @@ Copyright (c) vis.gl contributors
   math.gl 5.0.0-alpha.18 and optional loaders.gl 5.0.0-alpha.11 adapters.
   The community playground uses loaders.gl 4.5.3; its Arrow dependency is
   patched to the same release to avoid the older package's stale 4.4 core peer.
+- `BasemapLayer` draws the style's `sky` as MapLibre GL JS does: the sky and the
+  horizon above a pitched map, and the sky and the atmosphere around a globe, on
+  WebGL and WebGPU, when the `atmosphere` prop is `true`. The prop still
+  defaults to `false`. A style without `sky` draws no sky. Fog is not drawn.
 
 This is an alpha boundary. Renderer and adapter APIs may change before a
 stable release.
