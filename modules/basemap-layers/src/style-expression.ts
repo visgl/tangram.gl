@@ -402,3 +402,76 @@ export function evaluateStyleLight(light: unknown, zoom: number): EvaluatedStyle
   }
   return evaluated;
 }
+
+/**
+ * A style's `sky`, evaluated at one zoom. Colors are `[r, g, b, a]`, RGB in 0-255 and not
+ * premultiplied; blends are numbers in 0-1.
+ */
+export type EvaluatedStyleSky = {
+  'sky-color': [number, number, number, number];
+  'horizon-color': [number, number, number, number];
+  'fog-color': [number, number, number, number];
+  'sky-horizon-blend': number;
+  'horizon-fog-blend': number;
+  'fog-ground-blend': number;
+  'atmosphere-blend': number;
+};
+
+const SKY_PROPERTIES = [
+  'sky-color',
+  'horizon-color',
+  'fog-color',
+  'sky-horizon-blend',
+  'horizon-fog-blend',
+  'fog-ground-blend',
+  'atmosphere-blend'
+] as const;
+
+/** The compiled properties per `sky` object, `null` where it does not set a valid value. */
+const compiledSkyCache = new WeakMap<object, Map<string, {evaluate: (globals: any) => any} | null>>();
+
+/**
+ * Evaluates a style's `sky` at a zoom, property by property, as MapLibre GL JS evaluates it. A
+ * property the style does not set, or sets to a value the style spec rejects (logged once), takes
+ * the spec's default. A value of the wrong type also takes the default, and blends are clamped to
+ * 0-1.
+ */
+export function evaluateStyleSky(sky: unknown, zoom: number): EvaluatedStyleSky {
+  const values = (sky && typeof sky === 'object' ? sky : {}) as Record<string, unknown>;
+  let compiled = compiledSkyCache.get(values);
+  if (!compiled) {
+    compiled = new Map();
+    for (const name of SKY_PROPERTIES) {
+      let property: {evaluate: (globals: any) => any} | null = null;
+      if (values[name] !== undefined) {
+        try {
+          property = expression.normalizePropertyExpression(
+            values[name] as any,
+            (Reference as any).sky[name]
+          ) as any;
+        } catch (error) {
+          warnInvalidValue(`sky.${name}`, values[name], error);
+        }
+      }
+      compiled.set(name, property);
+    }
+    compiledSkyCache.set(values, compiled);
+  }
+  const evaluated = {} as Record<string, unknown>;
+  for (const name of SKY_PROPERTIES) {
+    const specification = (Reference as any).sky[name];
+    const getDefault = () =>
+      specification.type === 'color'
+        ? colorToArray(Color.parse(specification.default)!)
+        : specification.default;
+    const property = compiled.get(name);
+    let value = property ? toPlainValue(property.evaluate({zoom})) : getDefault();
+    if (specification.type === 'color') {
+      value = Array.isArray(value) && value.length === 4 ? value : getDefault();
+    } else {
+      value = Number.isFinite(value) ? Math.min(Math.max(value as number, 0), 1) : getDefault();
+    }
+    evaluated[name] = value;
+  }
+  return evaluated as EvaluatedStyleSky;
+}

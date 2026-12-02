@@ -31,7 +31,7 @@ import {
   isDrawableImageSource,
   type ImageSourceCorners
 } from './image-source-layer';
-import {getGlobeAtmosphereLayer, getGlobeAtmosphereSkyLayer} from './atmosphere-layer';
+import {BasemapSkyLayer, type BasemapSkyLayerProps} from './atmosphere-layer';
 import {createCircleSubLayer} from './circle-layer';
 import {
   createHeatmapSubLayer,
@@ -400,6 +400,8 @@ function getGlobeBackgroundPatches(south: number, north: number): number[][][] {
 }
 
 const GLOBE_BACKGROUND_DATA = getGlobeBackgroundPatches(-90, 90);
+/** The color of the globe of a style without a visible `background`. */
+const GLOBE_FALLBACK_COLOR: [number, number, number, number] = [10, 24, 46, 255];
 const BACKGROUND_NORTH_POLE_DATA = getGlobeBackgroundPatches(85, 90);
 
 const SUPPORTED_TYPES = new Set([
@@ -2830,7 +2832,12 @@ export function getBasemapLayers({
     sourceCount: Object.keys(styleDefinition.sources || {}).length
   });
 
-  layers.push(...getGlobePreLayers({idPrefix, mode, config, styleLayers, zoom}));
+  // The sky draws in Web Mercator and globe views only, not in projected or first-person views.
+  const sky =
+    config.atmosphere && !projected && !firstPerson
+      ? getSkyProps(styleDefinition, styleLayers, zoom)
+      : null;
+  layers.push(...getGlobePreLayers({idPrefix, mode, config, styleLayers, zoom, sky}));
 
   if (config.basemap) {
     layers.push(
@@ -2864,7 +2871,7 @@ export function getBasemapLayers({
     layers.push(...insertions.map(insertion => insertion.layers));
   }
 
-  layers.push(...getGlobePostLayers({idPrefix, mode, config, styleLayers, zoom}));
+  layers.push(...getGlobePostLayers({idPrefix, mode, config, styleLayers, zoom, sky}));
   layers.push(topLayers);
 
   return (layers.flat(Infinity) as unknown[]).filter(layer => Boolean(layer)) as any[];
@@ -2933,9 +2940,12 @@ export function getGlobeBaseLayers({
   return getBasemapLayers({...options, idPrefix, mode: 'globe'});
 }
 
-/** The layers drawn over the globe: the atmosphere, when `globe.config.atmosphere` is set. */
-export function getGlobeTopLayers({globe}: {globe?: {config?: BasemapGlobeConfig}} = {}) {
-  return getConfig(globe).atmosphere ? [getGlobeAtmosphereLayer()] : [];
+/**
+ * The layers drawn over the globe. None: `getBasemapLayers` draws the atmosphere of the style's
+ * `sky` with the other layers.
+ */
+export function getGlobeTopLayers(_options: {globe?: {config?: BasemapGlobeConfig}} = {}) {
+  return [];
 }
 
 function createSymbolSubLayer({
@@ -5031,23 +5041,64 @@ function getStyleLayers({
   return layers;
 }
 
+/**
+ * The props of the sky layers of a style: its `sky`, which the layers evaluate at the zoom of the
+ * view, and its `light`, or null for a style without `sky`, which draws no sky, as in MapLibre GL JS.
+ */
+function getSkyProps(
+  styleDefinition: ResolvedBasemapStyle,
+  styleLayers: BasemapStyleLayer[],
+  zoom: number
+): Omit<BasemapSkyLayerProps, 'pass'> | null {
+  const {sky} = styleDefinition;
+  if (!sky || typeof sky !== 'object') {
+    return null;
+  }
+  const {anchor, position} = getFillExtrusionLight(styleDefinition, zoom);
+  return {sky, zoom, light: {anchor, position}, globeColor: getGlobeColor(styleLayers, zoom)};
+}
+
+/**
+ * The color of the ground of a globe: of the last visible `background`, or of the fallback when
+ * none is visible. Null for a pattern or a translucent background, which the sky does not draw.
+ */
+function getGlobeColor(styleLayers: BasemapStyleLayer[], zoom: number): number[] | null {
+  const background = styleLayers
+    .filter(layer => layer.type === 'background' && isStyleLayerVisibleAtZoom(layer, zoom))
+    .pop();
+  if (!background) {
+    return GLOBE_FALLBACK_COLOR;
+  }
+  const paint = getPaint(background, zoom);
+  if (paint['background-pattern'] !== undefined) {
+    return null;
+  }
+  const color = withOpacity(
+    (paint['background-color'] ?? getStylePropertyDefault('background-color')) as number[],
+    paint['background-opacity'] ?? 1
+  );
+  return color[3] === 255 ? color : null;
+}
+
 function getGlobePreLayers({
   idPrefix,
   mode,
   config,
   styleLayers,
-  zoom
+  zoom,
+  sky
 }: {
   idPrefix: string;
   mode: BasemapMode;
   config: BasemapLayerConfig;
   styleLayers: BasemapStyleLayer[];
   zoom: number;
+  sky: Omit<BasemapSkyLayerProps, 'pass'> | null;
 }) {
   const layers = [];
 
-  if (mode === 'globe' && config.atmosphere) {
-    layers.push(getGlobeAtmosphereSkyLayer());
+  if (sky) {
+    layers.push(new BasemapSkyLayer({id: `${idPrefix}-root-sky`, pass: 'sky', ...sky}));
   }
 
   // A hidden or out-of-range background draws nothing, so it does not replace the fallback.
@@ -5062,7 +5113,7 @@ function getGlobePreLayers({
         getPolygon: d => d,
         stroked: false,
         filled: true,
-        getFillColor: [10, 24, 46, 255],
+        getFillColor: GLOBE_FALLBACK_COLOR,
         parameters: getBackgroundParameters(mode)
       })
     );
@@ -5076,13 +5127,15 @@ function getGlobePostLayers({
   mode,
   config,
   styleLayers,
-  zoom
+  zoom,
+  sky
 }: {
   idPrefix: string;
   mode: BasemapMode;
   config: BasemapLayerConfig;
   styleLayers: BasemapStyleLayer[];
   zoom: number;
+  sky: Omit<BasemapSkyLayerProps, 'pass'> | null;
 }) {
   const layers = [];
 
@@ -5100,8 +5153,8 @@ function getGlobePostLayers({
     );
   }
 
-  if (mode === 'globe' && config.atmosphere) {
-    layers.push(getGlobeAtmosphereLayer());
+  if (mode === 'globe' && sky) {
+    layers.push(new BasemapSkyLayer({id: `${idPrefix}-root-atmosphere`, pass: 'atmosphere', ...sky}));
   }
 
   return layers;
