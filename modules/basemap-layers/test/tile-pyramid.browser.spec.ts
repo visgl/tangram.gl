@@ -13,16 +13,19 @@ import {parse} from '@loaders.gl/core';
 import {MVTLoader} from '@loaders.gl/tiles/mvt';
 import {BasemapLayer, getBasemapLayers} from '../src/index';
 import {encodeBoxTile} from './fixtures/mvt-test-tile';
+import {createStableFrameWait} from './stable-frame';
 
 const SIZE = 128;
 
 let deck: Deck<any> | null = null;
 let parent: HTMLDivElement | null = null;
 const originalFetch = globalThis.fetch;
+const stableFrames = createStableFrameWait({getDeck: () => deck, width: SIZE, minLayers: 2});
 
 afterEach(() => {
   deck?.finalize();
   deck = null;
+  stableFrames.cancel();
   parent?.remove();
   parent = null;
   globalThis.fetch = originalFetch;
@@ -98,45 +101,41 @@ function getVectorLayers(): any[] {
 async function renderGlobe(viewState: {longitude: number; latitude: number; zoom: number}, layers: any[], waitForVectorFill = false): Promise<ImageData> {
   parent = document.createElement('div');
   document.body.append(parent);
-  return new Promise<ImageData>((resolve, reject) => {
-    const timeout = window.setTimeout(() => reject(new Error('Timed out rendering')), 30_000);
-    let frames = 0;
-    deck = new Deck({
-      parent,
-      width: SIZE,
-      height: SIZE,
-      useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
-      views: new GlobeView({resolution: 36, id: 'globe'}),
-      initialViewState: viewState,
-      layers,
-      onAfterRender: () => {
-        const all = (deck as any)?.layerManager?.getLayers() || [];
-        const fillReady = !waitForVectorFill || all.some((layer: any) =>
-          !layer.isComposite && layer.id.endsWith('-polygons-fill') && layer.id.includes('world') &&
-          layer.props.visible && layer.getModels().length > 0
-        );
-        if (++frames < 20 || all.length < 2 || !fillReady || all.some((layer: any) => !layer.isLoaded)) {
-          requestAnimationFrame(() => deck?.redraw('waiting'));
-          return;
-        }
-        const copy = document.createElement('canvas');
-        copy.width = SIZE;
-        copy.height = SIZE;
-        const context = copy.getContext('2d')!;
-        context.drawImage(deck!.getCanvas()!, 0, 0);
-        window.clearTimeout(timeout);
-        resolve(context.getImageData(0, 0, SIZE, SIZE));
-      },
-      onError: error => {
-        window.clearTimeout(timeout);
-        reject(error);
-      }
-    });
+  // A ready frame has no layer update pending, so a few in a row are enough. A busy browser can
+  // draw about one frame a second: in CI, a fixed count of 20 frames timed out after 14 frames,
+  // and next to the long `line-glyph-work` spec the vector tiles took 35 seconds to draw.
+  const frame = stableFrames.waitForStableFrame({
+    frames: 3,
+    timeout: 60_000,
+    isReady: current =>
+      !waitForVectorFill ||
+      (current as any).layerManager
+        .getLayers()
+        .some(
+          (layer: any) =>
+            !layer.isComposite &&
+            layer.id.endsWith('-polygons-fill') &&
+            layer.id.includes('world') &&
+            layer.props.visible &&
+            layer.getModels().length > 0
+        )
   });
+  deck = new Deck({
+    parent,
+    width: SIZE,
+    height: SIZE,
+    useDevicePixels: false,
+    deviceProps: {adapters: [webgl2Adapter]},
+    views: new GlobeView({resolution: 36, id: 'globe'}),
+    initialViewState: viewState,
+    layers,
+    ...stableFrames.deckProps,
+    onError: stableFrames.fail
+  });
+  return frame;
 }
 
-describe('tile sources on a globe below zoom 0', () => {
+describe('tile sources on a globe below zoom 0', {timeout: 90_000}, () => {
   // `GlobeView` lowers the zoom with the latitude, so that the globe keeps its size on screen:
   // looking over a pole, a globe that fits the canvas has a zoom below 0.
   const POLE = {longitude: 167.79, latitude: 76.15, zoom: -1.16, pitch: 30};
