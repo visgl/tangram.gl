@@ -62,15 +62,19 @@ const patternGroupCache = new WeakMap<
  * pattern that does not depend on feature data keeps the tile's feature array, so deck.gl does not
  * re-tessellate the features at a new zoom step; per-feature groups are cached per tile, style
  * layer, sprite list and zoom. `propertyName` is `line-pattern` for a patterned line, which is
- * grouped the same way, and `background-pattern` for a patterned background, whose features are the
- * polygons that cover the map.
+ * grouped the same way, `background-pattern` for a patterned background, whose features are the
+ * polygons that cover the map, and `fill-extrusion-pattern` for patterned extrusions.
  */
 export function getFillPatternGroups(
   features: any[],
   styleLayer: StyleLayerLike,
   zoom: number,
   spriteAtlases: SpriteAtlas[] | null | undefined,
-  propertyName: 'fill-pattern' | 'line-pattern' | 'background-pattern' = 'fill-pattern'
+  propertyName:
+    | 'fill-pattern'
+    | 'line-pattern'
+    | 'background-pattern'
+    | 'fill-extrusion-pattern' = 'fill-pattern'
 ): FillPatternGroup[] {
   const property = getCompiledStyleProperty(styleLayer, propertyName);
   if (!property || !spriteAtlases?.length) {

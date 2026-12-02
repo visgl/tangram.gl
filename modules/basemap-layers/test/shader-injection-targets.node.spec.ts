@@ -34,6 +34,7 @@ import type {ShaderInjection, ShaderPlugin} from '@luma.gl/shaders';
 import {describe, expect, test} from 'vitest';
 import {CircleBlurExtension, createCircleSubLayer} from '../src/circle-layer';
 import {FillExtrusionLightingExtension} from '../src/fill-extrusion-lighting-extension';
+import {FillExtrusionPatternExtension} from '../src/fill-extrusion-pattern-extension';
 import {FillPatternExtension, FillTranslateExtension} from '../src/fill-style-extensions';
 import {GlobeHorizonExtension} from '../src/globe-horizon-extension';
 import {LabelCharactersLayer} from '../src/label-text-layer';
@@ -593,6 +594,53 @@ describe('shader injection targets in the installed deck.gl', () => {
       expect(normalAt, 'geometry.normal is set before DECKGL_FILTER_COLOR').toBeGreaterThan(0);
       expect(lightAt, "deck.gl's lighting runs before DECKGL_FILTER_COLOR").toBeGreaterThan(0);
       expect(hookAt).toBeGreaterThan(Math.max(normalAt, lightAt));
+    });
+  });
+
+  test('FillExtrusionPatternExtension: main, DECKGL_FILTER_GL_POSITION and DECKGL_FILTER_COLOR of extruded SolidPolygonLayer', () => {
+    const extension = new FillExtrusionPatternExtension();
+    const pattern = new FillPatternExtension();
+    const lighting = new FillExtrusionLightingExtension();
+    const props = {getPolygon: (d: any) => d.polygon, extruded: true, getElevation: 10};
+    const shaderSets = getModelShaders(
+      SolidPolygonLayer,
+      {...props, extensions: [pattern, lighting, extension]},
+      extension
+    );
+    const baseSets = getModelShaders(SolidPolygonLayer, {...props, extensions: [pattern, lighting]});
+    shaderSets.forEach((shaders, index) => {
+      expectInjectionsApplied({
+        extensionName: 'FillExtrusionPatternExtension',
+        layerName: 'SolidPolygonLayer',
+        injections: shaderSets.injections,
+        shaders
+      });
+      const walls = shaders.vs.includes('#define IS_SIDE_VERTEX');
+      expectNames('FillExtrusionPatternExtension', 'SolidPolygonLayer', baseSets[index], {
+        vs: [
+          ...(walls ? ['positions', 'vertexPositions', 'elevations', 'RING_WINDING_ORDER_CW'] : []),
+          'fill_uv',
+          'fillPatternScales',
+          'fillPatternFrames',
+          'fillPatternOffsets',
+          'fill.patternUnitScale',
+          'fill.patternEnabled'
+        ]
+      });
+      // The walls' pattern replaces the one FillStyleExtension and the globe placement set.
+      const position = getHookBody(shaders.vs, 'DECKGL_FILTER_GL_POSITION');
+      expect(position.indexOf('globePattern_')).toBeGreaterThanOrEqual(0);
+      expect(position.indexOf('globePattern_')).toBeLessThan(
+        position.indexOf('fillExtrusionPattern_distance')
+      );
+      // The light is kept before the pattern replaces the color, and multiplies it after.
+      const color = getHookBody(shaders.fs, 'DECKGL_FILTER_COLOR');
+      const patternAt = color.indexOf('fill_blendOverBackground');
+      expect(patternAt).toBeGreaterThan(0);
+      expect(color.indexOf('vec3 fillExtrusionPattern_light = color.rgb')).toBeLessThan(patternAt);
+      expect(color.indexOf('color.rgb *= fillExtrusionPattern_light')).toBeGreaterThan(patternAt);
+      // The light shades a white surface for the pattern.
+      expect(shaders.vs).toMatch(/#define\s+FILL_EXTRUSION_PATTERN\b/);
     });
   });
 
