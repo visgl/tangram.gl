@@ -143,11 +143,18 @@ export function getFillPatternGroups(
     if (!property.isZoomDependent) {
       return {to, zoomIn: to, zoomOut: to};
     }
-    return {
-      to,
-      zoomIn: sameAtlasOr(resolveAt(patternZoom - 1, feature), to),
-      zoomOut: sameAtlasOr(resolveAt(patternZoom + 1, feature), to)
-    };
+    const zoomIn = sameAtlasOr(resolveAt(patternZoom - 1, feature), to);
+    const zoomOut = sameAtlasOr(resolveAt(patternZoom + 1, feature), to);
+    // MapLibre GL JS draws a fill with the images of its tile's atlas, which its worker fills
+    // without a zoom history: a `fill-pattern` that depends only on the zoom adds the images of
+    // the tile's zoom and the zoom above. Zooming in, it draws the "to" image in place of a "from"
+    // image that is neither. A data-driven pattern adds the images of all three zooms, and
+    // `background-pattern` reads the map's atlas of every image.
+    const fromBelowDrawn =
+      propertyName !== 'fill-pattern' ||
+      property.isFeatureDependent ||
+      zoomIn.name === zoomOut.name;
+    return {to, zoomIn: fromBelowDrawn ? zoomIn : to, zoomOut};
   };
 
   if (!property.isFeatureDependent) {

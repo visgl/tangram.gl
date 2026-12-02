@@ -595,7 +595,8 @@ describe('pattern atlases', () => {
       image: {name: 'zoom images'} as any,
       mapping: {a: entry(), b: entry(), c: entry()}
     };
-    // A "to" image and two "from" images at each zoom step.
+    // At zoom 12, the "to" image b and the zoom 13 image c; the zoom 11 image a is drawn as b, as
+    // MapLibre GL JS draws it (see `getFillPatternGroups`). From zoom 13, c alone.
     const paint = {'fill-pattern': ['step', ['zoom'], 'a', 12, 'b', 13, 'c']};
     const atlasesAt = (zoom: number) =>
       Array.from({length: 50}, () => {
@@ -609,9 +610,9 @@ describe('pattern atlases', () => {
     const atZoom13 = atlasesAt(13.5);
     expect(atZoom13[0]).not.toBe(atZoom12[0]);
     expect(getCachedPatternAtlasCount(sprite)).toBe(2);
-    // One image at a zoom step far from the stops.
-    expect(atlasesAt(16)[0]).toBe(atlasesAt(16)[0]);
-    expect(getCachedPatternAtlasCount(sprite)).toBe(3);
+    // The same image at a zoom step far from the stops: the same atlas.
+    expect(atlasesAt(16)[0]).toBe(atZoom13[0]);
+    expect(getCachedPatternAtlasCount(sprite)).toBe(2);
   });
 
   test('packs images into rows within the texture size limit', () => {

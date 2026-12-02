@@ -115,8 +115,23 @@ function layer(pattern: unknown) {
 
 describe('pattern cross-fade images', () => {
   test('the "from" images are evaluated one integer zoom below and above', () => {
+    // Red below zoom 5, blue from 5, red again from 6: MapLibre GL JS's tile atlas holds red.
+    const pattern = ['step', ['zoom'], 'red', 5, 'blue', 6, 'red'];
     for (const zoom of [5.0, 5.4, 5.9]) {
-      const [group] = getFillPatternGroups([{}], layer(STEPPED), zoom, [SPRITE]);
+      const [group] = getFillPatternGroups([{}], layer(pattern), zoom, [SPRITE]);
+      expect(group.getFillPattern).toBe('blue');
+      expect(group.getFillPatternFade).toEqual({zoomIn: 'red', zoomOut: 'red', scales: [1, 1]});
+      expect(group.names).toEqual(['blue', 'red']);
+    }
+    // Background patterns, which MapLibre draws from the map's atlas of every image.
+    for (const zoom of [5.0, 5.4, 5.9]) {
+      const [group] = getFillPatternGroups(
+        [{}],
+        {paint: {'background-pattern': STEPPED}},
+        zoom,
+        [SPRITE],
+        'background-pattern'
+      );
       expect(group.getFillPattern).toBe('blue');
       expect(group.getFillPatternFade.zoomIn).toBe('red');
       expect(group.getFillPatternFade.zoomOut).toBe('green');
@@ -128,6 +143,14 @@ describe('pattern cross-fade images', () => {
       expect(props.getFillPatternFadeOut).toBe('green');
       expect(props.getFillPatternFadeTransform).toEqual([1, 0.5, 0, 0]);
     }
+  });
+
+  test('a fill that depends only on the zoom fades in from the "to" image, as MapLibre draws it', () => {
+    // MapLibre GL JS's tile atlas holds blue and green, not red: zooming in, blue at two sizes.
+    const [group] = getFillPatternGroups([{}], layer(STEPPED), 5.4, [SPRITE]);
+    expect(group.getFillPattern).toBe('blue');
+    expect(group.getFillPatternFade).toEqual({zoomIn: 'blue', zoomOut: 'green', scales: [1, 0.5]});
+    expect(group.names).toEqual(['blue', 'green']);
   });
 
   test('a new zoom step reuses the atlas of the three images', () => {

@@ -148,10 +148,18 @@ function expectColorNear(actual: number[], expected: number[], tolerance = 3) {
 
 describe('webgl: pattern cross-fade', () => {
   test('zooming in to 5.4 mixes the zoom 4 image (60%) into the zoom 5 image (40%)', async () => {
-    const image = await renderZooms([4.9, 5.4], 1000);
+    // Red again from zoom 6: MapLibre GL JS's tile atlas holds red (see `getFillPatternGroups`).
+    const image = await renderZooms([4.9, 5.4], 1000, ['step', ['zoom'], 'red', 5, 'blue', 6, 'red']);
     // t = 0.4: 0.6 red + 0.4 blue.
     expectColorNear(pixel(image, CENTER, CENTER), [153, 0, 102]);
     expectColorNear(pixel(image, 10, 20), [153, 0, 102]);
+  });
+
+  test('zooming in, a zoom 4 image that MapLibre has no atlas entry for draws as the zoom 5 image', async () => {
+    // MapLibre GL JS draws blue at two sizes: no red.
+    const image = await renderZooms([4.9, 5.4], 1000);
+    expectColorNear(pixel(image, CENTER, CENTER), [0, 0, 255]);
+    expectColorNear(pixel(image, 10, 20), [0, 0, 255]);
   });
 
   test('zooming out to 5.4 mixes the zoom 6 image (40%) into the zoom 5 image (60%)', async () => {
