@@ -8,7 +8,9 @@ import {Matrix4} from '@math.gl/core/matrix';
 import type {ShaderModule} from '@luma.gl/shaders';
 import type {FillExtrusionLight} from './fill-extrusion-lighting-extension';
 import {isGlobeViewport} from './is-globe-viewport';
-import type {EvaluatedStyleSky} from './style-expression';
+import {getStyleZoom} from './projected-viewport';
+import {getZoomPaintZoom} from './style-accessor';
+import {evaluateStyleSky, type EvaluatedStyleSky} from './style-expression';
 
 /**
  * What a {@link BasemapSkyLayer} draws:
@@ -24,10 +26,21 @@ export type BasemapSkyPass = 'sky' | 'atmosphere';
 export type BasemapSkyLayerProps = {
   /** What the layer draws. */
   pass: BasemapSkyPass;
-  /** The style's `sky`, evaluated at the zoom of the view. */
-  sky: EvaluatedStyleSky;
+  /**
+   * The style's `sky`. It is evaluated at the zoom of the view in each frame, as MapLibre GL JS
+   * evaluates it, not at the style step of the sublayers.
+   */
+  sky: unknown;
+  /** The zoom the sublayers were generated at (see `getZoomPaintZoom`). */
+  zoom: number;
   /** The style's `light`, which sets the position of the sun of the atmosphere. */
   light: Pick<FillExtrusionLight, 'anchor' | 'position'>;
+};
+
+/** A pass of the sky with the style's `sky` evaluated, which {@link getSkyUniforms} draws. */
+export type BasemapSkyPassProps = Pick<BasemapSkyLayerProps, 'pass' | 'light'> & {
+  /** The style's `sky`, evaluated at the zoom of the view. */
+  sky: EvaluatedStyleSky;
 };
 
 /** The uniforms of {@link BasemapSkyLayer}, for one frame of one view. */
@@ -506,7 +519,7 @@ export function getAtmosphereAltitudeBlend(altitude: number, globeRadius: number
  */
 export function getSkyUniforms(
   viewport: Viewport,
-  {pass, sky, light}: BasemapSkyLayerProps
+  {pass, sky, light}: BasemapSkyPassProps
 ): BasemapSkyUniforms | null {
   const isGlobe = isGlobeViewport(viewport);
   const {pitch} = viewport as Viewport & {pitch?: number};
@@ -576,6 +589,7 @@ export class BasemapSkyLayer extends Layer<Required<BasemapSkyLayerProps> & Laye
   static defaultProps: DefaultProps<BasemapSkyLayerProps> = {
     pass: 'sky',
     sky: {type: 'object', value: null, compare: true},
+    zoom: 0,
     light: {type: 'object', value: null, compare: true}
   } as any;
 
@@ -606,7 +620,11 @@ export class BasemapSkyLayer extends Layer<Required<BasemapSkyLayerProps> & Laye
     if (!model || !this.props.sky || shaderModuleProps?.picking?.isActive) {
       return;
     }
-    const uniforms = getSkyUniforms(this.context.viewport, this.props);
+    const {viewport} = this.context;
+    const {pass, light} = this.props;
+    const zoom = getZoomPaintZoom(getStyleZoom(viewport), this.props.zoom);
+    const sky = evaluateStyleSky(this.props.sky, zoom);
+    const uniforms = getSkyUniforms(viewport, {pass, sky, light});
     if (!uniforms) {
       return;
     }

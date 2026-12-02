@@ -119,6 +119,19 @@ export function defineSkyTests(options: BackendPaintTestOptions): void {
       }
     });
 
+    test('evaluates zoom expressions at the zoom of the view, as MapLibre does', async () => {
+      // A zoom between two style steps: the sky must not keep the value of the step below.
+      const sky = {'sky-color': ['interpolate', ['linear'], ['zoom'], 5, '#000000', 6, '#ffffff']};
+      for (const zoom of [5.1, 5.2]) {
+        const image = await render([skyBasemap(sky)], {
+          ...VIEW,
+          viewState: {...VIEW.viewState, zoom}
+        });
+        const gray = Math.round((zoom - 5) * 255);
+        expectColor(pixel(image, SIZE / 2, 0).slice(0, 3), [gray, gray, gray], 3);
+      }
+    });
+
     test('draws nothing over a map seen from above', async () => {
       const image = await render([skyBasemap()], {...VIEW, viewState: {...VIEW.viewState, pitch: 0}});
       for (const row of [0, SIZE / 2, SIZE - 1]) {

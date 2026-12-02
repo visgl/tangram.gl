@@ -112,7 +112,6 @@ import {
 } from './style-accessor';
 import {
   evaluateStyleLight,
-  evaluateStyleSky,
   getCompiledStyleProperty,
   getStylePropertyDefault,
   getZoomInterpolationFactor
@@ -4922,8 +4921,8 @@ function getStyleLayers({
 }
 
 /**
- * The props of the sky layers of a style: its `sky` and `light` at the stepped zoom, or null for a
- * style without `sky`, which draws no sky, as in MapLibre GL JS.
+ * The props of the sky layers of a style: its `sky`, which the layers evaluate at the zoom of the
+ * view, and its `light`, or null for a style without `sky`, which draws no sky, as in MapLibre GL JS.
  */
 function getSkyProps(
   styleDefinition: ResolvedBasemapStyle,
@@ -4934,7 +4933,7 @@ function getSkyProps(
     return null;
   }
   const {anchor, position} = getFillExtrusionLight(styleDefinition, zoom);
-  return {sky: evaluateStyleSky(sky, getZoomBucket(zoom)), light: {anchor, position}};
+  return {sky, zoom, light: {anchor, position}};
 }
 
 function getGlobePreLayers({

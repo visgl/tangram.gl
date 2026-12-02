@@ -98,7 +98,9 @@ describe('the sky layers of getBasemapLayers', () => {
     const layers = getLayers({mode: 'map'});
     expect(layers[0]).toBeInstanceOf(BasemapSkyLayer);
     expect(skyLayers(layers).map(layer => layer.props.pass)).toEqual(['sky']);
-    expect(layers[0].props.sky['sky-color']).toEqual([25, 158, 243, 1]);
+    // The layer evaluates the style's sky at the zoom of the view in each frame.
+    expect(layers[0].props.sky).toBe(SKY);
+    expect(layers[0].props.zoom).toBe(5);
     expect(layers[0].props.light).toEqual(LIGHT);
   });
 
