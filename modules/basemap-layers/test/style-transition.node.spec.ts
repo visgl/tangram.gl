@@ -261,12 +261,15 @@ describe('BasemapLayer paint transitions', () => {
     };
   }
 
-  /** Lets the style load settle, then applies the updates it asked for. */
+  /**
+   * Lets the style load settle, then applies the updates it asked for. A layer that asks for an
+   * update at each frame gets 10 updates per step.
+   */
   async function settle() {
     for (let i = 0; i < 10; i++) {
       await Promise.resolve();
       await new Promise(resolve => setTimeout(resolve, 0));
-      while (manager!.needsUpdate()) {
+      for (let update = 0; update < 10 && manager!.needsUpdate(); update++) {
         manager!.updateLayers();
       }
     }
@@ -315,6 +318,34 @@ describe('BasemapLayer paint transitions', () => {
     expect(backgroundColor()).toEqual([0, 0, 255, 255]);
     expect(manager.needsUpdate()).toBe(false);
     expect(getBasemap().isLoaded).toBe(true);
+  });
+
+  test('stops a running transition when the style is cleared or fails to load', async () => {
+    for (const next of [null, 'https://styles.example.com/missing.json']) {
+      manager = new LayerManager(new NullDevice({}), {
+        viewport: new WebMercatorViewport({width: 64, height: 64, zoom: 2})
+      });
+      // The clock of deck.gl's transitions, which the test sets: it stays in the transition.
+      manager.context.timeline.setTime(5000);
+      const loadOptions = {fetch: () => Promise.reject(new Error('Not found'))};
+      const basemap = (style: unknown) =>
+        new BasemapLayer({id: 'basemap', style, loadOptions, onError: () => {}} as any);
+      manager.setLayers([basemap(backgroundStyle('#ff0000'))]);
+      await settle();
+      manager.setLayers([basemap(backgroundStyle('#0000ff'))]);
+      manager.updateLayers();
+      expect(getBasemap().isLoaded).toBe(false);
+
+      manager.setLayers([basemap(next)]);
+      await settle();
+      expect(getBasemap().state.resolvedStyle).toBeNull();
+      // No frame updates the empty basemap, and it is loaded.
+      expect(manager.needsUpdate()).toBeFalsy();
+      expect(getBasemap().isLoaded).toBe(true);
+      manager.setLayers([]);
+      manager.finalize();
+    }
+    manager = null;
   });
 
   test('applies a change at once with a transition of 0', async () => {

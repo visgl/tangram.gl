@@ -887,8 +887,10 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       const loadToken = this.state.loadToken + 1;
       logBasemapLayerEvent('Clearing basemap style');
       this.clearSourceTilesets();
+      // A transition of the cleared style does not run on: `renderLayers` does not draw it.
       this.setState({
         resolvedStyle: null,
+        paintTransitions: new PaintTransitions(),
         styleInput: null,
         styleSnapshot: null,
         loadError: null,
@@ -951,6 +953,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
           this.clearSourceTilesets();
           this.setState({
             resolvedStyle: null,
+            paintTransitions: new PaintTransitions(),
             styleInput: null,
             styleSnapshot: null,
             loadError: error,
