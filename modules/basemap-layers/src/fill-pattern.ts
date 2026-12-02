@@ -272,7 +272,10 @@ function createPatternAtlas(atlas: SpriteAtlas, names: string[]): PatternAtlas {
   }
   const canvas =
     typeof atlas.image === 'string' ? null : createCanvas(packing.width, packing.height);
-  const context = canvas?.getContext('2d') as
+  // The atlas is read back once with `getImageData`. A canvas that the browser keeps on the GPU
+  // returns its pixels only after the GPU has done all earlier work, the map's frames included,
+  // and blocks the main thread for that time. `willReadFrequently` keeps the canvas in memory.
+  const context = canvas?.getContext('2d', {willReadFrequently: true}) as
     | OffscreenCanvasRenderingContext2D
     | CanvasRenderingContext2D
     | null
