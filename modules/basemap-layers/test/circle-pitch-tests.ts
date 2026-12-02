@@ -82,6 +82,21 @@ export function defineCirclePitchTests(options: BackendPaintTestOptions): void {
       expect(flat.height, `height ${flat.height}`).toBeLessThan(flat.width * 0.75);
     });
 
+    test('at pitch 60, a viewport scale keeps the size of a circle translated away from the camera', async () => {
+      // MapLibre GL JS scales a viewport circle by the depth of its translated center. 60 pixels
+      // north on the ground, the center is about 1.27 times as far from the camera as the view
+      // center: the size from the untranslated center draws the circle about 16 pixels across.
+      const translate = {'circle-pitch-scale': 'viewport', 'circle-translate': [0, -60]};
+      const facing = await renderPitched([0, 0], translate);
+      expect(Math.abs(facing.width - 2 * RADIUS), `width ${facing.width}`).toBeLessThanOrEqual(2);
+      expect(Math.abs(facing.height - 2 * RADIUS), `height ${facing.height}`).toBeLessThanOrEqual(2);
+      const flat = await renderPitched([0, 0], {...translate, 'circle-pitch-alignment': 'map'});
+      expect(Math.abs(flat.width - 2 * RADIUS), `width ${flat.width}`).toBeLessThanOrEqual(2);
+      // With a map scale, the translated circle shrinks with its depth.
+      const map = await renderPitched([0, 0], {'circle-translate': [0, -60]});
+      expect(map.width, `width ${map.width}`).toBeLessThanOrEqual(2 * RADIUS - 3);
+    });
+
     const globe = {
       view: new GlobeView({id: 'circle-pitch-globe', resolution: 10}),
       viewState: {longitude: 0, latitude: 0, zoom: -1, minZoom: -1}

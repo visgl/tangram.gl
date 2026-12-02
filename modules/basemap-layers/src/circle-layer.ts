@@ -433,61 +433,95 @@ const CIRCLE_TRANSLATE_EXTENSION = new CircleTranslateExtension();
  * and the perspective divide then shrinks it with its depth, which is the `map` scale. Multiplying
  * the offset by the clip-space w of the center over the focal distance cancels that, for a circle
  * that faces the viewer and for one that lies on the map or the globe, as MapLibre GL JS keeps the
- * size in screen pixels at the center of the circle.
+ * size in screen pixels at the center of the circle. With `translated`, the center is moved by
+ * `circle-translate` first, as MapLibre GL JS adds the translation to the center before it
+ * projects it: the circle is drawn at the moved center, so its depth there sets its size.
  */
-const circlePitchScaleViewportModule = createShaderInjectionPlugin({
-  name: 'circlePitchScaleViewport',
-  dependencies: [project],
-  inject: {
-    'vs:DECKGL_FILTER_SIZE': /* glsl */ `
-  vec4 circlePitchScale_center = project_common_position_to_clipspace(
-    project_position(vec4(geometry.worldPosition, 1.0))
-  );
+function createCirclePitchScaleViewportModule(translated: boolean) {
+  return createShaderInjectionPlugin({
+    name: translated ? 'circlePitchScaleViewportTranslated' : 'circlePitchScaleViewport',
+    dependencies: [project],
+    inject: {
+      'vs:DECKGL_FILTER_SIZE': /* glsl */ `
+  vec4 circlePitchScale_common = project_position(vec4(geometry.worldPosition, 1.0));
+  ${translated ? 'circlePitchScale_common = fillTranslate_getPosition(circlePitchScale_common);' : ''}
+  vec4 circlePitchScale_center = project_common_position_to_clipspace(circlePitchScale_common);
   size *= circlePitchScale_center.w / project.focalDistance;
 `
-  }
-});
+    }
+  });
+}
 
-/** The WGSL of `circlePitchScaleViewportModule`. */
-const circlePitchScaleViewportPluginWGSL: ShaderPlugin = {
-  name: 'circlePitchScaleViewport',
-  injections: [
-    {
-      stage: 'vertex',
-      target: 'DECKGL_FILTER_SIZE',
-      wgsl: /* wgsl */ `
+/**
+ * The WGSL of `createCirclePitchScaleViewportModule`. The translated plugin calls
+ * `fillTranslate_getPosition`, which `CircleTranslateExtension` supplies.
+ */
+function createCirclePitchScaleViewportPluginWGSL(translated: boolean): ShaderPlugin {
+  return {
+    name: translated ? 'circlePitchScaleViewportTranslated' : 'circlePitchScaleViewport',
+    injections: [
+      {
+        stage: 'vertex',
+        target: 'DECKGL_FILTER_SIZE',
+        wgsl: /* wgsl */ `
   {
-    let center = project_common_position_to_clipspace(
-      vec4<f32>(project_position_vec3_f32(geometry.worldPosition), 1.0)
-    );
+    var circlePitchScale_common = vec4<f32>(project_position_vec3_f32(geometry.worldPosition), 1.0);
+    ${translated ? 'circlePitchScale_common = fillTranslate_getPosition(circlePitchScale_common);' : ''}
+    let center = project_common_position_to_clipspace(circlePitchScale_common);
     *size = *size * (center.w / project.focalDistance);
   }
 `
-    }
-  ]
+      }
+    ]
+  };
+}
+
+/** The shaders of `CirclePitchScaleViewportExtension`, by backend and by translation. */
+const CIRCLE_PITCH_SCALE_VIEWPORT_SHADERS = {
+  glsl: [createCirclePitchScaleViewportModule(false), createCirclePitchScaleViewportModule(true)],
+  wgsl: [createCirclePitchScaleViewportPluginWGSL(false), createCirclePitchScaleViewportPluginWGSL(true)]
+};
+
+/** The options of `CirclePitchScaleViewportExtension`. */
+type CirclePitchScaleViewportOptions = {
+  /**
+   * Whether the layer also has `CircleTranslateExtension`, listed before this extension: the size
+   * is then set by the depth of the translated center.
+   */
+  translated: boolean;
 };
 
 /**
  * `circle-pitch-scale: viewport` for a `ScatterplotLayer`, on WebGL and WebGPU: the circle keeps
  * its size in screen pixels under pitch, whether it faces the viewer or lies on the map or the
- * globe. See MapLibre GL JS's circle vertex shader.
+ * globe, and wherever `circle-translate` moves it. See MapLibre GL JS's circle vertex shader.
  */
-class CirclePitchScaleViewportExtension extends LayerExtension {
+class CirclePitchScaleViewportExtension extends LayerExtension<CirclePitchScaleViewportOptions> {
   static extensionName = 'CirclePitchScaleViewportExtension';
 
-  getShaders(this: Layer) {
+  constructor(options: CirclePitchScaleViewportOptions) {
+    super(options);
+  }
+
+  getShaders(this: Layer, extension: this) {
+    const variant = Number(extension.opts.translated);
     return {
       plugins: [
         this.context.device.type === 'webgpu'
-          ? circlePitchScaleViewportPluginWGSL
-          : circlePitchScaleViewportModule
+          ? CIRCLE_PITCH_SCALE_VIEWPORT_SHADERS.wgsl[variant]
+          : CIRCLE_PITCH_SCALE_VIEWPORT_SHADERS.glsl[variant]
       ]
     };
   }
 }
 
 /** Shared by every sublayer, so that deck.gl does not see their extensions change. */
-const CIRCLE_PITCH_SCALE_VIEWPORT_EXTENSION = new CirclePitchScaleViewportExtension();
+const CIRCLE_PITCH_SCALE_VIEWPORT_EXTENSION = new CirclePitchScaleViewportExtension({translated: false});
+
+/** The same, for a sublayer with `CIRCLE_TRANSLATE_EXTENSION`. */
+const CIRCLE_PITCH_SCALE_VIEWPORT_TRANSLATED_EXTENSION = new CirclePitchScaleViewportExtension({
+  translated: true
+});
 
 const pointFeatureCache = new WeakMap<any[], any[]>();
 
@@ -598,7 +632,13 @@ export function createCircleSubLayer({
       ...(baseProps.extensions || []),
       ...(hasBlur ? [CIRCLE_BLUR_EXTENSION] : []),
       ...(translate ? [CIRCLE_TRANSLATE_EXTENSION] : []),
-      ...(pitchScale.value === 'viewport' ? [CIRCLE_PITCH_SCALE_VIEWPORT_EXTENSION] : [])
+      ...(pitchScale.value === 'viewport'
+        ? [
+            translate
+              ? CIRCLE_PITCH_SCALE_VIEWPORT_TRANSLATED_EXTENSION
+              : CIRCLE_PITCH_SCALE_VIEWPORT_EXTENSION
+          ]
+        : [])
     ],
     ...(hasBlur ? {getBlur: blur.value} : {}),
     ...translate,
