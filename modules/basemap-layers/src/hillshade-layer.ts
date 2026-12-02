@@ -908,18 +908,33 @@ export abstract class DemTileLayer<
     super._onTileLoad(tile);
   }
 
-  /** The loaded neighbors of a tile, which wrap around the antimeridian. */
-  protected getDemNeighbors(tile: DemTileHeader): DemTileNeighbors {
-    const {x, y, z} = tile.index;
+  /**
+   * The loaded tiles of the tileset by `z/x/y`. Build it once to find the neighbors of many tiles:
+   * each call reads the whole tileset.
+   */
+  protected getLoadedDemTiles(): Map<string, DemTile> {
     const loaded = new Map<string, DemTile>();
     for (const other of (this.state.tileset?.tiles || []) as DemTileHeader[]) {
-      if (other.index.z === z && other.isLoaded && other.content) {
-        loaded.set(`${other.index.x}/${other.index.y}`, other.content);
+      if (other.isLoaded && other.content) {
+        const {x, y, z} = other.index;
+        loaded.set(`${z}/${x}/${y}`, other.content);
       }
     }
+    return loaded;
+  }
+
+  /**
+   * The loaded neighbors of a tile, which wrap around the antimeridian.
+   * @param loaded The loaded tiles from `getLoadedDemTiles`, by default those of the tileset now.
+   */
+  protected getDemNeighbors(
+    tile: DemTileHeader,
+    loaded: Map<string, DemTile> = this.getLoadedDemTiles()
+  ): DemTileNeighbors {
+    const {x, y, z} = tile.index;
     const count = 2 ** z;
     const getNeighbor: DemNeighbors = (dx, dy) =>
-      loaded.get(`${(x + dx + count) % count}/${y + dy}`) ?? null;
+      loaded.get(`${z}/${(x + dx + count) % count}/${y + dy}`) ?? null;
     // Which neighbors are loaded decides the texture's border.
     const key = [-1, 0, 1]
       .flatMap(dy => [-1, 0, 1].map(dx => ((dx || dy) && getNeighbor(dx, dy) ? 1 : 0)))

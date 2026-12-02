@@ -443,11 +443,13 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
    */
   unprojectOnSurface(viewport: Viewport, [x, y]: readonly number[]): number[] | null {
     const {exaggeration} = this.props;
-    // The meshes that show: the ray meets them, not the DEM pixels.
+    // The meshes that show: the ray meets them, not the DEM pixels. One lookup of the loaded tiles
+    // serves all of them: a pick reads the tileset a fixed number of times, not once per tile.
+    const loaded = this.getLoadedDemTiles();
     const tiles = ((this.state.tileset?.tiles || []) as DemTileHeader[])
       .filter(tile => tile.content)
       .sort((a, b) => b.index.z - a.index.z)
-      .map(tile => ({tile, mesh: this.getTileMesh(tile, tile.content as DemTile)}));
+      .map(tile => ({tile, mesh: this.getTileMesh(tile, tile.content as DemTile, loaded)}));
     let top = 1;
     let bottom = -1;
     for (const {tile} of tiles) {
@@ -487,10 +489,17 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     return null;
   }
 
-  /** The mesh of a loaded DEM tile, with its loaded neighbors and the current exaggeration. */
-  private getTileMesh(tile: DemTileHeader, dem: DemTile): TerrainMesh {
+  /**
+   * The mesh of a loaded DEM tile, with its loaded neighbors and the current exaggeration.
+   * `loaded` is the lookup of `getLoadedDemTiles`, which a caller can share between tiles.
+   */
+  private getTileMesh(
+    tile: DemTileHeader,
+    dem: DemTile,
+    loaded: Map<string, DemTile> = this.getLoadedDemTiles()
+  ): TerrainMesh {
     const {exaggeration} = this.props;
-    const {getNeighbor, key: neighborKey} = this.getDemNeighbors(tile);
+    const {getNeighbor, key: neighborKey} = this.getDemNeighbors(tile, loaded);
     const key = `${neighborKey}:${exaggeration}`;
     // Kept with the decoded tile: a tile is meshed again only when a neighbor loads.
     let cached = terrainMeshes.get(dem);

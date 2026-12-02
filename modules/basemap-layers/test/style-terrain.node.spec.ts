@@ -285,6 +285,48 @@ describe('TerrainTileLayer.unprojectOnSurface', () => {
       expect(elevation).toBeCloseTo(100 * (i - 0.5) + 10 * (j - 0.5), 3);
     }
   });
+
+  test('reads the tileset once for all tiles, and meshes them as they are drawn', () => {
+    // A 4 x 4 block of loaded tiles at 300 m.
+    const tiles: ReturnType<typeof demTileAt>[] = [];
+    for (let y = 398; y < 402; y++) {
+      for (let x = 298; x < 302; x++) {
+        tiles.push(demTileAt(x, y, 10, demOf(8, () => 300)));
+      }
+    }
+    const layer = terrainLayerWith([]);
+    let tilesetReads = 0;
+    (layer as any).state = {
+      tileset: {
+        get tiles() {
+          tilesetReads++;
+          return tiles;
+        }
+      }
+    };
+    const meshes = new Map<string, unknown>();
+    const getTileMesh = (layer as any).getTileMesh.bind(layer);
+    (layer as any).getTileMesh = (tile: {id: string}, ...rest: unknown[]) => {
+      const mesh = getTileMesh(tile, ...rest);
+      meshes.set(tile.id, mesh);
+      return mesh;
+    };
+    const {west, north} = tiles[5].bbox;
+    const viewport = new WebMercatorViewport({width: 256, height: 256, longitude: west, latitude: north, zoom: 10, pitch: 45});
+    const point = layer.unprojectOnSurface(viewport, [128, 128])!;
+    const expected = viewport.unproject([128, 128], {targetZ: 300});
+    expect(point[0]).toBeCloseTo(expected[0], 7);
+    expect(point[1]).toBeCloseTo(expected[1], 7);
+    expect(point[2]).toBeCloseTo(300, 3);
+    // One read to list the tiles and one to look up their neighbors, not one per tile.
+    expect(tilesetReads).toBe(2);
+    expect(meshes.size).toBe(16);
+    // A drawn tile takes the mesh of the pick: the same loaded neighbors give the same mesh.
+    for (const tile of tiles) {
+      const {props} = layer.renderSubLayers({id: tile.id, data: tile.content, tile}) as any;
+      expect(props.mesh).toBe(meshes.get(tile.id));
+    }
+  });
 });
 
 describe('BasemapLayer terrain', () => {
