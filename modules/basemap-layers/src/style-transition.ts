@@ -129,7 +129,9 @@ function isNumberArray(value: unknown): value is number[] {
  * The value `t` of the way from `from` to `to`, both evaluated values of `propertyName`, or
  * undefined when they do not interpolate. Numbers and number arrays of the same length interpolate
  * linearly. Colors, `[r, g, b, a]` with RGB in 0-255 and alpha in 0-1, interpolate linearly in RGB
- * with alpha not premultiplied, as MapLibre GL JS interpolates them in its transitions.
+ * with alpha not premultiplied, as MapLibre GL JS interpolates them in its transitions. A
+ * cross-faded property, such as `line-dasharray`, does not interpolate: MapLibre GL JS shows its
+ * prior value until the end of the transition.
  */
 export function interpolatePaintValue(
   propertyName: string,
@@ -137,7 +139,11 @@ export function interpolatePaintValue(
   to: unknown,
   t: number
 ): unknown {
-  const type = getStylePropertyReference(propertyName)?.type;
+  const reference = getStylePropertyReference(propertyName);
+  if (String(reference?.['property-type']).startsWith('cross-faded')) {
+    return undefined;
+  }
+  const type = reference?.type;
   if (type === 'number' && typeof from === 'number' && typeof to === 'number') {
     return from + (to - from) * t;
   }

@@ -7,6 +7,7 @@ import {afterEach, describe, expect, test} from 'vitest';
 import {LayerManager, WebMercatorViewport} from '@deck.gl/core';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {BasemapLayer} from '../src/basemap-layer';
+import {getDashArray} from '../src/globe-layers';
 import {
   easeTransition,
   getPaintTransitionOptions,
@@ -99,6 +100,8 @@ describe('interpolatePaintValue', () => {
     expect(interpolatePaintValue('fill-pattern', 'a', 'b', 0.5)).toBeUndefined();
     expect(interpolatePaintValue('fill-translate', [0, 0], [1, 2, 3], 0.5)).toBeUndefined();
     expect(interpolatePaintValue('fill-opacity', undefined, 1, 0.5)).toBeUndefined();
+    // MapLibre GL JS does not interpolate a cross-faded property in a transition.
+    expect(interpolatePaintValue('line-dasharray', [2, 2], [4, 1], 0.5)).toBeUndefined();
   });
 });
 
@@ -175,6 +178,22 @@ describe('PaintTransitions', () => {
     const transitions = startTransition(from, to);
     expect(drawnPaint(transitions, to, 'fill-pattern', 1299)).toBe('a');
     expect(drawnPaint(transitions, to, 'fill-pattern', 1300)).toBe('b');
+  });
+
+  test('changes a line-dasharray at the end, with no new dash patterns', () => {
+    // MapLibre GL JS cross-fades a dash array only between zooms: a style transition shows the
+    // prior pattern until its end.
+    const from = styleOf({type: 'line', paint: {'line-dasharray': [2, 2]}});
+    const to = styleOf({type: 'line', paint: {'line-dasharray': [4, 1]}});
+    const transitions = startTransition(from, to);
+    const rows = new Set<number>();
+    for (let now = 1000; now <= 1300; now += 16) {
+      rows.add(getDashArray(drawnPaint(transitions, to, 'line-dasharray', now))[1]);
+    }
+    expect(drawnPaint(transitions, to, 'line-dasharray', 1299)).toEqual([2, 2]);
+    expect(drawnPaint(transitions, to, 'line-dasharray', 1300)).toEqual([4, 1]);
+    rows.add(getDashArray([4, 1])[1]);
+    expect(rows).toEqual(new Set([getDashArray([2, 2])[1], getDashArray([4, 1])[1]]));
   });
 
   test('changes a property that the specification does not transition at once', () => {
