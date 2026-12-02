@@ -25,6 +25,13 @@ import {Model} from '@luma.gl/engine';
 // renderer such as SwiftShader runs an instanced draw about one instance at a time, which made the
 // `PathLayer` outline, one instance per segment, the costliest draw of a map.
 //
+// Each strip winds counterclockwise on the screen, whichever way its segment runs, so that the
+// back-face culling of a globe keeps it. On the far side of a globe, where the fill's own triangles
+// face away from the camera and are culled, the strip winds clockwise and is culled too. A segment
+// is on the far side when the ground under its midpoint faces away from the camera, as in the
+// horizon test of MapLibre GL JS's globe: with a perspective camera at C, a point of the sphere
+// of radius R with unit normal n faces it when dot(n, C) >= R.
+//
 // MapLibre GL JS's outline shader also fades each pixel with its distance d from the line, in
 // pixels, to an opacity of 1 - smoothstep(0, 1, d): so does this one.
 //
@@ -80,6 +87,20 @@ vec2 fillOutline_toPixels(vec4 clipPosition) {
   return (clipPosition.xy / clipPosition.w * 0.5 + 0.5) * project.viewportSize;
 }
 
+/** Whether the ground under a common position faces away from the camera, on a globe. */
+bool fillOutline_isFarSide(vec3 commonPosition) {
+  if (project.projectionMode != PROJECTION_MODE_GLOBE && project.projectionMode != PROJECTION_MODE_GLOBE_METER_OFFSETS) {
+    return false;
+  }
+  vec3 normal = normalize(commonPosition);
+  mat4 matrix = project.viewProjectionMatrix;
+  vec3 wRow = vec3(matrix[0][3], matrix[1][3], matrix[2][3]);
+  // An orthographic camera looks along the direction in which depth grows.
+  return dot(wRow, wRow) == 0.0
+    ? dot(normal, vec3(matrix[0][2], matrix[1][2], matrix[2][2])) > 0.0
+    : dot(normal, project.cameraPosition) < GLOBE_RADIUS;
+}
+
 void main() {
   geometry.pickingColor = picking_getPickingColorFromIndex(rowIndexes);
   int corner = gl_VertexID % 4;
@@ -90,9 +111,12 @@ void main() {
   vec4 other = isEnd
     ? fillOutline_getClipPosition(outlineStartPositions, outlineStartPositions64Low)
     : fillOutline_getClipPosition(outlineEndPositions, outlineEndPositions64Low);
+  vec3 otherCommon = geometry.position.xyz;
   vec4 own = isEnd
     ? fillOutline_getClipPosition(outlineEndPositions, outlineEndPositions64Low)
     : fillOutline_getClipPosition(outlineStartPositions, outlineStartPositions64Low);
+  // Both ends give the same sum, so the four vertices of a strip agree.
+  bool isFarSide = fillOutline_isFarSide(geometry.position.xyz + otherCommon);
   bool isVisible = own.w >= EPSILON || other.w >= EPSILON;
   own = fillOutline_clip(own, other);
   other = fillOutline_clip(other, own);
@@ -111,7 +135,11 @@ void main() {
   vec2 delta = endPixels - startPixels;
   bool isXMajor = abs(delta.x) >= abs(delta.y);
   float majorLength = isXMajor ? abs(delta.x) : abs(delta.y);
-  vec2 minorAxis = isXMajor ? vec2(0.0, 1.0) : vec2(1.0, 0.0);
+  // Counterclockwise: the side below a segment that runs in +x is -y, that of one in +y is +x.
+  vec2 minorAxis = isXMajor ? vec2(0.0, -sign(delta.x)) : vec2(sign(delta.y), 0.0);
+  if (isFarSide) {
+    minorAxis = -minorAxis;
+  }
   vec2 along = delta / max(majorLength, EPSILON) * FILL_OUTLINE_REACH;
   vec2 offsetPixels = along * (isEnd ? 1.0 : -1.0) + minorAxis * side * FILL_OUTLINE_REACH;
 
@@ -234,6 +262,19 @@ fn fillOutline_toPixels(clipPosition: vec4<f32>) -> vec2<f32> {
   return (clipPosition.xy / clipPosition.w * 0.5 + 0.5) * project.viewportSize;
 }
 
+fn fillOutline_isFarSide(commonPosition: vec3<f32>) -> bool {
+  if (project.projectionMode != PROJECTION_MODE_GLOBE && project.projectionMode != PROJECTION_MODE_GLOBE_METER_OFFSETS) {
+    return false;
+  }
+  let normal = normalize(commonPosition);
+  let matrix = project.viewProjectionMatrix;
+  let wRow = vec3<f32>(matrix[0][3], matrix[1][3], matrix[2][3]);
+  if (dot(wRow, wRow) == 0.0) {
+    return dot(normal, vec3<f32>(matrix[0][2], matrix[1][2], matrix[2][2])) > 0.0;
+  }
+  return dot(normal, project.cameraPosition) < GLOBE_RADIUS;
+}
+
 fn fillOutline_diamondDistance(offset: vec2<f32>) -> f32 {
   return abs(offset.x) + abs(offset.y);
 }
@@ -265,13 +306,17 @@ fn vertexMain(attributes: Attributes) -> Varyings {
 
   var other: vec4<f32>;
   var own: vec4<f32>;
+  var otherCommon: vec3<f32>;
   if (isEnd) {
     other = fillOutline_getClipPosition(attributes.outlineStartPositions, attributes.outlineStartPositions64Low);
+    otherCommon = geometry.position.xyz;
     own = fillOutline_getClipPosition(attributes.outlineEndPositions, attributes.outlineEndPositions64Low);
   } else {
     other = fillOutline_getClipPosition(attributes.outlineEndPositions, attributes.outlineEndPositions64Low);
+    otherCommon = geometry.position.xyz;
     own = fillOutline_getClipPosition(attributes.outlineStartPositions, attributes.outlineStartPositions64Low);
   }
+  let isFarSide = fillOutline_isFarSide(geometry.position.xyz + otherCommon);
   let isVisible = own.w >= EPSILON || other.w >= EPSILON;
   own = fillOutline_clip(own, other);
   other = fillOutline_clip(other, own);
@@ -291,7 +336,8 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   let delta = endPixels - startPixels;
   let isXMajor = abs(delta.x) >= abs(delta.y);
   let majorLength = select(abs(delta.y), abs(delta.x), isXMajor);
-  let minorAxis = select(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), isXMajor);
+  let minorAxis = select(vec2<f32>(sign(delta.y), 0.0), vec2<f32>(0.0, -sign(delta.x)), isXMajor)
+    * select(1.0, -1.0, isFarSide);
   let along = delta / max(majorLength, EPSILON) * FILL_OUTLINE_REACH;
   let offsetPixels = along * select(-1.0, 1.0, isEnd) + minorAxis * side * FILL_OUTLINE_REACH;
 
