@@ -148,9 +148,9 @@ describe('fill-pattern', () => {
   test('a data-driven pattern splits the features by sprite and drops missing images', () => {
     const features = [
       polygon({pattern: 'wetland'}),
-      polygon({pattern: 'base:hatched'}),
-      polygon({pattern: 'missing'}),
       polygon({pattern: 'sand'}),
+      polygon({pattern: 'missing'}),
+      polygon({pattern: 'base:hatched'}),
       polygon({pattern: 'base:striped'})
     ];
     const layers = renderFills({'fill-pattern': ['get', 'pattern']}, features);
@@ -159,14 +159,14 @@ describe('fill-pattern', () => {
       'test-tile-"fill"-pattern-1'
     ]);
     const [defaultLayer, baseLayer] = layers;
-    expect(defaultLayer.props.data).toEqual([features[0], features[3]]);
+    expect(defaultLayer.props.data).toEqual([features[0], features[1]]);
     expect(defaultLayer.props.fillPatternMapping).toBe(DEFAULT_SPRITE.mapping);
     expect(
       defaultLayer.props.data.map((f: unknown) => evaluate(defaultLayer.props.getFillPattern, f))
     ).toEqual(['wetland', 'sand']);
     // The default sprite's images share a pixel ratio, so the scale is a constant.
     expect(defaultLayer.props.getFillPatternScale).toBe(2 ** -12 / 2);
-    expect(baseLayer.props.data).toEqual([features[1], features[4]]);
+    expect(baseLayer.props.data).toEqual([features[3], features[4]]);
     expect(baseLayer.props.fillPatternAtlas).toBe(BASE_SPRITE.image);
     expect(baseLayer.props.data.map((f: unknown) => evaluate(baseLayer.props.getFillPattern, f))).toEqual([
       'hatched',
@@ -176,6 +176,29 @@ describe('fill-pattern', () => {
     expect(baseLayer.props.data.map((f: unknown) => evaluate(baseLayer.props.getFillPatternScale, f))).toEqual(
       [2 ** -12, 2 ** -12 / 2]
     );
+  });
+
+  test('interleaved sprites draw a sublayer per run, in tile order', () => {
+    const features = [
+      polygon({pattern: 'wetland'}),
+      polygon({pattern: 'base:hatched'}),
+      polygon({pattern: 'sand'}),
+      polygon({pattern: 'base:striped'})
+    ];
+    const layers = renderFills({'fill-pattern': ['get', 'pattern']}, features);
+    expect(layers.map(layer => layer.id)).toEqual([
+      'test-tile-"fill"-pattern-0',
+      'test-tile-"fill"-pattern-1',
+      'test-tile-"fill"-pattern-0-1',
+      'test-tile-"fill"-pattern-1-1'
+    ]);
+    expect(layers.map(layer => layer.props.data)).toEqual(features.map(feature => [feature]));
+    expect(layers.map(layer => layer.props.fillPatternAtlas)).toEqual([
+      DEFAULT_SPRITE.image,
+      BASE_SPRITE.image,
+      DEFAULT_SPRITE.image,
+      BASE_SPRITE.image
+    ]);
   });
 
   test('one sprite keeps the sublayer id and the tile features', () => {

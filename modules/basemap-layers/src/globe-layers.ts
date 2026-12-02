@@ -2388,22 +2388,25 @@ function createStyledVectorSubLayer({
   if (styleLayer.type === 'fill' && styleLayer.paint?.['fill-pattern'] !== undefined) {
     const groups = getFillPatternGroups(features, styleLayer, zoom, spriteAtlases);
     if (groups.length > 0) {
-      const layers = groups.map(pattern =>
+      // A sublayer per run of consecutive fills whose images are in one sprite atlas, so that the
+      // runs keep the fills' order (`fill-sort-key`) across atlases.
+      const runs = getPatternRuns(features, groups);
+      const layers = runs.map(run =>
         createGeometrySubLayer({
           props,
           styles: [
             getGeometryStyle({
               styleLayer,
-              features: pattern.features,
+              features: run.features,
               mode,
               zoom,
               depthTested,
-              pattern,
+              pattern: run.group,
               featureState
             })
           ],
           mode,
-          idSuffix: groups.length > 1 ? `-pattern-${pattern.atlasIndex}` : ''
+          idSuffix: runs.length > 1 ? `-pattern-${run.key}` : ''
         })
       );
       // Features whose image is missing draw no fill, but keep their outline, as in MapLibre.
@@ -2681,11 +2684,14 @@ function createVectorLayerGroup({
         }
 
         const depthTested = depthTestedFrom >= 0 && styleLayerIndex >= depthTestedFrom;
-        // A sublayer draws its features in order: a line layer's, in the order of their keys.
+        // A sublayer draws its features in order: a line or fill layer's, in the order of their
+        // keys. A fill's antialiasing outline takes the same order, as in MapLibre GL JS.
         const layerFeatures =
           styleLayer.type === 'line'
             ? sortFeaturesByKey(filteredData, styleLayer, 'line-sort-key', zoom)
-            : filteredData;
+            : styleLayer.type === 'fill'
+              ? sortFeaturesByKey(filteredData, styleLayer, 'fill-sort-key', zoom)
+              : filteredData;
         const style = getBatchableGeometryStyle(
           styleLayer,
           layerFeatures,
