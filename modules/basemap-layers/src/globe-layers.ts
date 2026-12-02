@@ -31,7 +31,7 @@ import {
   isDrawableImageSource,
   type ImageSourceCorners
 } from './image-source-layer';
-import {getGlobeAtmosphereLayer, getGlobeAtmosphereSkyLayer} from './atmosphere-layer';
+import {BasemapSkyLayer, type BasemapSkyLayerProps} from './atmosphere-layer';
 import {createCircleSubLayer} from './circle-layer';
 import {
   createHeatmapSubLayer,
@@ -121,6 +121,10 @@ import {
   type FillExtrusionLight,
   FillExtrusionLightingExtension
 } from './fill-extrusion-lighting-extension';
+import {
+  FillExtrusionPatternExtension,
+  getPatternRowOffset
+} from './fill-extrusion-pattern-extension';
 import {
   MAX_ZOOM_PAINT_PARTS,
   ZOOM_PAINT_FILL_COLOR_ROW,
@@ -396,6 +400,8 @@ function getGlobeBackgroundPatches(south: number, north: number): number[][][] {
 }
 
 const GLOBE_BACKGROUND_DATA = getGlobeBackgroundPatches(-90, 90);
+/** The color of the globe of a style without a visible `background`. */
+const GLOBE_FALLBACK_COLOR: [number, number, number, number] = [10, 24, 46, 255];
 const BACKGROUND_NORTH_POLE_DATA = getGlobeBackgroundPatches(85, 90);
 
 const SUPPORTED_TYPES = new Set([
@@ -460,6 +466,34 @@ const EXTRUSION_PARAMETERS = {
   depthCompare: 'less-equal',
   cullMode: 'none'
 } as any;
+
+/**
+ * As in MapLibre GL JS, the faces that look away from the camera are not drawn. deck.gl winds the
+ * faces in the data's coordinates: where the model matrix mirrors them, as in a map's tile
+ * coordinates, whose y grows south, a face that looks out turns clockwise on the screen.
+ */
+const PATTERN_EXTRUSION_PARAMETERS = {
+  ...EXTRUSION_PARAMETERS,
+  cullMode: 'back',
+  frontFace: 'ccw'
+} as any;
+const MIRRORED_PATTERN_EXTRUSION_PARAMETERS = {
+  ...PATTERN_EXTRUSION_PARAMETERS,
+  frontFace: 'cw'
+} as any;
+/**
+ * The first pass of a patterned extrusion, which writes only depth (see `createExtrusionSubLayers`).
+ */
+const PATTERN_EXTRUSION_DEPTH_PARAMETERS = {...PATTERN_EXTRUSION_PARAMETERS, colorMask: 0} as any;
+const MIRRORED_PATTERN_EXTRUSION_DEPTH_PARAMETERS = {
+  ...MIRRORED_PATTERN_EXTRUSION_PARAMETERS,
+  colorMask: 0
+} as any;
+
+/** Whether a column-major model matrix mirrors the ground plane: its x-y part has a negative determinant. */
+function isMirroringMatrix(matrix: ArrayLike<number> | null | undefined): boolean {
+  return Boolean(matrix) && matrix![0] * matrix![5] - matrix![1] * matrix![4] < 0;
+}
 
 /** The latest evaluated paint per style layer, reused across tiles within one zoom step. */
 const paintCache = new WeakMap<
@@ -2326,7 +2360,15 @@ function createStyledVectorSubLayer({
   }
 
   if (styleLayer.type === 'fill-extrusion') {
-    return createExtrusionSubLayer({props, styleLayer, features, zoom, light, featureState});
+    return createExtrusionSubLayers({
+      props,
+      styleLayer,
+      features,
+      zoom,
+      light,
+      featureState,
+      spriteAtlases
+    });
   }
 
   if (styleLayer.type === 'line') {
@@ -2791,7 +2833,12 @@ export function getBasemapLayers({
     sourceCount: Object.keys(styleDefinition.sources || {}).length
   });
 
-  layers.push(...getGlobePreLayers({idPrefix, mode, config, styleLayers, zoom}));
+  // The sky draws in Web Mercator and globe views only, not in projected or first-person views.
+  const sky =
+    config.atmosphere && !projected && !firstPerson
+      ? getSkyProps(styleDefinition, styleLayers, zoom)
+      : null;
+  layers.push(...getGlobePreLayers({idPrefix, mode, config, styleLayers, zoom, sky}));
 
   if (config.basemap) {
     layers.push(
@@ -2825,7 +2872,7 @@ export function getBasemapLayers({
     layers.push(...insertions.map(insertion => insertion.layers));
   }
 
-  layers.push(...getGlobePostLayers({idPrefix, mode, config, styleLayers, zoom}));
+  layers.push(...getGlobePostLayers({idPrefix, mode, config, styleLayers, zoom, sky}));
   layers.push(topLayers);
 
   return (layers.flat(Infinity) as unknown[]).filter(layer => Boolean(layer)) as any[];
@@ -2894,9 +2941,12 @@ export function getGlobeBaseLayers({
   return getBasemapLayers({...options, idPrefix, mode: 'globe'});
 }
 
-/** The layers drawn over the globe: the atmosphere, when `globe.config.atmosphere` is set. */
-export function getGlobeTopLayers({globe}: {globe?: {config?: BasemapGlobeConfig}} = {}) {
-  return getConfig(globe).atmosphere ? [getGlobeAtmosphereLayer()] : [];
+/**
+ * The layers drawn over the globe. None: `getBasemapLayers` draws the atmosphere of the style's
+ * `sky` with the other layers.
+ */
+export function getGlobeTopLayers(_options: {globe?: {config?: BasemapGlobeConfig}} = {}) {
+  return [];
 }
 
 function createSymbolSubLayer({
@@ -4335,19 +4385,7 @@ function getExtrusionBounds(height: unknown, base: unknown): [number, number] {
   return [Math.min(Math.max(0, Number(base ?? 0) || 0), top), top];
 }
 
-/**
- * Draws a `fill-extrusion` style layer as extruded polygons, from `fill-extrusion-base` to
- * `fill-extrusion-height`, in meters. `fill-extrusion-opacity` applies to the whole layer, as in
- * MapLibre, and the alpha of `fill-extrusion-color` is ignored.
- */
-function createExtrusionSubLayer({
-  props,
-  styleLayer,
-  features,
-  zoom,
-  light = DEFAULT_FILL_EXTRUSION_LIGHT,
-  featureState
-}: {
+type ExtrusionSubLayerOptions = {
   props: any;
   styleLayer: BasemapStyleLayer;
   features: any[];
@@ -4355,7 +4393,59 @@ function createExtrusionSubLayer({
   light?: FillExtrusionLight;
   /** The feature states the style layer's paint reads, if it reads any. */
   featureState?: FeatureStateLookup;
-}) {
+  /** The sprites of `fill-extrusion-pattern`. */
+  spriteAtlases?: SpriteAtlas[] | null;
+};
+
+/**
+ * Draws a `fill-extrusion` style layer. With `fill-extrusion-pattern`, it draws a sublayer per
+ * sprite of the features' images (see `getFillPatternGroups`), and nothing for features whose
+ * image is in no loaded sprite, as in MapLibre GL JS; it draws nothing while the sprites load.
+ *
+ * A pattern's images can be translucent. As MapLibre does, a patterned extrusion draws in two
+ * passes, so that only the closest surface is colored, in any draw order: a sublayer per sprite
+ * that writes only depth, before the drawn sublayers of the style layer in every tile (see
+ * `sortTileSubLayers`), then the drawn sublayers. Through a transparent pixel, the map below shows,
+ * and not the buildings behind.
+ */
+function createExtrusionSubLayers(options: ExtrusionSubLayerOptions) {
+  const {styleLayer, features, zoom, spriteAtlases} = options;
+  if (styleLayer.paint?.['fill-extrusion-pattern'] === undefined) {
+    return createExtrusionSubLayer(options);
+  }
+  const groups = getFillPatternGroups(
+    features,
+    styleLayer,
+    zoom,
+    spriteAtlases,
+    'fill-extrusion-pattern'
+  );
+  return [true, false].flatMap(depthOnly =>
+    groups.map(pattern =>
+      createExtrusionSubLayer({...options, features: pattern.features}, pattern, depthOnly)
+    )
+  );
+}
+
+/**
+ * Draws a `fill-extrusion` style layer as extruded polygons, from `fill-extrusion-base` to
+ * `fill-extrusion-height`, in meters. `fill-extrusion-opacity` applies to the whole layer, as in
+ * MapLibre, and the alpha of `fill-extrusion-color` is ignored. With a `pattern`, the roofs and
+ * walls draw its images in place of `fill-extrusion-color`, shaded by the light.
+ */
+function createExtrusionSubLayer(
+  {
+    props,
+    styleLayer,
+    features,
+    zoom,
+    light = DEFAULT_FILL_EXTRUSION_LIGHT,
+    featureState
+  }: ExtrusionSubLayerOptions,
+  pattern?: FillPatternGroup,
+  /** Whether the sublayer is the first pass of a patterned extrusion, which writes only depth. */
+  depthOnly = false
+) {
   const paint = getPaint(styleLayer, zoom);
   const color = getStyleAccessor(
     styleLayer,
@@ -4385,9 +4475,29 @@ function createExtrusionSubLayer({
   // `fill-extrusion-translate` moves the whole extrusion, walls and roof, on the ground.
   const translates = styleLayer.paint?.['fill-extrusion-translate'] !== undefined;
 
+  const id = getStyleSubLayerId(props.id, styleLayer.id);
+  const mirrored = isMirroringMatrix(props.modelMatrix);
+  let parameters = EXTRUSION_PARAMETERS;
+  if (pattern) {
+    parameters = depthOnly
+      ? mirrored
+        ? MIRRORED_PATTERN_EXTRUSION_DEPTH_PARAMETERS
+        : PATTERN_EXTRUSION_DEPTH_PARAMETERS
+      : mirrored
+        ? MIRRORED_PATTERN_EXTRUSION_PARAMETERS
+        : PATTERN_EXTRUSION_PARAMETERS;
+  }
+
   return getTileGeoJsonLayer(props, {
     ...baseProps,
-    id: getStyleSubLayerId(props.id, styleLayer.id),
+    // A patterned sublayer never takes the id of a plain one: deck.gl adds an extension's
+    // attributes only to a new layer, so a style that adds a pattern needs a new sublayer.
+    id: pattern ? `${id}-pattern-${pattern.atlasIndex}${depthOnly ? '-depth' : ''}` : id,
+    // The depth pass draws before the drawn sublayers of its style layer in all tiles. Its vertex
+    // shader is the drawn sublayer's, so that both passes compute the same depth.
+    ...(depthOnly
+      ? {[STYLE_LAYER_INDEX]: (baseProps[STYLE_LAYER_INDEX] ?? 0) - 0.5, pickable: false}
+      : {}),
     [STYLE_LAYER_IDS]: [styleLayer.id],
     data: getRaisedFeatures(features, styleLayer, base),
     opacity: (baseProps.opacity ?? 1) * (paint['fill-extrusion-opacity'] ?? 1),
@@ -4396,26 +4506,39 @@ function createExtrusionSubLayer({
     stroked: false,
     drawsLineStrings: false,
     wireframe: false,
-    getFillColor: color.value as any,
+    // A pattern's images supply the colors, and the light multiplies them.
+    getFillColor: pattern ? PATTERN_EXTRUSION_COLOR : (color.value as any),
     getElevation: elevation.value as any,
     updateTriggers: {
-      getFillColor: color.updateTrigger,
+      getFillColor: pattern ? undefined : color.updateTrigger,
       // The raised features stay the same data while a height transition changes the paint at
       // each frame (see `getRaisedFeatures`): the paint values make deck.gl update elevations.
       getElevation: [
         elevation.updateTrigger,
         styleLayer.paint?.['fill-extrusion-height'],
         styleLayer.paint?.['fill-extrusion-base']
-      ]
+      ],
+      ...(pattern
+        ? {getFillPatternScale: Math.floor(zoom), getFillPatternOffset: Math.floor(zoom)}
+        : {})
     },
     getPointRadius: 0,
     pointRadiusMinPixels: 0,
-    parameters: EXTRUSION_PARAMETERS,
+    parameters,
     extensions: [
       ...(baseProps.extensions || []),
+      // The pattern before the light, which shades it in the fragment stage on WebGPU.
+      ...(pattern ? [FILL_PATTERN_EXTENSION] : []),
       FILL_EXTRUSION_LIGHTING_EXTENSION,
+      ...(pattern ? [FILL_EXTRUSION_PATTERN_EXTENSION] : []),
       ...(translates ? [FILL_TRANSLATE_EXTENSION] : [])
     ],
+    ...(pattern
+      ? {
+          ...getFillPatternProps(pattern, zoom),
+          getFillPatternOffset: getPatternRowOffset(pattern, zoom)
+        }
+      : {}),
     ...(translates ? getTranslateProps(styleLayer, zoom, 'fill-extrusion') : {}),
     fillExtrusionLight: light,
     fillExtrusionVerticalGradient: paint['fill-extrusion-vertical-gradient'] ?? true
@@ -4424,6 +4547,10 @@ function createExtrusionSubLayer({
 
 /** Shared by every extrusion sublayer, so deck.gl does not see their extensions change. */
 const FILL_EXTRUSION_LIGHTING_EXTENSION = new FillExtrusionLightingExtension();
+/** The color of a patterned extrusion, which the light shades and the pattern multiplies. */
+const PATTERN_EXTRUSION_COLOR = [255, 255, 255, 255];
+/** `fill-extrusion-pattern`'s walls and light, shared by every patterned extrusion. */
+const FILL_EXTRUSION_PATTERN_EXTENSION = new FillExtrusionPatternExtension();
 
 /** The latest evaluated `light` per style `light` object, reused within one zoom step. */
 const fillExtrusionLightCache = new WeakMap<
@@ -4937,23 +5064,64 @@ function getStyleLayers({
   return layers;
 }
 
+/**
+ * The props of the sky layers of a style: its `sky`, which the layers evaluate at the zoom of the
+ * view, and its `light`, or null for a style without `sky`, which draws no sky, as in MapLibre GL JS.
+ */
+function getSkyProps(
+  styleDefinition: ResolvedBasemapStyle,
+  styleLayers: BasemapStyleLayer[],
+  zoom: number
+): Omit<BasemapSkyLayerProps, 'pass'> | null {
+  const {sky} = styleDefinition;
+  if (!sky || typeof sky !== 'object') {
+    return null;
+  }
+  const {anchor, position} = getFillExtrusionLight(styleDefinition, zoom);
+  return {sky, zoom, light: {anchor, position}, globeColor: getGlobeColor(styleLayers, zoom)};
+}
+
+/**
+ * The color of the ground of a globe: of the last visible `background`, or of the fallback when
+ * none is visible. Null for a pattern or a translucent background, which the sky does not draw.
+ */
+function getGlobeColor(styleLayers: BasemapStyleLayer[], zoom: number): number[] | null {
+  const background = styleLayers
+    .filter(layer => layer.type === 'background' && isStyleLayerVisibleAtZoom(layer, zoom))
+    .pop();
+  if (!background) {
+    return GLOBE_FALLBACK_COLOR;
+  }
+  const paint = getPaint(background, zoom);
+  if (paint['background-pattern'] !== undefined) {
+    return null;
+  }
+  const color = withOpacity(
+    (paint['background-color'] ?? getStylePropertyDefault('background-color')) as number[],
+    paint['background-opacity'] ?? 1
+  );
+  return color[3] === 255 ? color : null;
+}
+
 function getGlobePreLayers({
   idPrefix,
   mode,
   config,
   styleLayers,
-  zoom
+  zoom,
+  sky
 }: {
   idPrefix: string;
   mode: BasemapMode;
   config: BasemapLayerConfig;
   styleLayers: BasemapStyleLayer[];
   zoom: number;
+  sky: Omit<BasemapSkyLayerProps, 'pass'> | null;
 }) {
   const layers = [];
 
-  if (mode === 'globe' && config.atmosphere) {
-    layers.push(getGlobeAtmosphereSkyLayer());
+  if (sky) {
+    layers.push(new BasemapSkyLayer({id: `${idPrefix}-root-sky`, pass: 'sky', ...sky}));
   }
 
   // A hidden or out-of-range background draws nothing, so it does not replace the fallback.
@@ -4968,7 +5136,7 @@ function getGlobePreLayers({
         getPolygon: d => d,
         stroked: false,
         filled: true,
-        getFillColor: [10, 24, 46, 255],
+        getFillColor: GLOBE_FALLBACK_COLOR,
         parameters: getBackgroundParameters(mode)
       })
     );
@@ -4982,13 +5150,15 @@ function getGlobePostLayers({
   mode,
   config,
   styleLayers,
-  zoom
+  zoom,
+  sky
 }: {
   idPrefix: string;
   mode: BasemapMode;
   config: BasemapLayerConfig;
   styleLayers: BasemapStyleLayer[];
   zoom: number;
+  sky: Omit<BasemapSkyLayerProps, 'pass'> | null;
 }) {
   const layers = [];
 
@@ -5006,8 +5176,8 @@ function getGlobePostLayers({
     );
   }
 
-  if (mode === 'globe' && config.atmosphere) {
-    layers.push(getGlobeAtmosphereLayer());
+  if (mode === 'globe' && sky) {
+    layers.push(new BasemapSkyLayer({id: `${idPrefix}-root-atmosphere`, pass: 'atmosphere', ...sky}));
   }
 
   return layers;

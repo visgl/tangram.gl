@@ -1007,6 +1007,38 @@ describe('MVTLabelLayer placement symbols', () => {
     expect(box('viewport', 90)).toEqual([-10, -4, 10, 4]);
   });
 
+  test('point text aligned to the map collides as the bearing and pitch turn it on screen', () => {
+    // Without a canvas 'abcd' at 10 px is 20 x 12 px.
+    const box = (layout: Record<string, unknown>, bearing: number, pitch = 0, x = 100) => {
+      const layer = labelLayer(
+        {'text-field': ['get', 'name'], 'text-size': 10, 'text-padding': 0, ...layout},
+        [{properties: {name: 'abcd'}, x}]
+      );
+      const out: PlacementSymbol[] = [];
+      layer.getPlacementSymbols(mapViewport(bearing, pitch), 0, out);
+      const p = PLACEMENT_VIEWPORT_PADDING;
+      return out[0].text!.box!.map((v, i) => Math.round(v - p - (i % 2 ? 100 : x)) + 0);
+    };
+    const map = {'text-rotation-alignment': 'map'};
+    const turned = {'text-rotation-alignment': 'map', 'text-pitch-alignment': 'viewport'};
+    expect(box(map, 0)).toEqual([-10, -6, 10, 6]);
+    expect(box(map, 90)).toEqual([-6, -10, 6, 10]);
+    expect(box(turned, 90)).toEqual([-6, -10, 6, 10]);
+    expect(box({}, 90)).toEqual([-10, -6, 10, 6]);
+    // The map plane's down is the screen's at bearing 0, and its left at bearing 90.
+    expect(box({...map, 'text-anchor': 'top'}, 0)).toEqual([-10, 0, 10, 12]);
+    expect(box({...map, 'text-anchor': 'top'}, 90)).toEqual([0, -10, 12, 10]);
+    // Tilted, text in the map plane is foreshortened; a turned billboard, at the middle of the
+    // view where the map's east still points up the screen, is not.
+    const [, y1, , y2] = box(map, 90, 60, 200);
+    expect(y2 - y1).toBeLessThan(15);
+    expect(box(turned, 90, 60, 200)).toEqual([-6, -10, 6, 10]);
+    // At bearing 45 the pitch tilts the map's east towards the screen's horizontal: the turned
+    // billboard's box is wider than tall, unlike the 45-degree turn of a flat map.
+    const [bx1, by1, bx2, by2] = box(turned, 45, 60, 200);
+    expect(bx2 - bx1).toBeGreaterThan(by2 - by1);
+  });
+
   test("the circles of text along a line follow the line's turn on screen, bearing included", () => {
     const circles = (bearing: number) => {
       const layer = labelLayer(

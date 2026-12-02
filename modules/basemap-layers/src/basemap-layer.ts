@@ -122,7 +122,7 @@ function getMapStyleLoaderOptions(
  * on a globe. `BasemapLayer` takes them as the flat `labels` and `atmosphere` props.
  */
 export type BasemapGlobeConfig = {
-  /** Draws the atmosphere in globe mode. Default `false`. */
+  /** Draws the style's `sky`: the sky, the horizon and the atmosphere. Default `false`. */
   atmosphere?: boolean;
   /** Draws the style layers. Default `true`. `false` draws only the atmosphere. */
   basemap?: boolean;
@@ -207,8 +207,9 @@ export type BasemapLayerProps = {
    */
   labels?: boolean;
   /**
-   * Draws the atmosphere around the globe in globe mode. Default `false`. The atmosphere layers
-   * are placeholders that draw nothing yet.
+   * Draws the style's `sky`, as MapLibre GL JS does: the sky and the horizon above a pitched map,
+   * and the sky and the atmosphere around a globe. Default `false`. A style without `sky` draws no
+   * sky; add `sky: {}` to the style to draw the default sky and atmosphere.
    */
   atmosphere?: boolean;
   /**
