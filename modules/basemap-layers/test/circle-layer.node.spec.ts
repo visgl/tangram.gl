@@ -434,7 +434,8 @@ describe('circle layers', () => {
       'circle-blur': expression
     });
     for (const name of ['getRadius', 'getLineWidth', 'getFillColor', 'getLineColor', 'getBlur']) {
-      expect(p.updateTriggers[name]).toBe(12);
+      // The zoom step, then the style values of the properties.
+      expect(p.updateTriggers[name]).toMatch(/^12\|/);
     }
   });
 

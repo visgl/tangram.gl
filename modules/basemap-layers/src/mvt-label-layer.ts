@@ -53,6 +53,8 @@ import type {FittedIcon, IconTextFit} from './icon-text-fit';
 import {StretchIconLayer} from './stretch-icon-layer';
 import type {ResolvedSpriteIcon, SpriteAtlas} from './sprite';
 import {GlobeHorizonExtension} from './globe-horizon-extension';
+import {getFillTranslateOffset, SymbolTranslateExtension} from './fill-style-extensions';
+import type {FillTranslateExtensionProps} from './fill-style-extensions';
 import {
   FirstPersonLabelSizeExtension,
   GlobeLineAngleExtension,
@@ -354,6 +356,8 @@ const GLOBE_HORIZON_EXTENSION = new GlobeHorizonExtension();
 
 /** Draws each label sublayer's objects where the shared placement placed them. */
 const LABEL_PLACEMENT_EXTENSION = new LabelPlacementExtension();
+/** Shared by every translated text and icon sublayer, so deck.gl does not see their extensions change. */
+const SYMBOL_TRANSLATE_EXTENSION = new SymbolTranslateExtension();
 
 /** `text-overlap` / `icon-overlap`, or `*-allow-overlap` where that is unset, as MapLibre reads them. */
 function getOverlapMode(overlap: unknown, allowOverlap: unknown): OverlapMode {
@@ -451,6 +455,60 @@ function getMercatorDrawnAngle(toScreen: number[], angle: number, keepUpright: b
   const y = ay * Math.cos(angle) - by * Math.sin(angle);
   const projected = Math.atan2(-y, x);
   return keepUpright && x < 0 ? projected + Math.PI : projected;
+}
+
+/**
+ * The screen shift, in pixels, of a symbol whose anchor is at `common` and that `text-translate` or
+ * `icon-translate` moves by `offset` pixels on the ground (x east, y south, already turned for a
+ * `viewport` anchor; see `getFillTranslateOffset`), as `SymbolTranslateExtension` moves it: on a
+ * globe, along the local east and north.
+ */
+function getTranslateScreenShift(
+  viewport: {scale: number; pixelProjectionMatrix: number[]},
+  common: number[],
+  [x, y]: number[],
+  globe: boolean
+): [number, number] {
+  const [cx, cy, cz = 0] = common;
+  const scale = viewport.scale || 1;
+  let moved: number[];
+  if (globe) {
+    const length = Math.hypot(cx, cy, cz) || 1;
+    const up = [cx / length, cy / length, cz / length];
+    const eastLength = Math.hypot(up[0], up[1]);
+    const east = eastLength > 0 ? [-up[1] / eastLength, up[0] / eastLength, 0] : [1, 0, 0];
+    const north = [
+      up[1] * east[2] - up[2] * east[1],
+      up[2] * east[0] - up[0] * east[2],
+      up[0] * east[1] - up[1] * east[0]
+    ];
+    moved = [0, 1, 2].map(k => common[k] + (east[k] * x - north[k] * y) / scale);
+  } else {
+    moved = [cx + x / scale, cy - y / scale, cz];
+  }
+  const m = viewport.pixelProjectionMatrix;
+  const toScreen = ([px, py, pz]: number[]) => {
+    const w = m[3] * px + m[7] * py + m[11] * pz + m[15];
+    return [(m[0] * px + m[4] * py + m[8] * pz + m[12]) / w, (m[1] * px + m[5] * py + m[9] * pz + m[13]) / w];
+  };
+  const [ax, ay] = toScreen([cx, cy, cz]);
+  const [bx, by] = toScreen(moved);
+  return [bx - ax, by - ay];
+}
+
+/** Moves a placement shape by `dx, dy` pixels, in place. */
+function shiftPlacementShape(shape: PlacementShape, dx: number, dy: number): void {
+  if (shape.box) {
+    shape.box[0] += dx;
+    shape.box[1] += dy;
+    shape.box[2] += dx;
+    shape.box[3] += dy;
+  } else {
+    for (let k = 0; k < shape.circles.length; k += 3) {
+      shape.circles[k] += dx;
+      shape.circles[k + 1] += dy;
+    }
+  }
 }
 
 /** What placement needs of a label layer's rows that does not change with the view. */
@@ -875,6 +933,32 @@ function withLineDirection(
 function isAlignedToMap(alignment: unknown, placement: string): boolean {
   return alignment === 'map' || ((alignment ?? 'auto') === 'auto' && isLinePlacement(placement));
 }
+
+/** A symbol's `text-rotation-alignment` and `text-pitch-alignment`, with `auto` resolved. */
+export type ResolvedTextAlignment = {rotation: 'map' | 'viewport'; pitch: 'map' | 'viewport'};
+
+/**
+ * `text-rotation-alignment` and `text-pitch-alignment` as MapLibre GL JS resolves them
+ * (`SymbolStyleLayer.recalculate`): `auto` rotation is `map` along lines and `viewport` at points,
+ * and `auto` pitch takes the resolved rotation.
+ */
+export function getResolvedTextAlignment(
+  rotation: unknown,
+  pitch: unknown,
+  placement: string
+): ResolvedTextAlignment {
+  const resolvedRotation = isAlignedToMap(rotation, placement) ? 'map' : 'viewport';
+  const resolvedPitch =
+    pitch === 'map' || pitch === 'viewport' ? pitch : resolvedRotation;
+  return {rotation: resolvedRotation, pitch: resolvedPitch};
+}
+
+/**
+ * How point text is drawn for its resolved alignment (see `MVTLabelLayer.getPointTextAlignment`):
+ * as the layer's `billboard` prop draws it (`billboard`), flat in the map plane (`map-plane`), or
+ * as a billboard the shader turns to the map's east on screen (`turned-billboard`).
+ */
+type PointTextAlignment = 'billboard' | 'map-plane' | 'turned-billboard';
 
 /**
  * Work, in point-to-segment distance tests, that polygon label searches may spend per tile and
@@ -1383,6 +1467,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       isGeographicFirstPersonViewport(this.context?.viewport);
     const textFit = this.getStyleProperty('text-field') ? this.getIconTextFit() : 'none';
     const fitted = textFit === 'none' ? null : this.getFittedIconParts(icons, textFit);
+    const iconTranslate = this.getSymbolTranslateProps('icon');
     // Sprite ids are arbitrary strings, so `${id}${idSuffix}` (and a copy's `-overlap`) can repeat
     // another sprite's id; a repeated id gets a number.
     const ids = new Set<string>();
@@ -1417,8 +1502,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             LABEL_PLACEMENT_EXTENSION,
             GLOBE_HORIZON_EXTENSION,
             ...angleExtensions,
-            ...(scaleBillboard ? [FIRST_PERSON_LABEL_SIZE_EXTENSION] : [])
+            ...(scaleBillboard ? [FIRST_PERSON_LABEL_SIZE_EXTENSION] : []),
+            ...iconTranslate.extensions
           ],
+          ...iconTranslate.props,
           ...this.getPlacementProps(1),
           getPosition: (d: LabelRow) => d.position,
           getColor: forOwnRows(feature => this.getIconColor(feature), [0, 0, 0, 0]) as any
@@ -2105,6 +2192,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       ),
       getAngle: `${this.state?.bearingStep}|${getTrigger(
         'text-keep-upright',
+        'text-rotation-alignment',
         'text-pitch-alignment',
         'text-rotate',
         'symbol-placement'
@@ -2741,6 +2829,57 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       billboard: geographic ? this.props.billboard : this.usesMercatorLineBillboard(viewport),
       getAngle: (row: LabelRow) => getUprightAngle(getLineAngle(row), bearingStep, keepUpright)
     };
+  }
+
+  /**
+   * How this layer's point text is drawn, as MapLibre draws its resolved alignment (see
+   * `getResolvedTextAlignment`). Text aligned to the map's rotation turns with the map: with map
+   * pitch alignment it is drawn flat in the map plane on a flat map, and otherwise it is a billboard
+   * turned to the map's east on screen, in the shader. On a globe it is always such a billboard.
+   * Text aligned to the viewport, text along lines and layers drawn flat (`billboard: false`) are
+   * drawn as the `billboard` prop draws them.
+   */
+  getPointTextAlignment(viewport: any = this.context?.viewport): PointTextAlignment {
+    const placement = this.getSymbolPlacement();
+    if (isLinePlacement(placement) || !this.props.billboard) {
+      return 'billboard';
+    }
+    const zoom = getZoomBucket(this.props.zoom || 0);
+    const {rotation, pitch} = getResolvedTextAlignment(
+      this.getStyleProperty('text-rotation-alignment')?.evaluate(zoom),
+      this.getStyleProperty('text-pitch-alignment')?.evaluate(zoom),
+      placement
+    );
+    if (rotation !== 'map') {
+      return 'billboard';
+    }
+    return pitch === 'map' && !isGlobeViewport(viewport) ? 'map-plane' : 'turned-billboard';
+  }
+
+  /**
+   * Text layer props and extensions for point text, by `getPointTextAlignment`. A turned billboard
+   * takes the map's east as its angle (`text-rotate` adds to it), which `GlobeLineAngleExtension`
+   * turns to the direction the view draws it at every frame.
+   */
+  getPointTextAlignmentProps(): {
+    props: {billboard?: boolean; getAngle?: number};
+    extensions: GlobeLineAngleExtension[];
+  } {
+    switch (this.getPointTextAlignment()) {
+      case 'map-plane':
+        return {props: {billboard: false}, extensions: []};
+      case 'turned-billboard':
+        return {
+          props: {billboard: true, getAngle: 0},
+          extensions: [
+            isGlobeViewport(this.context?.viewport)
+              ? GLOBE_LINE_ANGLE_EXTENSIONS.free
+              : MERCATOR_TEXT_ANGLE_EXTENSIONS.free
+          ]
+        };
+      default:
+        return {props: {}, extensions: []};
+    }
   }
 
   /**
@@ -3422,6 +3561,38 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
+   * `text-translate` or `icon-translate` and its anchor at the stepped zoom, as
+   * `SymbolTranslateExtension` takes them, or `null` when the style layer does not set the offset
+   * or the labels draw on WebGPU, where the extension adds no shader code. As in MapLibre GL JS,
+   * the offset cannot depend on feature data.
+   */
+  getSymbolTranslate(part: 'text' | 'icon'): Required<FillTranslateExtensionProps> | null {
+    const translate = this.getStyleProperty(`${part}-translate`);
+    if (!translate || this.context?.device?.type === 'webgpu') {
+      return null;
+    }
+    const zoom = getZoomBucket(this.props.zoom || 0);
+    const anchorName = `${part}-translate-anchor`;
+    const value = translate.evaluate(zoom) as number[] | undefined;
+    const anchor = this.getStyleProperty(anchorName)?.evaluate(zoom);
+    return {
+      fillTranslate: [Number(value?.[0]) || 0, Number(value?.[1]) || 0],
+      fillTranslateAnchor: (anchor ?? getStylePropertyDefault(anchorName)) === 'viewport' ? 'viewport' : 'map'
+    };
+  }
+
+  /** The extension and props of `getSymbolTranslate` for a text or icon sublayer. */
+  getSymbolTranslateProps(part: 'text' | 'icon'): {
+    extensions: SymbolTranslateExtension[];
+    props: FillTranslateExtensionProps;
+  } {
+    const translate = this.getSymbolTranslate(part);
+    return translate
+      ? {extensions: [SYMBOL_TRANSLATE_EXTENSION], props: translate}
+      : {extensions: [], props: {}};
+  }
+
+  /**
    * Each row's slot, by row: `TextLayer` does not hand its character layer the row's index in
    * `data`, so the slot is found from the row itself.
    */
@@ -3698,9 +3869,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // Text along lines and icons aligned to the map are drawn in the map plane on a flat map: their
     // pixel offsets turn with the bearing and are foreshortened by the pitch.
     const textInMapPlane = !isGlobe && Boolean(lineProps.getAngle) && lineProps.billboard === false;
+    // Point text aligned to the map is drawn in the map plane, or turned to the map's east on
+    // screen (see `getPointTextAlignment`).
+    const pointText = linePlacement ? 'billboard' : this.getPointTextAlignment(viewport);
+    const pointTextToScreen = !isGlobe && pointText !== 'billboard';
     const iconInMapPlane = !isGlobe && iconAngleProps?.props.billboard === false;
     const scaleBillboards = firstPerson && this.props.labelSizeUnits === 'pixels';
-    const scaleText = scaleBillboards && (lineProps.billboard ?? this.props.billboard);
+    const scaleText =
+      scaleBillboards &&
+      pointText !== 'map-plane' &&
+      (lineProps.billboard ?? this.props.billboard);
     const scaleIcon = scaleBillboards && iconAngleProps &&
       (iconAngleProps.props.billboard ?? this.props.billboard);
     const referenceDepth =
@@ -3713,6 +3891,17 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const spritesLoading = rules.hasIconData && this.props.spriteAtlases === null;
     // Line billboards collide along the direction the shader draws them on screen.
     const textBillboardTurn = this.getLineAngleExtensions(Boolean(lineProps.getAngle), 'text-keep-upright')[0];
+    // `text-translate` and `icon-translate` move the text and the icon on the ground, and they
+    // collide where they are drawn, as in MapLibre GL JS.
+    const getGroundOffset = (part: 'text' | 'icon') => {
+      const translate = this.getSymbolTranslate(part);
+      const offset =
+        translate &&
+        getFillTranslateOffset(translate.fillTranslate, translate.fillTranslateAnchor, viewport.bearing || 0);
+      return offset && (offset[0] || offset[1]) ? offset : null;
+    };
+    const textGround = rules.hasTextData ? getGroundOffset('text') : null;
+    const iconGround = rules.hasIconData ? getGroundOffset('icon') : null;
     const iconGlobeTurn = isGlobe ? iconAngleProps?.extensions[0] : undefined;
 
     // `tiles` rows are in longitude/latitude: their common-space positions, which do not change
@@ -3720,18 +3909,25 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const commons = this.props.tiles ? this.getPlacementCommons(viewport, geometry) : null;
     const m = viewport.pixelProjectionMatrix as number[];
     const horizon = isGlobe ? this.getHorizonTest(viewport) : null;
-    // The padded text box of row `j` at the grid point `x, y`.
+    // How the current row's point text is turned on screen, in degrees counter-clockwise, and
+    // taken there from the map plane (see `getPointTextAlignment`).
+    let pointTextTurn = 0;
+    let pointTextPlane: number[] | null = null;
+    // The padded text box of row `j` at the grid point `x, y`, around the text as drawn.
     const getTextBox = (j: number, x: number, y: number, scale: number): PlacementShape => {
       const x1 = textBoxes[j * 4];
       const y1 = textBoxes[j * 4 + 1];
-      return {
-        box: [
-          x + x1 * scale - textPadding,
-          y + y1 * scale - textPadding,
-          x + (x1 + textBoxes[j * 4 + 2]) * scale + textPadding,
-          y + (y1 + textBoxes[j * 4 + 3]) * scale + textPadding
-        ]
-      };
+      const [bx1, by1, bx2, by2] = getTurnedBounds(
+        [
+          x1 * scale - textPadding,
+          y1 * scale - textPadding,
+          (x1 + textBoxes[j * 4 + 2]) * scale + textPadding,
+          (y1 + textBoxes[j * 4 + 3]) * scale + textPadding
+        ],
+        pointTextTurn,
+        pointTextPlane
+      );
+      return {box: [x + bx1, y + by1, x + bx2, y + by2]};
     };
     for (const i of order) {
       const row = labelData[i];
@@ -3770,11 +3966,23 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       }
       const t = i * 4;
       const inMapPlane =
-        ((textInMapPlane || textBillboardTurn?.opts.mercator) && !Number.isNaN(textBoxes[t + 2])) ||
+        ((textInMapPlane || textBillboardTurn?.opts.mercator || pointTextToScreen) &&
+          !Number.isNaN(textBoxes[t + 2])) ||
         (iconInMapPlane && !Number.isNaN(iconBoxes[t]));
       if (inMapPlane) {
         common ||= viewport.projectPosition(viewport.unproject([sx, sy])) as number[];
         getMapPlaneToScreen(viewport, common, sx, sy, toScreen);
+      }
+      if (textGround || iconGround) {
+        common ||= this.projectPosition(row.position, {viewport, autoOffset: false});
+      }
+      if (pointText === 'map-plane') {
+        pointTextPlane = toScreen;
+      } else if (pointText === 'turned-billboard') {
+        const radians = isGlobe
+          ? getGlobeDrawnAngle(viewport, row.position as number[], 0, false)
+          : getMercatorDrawnAngle(toScreen, 0, false);
+        pointTextTurn = (radians * 180) / Math.PI;
       }
       const perspective = getFirstPersonLabelPerspective(referenceDepth, anchorDepth);
       const textScale = scaleText ? perspective : 1;
@@ -3879,6 +4087,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           }
         }
       }
+      if (text && textGround && common) {
+        const [dx, dy] = getTranslateScreenShift(viewport, common, textGround, isGlobe);
+        for (const shape of textAnchors?.shapes ?? [text]) {
+          shiftPlacementShape(shape, dx, dy);
+        }
+      }
       let icon: PlacementShape | null = null;
       if (!Number.isNaN(iconBoxes[t])) {
         const iconScale = scaleIcon ? perspective : 1;
@@ -3904,7 +4118,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           iconAngle,
           iconInMapPlane ? toScreen : null
         );
-        icon = {box: [x + bx1, y + by1, x + bx2, y + by2]};
+        const [dx, dy] =
+          iconGround && common ? getTranslateScreenShift(viewport, common, iconGround, isGlobe) : [0, 0];
+        icon = {box: [x + bx1 + dx, y + by1 + dy, x + bx2 + dx, y + by2 + dy]};
       }
       // While the sprites load, a row whose `icon-image` names an image waits for it.
       const iconPending =
@@ -4038,9 +4254,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         // group's rows decide which rows have text, so they are part of it.
         const getTextTrigger = [updateTriggers.getText, ...(groupTrigger || [])];
         const lineLabelProps = this.getLineLabelProps();
+        const pointText = this.getPointTextAlignmentProps();
         const getTextRotate = this.getTextRotateAngle();
         const lineGlyphs = this.getLineGlyphProps();
         updateTriggers.getLineGlyphs = lineGlyphs.trigger;
+        const textTranslate = this.getSymbolTranslateProps('text');
         const textProps = {
           data: this.getRows(),
           extensions: [
@@ -4049,14 +4267,20 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             GLOBE_HORIZON_EXTENSION,
             TEXT_HALO_BLUR_EXTENSION,
             ...this.getLineAngleExtensions('getAngle' in lineLabelProps, 'text-keep-upright'),
-            ...(firstPerson && labelSizeUnits === 'pixels' && (lineLabelProps.billboard ?? billboard)
+            ...pointText.extensions,
+            ...(firstPerson &&
+            labelSizeUnits === 'pixels' &&
+            (lineLabelProps.billboard ?? pointText.props.billboard ?? billboard)
               ? [FIRST_PERSON_LABEL_SIZE_EXTENSION]
-              : [])
+              : []),
+            ...textTranslate.extensions
           ],
+          ...textTranslate.props,
           ...this.getPlacementProps(0),
           parameters: LABEL_PARAMETERS,
           billboard,
           ...lineLabelProps,
+          ...pointText.props,
           ...(getTextRotate ? {getAngle: getTextRotate} : {}),
           characterSet: 'auto',
           // Glyphs are signed distance fields, which `TextLayer` outlines for halos.

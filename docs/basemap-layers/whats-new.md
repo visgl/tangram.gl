@@ -6,6 +6,12 @@ Copyright (c) vis.gl contributors
 
 # What's New
 
+## December 2026
+
+- `text-translate`, `text-translate-anchor`, `icon-translate` and `icon-translate-anchor` move a symbol's text and icon as MapLibre GL JS moves them: by the offset in pixels on the ground, turned with the map, or with the screen for `viewport`. Labels and icons collide where they are drawn. Zoom expressions are evaluated at the stepped zoom. WebGL only. See [Symbols](./developer-guide/style-specification-support.md#symbols).
+- A paint value that a new `style` object changes by diff goes to its new value over the style's `transition`, as in MapLibre GL JS: 300 ms with no delay by default, or the `duration` and `delay` of the property's `<property>-transition`. Numbers, number arrays and colors interpolate on MapLibre's ease-in-out curve. A change to a data-driven value applies at once. Other values change at the end. The layer updates at each frame only while a transition runs, and `isLoaded` is `false` until it ends. See [Style specification support](./developer-guide/style-specification-support.md).
+- Point labels with `text-rotation-alignment: map` turn with the map, as MapLibre GL JS draws them. With `map` or `auto` `text-pitch-alignment`, the text lies flat in the map plane along the map's east. With `viewport` pitch alignment, it is an upright billboard turned to the map's east on the screen, also on a globe. Collision boxes turn and tilt with the text. Before, such labels were upright billboards that did not turn. See [Style specification support](./developer-guide/style-specification-support.md#symbols).
+
 ## November 2026
 
 - Geographic `FirstPersonView` scales pixel-sized billboard text, sprite icons and fitted shields together with their collision bounds. Viewport-pitched line text faces the first-person camera and turns with the line. WebGL `MapView` still curves map-aligned text along the line. The first-person background stays local with a distant far plane or wrapped longitudes.
