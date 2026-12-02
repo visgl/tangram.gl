@@ -7,7 +7,7 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {describe, expect, test} from 'vitest';
+import {afterEach, describe, expect, test, vi} from 'vitest';
 import {
   MAX_PATTERN_ATLAS_SIZE,
   bleedIntoTransparentPixels,
@@ -149,9 +149,9 @@ describe('fill-pattern', () => {
   test('a data-driven pattern splits the features by sprite and drops missing images', () => {
     const features = [
       polygon({pattern: 'wetland'}),
-      polygon({pattern: 'base:hatched'}),
-      polygon({pattern: 'missing'}),
       polygon({pattern: 'sand'}),
+      polygon({pattern: 'missing'}),
+      polygon({pattern: 'base:hatched'}),
       polygon({pattern: 'base:striped'})
     ];
     const layers = renderFills({'fill-pattern': ['get', 'pattern']}, features);
@@ -160,14 +160,14 @@ describe('fill-pattern', () => {
       'test-tile-"fill"-pattern-1'
     ]);
     const [defaultLayer, baseLayer] = layers;
-    expect(defaultLayer.props.data).toEqual([features[0], features[3]]);
+    expect(defaultLayer.props.data).toEqual([features[0], features[1]]);
     expect(defaultLayer.props.fillPatternMapping).toBe(DEFAULT_SPRITE.mapping);
     expect(
       defaultLayer.props.data.map((f: unknown) => evaluate(defaultLayer.props.getFillPattern, f))
     ).toEqual(['wetland', 'sand']);
     // The default sprite's images share a pixel ratio, so the scale is a constant.
     expect(defaultLayer.props.getFillPatternScale).toBe(2 ** -12 / 2);
-    expect(baseLayer.props.data).toEqual([features[1], features[4]]);
+    expect(baseLayer.props.data).toEqual([features[3], features[4]]);
     expect(baseLayer.props.fillPatternAtlas).toBe(BASE_SPRITE.image);
     expect(baseLayer.props.data.map((f: unknown) => evaluate(baseLayer.props.getFillPattern, f))).toEqual([
       'hatched',
@@ -177,6 +177,64 @@ describe('fill-pattern', () => {
     expect(baseLayer.props.data.map((f: unknown) => evaluate(baseLayer.props.getFillPatternScale, f))).toEqual(
       [2 ** -12, 2 ** -12 / 2]
     );
+  });
+
+  test('interleaved sprites draw a sublayer per run, in tile order', () => {
+    const features = [
+      polygon({pattern: 'wetland'}),
+      polygon({pattern: 'base:hatched'}),
+      polygon({pattern: 'sand'}),
+      polygon({pattern: 'base:striped'})
+    ];
+    const layers = renderFills({'fill-pattern': ['get', 'pattern']}, features);
+    expect(layers.map(layer => layer.id)).toEqual([
+      'test-tile-"fill"-pattern-0',
+      'test-tile-"fill"-pattern-1',
+      'test-tile-"fill"-pattern-0-1',
+      'test-tile-"fill"-pattern-1-1'
+    ]);
+    expect(layers.map(layer => layer.props.data)).toEqual(features.map(feature => [feature]));
+    expect(layers.map(layer => layer.props.fillPatternAtlas)).toEqual([
+      DEFAULT_SPRITE.image,
+      BASE_SPRITE.image,
+      DEFAULT_SPRITE.image,
+      BASE_SPRITE.image
+    ]);
+  });
+
+  test('interleaved sprites draw all fills, then all outlines in tile order', () => {
+    // MapLibre GL JS draws all of a fill layer's fills, then all of its outlines: a later fill
+    // never covers an earlier outline.
+    const features = [
+      polygon({pattern: 'wetland', outline: '#ff0000'}),
+      polygon({pattern: 'base:hatched', outline: '#00ff00'}),
+      polygon({pattern: 'sand', outline: '#0000ff'})
+    ];
+    const layers = renderFills(
+      {'fill-pattern': ['get', 'pattern'], 'fill-outline-color': ['get', 'outline']},
+      features
+    );
+    expect(layers.map(layer => layer.id)).toEqual([
+      'test-tile-"fill"-pattern-0',
+      'test-tile-"fill"-pattern-1',
+      'test-tile-"fill"-pattern-0-1',
+      'test-tile-"fill"-outline'
+    ]);
+    const fills = layers.slice(0, 3);
+    expect(fills.map(layer => [layer.props.filled, layer.props.stroked])).toEqual([
+      [true, false],
+      [true, false],
+      [true, false]
+    ]);
+    const outline = layers[3];
+    expect(outline.props.filled).toBe(false);
+    expect(outline.props.stroked).toBe(true);
+    expect(outline.props.data).toBe(features);
+    expect(features.map(feature => evaluate(outline.props.getLineColor, feature))).toEqual([
+      [255, 0, 0, 255],
+      [0, 255, 0, 255],
+      [0, 0, 255, 255]
+    ]);
   });
 
   test('one sprite keeps the sublayer id and the tile features', () => {
@@ -468,14 +526,15 @@ describe('fill-pattern in the style draw order', () => {
     expect(landuse.map(layer => layer.id)).toEqual([
       'test-tiles-a-"landuse"-pattern-0',
       'test-tiles-a-"landuse"-pattern-1',
-      'test-tiles-a-"landuse"-missing-pattern',
+      'test-tiles-a-"landuse"-outline',
       'test-tiles-b-"landuse"-pattern-0',
       'test-tiles-b-"landuse"-pattern-1',
-      'test-tiles-b-"landuse"-missing-pattern'
+      'test-tiles-b-"landuse"-outline'
     ]);
-    const outlines = landuse.filter(layer => layer.id.endsWith('-missing-pattern'));
+    const outlines = landuse.filter(layer => layer.id.endsWith('-outline'));
     for (const layer of outlines) {
-      expect(layer.props.data).toEqual([missing]);
+      // The outlines of all features, after all fills, the missing image's included.
+      expect(layer.props.data).toEqual([content[2], content[3], missing]);
       expect(layer.props.styleLayerIndex).toBe(2);
       expect(layer.props.parameters).toMatchObject({depthCompare: 'less-equal', depthWriteEnabled: false});
       // No fill, only the outline.
@@ -501,8 +560,9 @@ describe('missing pattern images', () => {
     const paint = {'fill-pattern': ['get', 'pattern'], 'fill-outline-color': '#ff0000'};
     const [patterned, outline] = renderFills(paint, features);
     expect(patterned.props.data).toEqual([features[0]]);
-    expect(outline.id).toBe('test-tile-"fill"-missing-pattern');
-    expect(outline.props.data).toEqual([features[1]]);
+    expect(patterned.props.stroked).toBe(false);
+    expect(outline.id).toBe('test-tile-"fill"-outline');
+    expect(outline.props.data).toEqual(features);
     expect(outline.props.getFillColor).toEqual([0, 0, 0, 0]);
     expect(outline.props.getLineColor).toEqual([255, 0, 0, 255]);
     // The features without an image are reused while the groups are.
@@ -611,6 +671,51 @@ describe('pattern atlases', () => {
     // The same image at a zoom step far from the stops: the same atlas.
     expect(atlasesAt(16)[0]).toBe(atZoom13[0]);
     expect(getCachedPatternAtlasCount(sprite)).toBe(2);
+  });
+
+  describe('with a canvas', () => {
+    /** The options of each `getContext` call, and the size of each `getImageData` read. */
+    const contextOptions: unknown[] = [];
+    const reads: number[][] = [];
+
+    /** A 2D canvas that records how it is asked for its context and read. */
+    class RecordingCanvas {
+      constructor(
+        readonly width: number,
+        readonly height: number
+      ) {}
+
+      getContext(type: string, options?: unknown) {
+        contextOptions.push(options);
+        return type === '2d'
+          ? {
+              drawImage: () => {},
+              getImageData: (_x: number, _y: number, width: number, height: number) => {
+                reads.push([width, height]);
+                return {width, height, data: new Uint8ClampedArray(width * height * 4)};
+              }
+            }
+          : null;
+      }
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      contextOptions.length = 0;
+      reads.length = 0;
+    });
+
+    test('reads the atlas back from a canvas that is kept in memory, not on the GPU', () => {
+      vi.stubGlobal('OffscreenCanvas', RecordingCanvas);
+      // A set of images that no other test makes, so that no cache answers.
+      const atlas = getPatternAtlas(BASE_SPRITE, ['hatched', 'striped']);
+      // Two images of 16 by 16 pixels in one row, each with a 1 pixel border.
+      expect(reads).toEqual([[36, 18]]);
+      expect(atlas.image).toMatchObject({width: 36, height: 18});
+      // A GPU canvas gives its pixels back only after the GPU has drawn all earlier work, the
+      // map's frames included: on a busy GPU that blocks the main thread for the whole queue.
+      expect(contextOptions).toEqual([{willReadFrequently: true}]);
+    });
   });
 
   test('packs images into rows within the texture size limit', () => {
