@@ -11,6 +11,7 @@ import {
 import {describe, expect, test} from 'vitest';
 import {
   BasemapSkyLayer,
+  type BasemapSkyLayerProps,
   SKY_MODE_ATMOSPHERE,
   SKY_MODE_GLOBE,
   SKY_MODE_MAP,
@@ -35,7 +36,7 @@ const STYLE: any = {
   layers: [{id: 'background', type: 'background', paint: {'background-color': '#ffeedd'}}]
 };
 
-const LIGHT = {anchor: 'viewport', position: [1.15, 210, 30]} as const;
+const LIGHT: BasemapSkyLayerProps['light'] = {anchor: 'viewport', position: [1.15, 210, 30]};
 
 describe('evaluateStyleSky', () => {
   test('takes the style spec defaults for a sky without properties', () => {
