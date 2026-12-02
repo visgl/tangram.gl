@@ -2391,42 +2391,38 @@ function createStyledVectorSubLayer({
       // A sublayer per run of consecutive fills whose images are in one sprite atlas, so that the
       // runs keep the fills' order (`fill-sort-key`) across atlases.
       const runs = getPatternRuns(features, groups);
-      const layers = runs.map(run =>
-        createGeometrySubLayer({
+      // Features whose image is missing draw no fill, but keep their outline, as in MapLibre.
+      const outlined = hasOutlineColor(styleLayer);
+      const unpatterned = outlined ? getFeaturesWithoutPattern(features, groups) : [];
+      // MapLibre GL JS draws all fills of a layer, then all of its outlines (`drawFillAndOutline`).
+      // A sublayer draws its fills before its outlines; with more than one sublayer, the runs draw
+      // their fills only, and one last sublayer draws the outlines of all features in their order.
+      const separateOutline = outlined && (runs.length > 1 || unpatterned.length > 0);
+      const layers = runs.map(run => {
+        const style = getGeometryStyle({
+          styleLayer,
+          features: run.features,
+          mode,
+          zoom,
+          depthTested,
+          pattern: run.group,
+          featureState
+        });
+        return createGeometrySubLayer({
           props,
-          styles: [
-            getGeometryStyle({
-              styleLayer,
-              features: run.features,
-              mode,
-              zoom,
-              depthTested,
-              pattern: run.group,
-              featureState
-            })
-          ],
+          styles: [separateOutline ? {...style, drawsLines: false} : style],
           mode,
           idSuffix: runs.length > 1 ? `-pattern-${run.key}` : ''
-        })
-      );
-      // Features whose image is missing draw no fill, but keep their outline, as in MapLibre.
-      const unpatterned = getFeaturesWithoutPattern(features, groups);
-      if (unpatterned.length > 0 && styleLayer.paint?.['fill-outline-color'] !== undefined) {
+        });
+      });
+      if (separateOutline) {
+        // Without a pattern, the style draws no fill, only the outline.
         layers.push(
           createGeometrySubLayer({
             props,
-            styles: [
-              getGeometryStyle({
-                styleLayer,
-                features: unpatterned,
-                mode,
-                zoom,
-                depthTested,
-                featureState
-              })
-            ],
+            styles: [getGeometryStyle({styleLayer, features, mode, zoom, depthTested, featureState})],
             mode,
-            idSuffix: '-missing-pattern'
+            idSuffix: '-outline'
           })
         );
       }
