@@ -6,6 +6,7 @@ import {Deck, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
+import {isFrameReady} from './stable-frame';
 
 const SIZE = 128;
 
@@ -125,12 +126,7 @@ test('sourceData moves a GeoJSON shape without loading the other sources again',
         throw error;
       },
       onAfterRender: () => {
-        const loaded = (deck as any)?.layerManager.getLayers() || [];
-        if (
-          !check ||
-          !loaded.length ||
-          !loaded.every((layer: any) => layer.isLoaded)
-        ) {
+        if (!check || !isFrameReady(deck!)) {
           return;
         }
         const counts = countPixels(deck!);
