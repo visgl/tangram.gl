@@ -56,12 +56,15 @@ beforeAll(async () => {
   atlases = await loadDiscSprite();
 });
 
-afterEach(() => {
+/** Finalizes the current Deck and removes its container. */
+function releaseDeck(): void {
   deck?.finalize();
   deck = null;
   parent?.remove();
   parent = null;
-});
+}
+
+afterEach(releaseDeck);
 
 /**
  * Renders one icon at the center of a transparent 64x64 canvas, and returns the RGBA of the
@@ -71,11 +74,13 @@ function renderCenterRow(
   layout: Record<string, unknown>,
   paint: Record<string, unknown>
 ): Promise<number[][]> {
+  // Some tests render twice. Release the earlier Deck, so that only one render loop runs.
+  releaseDeck();
   parent = document.createElement('div');
   document.body.append(parent);
   return new Promise((resolve, reject) => {
     const timeout = window.setTimeout(() => reject(new Error('Timed out rendering')), 10_000);
-    deck = new Deck({
+    const instance: Deck<any> = new Deck({
       parent,
       width: SIZE,
       height: SIZE,
@@ -94,7 +99,7 @@ function renderCenterRow(
         } as any)
       ],
       onAfterRender: () => {
-        const layers = (deck as any)?.layerManager?.getLayers() || [];
+        const layers = (instance as any).layerManager?.getLayers() || [];
         if (!layers.length || layers.some((layer: {isLoaded: boolean}) => !layer.isLoaded)) {
           return;
         }
@@ -103,7 +108,7 @@ function renderCenterRow(
         copy.width = SIZE;
         copy.height = SIZE;
         const context = copy.getContext('2d')!;
-        context.drawImage(deck!.getCanvas()!, 0, 0);
+        context.drawImage(instance.getCanvas()!, 0, 0);
         window.clearTimeout(timeout);
         const row = context.getImageData(0, SIZE / 2, SIZE, 1).data;
         resolve(Array.from({length: SIZE}, (_, x) => [...row.slice(x * 4, x * 4 + 4)]));
@@ -113,6 +118,7 @@ function renderCenterRow(
         reject(error);
       }
     });
+    deck = instance;
   });
 }
 
