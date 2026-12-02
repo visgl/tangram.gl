@@ -703,7 +703,6 @@ describe('shader injection targets in the installed deck.gl', () => {
       },
       features: [{geometry: {type: 'Point', coordinates: [0, 0]}, properties: {radius: 4}}],
       zoom: 15,
-      globe: false,
       parameters: {}
     })!;
     const [{vs, fs}] = getModelShaders(circle.constructor, {...circle.props, id: 'circle-shaders'});
