@@ -205,8 +205,8 @@ describe('line-offset and line-gap-width', () => {
     const high = renderLine(paint, features, 14);
     expect(getOffsets(low)).toEqual([3]);
     expect(getOffsets(high)).toEqual([6]);
-    expect(low.props.updateTriggers.getOffset).toBe(10);
-    expect(high.props.updateTriggers.getOffset).toBe(14);
+    expect(low.props.updateTriggers.getOffset).toMatch(/^10\|/);
+    expect(high.props.updateTriggers.getOffset).toMatch(/^14\|/);
   });
 
   test('combines dashes and offsets in one stable extension', () => {

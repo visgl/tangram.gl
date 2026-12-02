@@ -328,7 +328,9 @@ describe('a style update', () => {
     await settledFrame();
     const counts = [requests.resources.length, requests.tiles.length];
 
-    const colors = await frameAfterUpdate(createStyle({water: '#0000ff'}), props);
+    // Without a transition: a paint change by diff otherwise takes 300 ms, as in MapLibre.
+    const style = {...createStyle({water: '#0000ff'}), transition: {duration: 0, delay: 0}};
+    const colors = await frameAfterUpdate(style, props);
     expect(colors.blue).toBeGreaterThan(1000);
     expect(colors.red).toBe(0);
     expect([requests.resources.length, requests.tiles.length]).toEqual(counts);
