@@ -256,7 +256,7 @@ describe('style layer index of tile sublayers', () => {
         layers: [
           {id: 'water', type: 'fill', source: 'tiles', 'source-layer': 'water'},
           // A per-feature cap groups the features by line shape, and a gap draws each group
-          // twice: one style layer makes a nested list of sublayers.
+          // twice, with the rings of round caps: one style layer makes a nested list of sublayers.
           {
             id: 'roads',
             type: 'line',
@@ -284,7 +284,7 @@ describe('style layer index of tile sublayers', () => {
     } finally {
       clone.mockRestore();
     }
-    expect(subLayers).toHaveLength(4);
+    expect(subLayers).toHaveLength(5);
     for (const subLayer of subLayers) {
       expect(subLayer.props.styleLayerIndex).toBe(1);
     }

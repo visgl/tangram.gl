@@ -26,10 +26,10 @@ layout(std140) uniform lineShapeUniforms {
  * direction, as MapLibre GL JS draws it. A miter within the limit is not cut. Beyond the limit,
  * a miter becomes a bevel: the chord between the two outer corners, `sinHalfAngle` from the
  * vertex. Past a miter of two half widths MapLibre draws its "flip bevel", whose edge passes
- * through the vertex.
+ * through the vertex. `prefix` names the function `<prefix>_getJoint`.
  */
-const GET_JOINT_CUT = /* glsl */ `
-vec3 lineShape_getJoint(vec2 deltaA, vec2 deltaB, bool isCap, bool isRound, float miterLimit) {
+const getJointCut = (prefix: string) => /* glsl */ `
+vec3 ${prefix}_getJoint(vec2 deltaA, vec2 deltaB, bool isCap, bool isRound, float miterLimit) {
   float lenA = length(deltaA);
   float lenB = length(deltaB);
   if (isCap || isRound || lenA == 0.0 || lenB == 0.0) {
@@ -51,7 +51,7 @@ const LINE_SHAPE_PLUGIN = createShaderInjectionPlugin({
   name: 'lineShape',
   vs: /* glsl */ `
 ${UNIFORMS}
-${GET_JOINT_CUT}
+${getJointCut('lineShape')}
 // Per joint: how far this vertex is beyond the joint, and where the joint is cut.
 out vec2 lineShape_beyond;
 out vec2 lineShape_cut;
@@ -100,8 +100,9 @@ in vec2 lineShape_cut;
 #ifdef PATH_STYLE_OFFSET
       capLength /= abs(instanceOffsets * 2.0) + 1.0;
 #ifdef LINE_SHAPE_GAP_CAP
-      if (instanceOffsetAndCap.y > 0.0) {
-        capLength = project_pixel_size(instanceOffsetAndCap.y);
+      // A gap's cap reaches as far past the end as the gap's outer edge is from its center.
+      if (instanceOffsetAndCap.y != 0.0) {
+        capLength = project_pixel_size(abs(instanceOffsetAndCap.y));
       }
 #endif
 #endif
@@ -153,7 +154,7 @@ function isPathLayer(layer: Layer): boolean {
  * Draws a `PathLayer`'s caps and joins as MapLibre GL JS draws `line-cap` and `line-join`, which
  * deck.gl does not: with `lineCapSquare`, each end of a path extends past its endpoint by half
  * the line's width, or by half the gap plus the line width for a gap. A join whose miter exceeds
- * `miterLimit + 1` half widths is bevelled (see `GET_JOINT_CUT`). Set `capRounded: false` for
+ * `miterLimit + 1` half widths is bevelled (see `getJointCut`). Set `capRounded: false` for
  * a square cap. Adds no vertex attribute. WebGL
  * only, and not on billboard paths; joins of paths with `PathStyleExtension`'s offsets keep
  * deck.gl's flat cut.
@@ -175,38 +176,270 @@ export class LineShapeExtension extends LayerExtension {
   }
 }
 
+const OFFSET_JOIN_UNIFORMS = /* glsl */ `
+layout(std140) uniform lineOffsetUniforms {
+  float capRing;
+} lineOffset;
+`;
+
 /**
- * Carries the distance to a square gap cap alongside the lateral offset. WebGL2 only guarantees
- * 16 vertex attributes, all of which a dashed and offset path already uses.
+ * What each end of a segment does to the fragments of an offset line, in `lineOffset_joint.zw`.
+ * NONE keeps them: a miter within the limit, or a butt or square cap. CUT keeps them up to the
+ * bevel's chord. ROUND keeps them, past the end's perpendicular, within the join's ring. RING
+ * keeps only the end of a gap's cap ring, and HIDE nothing.
+ */
+const OFFSET_JOIN_KIND = {NONE: 0, CUT: 1, ROUND: 2, RING: 3, HIDE: 4};
+
+/**
+ * Draws the joins and caps of the line that PathStyleExtension offsets, as MapLibre GL JS draws
+ * the joins and caps of an offset line (`line-offset`, and the two sides of `line-gap-width`): on
+ * the offset line's own corners rather than the path's. PathStyleExtension draws an offset line as
+ * the part of a stroke `abs(2 * offset) + 1` widths wide that the line covers, so its corners are
+ * the wide stroke's: cut by its miter limit, or by its round join or cap around the path's vertex,
+ * which open the corners outside the path and leave the line's ends square.
+ *
+ * MapLibre moves each vertex of a line by `line-offset` along the bisector of the two segments'
+ * normals, `1 / cos(turn / 2)` offsets long, where the offset segments meet, and builds the join
+ * there (MapLibre GL JS, `src/data/bucket/line_bucket.ts`, `addLine` and `addCurrentVertex`; and
+ * `src/shaders/glsl/line.vertex.glsl`). A gap is one stroke as wide as the gap and its two lines,
+ * centered on the offset path, with the gap as its hole (`line.fragment.glsl`), so the two lines
+ * share the joins of that stroke: a bevel's chord and a round join's arc are around the gap's
+ * center.
+ *
+ * For each end of a segment, the vertex shader finds that vertex: of the offset line, or for a
+ * line of a gap, of the gap's center. It passes each fragment's position from the vertex, in the
+ * line's half widths, which is affine in the position and so interpolates exactly. The fragment
+ * shader cuts the bevel or flip bevel of `getJointCut` there, at the gap's outer edge, or keeps the
+ * ring of a round join: from the vertex, out to the line's outer edge and, for a gap, from its
+ * inner edge. A cap is the line's own. PathLayer's own corner tests on the wide stroke are
+ * switched off at joins.
+ *
+ * The second component of `instanceOffsetAndCap` is the distance in pixels from the gap's center
+ * to the outer edge of this line, signed as `getLineOffset`'s `side`, or 0 without a gap. With
+ * `capRing`, the layer draws only the round caps of a gap: from a line centered on the gap and as
+ * wide as the gap and its two lines, the half rings past the ends of the path, outside the gap,
+ * whose radius in pixels is then that component.
+ */
+const OFFSET_JOIN_PLUGIN = createShaderInjectionPlugin({
+  name: 'lineOffset',
+  vs: /* glsl */ `
+${OFFSET_JOIN_UNIFORMS}
+${getJointCut('lineOffset')}
+// From the vertices at the segment's start and end, in the line's half widths.
+out vec4 lineOffset_q;
+// How far past the perpendicular of each vertex (xy), and along each join's outward direction (zw).
+out vec4 lineOffset_beyond;
+// The bevel cut of each end (xy) and what each end does (zw, OFFSET_JOIN_KIND).
+flat out vec4 lineOffset_joint;
+// The outer and inner radius of each end's round join or cap.
+flat out vec4 lineOffset_radii;
+
+/** Where an offset of one moves a vertex between segments in directions dirA and dirB. */
+vec2 lineOffset_getCorner(vec2 dirA, vec2 dirB) {
+  vec2 rightA = vec2(dirA.y, -dirA.x);
+  vec2 rightB = vec2(dirB.y, -dirB.x);
+  float denominator = 1.0 + dot(rightA, rightB);
+  // The same longest miter as PathLayer's.
+  return denominator > 2.0 * ${MIN_JOINT_SIN_HALF_ANGLE * MIN_JOINT_SIN_HALF_ANGLE}
+    ? (rightA + rightB) / denominator
+    : rightA;
+}
+`,
+  fs: /* glsl */ `
+${OFFSET_JOIN_UNIFORMS}
+in vec4 lineOffset_q;
+in vec4 lineOffset_beyond;
+flat in vec4 lineOffset_joint;
+flat in vec4 lineOffset_radii;
+
+/** The coverage of a ring: 1 inside, 0 outside, over a pixel at its edges. */
+float lineOffset_getRingCoverage(float radius, vec2 radii, float gradient) {
+  return clamp(min(radii.x - radius, radius - radii.y) / gradient + 0.5, 0.0, 1.0);
+}
+
+/** The coverage of one end's join or cap. */
+float lineOffset_getCoverage(
+  float beyond, float outward, float radius, float cut, float kind, vec2 radii, vec2 gradient
+) {
+  if (kind == ${OFFSET_JOIN_KIND.CUT}.0) {
+    return clamp((cut - outward) / gradient.y + 0.5, 0.0, 1.0);
+  }
+  if (kind == ${OFFSET_JOIN_KIND.ROUND}.0 && beyond > 0.0) {
+    return lineOffset_getRingCoverage(radius, radii, gradient.x);
+  }
+  return 1.0;
+}
+`,
+  uniformTypes: {capRing: 'f32'},
+  inject: {
+    'vs:#main-end': {
+      // After LineShapeExtension, which moves the vertices of square caps.
+      order: 2,
+      injection: /* glsl */ `
+  lineOffset_q = vec4(0.0);
+  lineOffset_beyond = vec4(0.0);
+  lineOffset_joint = vec4(1e6, 1e6, ${OFFSET_JOIN_KIND.NONE}.0, ${OFFSET_JOIN_KIND.NONE}.0);
+  lineOffset_radii = vec4(1.0, 0.0, 1.0, 0.0);
+  float lineOffset_halfWidth = width.x / (abs(instanceOffsets * 2.0) + 1.0);
+  if (!path.billboard && lineOffset_halfWidth > 0.0) {
+    bool endVertex = positions.x > 0.0;
+    vec3 otherPosition = endVertex
+      ? project_position(instanceLeftPositions, instanceLeftPositions64Low)
+      : project_position(instanceRightPositions, instanceRightPositions64Low);
+    vec3 left = endVertex ? otherPosition : prevPosition;
+    vec3 start = endVertex ? prevPosition : currPosition;
+    vec3 end = endVertex ? currPosition : nextPosition;
+    vec3 right = endVertex ? nextPosition : otherPosition;
+    mat3 rotationMatrix;
+    mat3 rotation = project_needs_rotation(currPosition, rotationMatrix)
+      ? rotationMatrix
+      : mat3(1.0);
+    vec2 segment = ((end - start) * rotation).xy;
+    vec2 beforeStart = ((start - left) * rotation).xy;
+    vec2 afterEnd = ((right - end) * rotation).xy;
+    vec2 dir = length(segment) > 0.0 ? normalize(segment) : vec2(1.0, 0.0);
+    bool startCap = instanceTypes == 1.0 || instanceTypes == 3.0 || length(beforeStart) == 0.0;
+    bool endCap = instanceTypes == 2.0 || instanceTypes == 3.0 || length(afterEnd) == 0.0;
+    bool isRound = path.jointType > 0.5;
+    bool capRing = lineOffset.capRing > 0.5;
+    // In the line's half widths, positive to the right of the path.
+    float lineCenter = 2.0 * instanceOffsets;
+    float gapEdge = project_pixel_size(instanceOffsetAndCap.y) / lineOffset_halfWidth;
+    // A join of a gap's line is around the gap's center, a cap around the line's own end.
+    float gapCenter = capRing || gapEdge == 0.0 ? 0.0 : -sign(gapEdge) * (abs(gapEdge) - 1.0);
+    vec2 joinRadii = vec2(abs(gapCenter) + 1.0, max(abs(gapCenter) - 1.0, 0.0));
+    vec2 capRadii = capRing ? vec2(1.0, abs(gapEdge)) : vec2(1.0, 0.0);
+    float capKind = capRing
+      ? ${OFFSET_JOIN_KIND.RING}.0
+      : path.capType > 0.5 ? ${OFFSET_JOIN_KIND.ROUND}.0 : ${OFFSET_JOIN_KIND.NONE}.0;
+    vec2 startCorner = startCap ? vec2(dir.y, -dir.x) : lineOffset_getCorner(normalize(beforeStart), dir);
+    vec2 endCorner = endCap ? vec2(dir.y, -dir.x) : lineOffset_getCorner(dir, normalize(afterEnd));
+    vec2 qStart = ((geometry.position.xyz - start) * rotation).xy / lineOffset_halfWidth -
+      (lineCenter + (startCap ? 0.0 : gapCenter)) * startCorner;
+    vec2 qEnd = ((geometry.position.xyz - end) * rotation).xy / lineOffset_halfWidth -
+      (lineCenter + (endCap ? 0.0 : gapCenter)) * endCorner;
+    vec3 startJoint = lineOffset_getJoint(
+      beforeStart, segment, startCap, isRound, path.miterLimit + 1.0
+    );
+    vec3 endJoint = lineOffset_getJoint(segment, afterEnd, endCap, isRound, path.miterLimit + 1.0);
+    float joinKind = capRing
+      ? ${OFFSET_JOIN_KIND.HIDE}.0
+      : isRound ? ${OFFSET_JOIN_KIND.ROUND}.0 : ${OFFSET_JOIN_KIND.CUT}.0;
+    float startKind = startCap
+      ? capKind
+      : joinKind == ${OFFSET_JOIN_KIND.CUT}.0 && startJoint.z > 1e5
+        ? ${OFFSET_JOIN_KIND.NONE}.0
+        : joinKind;
+    float endKind = endCap
+      ? capKind
+      : joinKind == ${OFFSET_JOIN_KIND.CUT}.0 && endJoint.z > 1e5
+        ? ${OFFSET_JOIN_KIND.NONE}.0
+        : joinKind;
+    lineOffset_q = vec4(qStart, qEnd);
+    lineOffset_beyond = vec4(
+      dot(qStart, -dir), dot(qEnd, dir), dot(qStart, startJoint.xy), dot(qEnd, endJoint.xy)
+    );
+    // The bevel's chord is between the outer corners of the gap's stroke.
+    lineOffset_joint = vec4(
+      startJoint.z * joinRadii.x, endJoint.z * joinRadii.x, startKind, endKind
+    );
+    lineOffset_radii = vec4(
+      startCap ? capRadii : joinRadii, endCap ? capRadii : joinRadii
+    );
+    // The joins are tested here, not the wide stroke's. Caps keep PathLayer's test, whose circle
+    // around the path's end contains the line's own.
+    bool isCap = endVertex ? endCap : startCap;
+    if (!isCap) {
+      vJointType = 0.0;
+      vMiterLength = 0.0;
+    }
+  }
+`
+    },
+    'fs:#main-start': {
+      order: 2,
+      injection: /* glsl */ `
+  // Taken before any fragment of the quad is discarded.
+  vec2 lineOffset_radius = vec2(length(lineOffset_q.xy), length(lineOffset_q.zw));
+  vec4 lineOffset_gradient = max(
+    fwidth(vec4(lineOffset_radius, lineOffset_beyond.zw)), vec4(1e-6)
+  );
+`
+    },
+    'fs:#main-end': {
+      order: 2,
+      injection: /* glsl */ `
+  float lineOffset_coverage;
+  if (lineOffset.capRing > 0.5) {
+    // Only past an end of the path, between the gap and the outer edge of the gap's lines.
+    bool atStart = lineOffset_joint.z == ${OFFSET_JOIN_KIND.RING}.0 && lineOffset_beyond.x > 0.0;
+    bool atEnd = lineOffset_joint.w == ${OFFSET_JOIN_KIND.RING}.0 && lineOffset_beyond.y > 0.0;
+    lineOffset_coverage = atStart
+      ? lineOffset_getRingCoverage(lineOffset_radius.x, lineOffset_radii.xy, lineOffset_gradient.x)
+      : atEnd
+        ? lineOffset_getRingCoverage(lineOffset_radius.y, lineOffset_radii.zw, lineOffset_gradient.y)
+        : 0.0;
+  } else {
+    lineOffset_coverage = min(
+      lineOffset_getCoverage(
+        lineOffset_beyond.x, lineOffset_beyond.z, lineOffset_radius.x,
+        lineOffset_joint.x, lineOffset_joint.z, lineOffset_radii.xy, lineOffset_gradient.xz
+      ),
+      lineOffset_getCoverage(
+        lineOffset_beyond.y, lineOffset_beyond.w, lineOffset_radius.y,
+        lineOffset_joint.y, lineOffset_joint.w, lineOffset_radii.zw, lineOffset_gradient.yw
+      )
+    );
+  }
+  if (lineOffset_coverage <= 0.0) {
+    discard;
+  }
+  if (!bool(picking.isActive)) {
+    fragColor.a *= lineOffset_coverage;
+  }
+`
+    }
+  }
+});
+
+/**
+ * Carries `getGapEdge` alongside the lateral offset: per path, the pixels from the gap's center to
+ * the outer edge of this line of a `line-gap-width`, signed as `getLineOffset`'s `side`, or 0
+ * without a gap. It is as far as a square cap reaches past the path's end. WebGL2 only guarantees
+ * 16 vertex attributes, all of which a dashed and offset path already uses. On WebGL, the offset
+ * line's joins and caps are drawn on its own corners (see `OFFSET_JOIN_PLUGIN`). With
+ * `offsetCapRing`, the layer draws only the round cap rings of a gap, and `getGapEdge` gives the
+ * radius of the gap.
  */
 export class GapCapOffsetExtension extends PathStyleExtension {
   static extensionName = 'GapCapOffsetExtension';
   static defaultProps = {
     ...PathStyleExtension.defaultProps,
-    getSquareGapCap: {type: 'accessor', value: 0}
+    getGapEdge: {type: 'accessor', value: 0},
+    offsetCapRing: false
   };
 
-  /** Pack the lateral offset and the per-feature square cap length into one accessor on WebGL. */
+  /** Pack the lateral offset and the per-feature gap edge into one accessor on WebGL. */
   getSubLayerProps(this: CompositeLayer, extension: this) {
     const props: {
       getOffset: Accessor<unknown, number>;
-      getSquareGapCap: Accessor<unknown, number>;
+      getGapEdge: Accessor<unknown, number>;
       updateTriggers: Record<string, unknown>;
     } = LayerExtension.prototype.getSubLayerProps.call(this, extension);
     if (this.context.device.type !== 'webgl') {
       return props;
     }
-    const {getOffset, getSquareGapCap, updateTriggers} = props;
+    const {getOffset, getGapEdge, updateTriggers} = props;
     const packed: Accessor<unknown, [number, number]> = (feature, info) => [
       typeof getOffset === 'function' ? getOffset(feature, info) : getOffset,
-      typeof getSquareGapCap === 'function' ? getSquareGapCap(feature, info) : getSquareGapCap
+      typeof getGapEdge === 'function' ? getGapEdge(feature, info) : getGapEdge
     ];
     return {
       ...props,
       getOffset: packed,
       updateTriggers: {
         ...updateTriggers,
-        getOffset: [updateTriggers.getOffset, updateTriggers.getSquareGapCap]
+        getOffset: [updateTriggers.getOffset, updateTriggers.getGapEdge]
       }
     };
   }
@@ -227,9 +460,16 @@ export class GapCapOffsetExtension extends PathStyleExtension {
       addGapCapOffsetAttribute(this);
     }
     super.updateState.call(this, params, extension);
+    if (isPathLayer(this)) {
+      const {offsetCapRing} = this.props as {offsetCapRing?: boolean};
+      this.setShaderModuleProps({lineOffset: {capRing: offsetCapRing ? 1 : 0}});
+    }
   }
 
-  /** Adapt the existing PathStyle shader to read the first component for lateral offsets. */
+  /**
+   * Adapt the existing PathStyle shader to read the first component for lateral offsets, and
+   * draw the offset line's own joins and caps (see `OFFSET_JOIN_PLUGIN`).
+   */
   getShaders(this: Layer<PathStyleExtensionProps>, extension: this) {
     const shaders = super.getShaders.call(this, extension);
     if (!isPathLayer(this)) {
@@ -249,7 +489,11 @@ export class GapCapOffsetExtension extends PathStyleExtension {
         }
       };
     });
-    return {...shaders, plugins, defines: {...shaders.defines, LINE_SHAPE_GAP_CAP: true}};
+    return {
+      ...shaders,
+      plugins: [...plugins, OFFSET_JOIN_PLUGIN],
+      defines: {...shaders.defines, LINE_SHAPE_GAP_CAP: true}
+    };
   }
 }
 

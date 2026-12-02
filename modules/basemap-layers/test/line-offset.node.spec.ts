@@ -30,7 +30,13 @@ function renderLine(paint: Record<string, unknown>, features = [line()], zoom = 
 }
 
 /** Renders one line style layer for one tile and returns all its sublayers. */
-function renderLines(paint: Record<string, unknown>, features = [line()], zoom = 12): any[] {
+function renderLines(
+  paint: Record<string, unknown>,
+  features = [line()],
+  zoom = 12,
+  layout: Record<string, unknown> = {},
+  tileProps: Record<string, unknown> = {}
+): any[] {
   const vectorLayer: any = getBasemapLayers({
     idPrefix: 'test',
     mode: 'map',
@@ -43,14 +49,15 @@ function renderLines(paint: Record<string, unknown>, features = [line()], zoom =
           tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']
         }
       },
-      layers: [{id: 'line', type: 'line', source: 'tiles', paint}]
+      layers: [{id: 'line', type: 'line', source: 'tiles', layout, paint}]
     } as any
   }).find(layer => layer.id === 'test-tiles');
   return vectorLayer.props
     .renderSubLayers({
       id: 'test-tile',
       data: features,
-      tile: {index: {x: 0, y: 0, z: Math.floor(zoom)}}
+      tile: {index: {x: 0, y: 0, z: Math.floor(zoom)}},
+      ...tileProps
     })
     .flat();
 }
@@ -228,6 +235,44 @@ describe('line-offset and line-gap-width', () => {
       'line-width': width
     });
     expect(layers.filter(Boolean)).toEqual([]);
+  });
+
+  test('draws the round caps of a gap as half rings, from a line across the gap', () => {
+    const features = [line({gap: 0}), line({gap: 4})];
+    const paint = {'line-gap-width': ['get', 'gap'], 'line-width': 2, 'line-offset': 3};
+    const layers = renderLines(paint, features, 12, {'line-cap': 'round'});
+    expect(layers.map(layer => layer.id.replace(/^.*?(-gap.*)?$/, '$1'))).toEqual([
+      '',
+      '-gap',
+      '-gap-cap'
+    ]);
+    // The two sides end flat into the rings.
+    expect(layers.map(layer => layer.props.lineCapRounded)).toEqual([false, false, true]);
+    const ring = layers[2];
+    expect(ring.props.offsetCapRing).toBe(true);
+    expect(ring.props.data).toBe(features);
+    // Without a gap, the ring is the line's own round cap: a hole of 0 and the line's width.
+    expect(getSides([ring])).toEqual([{offsets: [3 / 2, 3 / 8], widths: [2, 8]}]);
+    expect(features.map(feature => ring.props.getGapEdge(feature))).toEqual([0, 2]);
+    expect(ring.props.blurGapSide).toBe(0);
+  });
+
+  test.each([
+    ['butt caps', {}, {}, {}],
+    ['dashes', {'line-dasharray': [2, 1]}, {'line-cap': 'round'}, {}],
+    ['WebGPU', {}, {'line-cap': 'round'}, {webgpuDevice: true}]
+  ])('draws no cap rings with %s', (_, paint, layout, tileProps) => {
+    const layers = renderLines(
+      {'line-gap-width': 4, 'line-width': 2, ...paint},
+      [line()],
+      12,
+      layout,
+      tileProps
+    );
+    expect(layers).toHaveLength(2);
+    expect(layers.map(layer => layer.props.offsetCapRing)).toEqual([false, false]);
+    const rounded = (layout as {'line-cap'?: string})['line-cap'] === 'round';
+    expect(layers.map(layer => layer.props.lineCapRounded)).toEqual([rounded, rounded]);
   });
 
   test('clamps negative gaps to zero', () => {
