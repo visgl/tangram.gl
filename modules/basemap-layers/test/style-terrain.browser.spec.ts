@@ -359,6 +359,32 @@ async function getFlatTerrariumTile(elevation: number): Promise<Blob> {
   return new Promise(resolve => canvas.toBlob(blob => resolve(blob!), 'image/png'));
 }
 
+/** The pixel nearest the center of the pixels within 40 (summed RGB) of `color`. */
+function findColor(pixels: Uint8ClampedArray, color: number[]): [number, number] | null {
+  const found: [number, number][] = [];
+  for (let index = 0; index < pixels.length; index += 4) {
+    let difference = 0;
+    for (let channel = 0; channel < 3; channel++) {
+      difference += Math.abs(pixels[index + channel] - color[channel]);
+    }
+    if (difference < 40) {
+      found.push([(index / 4) % SIZE, Math.floor(index / 4 / SIZE)]);
+    }
+  }
+  if (!found.length) {
+    return null;
+  }
+  const x = found.reduce((sum, [px]) => sum + px, 0) / found.length;
+  const y = found.reduce((sum, [, py]) => sum + py, 0) / found.length;
+  let best = found[0];
+  for (const pixel of found) {
+    if (Math.hypot(pixel[0] - x, pixel[1] - y) < Math.hypot(best[0] - x, best[1] - y)) {
+      best = pixel;
+    }
+  }
+  return best;
+}
+
 describe('style terrain', () => {
   test('draws the basemap on the terrain surface', async () => {
     const flat = await render(getStyle(), {viewState: PITCHED});
@@ -477,5 +503,23 @@ describe('style terrain', () => {
     });
     await writeOutput('skirts', pixels);
     expect(clearShare(pixels)).toBeLessThan(0.02);
+  }, 120_000);
+
+  test('reports the picked point on the pitched terrain, not at elevation 0', async () => {
+    const style = getStyle({source: 'dem', exaggeration: 1.5});
+    const layer = new BasemapLayer({id: 'basemap', pickable: true, style: structuredClone(style)});
+    const pixels = await render(style, {viewState: PITCHED, layer});
+    const lake = findColor(pixels, [30, 80, 255]);
+    expect(lake).toBeTruthy();
+    const info = deck!.pickObject({x: lake![0], y: lake![1], radius: 0});
+    expect(info?.object?.geometry?.type).toBe('Polygon');
+    // deck.gl unprojects the pixel at elevation 0, west of the lake: the ray meets the ground there
+    // only below the raised surface.
+    const [longitude, latitude, elevation] = info!.coordinate as number[];
+    expect(longitude).toBeGreaterThan(-121.905);
+    expect(longitude).toBeLessThan(-121.855);
+    expect(latitude).toBeGreaterThan(46.775);
+    expect(latitude).toBeLessThan(46.815);
+    expect(elevation).toBeGreaterThan(500);
   }, 120_000);
 });

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {FilterContext, Layer, LayersList} from '@deck.gl/core';
+import type {FilterContext, Layer, LayersList, Viewport} from '@deck.gl/core';
 import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {SharedTile2DLayer} from '@deck.gl-community/layers/geo-layers';
 import {SimpleMeshLayer} from '@deck.gl/mesh-layers';
@@ -230,6 +230,50 @@ function createFlatSurfaceMesh(bbox: TileBox): TerrainMesh {
   return {...mesh, indices: {value: mesh.indices.value.subarray(0, gridIndexCount), size: 1}};
 }
 
+const elevationRanges = new WeakMap<DemTile, {min: number; max: number}>();
+
+/** The lowest and highest elevations of a DEM tile. */
+function getElevationRange(dem: DemTile): {min: number; max: number} {
+  let range = elevationRanges.get(dem);
+  if (!range) {
+    range = {min: Infinity, max: -Infinity};
+    for (const elevation of dem.elevations) {
+      range.min = Math.min(range.min, elevation);
+      range.max = Math.max(range.max, elevation);
+    }
+    elevationRanges.set(dem, range);
+  }
+  return range;
+}
+
+/**
+ * The elevation at a longitude and latitude, from the loaded DEM tile of the highest zoom there
+ * (`tiles` sorted by zoom, highest first), interpolated between pixel centers. 0 without a tile.
+ */
+function getSurfaceElevation(tiles: DemTileHeader[], longitude: number, latitude: number): number {
+  for (const tile of tiles) {
+    const {west, south, east, north} = tile.bbox as TileBox;
+    if (longitude < west || longitude > east || latitude < south || latitude > north) {
+      continue;
+    }
+    const {dim, elevations} = tile.content as DemTile;
+    const northY = latitudeToMercatorY(north);
+    const v = (northY - latitudeToMercatorY(latitude)) / (northY - latitudeToMercatorY(south));
+    const px = Math.min(Math.max(((longitude - west) / (east - west)) * dim - 0.5, 0), dim - 1);
+    const py = Math.min(Math.max(v * dim - 0.5, 0), dim - 1);
+    const x0 = Math.floor(px);
+    const y0 = Math.floor(py);
+    const x1 = Math.min(x0 + 1, dim - 1);
+    const y1 = Math.min(y0 + 1, dim - 1);
+    const fx = px - x0;
+    const fy = py - y0;
+    const top = elevations[y0 * dim + x0] * (1 - fx) + elevations[y0 * dim + x1] * fx;
+    const bottom = elevations[y1 * dim + x0] * (1 - fx) + elevations[y1 * dim + x1] * fx;
+    return top * (1 - fy) + bottom * fy;
+  }
+  return 0;
+}
+
 /** Whether `bounds` hold the whole Web Mercator world. */
 function isWorldBounds([west, south, east, north]: SourceTileBounds): boolean {
   return west <= -180 && east >= 180 && south <= -85.0511 && north >= 85.0511;
@@ -308,6 +352,55 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
       tileSize: this.props.tileSize,
       maxZoom: this.props.maxZoom
     });
+  }
+
+  /**
+   * The point of the surface at a pixel of `viewport` (relative to the viewport): longitude,
+   * latitude and exaggerated elevation, or null when the pixel shows no ground. deck.gl unprojects a
+   * picked pixel at elevation 0, which is not where a draped feature shows on raised terrain.
+   */
+  unprojectOnSurface(viewport: Viewport, [x, y]: readonly number[]): number[] | null {
+    const {exaggeration} = this.props;
+    const tiles = ((this.state.tileset?.tiles || []) as DemTileHeader[])
+      .filter(tile => tile.content)
+      .sort((a, b) => b.index.z - a.index.z);
+    let top = 1;
+    let bottom = -1;
+    for (const tile of tiles) {
+      const {min, max} = getElevationRange(tile.content as DemTile);
+      top = Math.max(top, max * exaggeration + 1);
+      bottom = Math.min(bottom, min * exaggeration - 1);
+    }
+    const pointAt = (z: number): number[] | null => {
+      const point = viewport.unproject([x, y], {targetZ: z});
+      return point.every(Number.isFinite) ? point : null;
+    };
+    // Above the surface: the ray height minus the surface height under it.
+    const heightAbove = (z: number): number | null => {
+      const point = pointAt(z);
+      return point && z - getSurfaceElevation(tiles, point[0], point[1]) * exaggeration;
+    };
+    // Walk down the ray from above the highest point to the first point under the surface, then
+    // halve the step between them.
+    const steps = 128;
+    let high = top;
+    for (let step = 1; step <= steps; step++) {
+      let low = top + ((bottom - top) * step) / steps;
+      const above = heightAbove(low);
+      if (above === null) {
+        return null;
+      }
+      if (above <= 0) {
+        for (let i = 0; i < 24; i++) {
+          const middle = (high + low) / 2;
+          if ((heightAbove(middle) ?? 0) > 0) high = middle;
+          else low = middle;
+        }
+        return pointAt((high + low) / 2);
+      }
+      high = low;
+    }
+    return null;
   }
 
   renderSubLayers(props: any): Layer | null | LayersList {

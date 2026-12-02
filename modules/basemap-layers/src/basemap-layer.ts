@@ -1467,6 +1467,20 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     const {sourceLayer} = params;
     if (sourceLayer && this.state.insertedLayers.has(sourceLayer)) {
       info.layer = sourceLayer;
+      // The inserted layers are not on the terrain.
+      return info;
+    }
+    // On the terrain, the picked point is on the surface, where the draped feature shows.
+    const terrainLayer = this.getSubLayers().find(layer => layer instanceof TerrainTileLayer);
+    if (terrainLayer && info.viewport && info.coordinate) {
+      const {viewport, x, y} = info;
+      const coordinate = (terrainLayer as TerrainTileLayer).unprojectOnSurface(viewport, [
+        x - viewport.x,
+        y - viewport.y
+      ]);
+      if (coordinate) {
+        info.coordinate = coordinate;
+      }
     }
     return info;
   }
