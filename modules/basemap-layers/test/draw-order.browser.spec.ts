@@ -224,4 +224,76 @@ describe('globe draw order in the browser', () => {
     expect(isChannel(image, middle, middle, RED), String(pixel(image, middle, middle))).toBe(true);
     expect(isChannel(image, middle, 4, BLUE), String(pixel(image, middle, 4))).toBe(true);
   });
+
+  test('overlapping fills stack by fill-sort-key, not by their order in the tile', async () => {
+    const zoom = 16;
+    const layers: any[] = getBasemapLayers({
+      idPrefix: 'test',
+      mode: 'globe',
+      zoom,
+      styleDefinition: {
+        version: 8,
+        sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+        layers: [
+          {id: 'background', type: 'background', paint: {'background-color': '#ffffff'}},
+          {
+            id: 'areas',
+            type: 'fill',
+            source: 'tiles',
+            'source-layer': 'areas',
+            layout: {'fill-sort-key': ['get', 'key']},
+            paint: {'fill-color': ['match', ['get', 'color'], 'red', '#ff0000', '#0000ff']}
+          }
+        ]
+      } as any
+    });
+    const background = layers.find(layer => layer.id === 'test-background');
+    const tileLayer = layers.find(layer => layer.id === 'test-tiles');
+    const area = (color: string, key: number, left: number, right: number) => ({
+      type: 'Feature',
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [left, -0.0004],
+            [right, -0.0004],
+            [right, 0.0004],
+            [left, 0.0004],
+            [left, -0.0004]
+          ]
+        ]
+      },
+      properties: {layerName: 'areas', color, key}
+    });
+    // A red square left of the view's center, then a blue one right of it, with a lower key. They
+    // overlap in the middle of the view.
+    const subLayers = tileLayer.props
+      .renderSubLayers({
+        pickable: false,
+        visible: true,
+        opacity: 1,
+        modelMatrix: null,
+        coordinateSystem: 'default',
+        coordinateOrigin: [0, 0, 0],
+        extensions: [],
+        highlightedObjectIndex: -1,
+        highlightColor: [0, 0, 128, 128],
+        wrapLongitude: false,
+        parameters: tileLayer.props.parameters,
+        id: 'test-tiles-tile',
+        data: [area('red', 1, -0.0008, 0.0003), area('blue', 0, -0.0003, 0.0008)],
+        tile: {index: {x: 0, y: 0, z: zoom}}
+      })
+      .flat(Infinity);
+
+    const image = await render([background, ...subLayers], {longitude: 0, latitude: 0, zoom});
+    const middle = SIZE / 2;
+    // The red square has the higher key, so it draws over the blue one where they overlap.
+    expect(isChannel(image, middle, middle, RED), String(pixel(image, middle, middle))).toBe(true);
+    // Each square draws alone on its own side.
+    const left = middle - 48;
+    const right = middle + 48;
+    expect(isChannel(image, left, middle, RED), String(pixel(image, left, middle))).toBe(true);
+    expect(isChannel(image, right, middle, BLUE), String(pixel(image, right, middle))).toBe(true);
+  });
 });
