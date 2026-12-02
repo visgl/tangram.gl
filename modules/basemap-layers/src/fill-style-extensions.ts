@@ -173,6 +173,63 @@ export class FillTranslateExtension extends LayerExtension {
 }
 
 /**
+ * After `fillTranslateModule` (both `order: -1`, in that order, before the label placement and
+ * globe horizon tests hide a quad): on a globe, applies deck.gl's billboard depth adjustment at the
+ * translated anchor of a billboarded symbol, and hides it there when the globe occludes it.
+ */
+const symbolTranslateGlobeModule = createShaderInjectionPlugin({
+  name: 'symbolTranslateGlobe',
+  dependencies: [project],
+  vs: /* glsl */ `\
+layout(std140) uniform symbolTranslateGlobeUniforms {
+  float billboard;
+} symbolTranslateGlobe;
+`,
+  uniformTypes: {billboard: 'f32'},
+  inject: {
+    'vs:DECKGL_FILTER_GL_POSITION': {
+      order: -1,
+      injection: /* glsl */ `
+  if (fillTranslate.offset != vec2(0.0) && symbolTranslateGlobe.billboard > 0.5) {
+    vec4 symbolTranslate_moved = fillTranslate_getPosition(geometry.position);
+    if (project_globe_is_occluded(symbolTranslate_moved.xyz)) {
+      position = vec4(0.0, 0.0, 2.0, 1.0);
+    } else {
+      position = project_globe_billboard_clipspace(position, symbolTranslate_moved.xyz);
+    }
+  }
+`
+    }
+  }
+});
+
+/**
+ * `text-translate` and `icon-translate` with their anchors for the label sublayers (`IconLayer`,
+ * and through `TextLayer` its character and background layers): the offset of
+ * `FillTranslateExtension`, which moves a symbol's anchor on the ground, turned with the map or
+ * with the viewport, as MapLibre GL JS moves it in tile units. Billboards keep their pixel offsets
+ * on screen around the moved anchor. WebGL only: deck.gl's WGSL icon shader calls the position
+ * hook after the pixel offset is added, so on WebGPU the extension adds no shader code.
+ */
+export class SymbolTranslateExtension extends FillTranslateExtension {
+  static extensionName = 'SymbolTranslateExtension';
+
+  getShaders(this: Layer) {
+    return {plugins: isGLSLDevice(this) ? [fillTranslateModule, symbolTranslateGlobeModule] : []};
+  }
+
+  draw(this: Layer<FillTranslateExtensionProps & {billboard?: boolean}>) {
+    if (!isGLSLDevice(this)) {
+      return;
+    }
+    FillTranslateExtension.prototype.draw.call(this);
+    this.setShaderModuleProps({
+      symbolTranslateGlobe: {billboard: this.props.billboard === false ? 0 : 1}
+    });
+  }
+}
+
+/**
  * On a globe, places the pattern by the vertex's Web Mercator position instead of `FillStyleExtension`'s
  * common position, whose x and y lie in the globe's equatorial plane: the pattern then keeps its
  * size and shape across the globe, and stays continuous across tiles, as on a map. Runs after

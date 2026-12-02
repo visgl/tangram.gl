@@ -155,14 +155,15 @@ function getExtendedIds(tile: any[][]): string[] {
 describe('tile sublayer ids', () => {
   test('the base layers generate the suffixes that the other style layers are named after', () => {
     const [road, rail] = renderTile(BASE_LAYERS);
-    // Two line shape groups, each with its gap side.
-    expect(road).toHaveLength(4);
+    // Two line shape groups, each with its gap side; the round caps also have their rings.
+    expect(road).toHaveLength(5);
     // One line shape and its gap side.
     expect(rail).toHaveLength(2);
     const roadId = road[0].id.replace(/-true-false-1$/, '');
     expect(road.map(layer => layer.id)).toEqual([
       `${roadId}-true-false-1`,
       `${roadId}-true-false-1-gap`,
+      `${roadId}-true-false-1-gap-cap`,
       `${roadId}-false-false-1`,
       `${roadId}-false-false-1-gap`
     ]);
