@@ -1,0 +1,175 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+import {describe, expect, test} from 'vitest';
+import {getFillPatternGroups, getFillPatternProps} from '../src/fill-pattern';
+import {
+  PatternZoomHistory,
+  getPatternCrossfade,
+  getPatternFadeTimeFactor,
+  getPatternZoomHistory
+} from '../src/pattern-crossfade';
+import type {SpriteAtlas, SpriteIconMappingEntry} from '../src/sprite';
+
+/** The history of a view that moved through `zooms`, one every `step` milliseconds from 1000. */
+function historyOf(zooms: number[], step = 0): PatternZoomHistory {
+  const history = new PatternZoomHistory();
+  zooms.forEach((zoom, index) => history.update(zoom, 1000 + index * step));
+  return history;
+}
+
+/** The cross-fade at the last of `zooms`, `elapsed` ms after the last update at time 1000. */
+function crossfadeAfter(zooms: number[], elapsed = 0) {
+  const history = historyOf(zooms);
+  return getPatternCrossfade(zooms[zooms.length - 1], history, 1000 + elapsed, 300);
+}
+
+describe('pattern cross-fade', () => {
+  test('a first view starts faded in, as if it crossed its integer zoom at time 0', () => {
+    const history = historyOf([5.4]);
+    expect(history.lastIntegerZoom).toBe(5);
+    expect(history.lastIntegerZoomTime).toBe(0);
+    expect(getPatternCrossfade(5.4, history, 1000, 300)).toEqual({
+      zoomIn: true,
+      fromScale: 2,
+      toScale: 1,
+      t: 1,
+      timeFactor: 1
+    });
+    // Less than the fade duration after time 0, the fade is still on.
+    expect(getPatternCrossfade(5.4, history, 150, 300).t).toBeCloseTo(0.4 + 0.6 * 0.5, 10);
+  });
+
+  test('zooming in through 5.0, 5.4 and 5.9: fades from the zoom 4 image at twice its size', () => {
+    // At the integer zoom itself the "to" image shows alone.
+    expect(crossfadeAfter([4.8, 5.0])).toMatchObject({zoomIn: false, fromScale: 0.5, t: 1});
+    // Just after the crossing, the share of the "to" image is the zoom's fraction.
+    const at54 = crossfadeAfter([4.8, 5.0, 5.4]);
+    expect(at54).toMatchObject({zoomIn: true, fromScale: 2, toScale: 1, timeFactor: 0});
+    expect(at54.t).toBeCloseTo(0.4, 10);
+    expect(crossfadeAfter([4.8, 5.0, 5.4, 5.9]).t).toBeCloseTo(0.9, 10);
+    // Time raises it toward 1: 100 of 300 ms, a third of the rest.
+    expect(crossfadeAfter([4.8, 5.4], 100).t).toBeCloseTo(0.4 + 0.6 / 3, 10);
+    expect(crossfadeAfter([4.8, 5.9], 100).t).toBeCloseTo(0.9 + 0.1 / 3, 10);
+    expect(crossfadeAfter([4.8, 5.4], 300)).toMatchObject({t: 1, timeFactor: 1});
+  });
+
+  test('zooming out through 5.9, 5.4 and 5.0: fades from the zoom 6 image at half its size', () => {
+    const at59 = crossfadeAfter([6.2, 5.9]);
+    expect(at59).toMatchObject({zoomIn: false, fromScale: 0.5, toScale: 1, timeFactor: 0});
+    expect(at59.t).toBeCloseTo(0.1, 10);
+    expect(crossfadeAfter([6.2, 5.9, 5.4]).t).toBeCloseTo(0.6, 10);
+    expect(crossfadeAfter([6.2, 5.9, 5.4, 5.0]).t).toBe(1);
+    expect(crossfadeAfter([6.2, 5.4], 150).t).toBeCloseTo(1 - 0.5 * 0.4, 10);
+  });
+
+  test('the last integer zoom crossed decides the direction, not the last move', () => {
+    // In at 5, then out within zoom 5: still fading from the zoom 4 image.
+    const history = historyOf([4.8, 5.6, 5.3], 10);
+    expect(history.lastIntegerZoom).toBe(5);
+    expect(history.lastIntegerZoomTime).toBe(1010);
+    const fade = getPatternCrossfade(5.3, history, 1020, 300);
+    expect(fade.zoomIn).toBe(true);
+    expect(fade.t).toBeCloseTo(0.3 + 0.7 * (10 / 300), 10);
+    // Out across 5 then 4 at once: the last integer zoom crossed is 5 (4 + 1).
+    const out = historyOf([5.2, 3.7], 10);
+    expect(out.lastIntegerZoom).toBe(4);
+    expect(historyOf([5.2, 4.7]).lastIntegerZoom).toBe(5);
+  });
+
+  test('a fade duration of 0 shows the "to" image at once', () => {
+    const history = historyOf([4.8, 5.4]);
+    expect(getPatternFadeTimeFactor(history, 1000, 0)).toBe(1);
+    expect(getPatternCrossfade(5.4, history, 1000, 0).t).toBe(1);
+  });
+
+  test('keeps one history per deck and view', () => {
+    const deck = {};
+    expect(getPatternZoomHistory(deck, 'main')).toBe(getPatternZoomHistory(deck, 'main'));
+    expect(getPatternZoomHistory(deck, 'minimap')).not.toBe(getPatternZoomHistory(deck, 'main'));
+    expect(getPatternZoomHistory({}, 'main')).not.toBe(getPatternZoomHistory(deck, 'main'));
+  });
+});
+
+function entry(pixelRatio = 1): SpriteIconMappingEntry {
+  return {x: 0, y: 0, width: 16, height: 16, mask: false, pixelRatio};
+}
+
+const SPRITE: SpriteAtlas = {
+  id: 'default',
+  image: {name: 'default image'} as any,
+  mapping: {red: entry(), blue: entry(), green: entry(2)}
+};
+const OTHER_SPRITE: SpriteAtlas = {
+  id: 'other',
+  image: {name: 'other image'} as any,
+  mapping: {elsewhere: entry()}
+};
+/** Red below zoom 5, blue from 5 and green from 6. */
+const STEPPED = ['step', ['zoom'], 'red', 5, 'blue', 6, 'green'];
+
+function layer(pattern: unknown) {
+  return {paint: {'fill-pattern': pattern}};
+}
+
+describe('pattern cross-fade images', () => {
+  test('the "from" images are evaluated one integer zoom below and above', () => {
+    for (const zoom of [5.0, 5.4, 5.9]) {
+      const [group] = getFillPatternGroups([{}], layer(STEPPED), zoom, [SPRITE]);
+      expect(group.getFillPattern).toBe('blue');
+      expect(group.getFillPatternFade.zoomIn).toBe('red');
+      expect(group.getFillPatternFade.zoomOut).toBe('green');
+      // Green's pixel ratio is 2: drawn at half the size relative to blue's scale.
+      expect(group.getFillPatternFade.scales).toEqual([1, 0.5]);
+      expect(group.names).toEqual(['blue', 'green', 'red']);
+      const props = getFillPatternProps(group, zoom);
+      expect(props.getFillPatternFadeIn).toBe('red');
+      expect(props.getFillPatternFadeOut).toBe('green');
+      expect(props.getFillPatternFadeTransform).toEqual([1, 0.5, 0, 0]);
+    }
+  });
+
+  test('a new zoom step reuses the atlas of the three images', () => {
+    const atlasAt = (zoom: number) => {
+      const [group] = getFillPatternGroups([{}], layer(STEPPED), zoom, [SPRITE]);
+      getFillPatternProps(group, zoom);
+      return group.patternAtlas;
+    };
+    expect(atlasAt(5.25)).toBe(atlasAt(5.5));
+  });
+
+  test('a constant pattern fades from itself', () => {
+    const [group] = getFillPatternGroups([{}], layer('blue'), 5.4, [SPRITE]);
+    expect(group.getFillPatternFade).toEqual({zoomIn: 'blue', zoomOut: 'blue', scales: [1, 1]});
+    expect(group.names).toEqual(['blue']);
+  });
+
+  test('per feature, each feature takes its own "from" images', () => {
+    const features = [{properties: {kind: 'a'}}, {properties: {kind: 'b'}}];
+    const pattern = [
+      'step',
+      ['zoom'],
+      ['match', ['get', 'kind'], 'a', 'red', 'blue'],
+      5,
+      'blue',
+      6,
+      ['match', ['get', 'kind'], 'a', 'green', 'red']
+    ];
+    const [group] = getFillPatternGroups(features, layer(pattern), 5.4, [SPRITE]);
+    const {zoomIn, zoomOut, scales} = group.getFillPatternFade as any;
+    expect(features.map(zoomIn)).toEqual(['red', 'blue']);
+    expect(features.map(zoomOut)).toEqual(['green', 'red']);
+    expect(features.map(scales)).toEqual([
+      [1, 0.5],
+      [1, 1]
+    ]);
+    expect(group.names).toEqual(['blue', 'green', 'red']);
+  });
+
+  test('a "from" image missing, or in another sprite, falls back to the "to" image', () => {
+    const pattern = ['step', ['zoom'], 'elsewhere', 5, 'blue', 6, 'nowhere'];
+    const [group] = getFillPatternGroups([{}], layer(pattern), 5.4, [SPRITE, OTHER_SPRITE]);
+    expect(group.getFillPatternFade).toEqual({zoomIn: 'blue', zoomOut: 'blue', scales: [1, 1]});
+  });
+});
