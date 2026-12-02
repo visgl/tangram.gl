@@ -8,6 +8,7 @@ import {afterEach, describe, expect, test} from 'vitest';
 import {commands} from 'vitest/browser';
 import {BasemapLayer} from '../src/basemap-layer';
 import {BasemapLoadError} from '../src/basemap-error';
+import {DemTileLayer} from '../src/hillshade-layer';
 import {TerrainTileLayer} from '../src/terrain-layer';
 import {toFixtureUrl} from './reference-render/fixtures';
 
@@ -125,13 +126,16 @@ function render(
     mode = 'map',
     viewState = VIEW_STATE,
     layer,
-    basemapProps
+    basemapProps,
+    ignoreDemLoad = false
   }: {
     mode?: 'map' | 'globe';
     viewState?: object;
     layer?: BasemapLayer;
     /** More props of the `BasemapLayer`. */
     basemapProps?: object;
+    /** Do not wait for the DEM tiles, which may never load. */
+    ignoreDemLoad?: boolean;
   } = {}
 ): Promise<Uint8ClampedArray> {
   release();
@@ -141,12 +145,27 @@ function render(
     let settled = 0;
     let redrawPending = false;
     const isLoaded = () => {
-      const layers = (deck as any)?.layerManager?.getLayers() || [];
+      const layers = ((deck as any)?.layerManager?.getLayers() || []).filter(
+        (layer: any) => !ignoreDemLoad || !isDemLayer(layer)
+      );
       const tileLayers = layers.filter((layer: any) => layer.state?.tileset);
+      // Without the DEM layers, the basemap's own loaded state is not checked: each style layer of
+      // another source must have its layers.
+      const hasStyleLayers =
+        !ignoreDemLoad ||
+        (style as any).layers
+          .filter((styleLayer: any) => styleLayer.source && styleLayer.source !== 'dem')
+          .every((styleLayer: any) =>
+            layers.some((layer: any) => layer.id.includes(styleLayer.id))
+          );
       return (
+        hasStyleLayers &&
+        // A tile that loaded is drawn once the layers have updated.
+        !(deck as any)?.layerManager?.needsUpdate() &&
         tileLayers.length > 0 &&
         tileLayers.every((layer: any) => layer.state.tileset.selectedTiles) &&
-        layers.every((layer: any) => layer.isLoaded)
+        // The basemap waits for its DEM layers too: only the other drawn layers are checked.
+        layers.every((layer: any) => (ignoreDemLoad && layer.isComposite) || layer.isLoaded)
       );
     };
     // As in `hillshade-globe.browser.spec.ts`: at most one browser frame is pending, and it draws
@@ -276,6 +295,22 @@ function expectDrapedShapes(pixels: Uint8ClampedArray) {
   expect(countColor(pixels, [255, 0, 0]), 'road pixels').toBeGreaterThan(20);
 }
 
+/**
+ * A layer of DEM tiles (terrain, hillshade or color relief), or one of its tile layers. The flat
+ * surface of the terrain, which needs no DEM tile, is not one.
+ */
+function isDemLayer(layer: any): boolean {
+  for (let current = layer; current; current = current.parent) {
+    if (current.constructor.layerName === 'FlatSurfaceTileLayer') {
+      return false;
+    }
+    if (current instanceof DemTileLayer) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function getTerrainLayers(): any[] {
   const layers = (deck as any)?.layerManager?.getLayers() || [];
   return layers.filter((layer: any) => layer instanceof TerrainTileLayer);
@@ -381,6 +416,50 @@ describe('style terrain', () => {
     const types = new Set(picked.map(info => info.object?.geometry?.type));
     expect(types).toContain('Polygon');
     expect(types).toContain('LineString');
+  }, 120_000);
+
+  test('draws the basemap flat where no DEM tile is loaded yet', async () => {
+    // The DEM tiles never load: MapLibre GL JS draws the map flat until they do.
+    const style = getStyle({source: 'dem', exaggeration: 1.5});
+    const pixels = await render(style, {
+      viewState: PITCHED,
+      ignoreDemLoad: true,
+      basemapProps: {loadOptions: {fetch: () => new Promise(() => {})}}
+    });
+    await writeOutput('dem-pending', pixels);
+    expect(clearShare(pixels)).toBeLessThan(0.02);
+    expectDrapedShapes(pixels);
+  }, 120_000);
+
+  test('draws the basemap flat on a globe where no DEM tile is loaded yet', async () => {
+    const style = getStyle({source: 'dem', exaggeration: 1.5});
+    const pixels = await render(style, {
+      mode: 'globe',
+      viewState: PITCHED,
+      ignoreDemLoad: true,
+      basemapProps: {loadOptions: {fetch: () => new Promise(() => {})}}
+    });
+    await writeOutput('globe-dem-pending', pixels);
+    expect(clearShare(pixels)).toBeLessThan(0.02);
+    expectDrapedShapes(pixels);
+  }, 120_000);
+
+  test('draws the basemap flat below the minzoom of the DEM source', async () => {
+    const style = getStyle({source: 'dem', exaggeration: 1.5});
+    style.sources.dem.minzoom = 13;
+    const pixels = await render(style, {viewState: PITCHED, ignoreDemLoad: true});
+    await writeOutput('dem-minzoom', pixels);
+    expect(clearShare(pixels)).toBeLessThan(0.02);
+    expectDrapedShapes(pixels);
+  }, 120_000);
+
+  test('draws the basemap flat outside the bounds of the DEM source', async () => {
+    const style = getStyle({source: 'dem', exaggeration: 1.5});
+    style.sources.dem.bounds = [0, 0, 1, 1];
+    const pixels = await render(style, {viewState: PITCHED, ignoreDemLoad: true});
+    await writeOutput('dem-bounds', pixels);
+    expect(clearShare(pixels)).toBeLessThan(0.02);
+    expectDrapedShapes(pixels);
   }, 120_000);
 
   test('the skirts close the gaps between tiles of very different heights', async () => {

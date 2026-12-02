@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {Layer, LayersList} from '@deck.gl/core';
+import type {FilterContext, Layer, LayersList} from '@deck.gl/core';
 import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
+import {SharedTile2DLayer} from '@deck.gl-community/layers/geo-layers';
 import {SimpleMeshLayer} from '@deck.gl/mesh-layers';
 import {
   DemTileLayer,
@@ -13,6 +14,8 @@ import {
   type DemTileHeader,
   type DemTileLayerProps
 } from './hillshade-layer';
+import {basemapTilesetAdapter} from './projected-tileset';
+import type {SourceTileBounds} from './source-tiles';
 import type {BasemapSource, ResolvedBasemapStyle} from './style-resolver';
 
 /**
@@ -204,12 +207,53 @@ const terrainMeshes = new WeakMap<DemTile, {key: string; mesh: TerrainMesh}>();
 export type TerrainTileLayerProps = DemTileLayerProps & {
   /** The factor of the elevations. */
   exaggeration: number;
+  /** The `bounds` of the DEM source (see `getSourceTileBounds`): no tiles load outside them. */
+  sourceBounds?: SourceTileBounds | null;
 };
 
 const SINGLE_INSTANCE = [0];
 
 /** The DEM of a tile without data: one pixel at sea level. */
 const FLAT_DEM: DemTile = {dim: 1, elevations: new Float32Array(1)};
+
+/** The squares on a side of a tile of the flat surface: enough to follow the curve of a globe. */
+const FLAT_SURFACE_SEGMENTS = 16;
+const FLAT_SURFACE_DEM: DemTile = {
+  dim: FLAT_SURFACE_SEGMENTS,
+  elevations: new Float32Array(FLAT_SURFACE_SEGMENTS ** 2)
+};
+
+/** The mesh of a tile of the flat surface: a grid at sea level, without a skirt. */
+function createFlatSurfaceMesh(bbox: TileBox): TerrainMesh {
+  const mesh = createTerrainMesh(FLAT_SURFACE_DEM, bbox, 0);
+  const gridIndexCount = FLAT_SURFACE_SEGMENTS ** 2 * 6;
+  return {...mesh, indices: {value: mesh.indices.value.subarray(0, gridIndexCount), size: 1}};
+}
+
+/** Whether `bounds` hold the whole Web Mercator world. */
+function isWorldBounds([west, south, east, north]: SourceTileBounds): boolean {
+  return west <= -180 && east >= 180 && south <= -85.0511 && north >= 85.0511;
+}
+
+/** The props of a mesh of the surface, which shows the draped layers and no color of its own. */
+function getSurfaceMeshProps(mesh: TerrainMesh) {
+  return {
+    data: SINGLE_INSTANCE,
+    mesh,
+    // The positions are longitudes, latitudes and meters, on a map and on a globe.
+    _instanced: false,
+    coordinateSystem: 'lnglat',
+    getPosition: () => [0, 0, 0],
+    getColor: [0, 0, 0, 0],
+    // Not lit: the draped layers carry their own shading, as in MapLibre.
+    material: {unlit: true},
+    operation: 'terrain',
+    // The surface has no features of its own: the draped layers are picked. deck.gl draws a
+    // pickable terrain layer into its picking cover, but gives a layer index only to a layer
+    // that also draws (`terrain+draw`). The surface would write the alpha of no layer there.
+    pickable: false
+  } as const;
+}
 
 /**
  * The terrain surface of a style: one mesh per tile of its `raster-dem` source, whose decoded tiles
@@ -221,8 +265,50 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
   static layerName = 'TerrainTileLayer';
   static defaultProps = {
     ...DemTileLayer.defaultProps,
-    exaggeration: {type: 'number', value: 1}
+    exaggeration: {type: 'number', value: 1},
+    sourceBounds: {type: 'array', value: null, optional: true, compare: true}
   };
+
+  /**
+   * The DEM tiles, and under them a flat surface where they do not cover the view: before they
+   * load, below the source's `minzoom` and outside its `bounds`. MapLibre GL JS also draws the
+   * map flat there. Without a surface, deck.gl would not draw the draped layers at all.
+   */
+  renderLayers(): Layer | null | LayersList {
+    const layers = super.renderLayers();
+    return this.needsFlatSurface() ? [this.renderFlatSurface(), layers] : layers;
+  }
+
+  filterSubLayer(context: FilterContext): boolean {
+    // The flat surface selects its own tiles.
+    return context.layer.id === this.getFlatSurfaceId() || super.filterSubLayer(context);
+  }
+
+  private getFlatSurfaceId(): string {
+    return `${this.props.id}-flat`;
+  }
+
+  private needsFlatSurface(): boolean {
+    const view = this.state.tilesetViews?.get(this.context.viewport?.id || 'default');
+    const {sourceBounds} = this.props;
+    return (
+      !this.isLoaded ||
+      !view?.selectedTiles?.length ||
+      Boolean(sourceBounds && !isWorldBounds(sourceBounds))
+    );
+  }
+
+  /**
+   * One flat mesh per tile of the view, drawn first and without depth: the DEM tiles draw over it,
+   * also where they are below sea level.
+   */
+  private renderFlatSurface(): Layer {
+    return new FlatSurfaceTileLayer({
+      id: this.getFlatSurfaceId(),
+      tileSize: this.props.tileSize,
+      maxZoom: this.props.maxZoom
+    });
+  }
 
   renderSubLayers(props: any): Layer | null | LayersList {
     const dem = props.data as DemTile | null;
@@ -247,22 +333,32 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     }
     return new SimpleMeshLayer({
       ...props,
-      data: SINGLE_INSTANCE,
-      mesh,
-      // The positions are longitudes, latitudes and meters, on a map and on a globe.
-      _instanced: false,
-      coordinateSystem: 'lnglat',
-      getPosition: () => [0, 0, 0],
-      getColor: [0, 0, 0, 0],
-      // Not lit: the draped layers carry their own shading, as in MapLibre.
-      material: {unlit: true},
-      operation: 'terrain',
-      // The surface has no features of its own: the draped layers are picked. deck.gl draws a
-      // pickable terrain layer into its picking cover, but gives a layer index only to a layer
-      // that also draws (`terrain+draw`). The surface would write the alpha of no layer there.
-      pickable: false,
+      ...getSurfaceMeshProps(mesh),
       parameters: {depthWriteEnabled: true, depthCompare: 'less-equal', cullMode: 'none'}
     } as any);
+  }
+}
+
+/** The tiles of the flat surface, selected as the tiles of the DEM source. */
+class FlatSurfaceTileLayer extends SharedTile2DLayer<null> {
+  static layerName = 'FlatSurfaceTileLayer';
+  static defaultProps = {
+    ...SharedTile2DLayer.defaultProps,
+    // The tiles need no data.
+    getTileData: {type: 'function', value: () => null}
+  };
+
+  renderSubLayers(props: any): Layer {
+    return new SimpleMeshLayer({
+      ...props,
+      ...getSurfaceMeshProps(createFlatSurfaceMesh(props.tile.bbox as TileBox)),
+      // Only the faces toward the camera: the far side of a globe does not show through.
+      parameters: {depthWriteEnabled: false, depthCompare: 'less-equal', cullMode: 'back'}
+    } as any);
+  }
+
+  _getTilesetOptions() {
+    return {...super._getTilesetOptions(), adapter: basemapTilesetAdapter};
   }
 }
 

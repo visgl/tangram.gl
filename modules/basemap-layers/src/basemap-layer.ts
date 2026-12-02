@@ -1388,6 +1388,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       ...getTilePyramidProps(source),
       tileSize: source.tileSize || 512,
       exaggeration,
+      sourceBounds: getSourceTileBounds(source),
       onTileError: (error: unknown, tile: any) => {
         reportTileError(error => this.reportError(error), error, tile, {
           source,
