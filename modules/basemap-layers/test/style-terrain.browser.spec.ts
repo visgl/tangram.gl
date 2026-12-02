@@ -522,4 +522,41 @@ describe('style terrain', () => {
     expect(latitude).toBeLessThan(46.815);
     expect(elevation).toBeGreaterThan(500);
   }, 120_000);
+
+  test('picks the draped lake and road at the pixels where they show on the pitched terrain', async () => {
+    const style = getStyle({source: 'dem', exaggeration: 1.5});
+    const layer = new BasemapLayer({id: 'basemap', pickable: true, style: structuredClone(style)});
+    const pixels = await render(style, {viewState: PITCHED, layer});
+    // The pixels of the lake fill and of the road line, every third pixel in each direction.
+    const samples: {x: number; y: number; type: string}[] = [];
+    for (let y = 0; y < SIZE; y += 3) {
+      for (let x = 0; x < SIZE; x += 3) {
+        const index = (y * SIZE + x) * 4;
+        const [red, green, blue] = [pixels[index], pixels[index + 1], pixels[index + 2]];
+        if (blue > 200 && red < 100 && green < 140) {
+          samples.push({x, y, type: 'Polygon'});
+        } else if (red > 200 && green < 80 && blue < 80) {
+          samples.push({x, y, type: 'LineString'});
+        }
+      }
+    }
+    expect(samples.filter(sample => sample.type === 'Polygon').length).toBeGreaterThan(20);
+    expect(samples.filter(sample => sample.type === 'LineString').length).toBeGreaterThan(10);
+    let hits = {Polygon: 0, LineString: 0};
+    const errors = recordLogErrors(() => {
+      hits = {Polygon: 0, LineString: 0};
+      for (const {x, y, type} of samples) {
+        const info = deck!.pickObject({x, y, radius: 0});
+        if (info?.object?.geometry?.type === type) {
+          hits[type as keyof typeof hits]++;
+        }
+      }
+    });
+    // deck.gl culls a tile by its box at elevation 0: most of these pixels picked nothing.
+    for (const type of ['Polygon', 'LineString'] as const) {
+      const count = samples.filter(sample => sample.type === type).length;
+      expect(hits[type] / count).toBeGreaterThanOrEqual(0.95);
+    }
+    expect(errors.filter(error => error.includes('non-existent layer'))).toEqual([]);
+  }, 120_000);
 });
