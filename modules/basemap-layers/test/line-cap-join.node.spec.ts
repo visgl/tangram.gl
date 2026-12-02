@@ -141,7 +141,7 @@ describe('line-cap and line-join', () => {
     expect(unlimited.props.extensions).not.toContainEqual(new LineShapeExtension());
   });
 
-  test('square gap caps use the per-feature gap and unblurred width on both sides', () => {
+  test('square gap caps and joins use the per-feature gap and unblurred width on both sides', () => {
     const features = [lineFeature({gap: 10}), lineFeature({gap: 0})];
     const layers = sublayersFor(
       {
@@ -158,9 +158,11 @@ describe('line-cap and line-join', () => {
       features
     );
     expect(layers).toHaveLength(2);
-    for (const layer of layers) {
-      expect(features.map(layer.props.getSquareGapCap)).toEqual([7, 0]);
-    }
+    // Half the gap and the width, toward each line from the gap's center.
+    expect(layers.map(layer => features.map(layer.props.getGapEdge))).toEqual([
+      [7, 0],
+      [-7, 0]
+    ]);
     const device = new NullDevice({_cachePipelines: false});
     Object.defineProperty(device, 'type', {value: 'webgl'});
     try {
@@ -187,8 +189,16 @@ describe('line-cap and line-join', () => {
             const [model] = subLayer?.getModels() ?? [];
             expect(model.vs).toContain('in vec2 instanceOffsetAndCap;');
             expect(model.vs).toContain('#define instanceOffsets instanceOffsetAndCap.x');
-            expect(model.vs).toContain('capLength = project_pixel_size(instanceOffsetAndCap.y);');
+            expect(model.vs).toContain(
+              'capLength = project_pixel_size(abs(instanceOffsetAndCap.y));'
+            );
             expect(model.vs).not.toContain('in float instanceOffsets;');
+            // The offset line's own joins and caps, after the square caps are moved.
+            expect(model.vs).toContain('vec2 lineOffset_getCorner(vec2 dirA, vec2 dirB)');
+            expect(model.vs.indexOf('lineOffset_q = vec4(qStart, qEnd);')).toBeGreaterThan(
+              model.vs.indexOf('vec3 shift = vec3(normalize(segment) * capDirection * capLength')
+            );
+            expect(model.fs).toContain('if (lineOffset_coverage <= 0.0) {');
           }
         }]
       });
