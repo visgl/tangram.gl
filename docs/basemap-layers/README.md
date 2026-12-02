@@ -34,6 +34,24 @@ when you tilt down. Differences in rendering show the module's current style sup
 
 <a href={useBaseUrl('/examples/basemap-layers/split-view')}>Open the full split view example</a>.
 
+## Examples on loaders.gl
+
+These loaders.gl website examples draw their basemap with `BasemapLayer` and an
+[OpenFreeMap](https://openfreemap.org/) style. They show it under data from loaders.gl sources.
+The links go to the loaders.gl site for the `master` branch. The released loaders.gl site shows
+these examples on a MapLibre GL JS basemap until the next loaders.gl release.
+
+- [FSQ Places GeoParquet Query](https://loaders.gl/next/examples/geospatial/fsq-places): 104
+  million places from GeoParquet files.
+- [Overture GeoParquet Query](https://loaders.gl/next/examples/geospatial/overture-parquet):
+  Overture Maps features from GeoParquet files.
+- [GeoTIFF Raster Source](https://loaders.gl/next/examples/geospatial/geotiff): Cloud Optimized
+  GeoTIFF rasters.
+- [GeoZarr Raster Source](https://loaders.gl/next/examples/geospatial/geo-zarr): GeoZarr
+  rasters.
+- [WMS](https://loaders.gl/next/examples/tiles/wms) and
+  [WMTS](https://loaders.gl/next/examples/tiles/wmts): OGC map services.
+
 ## Overview
 
 The package is split into two surfaces:
