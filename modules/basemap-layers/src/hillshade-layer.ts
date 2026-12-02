@@ -78,6 +78,7 @@ import {ProjectedBitmapLayer} from './projected-bitmap-layer';
 import {basemapTilesetAdapter} from './projected-tileset';
 import {getSourceTileTemplates} from './source-tiles';
 import {isProjectedViewport} from './projected-viewport';
+import {getTerrainFilterContext} from './terrain-culling';
 import {getBasemapResourceFetch} from './basemap-request';
 import type {BasemapLoadOptions, BasemapSource} from './style-resolver';
 import {BasemapFetchError} from './basemap-error';
@@ -885,7 +886,7 @@ export abstract class DemTileLayer<
       const view = this.state.tilesetViews?.get(context.viewport?.id || 'default');
       return Boolean(view?.isTileVisible(tile));
     }
-    return super.filterSubLayer(context);
+    return super.filterSubLayer(getTerrainFilterContext(context));
   }
 
   _onTileLoad(tile: any): void {

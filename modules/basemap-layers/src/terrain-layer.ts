@@ -15,6 +15,8 @@ import {
   type DemTileLayerProps
 } from './hillshade-layer';
 import {basemapTilesetAdapter} from './projected-tileset';
+import {isTerrainTileInCullRect} from './terrain-culling';
+import {isProjectedViewport} from './projected-viewport';
 import type {SourceTileBounds} from './source-tiles';
 import type {BasemapSource, ResolvedBasemapStyle} from './style-resolver';
 
@@ -325,7 +327,21 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
 
   filterSubLayer(context: FilterContext): boolean {
     // The flat surface selects its own tiles.
-    return context.layer.id === this.getFlatSurfaceId() || super.filterSubLayer(context);
+    const {layer, viewport, cullRect} = context;
+    if (layer.id === this.getFlatSurfaceId()) {
+      return true;
+    }
+    // deck.gl culls a tile by its box at elevation 0. A raised mesh shows above that box on a
+    // pitched view, and a pick there would miss the draped layers. The mesh's own elevations
+    // are used, as deck.gl's `TerrainLayer` does with `zRange`.
+    const boundingBox = (layer.props as {mesh?: TerrainMesh}).mesh?.header.boundingBox;
+    if (cullRect && boundingBox && !isProjectedViewport(viewport)) {
+      return (
+        super.filterSubLayer({...context, cullRect: undefined}) &&
+        isTerrainTileInCullRect(viewport, cullRect, boundingBox)
+      );
+    }
+    return super.filterSubLayer(context);
   }
 
   private getFlatSurfaceId(): string {

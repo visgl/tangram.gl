@@ -9,6 +9,7 @@ import {getStyleZoom, isGeographicViewport, isProjectedViewport} from './project
 import {getTileFeaturesInLngLat} from './projected-tile-data';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
+import {getTerrainFilterContext} from './terrain-culling';
 import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';
 import {
   type Color,
@@ -1878,7 +1879,7 @@ class StyledMVTLayer extends SharedMVTLayer {
         const view = this.state.tilesetViews?.get(context.viewport?.id || 'default');
         return Boolean(view?.isTileVisible(layer.props.tile));
       }
-      return super.filterSubLayer(context);
+      return super.filterSubLayer(getTerrainFilterContext(context));
     }
     const viewKey = labelLayerViews.get(layer);
     return viewKey === null || viewKey === undefined || viewKey === getViewKey(context.viewport);
