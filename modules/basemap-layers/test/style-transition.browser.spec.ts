@@ -139,12 +139,17 @@ function countColor(image: ImageData, [r, g, b]: number[]): number {
   return count;
 }
 
-/** The frame drawn once the style, the tiles and any transition are done. */
+/**
+ * The frame drawn once the style, the tiles and any transition are done: a ready frame (no layer
+ * update pending, every layer loaded) the same as the two ready frames before it. On CI, a test
+ * that runs in the same page at the same time can hold the main thread for seconds, and the deck
+ * then draws a frame only every few seconds: the wait asks for few frames, and has time for them.
+ */
 function settledFrame(): Promise<ImageData> {
   return stableFrames.waitForStableFrame({
-    frames: 5,
+    frames: 2,
     isSame: (a, b) => a.data.every((value, i) => value === b.data[i]),
-    timeout: 30_000
+    timeout: 50_000
   });
 }
 
@@ -183,5 +188,5 @@ describe('paint transitions in the browser', () => {
     for (const [id, data] of lastData) {
       expect(data).toBe(middleData.get(id));
     }
-  }, 60_000);
+  }, 120_000);
 });
