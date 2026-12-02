@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import type {FilterContext, Viewport} from '@deck.gl/core';
+import {isGlobeViewport} from './is-globe-viewport';
 
 /** A screen rectangle in pixels, as deck.gl's `cullRect`. */
 type CullRect = {x: number; y: number; width: number; height: number};
@@ -45,11 +46,12 @@ export function isTerrainTileInCullRect(
   let minLat = Infinity;
   let maxLng = -Infinity;
   let maxLat = -Infinity;
+  const isBehindCamera = getBehindCameraTest(viewport);
   for (const targetZ of [minZ, maxZ]) {
     for (const corner of corners) {
       const [lng, lat] = viewport.unproject(corner, {targetZ});
-      if (!Number.isFinite(lng) || !Number.isFinite(lat)) {
-        // A pixel above the horizon: the tile is kept.
+      if (!Number.isFinite(lng) || !Number.isFinite(lat) || isBehindCamera(lng, lat, targetZ)) {
+        // A pixel above the horizon: its ray meets the elevation behind the camera. The tile is kept.
         return true;
       }
       minLng = Math.min(minLng, lng);
@@ -59,4 +61,20 @@ export function isTerrainTileInCullRect(
     }
   }
   return west < maxLng && east > minLng && south < maxLat && north > minLat;
+}
+
+/**
+ * A test of whether a point is behind the camera of a Web Mercator viewport. On a globe, it is
+ * always false.
+ */
+function getBehindCameraTest(viewport: Viewport): (lng: number, lat: number, z: number) => boolean {
+  if (isGlobeViewport(viewport)) {
+    return () => false;
+  }
+  const [cameraX, cameraY] = viewport.cameraPosition;
+  const [centerX, centerY] = viewport.center;
+  return (lng, lat, z) => {
+    const [x, y] = viewport.projectPosition([lng, lat, z]);
+    return (x - cameraX) * (centerX - cameraX) + (y - cameraY) * (centerY - cameraY) < 0;
+  };
 }
