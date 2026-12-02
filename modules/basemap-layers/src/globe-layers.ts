@@ -2341,7 +2341,6 @@ function createStyledVectorSubLayer({
       features,
       zoom,
       featureState,
-      globe: mode === 'globe',
       webgpu: Boolean(props[WEBGPU_DEVICE]),
       styleProps,
       translate:
@@ -2350,7 +2349,8 @@ function createStyledVectorSubLayer({
           : getTranslateProps(styleLayer, zoom, 'circle'),
       // Depth-tested against the globe without writing depth: a circle's quad, blur and
       // antialiased edge included, would otherwise cut holes in the circles drawn after it.
-      // Circles face the viewer, so back-face culling does not hide those on the far side.
+      // Back-face culling hides the circles that lie on the globe past its horizon. Billboards face
+      // the viewer, so ScatterplotLayer's shader hides those.
       parameters: {
         ...getTileParameters(mode),
         depthCompare: 'less-equal',

@@ -428,6 +428,67 @@ export class CircleTranslateExtension extends FillTranslateExtension {
 
 const CIRCLE_TRANSLATE_EXTENSION = new CircleTranslateExtension();
 
+/**
+ * `circle-pitch-scale: viewport`. ScatterplotLayer sizes a circle in pixels at the focal distance,
+ * and the perspective divide then shrinks it with its depth, which is the `map` scale. Multiplying
+ * the offset by the clip-space w of the center over the focal distance cancels that, for a circle
+ * that faces the viewer and for one that lies on the map or the globe, as MapLibre GL JS keeps the
+ * size in screen pixels at the center of the circle.
+ */
+const circlePitchScaleViewportModule = createShaderInjectionPlugin({
+  name: 'circlePitchScaleViewport',
+  dependencies: [project],
+  inject: {
+    'vs:DECKGL_FILTER_SIZE': /* glsl */ `
+  vec4 circlePitchScale_center = project_common_position_to_clipspace(
+    project_position(vec4(geometry.worldPosition, 1.0))
+  );
+  size *= circlePitchScale_center.w / project.focalDistance;
+`
+  }
+});
+
+/** The WGSL of `circlePitchScaleViewportModule`. */
+const circlePitchScaleViewportPluginWGSL: ShaderPlugin = {
+  name: 'circlePitchScaleViewport',
+  injections: [
+    {
+      stage: 'vertex',
+      target: 'DECKGL_FILTER_SIZE',
+      wgsl: /* wgsl */ `
+  {
+    let center = project_common_position_to_clipspace(
+      vec4<f32>(project_position_vec3_f32(geometry.worldPosition), 1.0)
+    );
+    *size = *size * (center.w / project.focalDistance);
+  }
+`
+    }
+  ]
+};
+
+/**
+ * `circle-pitch-scale: viewport` for a `ScatterplotLayer`, on WebGL and WebGPU: the circle keeps
+ * its size in screen pixels under pitch, whether it faces the viewer or lies on the map or the
+ * globe. See MapLibre GL JS's circle vertex shader.
+ */
+class CirclePitchScaleViewportExtension extends LayerExtension {
+  static extensionName = 'CirclePitchScaleViewportExtension';
+
+  getShaders(this: Layer) {
+    return {
+      plugins: [
+        this.context.device.type === 'webgpu'
+          ? circlePitchScaleViewportPluginWGSL
+          : circlePitchScaleViewportModule
+      ]
+    };
+  }
+}
+
+/** Shared by every sublayer, so that deck.gl does not see their extensions change. */
+const CIRCLE_PITCH_SCALE_VIEWPORT_EXTENSION = new CirclePitchScaleViewportExtension();
+
 const pointFeatureCache = new WeakMap<any[], any[]>();
 
 function getPointFeatures(features: any[]): any[] {
@@ -452,8 +513,9 @@ function getPointFeatures(features: any[]): any[] {
 
 /**
  * Draws a `circle` style layer's points (and each point of a multipoint) with MapLibre's circle
- * paint: the stroke is drawn outside `circle-radius`. Under pitch, circles shrink with distance,
- * as with the default `circle-pitch-scale` of `map`; `viewport` is not applied.
+ * paint: the stroke is drawn outside `circle-radius`. Under pitch, circles shrink with distance
+ * for the default `circle-pitch-scale` of `map`, and keep their size in screen pixels for
+ * `viewport`. `circle-pitch-alignment: map` lays the circles on the map or on the globe.
  * `circle-translate` moves the circles on the ground, as in MapLibre, turned with the map, or with
  * the viewport for a `circle-translate-anchor` of `viewport`.
  */
@@ -464,7 +526,6 @@ export function createCircleSubLayer({
   features,
   zoom,
   featureState,
-  globe,
   webgpu = false,
   styleProps,
   translate = null,
@@ -477,11 +538,6 @@ export function createCircleSubLayer({
   zoom: number;
   /** The feature states the style layer's paint reads, if it reads any. */
   featureState?: FeatureStateLookup;
-  /**
-   * On a globe, circles always face the viewer: `circle-pitch-alignment: map` is not verified
-   * there.
-   */
-  globe: boolean;
   /** Whether the circles draw on WebGPU, where zoom-dependent paint is not interpolated on the GPU. */
   webgpu?: boolean;
   /** Extra sublayer props that may supply their own paint accessors or columns. */
@@ -519,7 +575,9 @@ export function createCircleSubLayer({
     featureState
   );
   const alignment = getStyleAccessor(styleLayer, ['circle-pitch-alignment'], zoom, ([v]) => v);
-  const billboard = globe || alignment.value !== 'map';
+  const pitchScale = getStyleAccessor(styleLayer, ['circle-pitch-scale'], zoom, ([v]) => v);
+  const billboard = alignment.value !== 'map';
+  // On a globe, back-face culling hides the circles on the map that lie past the horizon.
 
   const hasBlur = styleLayer.paint?.['circle-blur'] !== undefined;
 
@@ -539,7 +597,8 @@ export function createCircleSubLayer({
     extensions: [
       ...(baseProps.extensions || []),
       ...(hasBlur ? [CIRCLE_BLUR_EXTENSION] : []),
-      ...(translate ? [CIRCLE_TRANSLATE_EXTENSION] : [])
+      ...(translate ? [CIRCLE_TRANSLATE_EXTENSION] : []),
+      ...(pitchScale.value === 'viewport' ? [CIRCLE_PITCH_SCALE_VIEWPORT_EXTENSION] : [])
     ],
     ...(hasBlur ? {getBlur: blur.value} : {}),
     ...translate,
