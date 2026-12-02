@@ -178,6 +178,24 @@ describe('getSkyUniforms', () => {
     }
   });
 
+  test('moves the horizon line of a map with top and bottom padding, as the ground moves', () => {
+    for (const padding of [
+      {top: 120, bottom: 0},
+      {top: 0, bottom: 90},
+      {top: 40, bottom: 100}
+    ]) {
+      const props = {width: 400, height: 300, longitude: 10, latitude: 45, zoom: 5, pitch: 70};
+      const plain = new WebMercatorViewport(props);
+      const padded = new WebMercatorViewport({...props, padding: {left: 0, right: 0, ...padding}});
+      const plainY = getSkyUniforms(plain, {pass: 'sky', sky, light: LIGHT})!.screen[2];
+      const paddedY = getSkyUniforms(padded, {pass: 'sky', sky, light: LIGHT})!.screen[2];
+      // The point at the center of the map moves on the screen; screen[2] counts up from the bottom.
+      const groundShift = padded.project([10, 45])[1] - plain.project([10, 45])[1];
+      expect(groundShift).not.toBe(0);
+      expect(paddedY - plainY).toBeCloseTo(-groundShift, 3);
+    }
+  });
+
   test('gives the ground plane in view space', () => {
     const viewport = new WebMercatorViewport({width: 400, height: 300, zoom: 5, pitch: 75});
     const {ground, options, inverseProjection} = getSkyUniforms(viewport, {pass: 'sky', sky, light: LIGHT})!;

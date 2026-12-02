@@ -573,7 +573,9 @@ export function getSkyUniforms(
         Math.tan(Math.PI / 2 - pitchRadians) * 0.85,
         Math.tan((MAX_MAP_HORIZON_ANGLE * Math.PI) / 180 - pitchRadians)
       );
-    uniforms.screen[2] = height / 2 + horizon;
+    // The horizon is above the center of the projection. Top or bottom padding moves that center
+    // by `-projectionMatrix[9]` in clip space, as it moves the ground.
+    uniforms.screen[2] = (height / 2) * (1 - projectionMatrix[9]) + horizon;
     const normal = transform(viewMatrix, [0, 0, 1], 0);
     const normalLength = length(normal);
     const [centerX, centerY] = viewport.center;
