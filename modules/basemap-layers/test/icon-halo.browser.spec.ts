@@ -155,6 +155,29 @@ describe('SDF icons and icon halos', () => {
     expect(row[columnAt(12.5)][3]).toBe(0);
   });
 
+  test('icon-halo-width is in screen pixels: icon-size does not scale it', async () => {
+    // At icon-size 2 the disc's edge is at 16 px. As in MapLibre's `symbol_sdf` shader, which
+    // divides the halo width by the icon's scale, a width of 3 rings it out to 19 px, not 22 px.
+    const row = await renderCenterRow({'icon-image': 'disc', 'icon-size': 2}, HALO);
+    expect(row[columnAt(14.5)]).toEqual([255, 0, 0, 255]);
+    expect(row[columnAt(17.5)]).toEqual([0, 255, 0, 255]);
+    expect(row[columnAt(-17.5)]).toEqual([0, 255, 0, 255]);
+    expect(row[columnAt(20.5)][3]).toBe(0);
+    expect(row[columnAt(21.5)][3]).toBe(0);
+  });
+
+  test('the distance field holds a halo of up to 6 * icon-size pixels', async () => {
+    // A width of 9 px is past the field's 6 px at icon-size 1, but within its 12 px at icon-size
+    // 2: the halo ends at 25 px, and the image's quad (32 px from the center) stays clear past it.
+    const row = await renderCenterRow(
+      {'icon-image': 'disc', 'icon-size': 2},
+      {...HALO, 'icon-halo-width': 9}
+    );
+    expect(row[columnAt(23.5)]).toEqual([0, 255, 0, 255]);
+    expect(row[columnAt(26.5)][3]).toBe(0);
+    expect(row[columnAt(30.5)][3]).toBe(0);
+  });
+
   test('icon-halo-blur fades the halo edge over a wider band', async () => {
     const sharp = await renderCenterRow({'icon-image': 'disc'}, HALO);
     const blurred = await renderCenterRow(
