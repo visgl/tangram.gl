@@ -142,6 +142,27 @@ describe('createTerrainMesh', () => {
     expect(mesh.header.vertexCount).toBe(129 * 129 + 4 * 128);
   });
 
+  test('positions relative to an origin keep the detail of a small tile', () => {
+    // A zoom-22 tile near longitude 120°, about 0.000086° wide. Absolute longitudes in 32-bit
+    // floats are 0.0000076° apart there: the 129 columns would fall on about 12 values.
+    const tile = demTileAt(3_495_253, 1_677_721, 22, demOf(256, () => 0));
+    const {west, east, north, south} = tile.bbox;
+    const origin = [(west + east) / 2, (north + south) / 2] as const;
+    const mesh = createTerrainMesh(tile.content, tile.bbox, 1, undefined, origin);
+    const positions = mesh.attributes.POSITION.value;
+    const longitudes = new Set<number>();
+    for (let column = 0; column < 129; column++) {
+      const longitude = origin[0] + positions[column * 3];
+      longitudes.add(longitude);
+      expect(Math.abs(longitude - (west + ((east - west) * column) / 128))).toBeLessThan(1e-10);
+    }
+    expect(longitudes.size).toBe(129);
+    for (let row = 0; row < 128; row++) {
+      expect(origin[1] + positions[row * 129 * 3 + 1]).not.toBe(origin[1] + positions[(row + 1) * 129 * 3 + 1]);
+    }
+    expect(Math.abs(origin[1] + positions[1] - north)).toBeLessThan(1e-10);
+  });
+
   test('exaggeration 0 is flat', () => {
     const mesh = createTerrainMesh(demOf(4, x => x * 100), box, 0);
     const positions = mesh.attributes.POSITION.value;
@@ -170,6 +191,34 @@ function terrainLayerWith(tiles: unknown[], exaggeration = 1): TerrainTileLayer 
   (layer as any).state = {tileset: {tiles}};
   return layer;
 }
+
+describe('TerrainTileLayer meshes', () => {
+  /** The mesh layer of one tile. */
+  function renderTile(tile: ReturnType<typeof demTileAt>): any {
+    const layer = terrainLayerWith([tile]);
+    return layer.renderSubLayers({id: 'tile', data: tile.content, tile});
+  }
+
+  test('a tile from zoom 10 is drawn relative to its center', () => {
+    const tile = demTileAt(3_413, 1_638, 12, demOf(4, () => 100));
+    const {west, east, north, south} = tile.bbox;
+    const {props} = renderTile(tile);
+    expect(props.coordinateSystem).toBe('lnglat-offsets');
+    expect(props.coordinateOrigin).toEqual([(west + east) / 2, (north + south) / 2, 0]);
+    const positions = props.mesh.attributes.POSITION.value;
+    expect(positions[0]).toBeCloseTo((west - east) / 2, 8);
+    expect(positions[1]).toBeCloseTo((north - south) / 2, 8);
+    expect(props.mesh.header.boundingBox[1][0]).toBeCloseTo((east - west) / 2, 12);
+  });
+
+  test('a tile below zoom 10 is drawn with absolute positions', () => {
+    const tile = demTileAt(26, 12, 6, demOf(4, () => 100));
+    const {props} = renderTile(tile);
+    expect(props.coordinateSystem).toBe('lnglat');
+    expect(props.coordinateOrigin).toEqual([0, 0, 0]);
+    expect(props.mesh.attributes.POSITION.value[0]).toBeCloseTo(tile.bbox.west, 5);
+  });
+});
 
 describe('TerrainTileLayer.unprojectOnSurface', () => {
   test('meets the displayed mesh, not the DEM pixels', () => {

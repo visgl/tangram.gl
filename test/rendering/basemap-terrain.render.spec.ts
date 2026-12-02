@@ -19,19 +19,21 @@ declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
  */
 
 const SIZE = 256;
-/** The DEM tile drawn: 256-pixel tiles of zoom 9 are drawn 256 pixels wide at map zoom 8. */
+/**
+ * The DEM tile drawn by default: 256-pixel tiles of zoom 9 are drawn 256 pixels wide at map zoom 8,
+ * one zoom below the tile's.
+ */
 const TILE = {x: 90, y: 190, z: 9};
-const VIEW_ZOOM = 8;
 const DEM_URL = 'https://dem.test/{z}/{x}/{y}.png';
 const BACKGROUND = [128, 128, 128];
 const RELIEF_COLOR = ['interpolate', ['linear'], ['elevation'], 0, '#0b6623', 2000, '#e8d68f', 6000, '#ffffff'];
 
-/** The center of `TILE`, so that the tile fills the canvas. */
-function getTileCenter(): [number, number] {
-  const count = 2 ** TILE.z;
-  const longitude = ((TILE.x + 0.5) / count) * 360 - 180;
+/** The center of a tile, so that the tile fills the canvas. */
+function getTileCenter(tile: typeof TILE): [number, number] {
+  const count = 2 ** tile.z;
+  const longitude = ((tile.x + 0.5) / count) * 360 - 180;
   const latitude =
-    (Math.atan(Math.sinh(Math.PI * (1 - (2 * (TILE.y + 0.5)) / count))) * 180) / Math.PI;
+    (Math.atan(Math.sinh(Math.PI * (1 - (2 * (tile.y + 0.5)) / count))) * 180) / Math.PI;
   return [longitude, latitude];
 }
 
@@ -74,11 +76,22 @@ type TerrainCase = {
   exaggeration: number | null;
   pitch: number;
   bearing: number;
+  /** The DEM tile, `TILE` by default. */
+  tile?: typeof TILE;
 };
 
 const CASES: TerrainCase[] = [
   {id: 'pitched 50°', exaggeration: 1, pitch: 50, bearing: 0},
-  {id: 'pitched 60°, turned 40°, exaggeration 2', exaggeration: 2, pitch: 60, bearing: 40}
+  {id: 'pitched 60°, turned 40°, exaggeration 2', exaggeration: 2, pitch: 60, bearing: 40},
+  // From zoom 10, the mesh positions are relative to the tile's center (`lnglat-offsets`). The
+  // tile is 8 times smaller than `TILE`: so are its elevations.
+  {
+    id: 'zoom 12 tile, relative positions',
+    exaggeration: 0.125,
+    pitch: 50,
+    bearing: 20,
+    tile: {x: 3413, y: 1638, z: 12}
+  }
 ];
 
 /**
@@ -121,14 +134,14 @@ const wait = (milliseconds: number) => new Promise(resolve => setTimeout(resolve
 async function render(
   deviceType: 'webgl' | 'webgpu',
   demTile: Blob,
-  {exaggeration, pitch, bearing}: TerrainCase
+  {exaggeration, pitch, bearing, tile = TILE}: TerrainCase
 ): Promise<ImageData> {
   release();
   const fetches: string[] = [];
-  const tileUrl = DEM_URL.replace('{z}', String(TILE.z))
-    .replace('{x}', String(TILE.x))
-    .replace('{y}', String(TILE.y));
-  // Tiles other than `TILE` are empty: tiles without data.
+  const tileUrl = DEM_URL.replace('{z}', String(tile.z))
+    .replace('{x}', String(tile.x))
+    .replace('{y}', String(tile.y));
+  // Tiles other than the case's tile are empty: tiles without data.
   const fetchTile = async (url: string) => {
     fetches.push(url);
     return new Response(url === tileUrl ? demTile : new Blob([]));
@@ -136,7 +149,7 @@ async function render(
   const style = {
     version: 8,
     sources: {
-      dem: {type: 'raster-dem', tiles: [DEM_URL], encoding: 'terrarium', tileSize: 256, maxzoom: 9}
+      dem: {type: 'raster-dem', tiles: [DEM_URL], encoding: 'terrarium', tileSize: 256, maxzoom: tile.z}
     },
     layers: [
       {id: 'background', type: 'background', paint: {'background-color': `rgb(${BACKGROUND})`}},
@@ -144,7 +157,7 @@ async function render(
     ],
     ...(exaggeration === null ? {} : {terrain: {source: 'dem', exaggeration}})
   };
-  const [longitude, latitude] = getTileCenter();
+  const [longitude, latitude] = getTileCenter(tile);
   canvas = document.createElement('canvas');
   canvas.style.cssText = `position: absolute; left: 0; top: 0; width: ${SIZE}px; height: ${SIZE}px;`;
   document.body.append(canvas);
@@ -163,7 +176,7 @@ async function render(
       webgl: {preserveDrawingBuffer: true}
     } as any,
     views: new MapView({id: 'map'}),
-    viewState: {longitude, latitude, zoom: VIEW_ZOOM, pitch, bearing},
+    viewState: {longitude, latitude, zoom: tile.z - 1, pitch, bearing},
     layers: [
       new BasemapLayer({id: 'basemap', mode: 'map', style: style as any, loadOptions: {fetch: fetchTile}})
     ],

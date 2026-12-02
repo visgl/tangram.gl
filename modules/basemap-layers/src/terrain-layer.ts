@@ -69,16 +69,40 @@ const MAX_MESH_SEGMENTS = 128;
 /** The circumference of the Web Mercator sphere, in meters. */
 const EARTH_CIRCUMFERENCE = 2 * Math.PI * 6378137;
 
+/**
+ * The lowest tile zoom whose mesh is drawn relative to the tile's center (deck.gl's
+ * `lnglat-offsets`). An absolute longitude in a 32-bit float is off by up to 0.0000038° near 120°,
+ * about 23 pixels at view zoom 22: a tile of zoom 10 has only about 140 such steps between its
+ * mesh columns. deck.gl projects offsets with a second-order Taylor series around the origin,
+ * whose error grows with the cube of the tile size: about 842 * 2^(viewZoom - 3 * tileZoom)
+ * pixels. From zoom 10, the offsets are the more exact of the two at every view zoom.
+ */
+const OFFSET_MESH_MIN_ZOOM = 10;
+
 /** A terrain tile's mesh, in the format of `SimpleMeshLayer`. */
 export type TerrainMesh = {
   attributes: {
-    /** Longitude, latitude and exaggerated elevation in meters. */
+    /**
+     * Longitude and latitude relative to `origin`, and exaggerated elevation in meters. Relative
+     * positions keep in 32-bit floats the detail of a small tile.
+     */
     POSITION: {value: Float32Array; size: 3};
     TEXCOORD_0: {value: Float32Array; size: 2};
   };
   indices: {value: Uint32Array; size: 1};
+  /** The bounding box is relative to `origin`, as the positions. */
   header: {vertexCount: number; boundingBox: [number[], number[]]};
+  /** The longitude, latitude and elevation that the positions are relative to. */
+  origin: [number, number, number];
 };
+
+/**
+ * The origin of the mesh of a tile (see `TerrainMesh`): the tile's center from
+ * `OFFSET_MESH_MIN_ZOOM`, and longitude and latitude 0 below it.
+ */
+function getMeshOrigin(zoom: number, {west, south, east, north}: TileBox): [number, number] {
+  return zoom >= OFFSET_MESH_MIN_ZOOM ? [(west + east) / 2, (north + south) / 2] : [0, 0];
+}
 
 /** The tile's box, in degrees. */
 type TileBox = {west: number; south: number; east: number; north: number};
@@ -139,13 +163,16 @@ function getMeshElevation(
  * from the loaded neighbors (see `getBorderedElevations`), so that adjacent tiles of one zoom
  * share their edge points. The skirt hangs below the edges, and closes the gaps to tiles of
  * another zoom and to tiles without data. Rows are spaced evenly in Web Mercator, as the pixels of the tile are.
+ * The positions are relative to `origin`, a longitude and latitude (see `TerrainMesh`).
  */
 export function createTerrainMesh(
   dem: DemTile,
   {west, south, east, north}: TileBox,
   exaggeration: number,
-  getNeighbor: DemNeighbors = () => null
+  getNeighbor: DemNeighbors = () => null,
+  origin: readonly [number, number] = [0, 0]
 ): TerrainMesh {
+  const [originLongitude, originLatitude] = origin;
   const {dim} = dem;
   const getElevation = getBorderedElevations(dem, getNeighbor);
   const {stride, segments} = getMeshGrid(dim);
@@ -163,7 +190,7 @@ export function createTerrainMesh(
   for (let row = 0; row < side; row++) {
     const pixelY = Math.min(row * stride, dim);
     const v = pixelY / dim;
-    const latitude = mercatorYToLatitude(northY + (southY - northY) * v);
+    const latitude = mercatorYToLatitude(northY + (southY - northY) * v) - originLatitude;
     for (let column = 0; column < side; column++) {
       const pixelX = Math.min(column * stride, dim);
       const u = pixelX / dim;
@@ -177,7 +204,7 @@ export function createTerrainMesh(
       minElevation = Math.min(minElevation, elevation);
       maxElevation = Math.max(maxElevation, elevation);
       const index = row * side + column;
-      positions[index * 3] = west + (east - west) * u;
+      positions[index * 3] = west + (east - west) * u - originLongitude;
       positions[index * 3 + 1] = latitude;
       positions[index * 3 + 2] = elevation;
       texCoords[index * 2] = u;
@@ -235,10 +262,11 @@ export function createTerrainMesh(
     header: {
       vertexCount,
       boundingBox: [
-        [west, south, skirtBottom],
-        [east, north, maxElevation]
+        [west - originLongitude, south - originLatitude, skirtBottom],
+        [east - originLongitude, north - originLatitude, maxElevation]
       ]
-    }
+    },
+    origin: [originLongitude, originLatitude, 0]
   };
 }
 
@@ -266,8 +294,8 @@ const FLAT_SURFACE_DEM: DemTile = {
 };
 
 /** The mesh of a tile of the flat surface: a grid at sea level, without a skirt. */
-function createFlatSurfaceMesh(bbox: TileBox): TerrainMesh {
-  const mesh = createTerrainMesh(FLAT_SURFACE_DEM, bbox, 0);
+function createFlatSurfaceMesh(zoom: number, bbox: TileBox): TerrainMesh {
+  const mesh = createTerrainMesh(FLAT_SURFACE_DEM, bbox, 0, undefined, getMeshOrigin(zoom, bbox));
   const gridIndexCount = FLAT_SURFACE_SEGMENTS ** 2 * 6;
   return {...mesh, indices: {value: mesh.indices.value.subarray(0, gridIndexCount), size: 1}};
 }
@@ -315,12 +343,16 @@ function isWorldBounds([west, south, east, north]: SourceTileBounds): boolean {
 
 /** The props of a mesh of the surface, which shows the draped layers and no color of its own. */
 function getSurfaceMeshProps(mesh: TerrainMesh) {
+  const {origin} = mesh;
   return {
     data: SINGLE_INSTANCE,
     mesh,
-    // The positions are longitudes, latitudes and meters, on a map and on a globe.
+    // The positions are longitudes, latitudes and meters, on a map and on a globe: absolute, or
+    // relative to the origin of the mesh (see `getMeshOrigin`).
     _instanced: false,
-    coordinateSystem: 'lnglat',
+    ...(origin[0] || origin[1]
+      ? {coordinateSystem: 'lnglat-offsets', coordinateOrigin: origin}
+      : {coordinateSystem: 'lnglat'}),
     getPosition: () => [0, 0, 0],
     getColor: [0, 0, 0, 0],
     // Not lit: the draped layers carry their own shading, as in MapLibre.
@@ -366,11 +398,13 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     // deck.gl culls a tile by its box at elevation 0. A raised mesh shows above that box on a
     // pitched view, and a pick there would miss the draped layers. The mesh's own elevations
     // are used, as deck.gl's `TerrainLayer` does with `zRange`.
-    const boundingBox = (layer.props as {mesh?: TerrainMesh}).mesh?.header.boundingBox;
-    if (cullRect && boundingBox && !isProjectedViewport(viewport)) {
+    const mesh = (layer.props as {mesh?: TerrainMesh}).mesh;
+    if (cullRect && mesh && !isProjectedViewport(viewport)) {
+      const {origin, header} = mesh;
+      const boundingBox = header.boundingBox.map(corner => corner.map((value, axis) => value + origin[axis]));
       return (
         super.filterSubLayer({...context, cullRect: undefined}) &&
-        isTerrainTileInCullRect(viewport, cullRect, boundingBox)
+        isTerrainTileInCullRect(viewport, cullRect, boundingBox as [number[], number[]])
       );
     }
     return super.filterSubLayer(context);
@@ -461,7 +495,9 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     // Kept with the decoded tile: a tile is meshed again only when a neighbor loads.
     let cached = terrainMeshes.get(dem);
     if (cached?.key !== key) {
-      cached = {key, mesh: createTerrainMesh(dem, tile.bbox as TileBox, exaggeration, getNeighbor)};
+      const bbox = tile.bbox as TileBox;
+      const origin = getMeshOrigin(tile.index.z, bbox);
+      cached = {key, mesh: createTerrainMesh(dem, bbox, exaggeration, getNeighbor, origin)};
       terrainMeshes.set(dem, cached);
     }
     return cached.mesh;
@@ -473,7 +509,9 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     const bbox = tile.bbox as TileBox;
     // A tile without data, or one that failed to load, is flat, as in MapLibre GL JS: the
     // basemap still shows there.
-    const mesh = dem ? this.getTileMesh(tile, dem) : createTerrainMesh(FLAT_DEM, bbox, 0);
+    const mesh = dem
+      ? this.getTileMesh(tile, dem)
+      : createTerrainMesh(FLAT_DEM, bbox, 0, undefined, getMeshOrigin(tile.index.z, bbox));
     return new SimpleMeshLayer({
       ...props,
       ...getSurfaceMeshProps(mesh),
@@ -494,7 +532,7 @@ class FlatSurfaceTileLayer extends SharedTile2DLayer<null> {
   renderSubLayers(props: any): Layer {
     return new SimpleMeshLayer({
       ...props,
-      ...getSurfaceMeshProps(createFlatSurfaceMesh(props.tile.bbox as TileBox)),
+      ...getSurfaceMeshProps(createFlatSurfaceMesh(props.tile.index.z, props.tile.bbox as TileBox)),
       // Only the faces toward the camera: the far side of a globe does not show through.
       parameters: {depthWriteEnabled: false, depthCompare: 'less-equal', cullMode: 'back'}
     } as any);
