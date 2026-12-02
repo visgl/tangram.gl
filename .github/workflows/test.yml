@@ -21,6 +21,10 @@ concurrency:
 
 env:
   COREPACK_ENABLE_DOWNLOAD_PROMPT: 0
+  # The runners have no GPU, so Chromium draws with SwiftShader on the CPU. A large reference
+  # render (europe-liberty-z5.2) needs about 20 s on an idle runner, and a frame can wait up to
+  # 22 s when test files run in parallel. Give each BasemapLayer render 150 s, not 60 s.
+  VITE_REFERENCE_RENDER_TIMEOUT: 150000
 
 jobs:
   generated-artifacts:
