@@ -376,7 +376,7 @@ Draws the style's symbol layers (labels and icons). Defaults to `true`. It appli
 
 Type: `boolean`
 
-Draws the style's [`sky`](https://maplibre.org/maplibre-style-spec/sky/) as MapLibre GL JS draws it. Defaults to `true`. On a pitched map, the sky and the horizon are drawn above the horizon line. On a globe, the sky is drawn around the globe when the camera is near the ground, and the atmosphere is drawn over and around the globe when the camera is far from it. A style without `sky` draws no sky, as in MapLibre GL JS. To draw the default sky and atmosphere, add `sky: {}` to the style. Set `atmosphere` to `false` to draw no sky for a style that has one.
+Draws the style's [`sky`](https://maplibre.org/maplibre-style-spec/sky/) as MapLibre GL JS draws it. Defaults to `false`, so that the output of existing apps does not change. On a pitched map, the sky and the horizon are drawn above the horizon line. On a globe, the sky is drawn around the globe when the camera is near the ground, and the atmosphere is drawn over and around the globe when the camera is far from it. A style without `sky` draws no sky, as in MapLibre GL JS. To draw the default sky and atmosphere, add `sky: {}` to the style and set `atmosphere` to `true`.
 
 ### `globe` (deprecated)
 

@@ -210,9 +210,9 @@ changes only a root property that is not supported changes nothing.
 ### Sky
 
 The style's `sky` is drawn by `BasemapLayer` as MapLibre GL JS draws it. Its properties take zoom
-expressions. A style without `sky` draws no sky, as in MapLibre. Set the
-[`atmosphere`](/docs/modules/basemap-layers/api-reference/basemap-layer#atmosphere) prop to `false`
-to draw no sky for a style that has one.
+expressions. Set the
+[`atmosphere`](/docs/modules/basemap-layers/api-reference/basemap-layer#atmosphere) prop to `true`
+to draw it. The prop defaults to `false`. A style without `sky` draws no sky, as in MapLibre.
 
 - In a `MapView`, `sky-color`, `horizon-color` and `sky-horizon-blend` draw the sky above
   MapLibre's horizon line, behind the style layers. The sky shows when the pitch is more than

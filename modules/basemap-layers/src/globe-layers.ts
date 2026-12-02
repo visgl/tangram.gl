@@ -411,7 +411,7 @@ const SUPPORTED_TYPES = new Set([
   'heatmap',
   'color-relief'
 ]);
-const DEFAULT_CONFIG: BasemapLayerConfig = {atmosphere: true, basemap: true, labels: true};
+const DEFAULT_CONFIG: BasemapLayerConfig = {atmosphere: false, basemap: true, labels: true};
 const DEFAULT_TEXT_COLOR = [0, 0, 0, 1];
 // The style spec's default `line-color` and `fill-extrusion-color`.
 const DEFAULT_COLOR = [0, 0, 0, 1];

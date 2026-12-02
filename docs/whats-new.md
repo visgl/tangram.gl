@@ -107,8 +107,8 @@ Copyright (c) vis.gl contributors
   patched to the same release to avoid the older package's stale 4.4 core peer.
 - `BasemapLayer` draws the style's `sky` as MapLibre GL JS does: the sky and the
   horizon above a pitched map, and the sky and the atmosphere around a globe, on
-  WebGL and WebGPU. The `atmosphere` prop now defaults to `true` and turns the
-  sky on or off. A style without `sky` draws no sky. Fog is not drawn.
+  WebGL and WebGPU, when the `atmosphere` prop is `true`. The prop still
+  defaults to `false`. A style without `sky` draws no sky. Fog is not drawn.
 
 This is an alpha boundary. Renderer and adapter APIs may change before a
 stable release.

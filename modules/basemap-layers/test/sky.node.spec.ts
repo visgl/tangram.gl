@@ -79,8 +79,20 @@ describe('evaluateStyleSky', () => {
 
 describe('the sky layers of getBasemapLayers', () => {
   const getLayers = (options: Record<string, unknown> = {}) =>
-    getBasemapLayers({idPrefix: 'test', styleDefinition: STYLE, zoom: 5, ...options} as any);
+    getBasemapLayers({
+      idPrefix: 'test',
+      styleDefinition: STYLE,
+      zoom: 5,
+      globe: {config: {atmosphere: true}},
+      ...options
+    } as any);
   const skyLayers = (layers: any[]) => layers.filter(layer => layer instanceof BasemapSkyLayer);
+
+  test('draw no sky by default, so that apps without atmosphere: true do not change', () => {
+    for (const mode of ['map', 'globe']) {
+      expect(skyLayers(getLayers({mode, globe: undefined}))).toEqual([]);
+    }
+  });
 
   test('on a map, draw the sky first', () => {
     const layers = getLayers({mode: 'map'});
@@ -110,7 +122,7 @@ describe('the sky layers of getBasemapLayers', () => {
   });
 
   test('draw the sky with basemap: false', () => {
-    const layers = getLayers({mode: 'globe', globe: {config: {basemap: false}}});
+    const layers = getLayers({mode: 'globe', globe: {config: {atmosphere: true, basemap: false}}});
     expect(skyLayers(layers)).toHaveLength(2);
   });
 });

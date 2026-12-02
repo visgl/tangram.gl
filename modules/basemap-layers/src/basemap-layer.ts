@@ -121,7 +121,7 @@ function getMapStyleLoaderOptions(
  * on a globe. `BasemapLayer` takes them as the flat `labels` and `atmosphere` props.
  */
 export type BasemapGlobeConfig = {
-  /** Draws the style's `sky`: the sky, the horizon and the atmosphere. Default `true`. */
+  /** Draws the style's `sky`: the sky, the horizon and the atmosphere. Default `false`. */
   atmosphere?: boolean;
   /** Draws the style layers. Default `true`. `false` draws only the atmosphere. */
   basemap?: boolean;
@@ -207,7 +207,7 @@ export type BasemapLayerProps = {
   labels?: boolean;
   /**
    * Draws the style's `sky`, as MapLibre GL JS does: the sky and the horizon above a pitched map,
-   * and the sky and the atmosphere around a globe. Default `true`. A style without `sky` draws no
+   * and the sky and the atmosphere around a globe. Default `false`. A style without `sky` draws no
    * sky; add `sky: {}` to the style to draw the default sky and atmosphere.
    */
   atmosphere?: boolean;
@@ -475,7 +475,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     mode: 'auto',
     featureState: null,
     labels: true,
-    atmosphere: true,
+    atmosphere: false,
     globe: null,
     style: null,
     loadOptions: null,
@@ -602,7 +602,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     ) {
       return cached.value;
     }
-    const config = {labels: labels !== false, atmosphere: atmosphere !== false, basemap: true};
+    const config = {labels: labels !== false, atmosphere: Boolean(atmosphere), basemap: true};
     const legacy = globe?.config;
     if (legacy) {
       log.deprecated(

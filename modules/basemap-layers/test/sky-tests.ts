@@ -27,6 +27,7 @@ function skyBasemap(
 ) {
   return new BasemapLayer({
     id: 'sky-basemap',
+    atmosphere: true,
     ...props,
     style: {
       version: 8,

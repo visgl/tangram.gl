@@ -180,7 +180,7 @@ describe('sky', () => {
   test.each(CASES)('$id', async skyCase => {
     const style = getSkyStyle(skyCase);
     const reference = await renderMapLibre(structuredClone(style), SCENE, skyCase.options);
-    const candidate = await renderBasemapLayer(structuredClone(style), SCENE, {}, skyCase.options);
+    const candidate = await renderBasemapLayer(structuredClone(style), SCENE, {atmosphere: true}, skyCase.options);
     if (OUTPUT) {
       await writeComparison(skyCase.id, reference.pixels, candidate.pixels);
     }
