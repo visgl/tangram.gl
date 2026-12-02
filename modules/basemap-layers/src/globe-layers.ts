@@ -4252,10 +4252,13 @@ function createGeometrySubLayer({
   ];
 }
 
-/** The latest features raised to their `fill-extrusion-base`, per tile content and style layer. */
+/**
+ * The latest features raised to their `fill-extrusion-base`, per tile content and style layer:
+ * the paint values they were raised for, the base of each feature, and the raised features.
+ */
 const raisedFeatureCache = new WeakMap<
   any[],
-  WeakMap<BasemapStyleLayer, {key: unknown[]; features: any[]}>
+  WeakMap<BasemapStyleLayer, {key: unknown[]; bases: number[]; features: any[]}>
 >();
 
 function raiseCoordinates(coordinates: any, base: number): any {
@@ -4264,10 +4267,17 @@ function raiseCoordinates(coordinates: any, base: number): any {
     : coordinates.map((child: any) => raiseCoordinates(child, base));
 }
 
+function isPolygonFeature(feature: any): boolean {
+  const geometryType = feature.geometry?.type;
+  return geometryType === 'Polygon' || geometryType === 'MultiPolygon';
+}
+
 /**
  * Returns the features with their polygons raised to `fill-extrusion-base`: deck.gl extrudes a
  * polygon from its own `z` by `getElevation`. Features with a base of 0 are returned as they are,
- * and so is the array when every base is 0. The result is reused while the base is unchanged.
+ * and so is the array when every base is 0. The result is reused while the base of each feature
+ * is unchanged, also when the paint changes: a height transition changes the paint at each frame,
+ * and new data makes deck.gl tessellate every polygon again.
  */
 function getRaisedFeatures(
   features: any[],
@@ -4293,11 +4303,17 @@ function getRaisedFeatures(
     return cached.features;
   }
 
+  const bases = features.map(feature =>
+    isPolygonFeature(feature) ? (typeof value === 'function' ? value(feature) : value) : 0
+  );
+  if (cached && cached.bases.every((featureBase, index) => featureBase === bases[index])) {
+    cached.key = key;
+    return cached.features;
+  }
   let raisedAny = false;
-  const raised = features.map(feature => {
-    const geometryType = feature.geometry?.type;
-    const featureBase = typeof value === 'function' ? value(feature) : value;
-    if (featureBase === 0 || (geometryType !== 'Polygon' && geometryType !== 'MultiPolygon')) {
+  const raised = features.map((feature, index) => {
+    const featureBase = bases[index];
+    if (featureBase === 0) {
       return feature;
     }
     raisedAny = true;
@@ -4310,7 +4326,7 @@ function getRaisedFeatures(
     };
   });
   const result = raisedAny ? raised : features;
-  byStyleLayer.set(styleLayer, {key, features: result});
+  byStyleLayer.set(styleLayer, {key, bases, features: result});
   return result;
 }
 
@@ -4384,7 +4400,13 @@ function createExtrusionSubLayer({
     getElevation: elevation.value as any,
     updateTriggers: {
       getFillColor: color.updateTrigger,
-      getElevation: elevation.updateTrigger
+      // The raised features stay the same data while a height transition changes the paint at
+      // each frame (see `getRaisedFeatures`): the paint values make deck.gl update elevations.
+      getElevation: [
+        elevation.updateTrigger,
+        styleLayer.paint?.['fill-extrusion-height'],
+        styleLayer.paint?.['fill-extrusion-base']
+      ]
     },
     getPointRadius: 0,
     pointRadiusMinPixels: 0,

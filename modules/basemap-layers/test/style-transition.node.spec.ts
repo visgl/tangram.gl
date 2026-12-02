@@ -8,6 +8,7 @@ import {LayerManager, WebMercatorViewport} from '@deck.gl/core';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {BasemapLayer} from '../src/basemap-layer';
 import {getDashArray} from '../src/globe-layers';
+import {getBasemapLayers} from '../src/index.ts';
 import {
   easeTransition,
   getPaintTransitionOptions,
@@ -333,5 +334,101 @@ describe('BasemapLayer paint transitions', () => {
     manager.updateLayers();
     expect(backgroundColor()).toEqual([0, 0, 255, 255]);
     expect(manager.needsUpdate()).toBe(false);
+  });
+});
+
+describe('fill-extrusion height transitions', () => {
+  /** Buildings of the tile, each with a base of 0, 1 or 2 in `b`. */
+  const buildings = Array.from({length: 30}, (_, index) => {
+    const x = (index % 6) / 6;
+    const y = Math.floor(index / 6) / 6;
+    return {
+      type: 'Feature',
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [x, y],
+            [x + 0.1, y],
+            [x + 0.1, y + 0.1],
+            [x, y + 0.1],
+            [x, y]
+          ]
+        ]
+      },
+      properties: {layerName: 'land', b: index % 3}
+    };
+  });
+
+  function extrusionStyle(paint: Record<string, unknown>): ResolvedBasemapStyle {
+    return {
+      ...styleOf({type: 'fill-extrusion', 'source-layer': 'land', paint} as any),
+      sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}}
+    } as ResolvedBasemapStyle;
+  }
+
+  /** The extrusion sublayer of the tile, in a frame of `style`. */
+  function renderSublayer(style: ResolvedBasemapStyle): any {
+    const layers = getBasemapLayers({idPrefix: 'test', mode: 'map', zoom: 15, styleDefinition: style} as any);
+    const vectorLayer: any = layers.find(layer => layer.id === 'test-tiles');
+    const [sublayer] = vectorLayer.props.renderSubLayers({
+      id: 'test-tiles-tile',
+      data: buildings,
+      tile: {index: {x: 0, y: 0, z: 15}}
+    });
+    return sublayer;
+  }
+
+  /** The data of the extrusion sublayer of the tile, in a frame of `style`. */
+  function renderData(style: ResolvedBasemapStyle): unknown {
+    return renderSublayer(style).props.data;
+  }
+
+  /** The frames of a transition from `from` to `to` in which the extrusion data changes. */
+  function countDataChanges(from: ResolvedBasemapStyle, to: ResolvedBasemapStyle): number {
+    const transitions = startTransition(from, to);
+    let data = renderData(transitions.apply(to, 15, 1000));
+    let changes = 0;
+    for (let now = 1016; now <= 1320; now += 16) {
+      const next = renderData(transitions.apply(to, 15, now));
+      changes += next === data ? 0 : 1;
+      data = next;
+    }
+    return changes;
+  }
+
+  test('keeps the raised polygons while a height transition does not change the base', () => {
+    // deck.gl tessellates all of the polygons again for new data: once per frame otherwise.
+    for (const base of [5, ['get', 'b']]) {
+      const from = extrusionStyle({'fill-extrusion-height': 10, 'fill-extrusion-base': base});
+      const to = extrusionStyle({'fill-extrusion-height': 50, 'fill-extrusion-base': base});
+      expect(countDataChanges(from, to)).toBe(0);
+    }
+  });
+
+  test('updates the per-feature elevations at each frame of the same data', () => {
+    const from = extrusionStyle({'fill-extrusion-height': 10, 'fill-extrusion-base': ['get', 'b']});
+    const to = extrusionStyle({'fill-extrusion-height': 50, 'fill-extrusion-base': ['get', 'b']});
+    const transitions = startTransition(from, to);
+    const first = renderSublayer(transitions.apply(to, 15, 1100));
+    const second = renderSublayer(transitions.apply(to, 15, 1200));
+    expect(second.props.data).toBe(first.props.data);
+    expect(second.props.getElevation(buildings[1])).not.toBe(first.props.getElevation(buildings[1]));
+    // deck.gl calculates the elevations of the same data again only for a new update trigger.
+    expect(second.props.updateTriggers.getElevation).not.toEqual(
+      first.props.updateTriggers.getElevation
+    );
+  });
+
+  test('raises the polygons again when the height clamps the base', () => {
+    const from = extrusionStyle({'fill-extrusion-height': 10, 'fill-extrusion-base': ['get', 'b']});
+    const to = extrusionStyle({'fill-extrusion-height': 0, 'fill-extrusion-base': ['get', 'b']});
+    const transitions = startTransition(from, to);
+    const first = renderData(transitions.apply(to, 15, 1000)) as any[];
+    const last = renderData(transitions.apply(to, 15, 1300)) as any[];
+    expect(last).not.toBe(first);
+    expect(first.some(feature => feature.geometry.coordinates[0][0][2] > 0)).toBe(true);
+    // At a height of 0, every base is 0: the polygons are not raised.
+    expect(last.every(feature => feature.geometry.coordinates[0][0][2] === undefined)).toBe(true);
   });
 });

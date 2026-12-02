@@ -273,7 +273,12 @@ describe('fill-extrusion', () => {
       15.6
     );
 
-    expect(sublayer.props.updateTriggers.getElevation).toBe(15.5);
+    // The paint values follow the zoom step: they change only in a paint transition.
+    expect(sublayer.props.updateTriggers.getElevation).toEqual([
+      15.5,
+      ['interpolate', ['linear'], ['zoom'], 15, 0, 16, ['get', 'h']],
+      undefined
+    ]);
     expect(sublayer.props.updateTriggers.getFillColor).toBeUndefined();
     expect(sublayer.props.getElevation(features[0])).toBeCloseTo(15, 6);
   });
