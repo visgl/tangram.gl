@@ -28,7 +28,11 @@ afterEach(() => {
 });
 
 /** The deck.gl sublayers that one line style layer draws for one tile of features. */
-function styleSublayers(paint: Record<string, unknown>, features: unknown[]) {
+function styleSublayers(
+  paint: Record<string, unknown>,
+  features: unknown[],
+  layout: Record<string, unknown> = {}
+) {
   const layers = getBasemapLayers({
     idPrefix: 'test',
     mode: 'map',
@@ -42,6 +46,7 @@ function styleSublayers(paint: Record<string, unknown>, features: unknown[]) {
           type: 'line',
           source: 'tiles',
           'source-layer': 'land',
+          layout,
           paint: {'line-color': '#000000', ...paint}
         }
       ]
@@ -218,6 +223,90 @@ describe('line-gap-width in the browser', () => {
     expectRuns(inkedRuns(image, 'y', CENTER), [
       [CENTER + 8, CENTER + 11],
       [CENTER + 28, CENTER + 31]
+    ]);
+  });
+});
+
+/** A path that turns left by 90 degrees at a vertex `VERTEX_DEPTH` pixels below the center. */
+const VERTEX_DEPTH = 16;
+const RIGHT_ANGLE = [
+  [-48, 32],
+  [0, -VERTEX_DEPTH],
+  [48, 32]
+];
+
+/** The last inked pixel down a column. */
+function lastInkedRow(image: ImageData, x: number): number {
+  const runs = inkedRuns(image, 'y', x);
+  return runs.length > 0 ? runs[runs.length - 1][1] : -1;
+}
+
+describe('the joins and caps of offset lines', () => {
+  test('a round join closes the corner outside the path', async () => {
+    // Travelling down and then up the screen, the right of the path is outside the corner. The
+    // offset line turns at sqrt(2) * 10 pixels below the path's vertex, as in MapLibre, and its
+    // round join is a disc of the line's half width there. Drawn on the wide stroke's own join,
+    // it was cut by a circle of 13 pixels around the path's vertex.
+    const image = await render(
+      styleSublayers(
+        {'line-width': 6, 'line-offset': 10},
+        [feature('LineString', RIGHT_ANGLE)],
+        {'line-join': 'round'}
+      )
+    );
+    const vertexRow = CENTER + VERTEX_DEPTH + 10 * Math.SQRT2;
+    const background: number[][] = [];
+    for (let y = Math.floor(vertexRow) - 3; y <= Math.ceil(vertexRow) + 3; y++) {
+      for (let x = CENTER - 3; x <= CENTER + 3; x++) {
+        // Pixel centers within 2 pixels of the vertex, inside the disc of radius 3.
+        if (Math.hypot(x + 0.5 - (CENTER + 0.5), y + 0.5 - vertexRow) <= 2 && !isInked(image, x, y)) {
+          background.push([x, y]);
+        }
+      }
+    }
+    expect(background).toEqual([]);
+    expect(lastInkedRow(image, CENTER)).toBeGreaterThanOrEqual(Math.floor(vertexRow + 2));
+  });
+
+  test('a bevel join cuts the chord between the offset line\'s outer corners', async () => {
+    // The offset line turns 12 * sqrt(2) pixels below the path's vertex; its outer corners are a
+    // half width of 6 pixels from there, and the chord between them sqrt(2) / 2 half widths below
+    // the line's vertex. The wide stroke's miter reached 18 * sqrt(2) pixels below the path.
+    const image = await render(
+      styleSublayers(
+        {'line-width': 12, 'line-offset': 12},
+        [feature('LineString', RIGHT_ANGLE)],
+        {'line-join': 'bevel'}
+      )
+    );
+    const chordRow = CENTER + VERTEX_DEPTH + 12 * Math.SQRT2 + 6 * Math.SQRT1_2;
+    expect(Math.abs(lastInkedRow(image, CENTER) + 0.5 - chordRow)).toBeLessThanOrEqual(1);
+  });
+
+  test('round caps join the two lines of a gap in a half ring', async () => {
+    // As MapLibre's stroke with a hole of line-gap-width: past each end, a half ring around the
+    // gap's center, from half the gap (6 pixels) to half the gap and the line width (10 pixels).
+    const image = await render(
+      styleSublayers(
+        {'line-width': 4, 'line-gap-width': 12},
+        [feature('LineString', EASTWARD)],
+        {'line-cap': 'round'}
+      )
+    );
+    const end = CENTER + 40;
+    const start = CENTER - 40;
+    // Along the gap's center: the hole, then the ring, then nothing.
+    expectRuns(
+      inkedRuns(image, 'x', CENTER).filter(([first]) => first < start || first > end),
+      [
+        [start - 10, start - 7],
+        [end + 6, end + 9]
+      ]
+    );
+    // Just past the end, the ring continues the two lines.
+    expectRuns(inkedRuns(image, 'y', end + 2), [
+      [CENTER - 10, CENTER - 7],
+      [CENTER + 6, CENTER + 9]
     ]);
   });
 });
