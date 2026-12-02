@@ -91,6 +91,47 @@ function mercatorYToLatitude(y: number): number {
   return (Math.atan(Math.sinh(y)) * 180) / Math.PI;
 }
 
+/** The DEM pixels between two grid points of a tile's mesh, and the squares on a side. */
+function getMeshGrid(dim: number): {stride: number; segments: number} {
+  const stride = Math.max(1, Math.ceil(dim / MAX_MESH_SEGMENTS));
+  return {stride, segments: Math.ceil(dim / stride)};
+}
+
+/**
+ * The exaggerated elevation of the mesh of a DEM tile (see `createTerrainMesh`) at a longitude and
+ * latitude in the tile: the height of the triangle that shows there, interpolated as the GPU
+ * interpolates it, linearly in Web Mercator.
+ */
+function getMeshElevation(
+  mesh: TerrainMesh,
+  dim: number,
+  {west, south, east, north}: TileBox,
+  longitude: number,
+  latitude: number
+): number {
+  const {stride, segments} = getMeshGrid(dim);
+  const side = segments + 1;
+  const northY = latitudeToMercatorY(north);
+  const v = (northY - latitudeToMercatorY(latitude)) / (northY - latitudeToMercatorY(south));
+  const u = (longitude - west) / (east - west);
+  // The square of the grid, and the point's place in it from its north-west corner.
+  const cellAt = (pixel: number) => {
+    const cell = Math.min(Math.max(Math.floor(pixel / stride), 0), segments - 1);
+    const start = cell * stride;
+    return {cell, t: (pixel - start) / (Math.min(start + stride, dim) - start)};
+  };
+  const {cell: column, t: s} = cellAt(u * dim);
+  const {cell: row, t} = cellAt(v * dim);
+  const positions = mesh.attributes.POSITION.value;
+  const heightAt = (index: number) => positions[index * 3 + 2];
+  const a = heightAt(row * side + column);
+  const b = heightAt(row * side + column + 1);
+  const c = heightAt((row + 1) * side + column);
+  const d = heightAt((row + 1) * side + column + 1);
+  // The square's two triangles, a-c-b and b-c-d, share the diagonal from b to c.
+  return s + t <= 1 ? a + (b - a) * s + (c - a) * t : d + (c - d) * (1 - s) + (b - d) * (1 - t);
+}
+
 /**
  * The mesh of a DEM tile: a grid of at most `MAX_MESH_SEGMENTS` squares on each side, and a skirt
  * along its edges. Each grid point is at a corner of the DEM pixels, with the mean elevation of
@@ -107,8 +148,7 @@ export function createTerrainMesh(
 ): TerrainMesh {
   const {dim} = dem;
   const getElevation = getBorderedElevations(dem, getNeighbor);
-  const stride = Math.max(1, Math.ceil(dim / MAX_MESH_SEGMENTS));
-  const segments = Math.ceil(dim / stride);
+  const {stride, segments} = getMeshGrid(dim);
   const side = segments + 1;
   const gridCount = side * side;
   // The grid, then one skirt point below each of the 4 * segments edge points.
@@ -249,29 +289,21 @@ function getElevationRange(dem: DemTile): {min: number; max: number} {
 }
 
 /**
- * The elevation at a longitude and latitude, from the loaded DEM tile of the highest zoom there
- * (`tiles` sorted by zoom, highest first), interpolated between pixel centers. 0 without a tile.
+ * The exaggerated elevation of the displayed surface at a longitude and latitude, from the mesh of
+ * the loaded DEM tile of the highest zoom there (`tiles` sorted by zoom, highest first). 0
+ * without a tile.
  */
-function getSurfaceElevation(tiles: DemTileHeader[], longitude: number, latitude: number): number {
-  for (const tile of tiles) {
-    const {west, south, east, north} = tile.bbox as TileBox;
-    if (longitude < west || longitude > east || latitude < south || latitude > north) {
-      continue;
+function getSurfaceElevation(
+  tiles: {tile: DemTileHeader; mesh: TerrainMesh}[],
+  longitude: number,
+  latitude: number
+): number {
+  for (const {tile, mesh} of tiles) {
+    const bbox = tile.bbox as TileBox;
+    const {west, south, east, north} = bbox;
+    if (longitude >= west && longitude <= east && latitude >= south && latitude <= north) {
+      return getMeshElevation(mesh, (tile.content as DemTile).dim, bbox, longitude, latitude);
     }
-    const {dim, elevations} = tile.content as DemTile;
-    const northY = latitudeToMercatorY(north);
-    const v = (northY - latitudeToMercatorY(latitude)) / (northY - latitudeToMercatorY(south));
-    const px = Math.min(Math.max(((longitude - west) / (east - west)) * dim - 0.5, 0), dim - 1);
-    const py = Math.min(Math.max(v * dim - 0.5, 0), dim - 1);
-    const x0 = Math.floor(px);
-    const y0 = Math.floor(py);
-    const x1 = Math.min(x0 + 1, dim - 1);
-    const y1 = Math.min(y0 + 1, dim - 1);
-    const fx = px - x0;
-    const fy = py - y0;
-    const top = elevations[y0 * dim + x0] * (1 - fx) + elevations[y0 * dim + x1] * fx;
-    const bottom = elevations[y1 * dim + x0] * (1 - fx) + elevations[y1 * dim + x1] * fx;
-    return top * (1 - fy) + bottom * fy;
   }
   return 0;
 }
@@ -377,12 +409,14 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
    */
   unprojectOnSurface(viewport: Viewport, [x, y]: readonly number[]): number[] | null {
     const {exaggeration} = this.props;
+    // The meshes that show: the ray meets them, not the DEM pixels.
     const tiles = ((this.state.tileset?.tiles || []) as DemTileHeader[])
       .filter(tile => tile.content)
-      .sort((a, b) => b.index.z - a.index.z);
+      .sort((a, b) => b.index.z - a.index.z)
+      .map(tile => ({tile, mesh: this.getTileMesh(tile, tile.content as DemTile)}));
     let top = 1;
     let bottom = -1;
-    for (const tile of tiles) {
+    for (const {tile} of tiles) {
       const {min, max} = getElevationRange(tile.content as DemTile);
       top = Math.max(top, max * exaggeration + 1);
       bottom = Math.min(bottom, min * exaggeration - 1);
@@ -394,7 +428,7 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     // Above the surface: the ray height minus the surface height under it.
     const heightAbove = (z: number): number | null => {
       const point = pointAt(z);
-      return point && z - getSurfaceElevation(tiles, point[0], point[1]) * exaggeration;
+      return point && z - getSurfaceElevation(tiles, point[0], point[1]);
     };
     // Walk down the ray from above the highest point to the first point under the surface, then
     // halve the step between them.
@@ -419,27 +453,27 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     return null;
   }
 
+  /** The mesh of a loaded DEM tile, with its loaded neighbors and the current exaggeration. */
+  private getTileMesh(tile: DemTileHeader, dem: DemTile): TerrainMesh {
+    const {exaggeration} = this.props;
+    const {getNeighbor, key: neighborKey} = this.getDemNeighbors(tile);
+    const key = `${neighborKey}:${exaggeration}`;
+    // Kept with the decoded tile: a tile is meshed again only when a neighbor loads.
+    let cached = terrainMeshes.get(dem);
+    if (cached?.key !== key) {
+      cached = {key, mesh: createTerrainMesh(dem, tile.bbox as TileBox, exaggeration, getNeighbor)};
+      terrainMeshes.set(dem, cached);
+    }
+    return cached.mesh;
+  }
+
   renderSubLayers(props: any): Layer | null | LayersList {
     const dem = props.data as DemTile | null;
     const tile = props.tile as DemTileHeader;
     const bbox = tile.bbox as TileBox;
-    let mesh: TerrainMesh;
-    if (dem) {
-      const {exaggeration} = this.props;
-      const {getNeighbor, key: neighborKey} = this.getDemNeighbors(tile);
-      const key = `${neighborKey}:${exaggeration}`;
-      // Kept with the decoded tile: a tile is meshed again only when a neighbor loads.
-      let cached = terrainMeshes.get(dem);
-      if (cached?.key !== key) {
-        cached = {key, mesh: createTerrainMesh(dem, bbox, exaggeration, getNeighbor)};
-        terrainMeshes.set(dem, cached);
-      }
-      mesh = cached.mesh;
-    } else {
-      // A tile without data, or one that failed to load, is flat, as in MapLibre GL JS: the
-      // basemap still shows there.
-      mesh = createTerrainMesh(FLAT_DEM, bbox, 0);
-    }
+    // A tile without data, or one that failed to load, is flat, as in MapLibre GL JS: the
+    // basemap still shows there.
+    const mesh = dem ? this.getTileMesh(tile, dem) : createTerrainMesh(FLAT_DEM, bbox, 0);
     return new SimpleMeshLayer({
       ...props,
       ...getSurfaceMeshProps(mesh),

@@ -151,6 +151,93 @@ describe('createTerrainMesh', () => {
   });
 });
 
+/** The header of a loaded DEM tile at `x`, `y`, `z`, with its box in degrees. */
+function demTileAt(x: number, y: number, z: number, content: DemTile) {
+  const count = 2 ** z;
+  const latitudeAt = (row: number) => (Math.atan(Math.sinh(Math.PI * (1 - (2 * row) / count))) * 180) / Math.PI;
+  return {
+    id: `${x}-${y}-${z}`,
+    index: {x, y, z},
+    bbox: {west: (x / count) * 360 - 180, east: ((x + 1) / count) * 360 - 180, north: latitudeAt(y), south: latitudeAt(y + 1)},
+    content,
+    isLoaded: true
+  };
+}
+
+/** A terrain layer whose tileset holds `tiles`, as after they load. */
+function terrainLayerWith(tiles: unknown[], exaggeration = 1): TerrainTileLayer {
+  const layer = new TerrainTileLayer({id: 'terrain', exaggeration} as any);
+  (layer as any).state = {tileset: {tiles}};
+  return layer;
+}
+
+describe('TerrainTileLayer.unprojectOnSurface', () => {
+  test('meets the displayed mesh, not the DEM pixels', () => {
+    // Pixel columns of 0 m and 1000 m. Each inner mesh point is the mean of two columns: the
+    // displayed surface is flat at 500 m, between the edges of the tile.
+    const tile = demTileAt(300, 400, 10, demOf(8, x => (x % 2) * 1000));
+    const {west, east, north, south} = tile.bbox;
+    const viewport = new WebMercatorViewport({
+      width: 256,
+      height: 256,
+      longitude: (west + east) / 2,
+      latitude: (north + south) / 2,
+      zoom: 10
+    });
+    const layer = terrainLayerWith([tile], 2);
+    for (let x = 16; x < 256; x += 16) {
+      const point = layer.unprojectOnSurface(viewport, [x, 128]);
+      expect(point).not.toBeNull();
+      expect(point![2]).toBeCloseTo(1000, 3);
+    }
+    // On a pitched view, the longitude and latitude are where the ray meets the mesh.
+    const pitched = new WebMercatorViewport({...viewport, pitch: 60});
+    for (const pixel of [
+      [128, 128],
+      [64, 160],
+      [200, 200]
+    ]) {
+      const point = layer.unprojectOnSurface(pitched, pixel)!;
+      const expected = pitched.unproject(pixel, {targetZ: 1000});
+      expect(point[0]).toBeCloseTo(expected[0], 7);
+      expect(point[1]).toBeCloseTo(expected[1], 7);
+      expect(point[2]).toBeCloseTo(1000, 3);
+    }
+  });
+
+  test('follows the triangles of the mesh between its points', () => {
+    // A slope that rises 100 m per DEM pixel to the east, and 10 m per pixel to the south.
+    const tile = demTileAt(300, 400, 10, demOf(8, (x, y) => x * 100 + y * 10));
+    const {west, east, north, south} = tile.bbox;
+    const viewport = new WebMercatorViewport({
+      width: 512,
+      height: 512,
+      longitude: (west + east) / 2,
+      latitude: (north + south) / 2,
+      zoom: 10
+    });
+    const layer = terrainLayerWith([tile]);
+    // An inner mesh point at DEM pixel corner (i, j) is at 100 * (i - 0.5) + 10 * (j - 0.5) m, and
+    // the mesh is a plane there, linear in longitude and in Web Mercator y.
+    const mercatorY = (latitude: number) => Math.log(Math.tan(Math.PI / 4 + (latitude * Math.PI) / 360));
+    for (const pixel of [
+      [130, 140],
+      [200, 300],
+      [333, 222],
+      [380, 380]
+    ]) {
+      const [longitude, latitude, elevation] = layer.unprojectOnSurface(viewport, pixel)!;
+      const i = ((longitude - west) / (east - west)) * 8;
+      const j = ((mercatorY(north) - mercatorY(latitude)) / (mercatorY(north) - mercatorY(south))) * 8;
+      expect(i).toBeGreaterThan(1);
+      expect(i).toBeLessThan(7);
+      expect(j).toBeGreaterThan(1);
+      expect(j).toBeLessThan(7);
+      expect(elevation).toBeCloseTo(100 * (i - 0.5) + 10 * (j - 0.5), 3);
+    }
+  });
+});
+
 describe('BasemapLayer terrain', () => {
   const viewport = new WebMercatorViewport({width: 128, height: 128, zoom: 2});
 
