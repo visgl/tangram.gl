@@ -2391,42 +2391,41 @@ function createStyledVectorSubLayer({
   if (styleLayer.type === 'fill' && styleLayer.paint?.['fill-pattern'] !== undefined) {
     const groups = getFillPatternGroups(features, styleLayer, zoom, spriteAtlases);
     if (groups.length > 0) {
-      const layers = groups.map(pattern =>
-        createGeometrySubLayer({
-          props,
-          styles: [
-            getGeometryStyle({
-              styleLayer,
-              features: pattern.features,
-              mode,
-              zoom,
-              depthTested,
-              pattern,
-              featureState
-            })
-          ],
-          mode,
-          idSuffix: groups.length > 1 ? `-pattern-${pattern.atlasIndex}` : ''
-        })
-      );
+      // A sublayer per run of consecutive fills whose images are in one sprite atlas, so that the
+      // runs keep the fills' order (`fill-sort-key`) across atlases.
+      const runs = getPatternRuns(features, groups);
       // Features whose image is missing draw no fill, but keep their outline, as in MapLibre.
-      const unpatterned = getFeaturesWithoutPattern(features, groups);
-      if (unpatterned.length > 0 && styleLayer.paint?.['fill-outline-color'] !== undefined) {
+      const outlined = hasOutlineColor(styleLayer);
+      const unpatterned = outlined ? getFeaturesWithoutPattern(features, groups) : [];
+      // MapLibre GL JS draws all fills of a layer, then all of its outlines (`drawFillAndOutline`).
+      // A sublayer draws its fills before its outlines; with more than one sublayer, the runs draw
+      // their fills only, and one last sublayer draws the outlines of all features in their order.
+      const separateOutline = outlined && (runs.length > 1 || unpatterned.length > 0);
+      const layers = runs.map(run => {
+        const style = getGeometryStyle({
+          styleLayer,
+          features: run.features,
+          mode,
+          zoom,
+          depthTested,
+          pattern: run.group,
+          featureState
+        });
+        return createGeometrySubLayer({
+          props,
+          styles: [separateOutline ? {...style, drawsLines: false} : style],
+          mode,
+          idSuffix: runs.length > 1 ? `-pattern-${run.key}` : ''
+        });
+      });
+      if (separateOutline) {
+        // Without a pattern, the style draws no fill, only the outline.
         layers.push(
           createGeometrySubLayer({
             props,
-            styles: [
-              getGeometryStyle({
-                styleLayer,
-                features: unpatterned,
-                mode,
-                zoom,
-                depthTested,
-                featureState
-              })
-            ],
+            styles: [getGeometryStyle({styleLayer, features, mode, zoom, depthTested, featureState})],
             mode,
-            idSuffix: '-missing-pattern'
+            idSuffix: '-outline'
           })
         );
       }
@@ -2684,11 +2683,14 @@ function createVectorLayerGroup({
         }
 
         const depthTested = depthTestedFrom >= 0 && styleLayerIndex >= depthTestedFrom;
-        // A sublayer draws its features in order: a line layer's, in the order of their keys.
+        // A sublayer draws its features in order: a line or fill layer's, in the order of their
+        // keys. A fill's antialiasing outline takes the same order, as in MapLibre GL JS.
         const layerFeatures =
           styleLayer.type === 'line'
             ? sortFeaturesByKey(filteredData, styleLayer, 'line-sort-key', zoom)
-            : filteredData;
+            : styleLayer.type === 'fill'
+              ? sortFeaturesByKey(filteredData, styleLayer, 'fill-sort-key', zoom)
+              : filteredData;
         const style = getBatchableGeometryStyle(
           styleLayer,
           layerFeatures,
