@@ -257,6 +257,15 @@ describe('line-offset and line-gap-width', () => {
     expect(ring.props.blurGapSide).toBe(0);
   });
 
+  test('draws no cap ring for a gap\'s lines of no width', () => {
+    // The ring of a gap of 4 is 4 + 2 * width wide; with no width, MapLibre draws nothing.
+    const features = [line({width: 0}), line({width: 2})];
+    const paint = {'line-gap-width': 4, 'line-width': ['get', 'width']};
+    const ring = renderLines(paint, features, 12, {'line-cap': 'round'})[2];
+    expect(ring.id).toMatch(/-gap-cap$/);
+    expect(features.map(feature => ring.props.getLineWidth(feature))).toEqual([0, 8]);
+  });
+
   test.each([
     ['butt caps', {}, {}, {}],
     ['dashes', {'line-dasharray': [2, 1]}, {'line-cap': 'round'}, {}],

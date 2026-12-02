@@ -218,7 +218,8 @@ const OFFSET_JOIN_KIND = {NONE: 0, CUT: 1, ROUND: 2, RING: 3, HIDE: 4};
  * to the outer edge of this line, signed as `getLineOffset`'s `side`, or 0 without a gap. With
  * `capRing`, the layer draws only the round caps of a gap: from a line centered on the gap and as
  * wide as the gap and its two lines, the half rings past the ends of the path, outside the gap,
- * whose radius in pixels is then that component.
+ * whose radius in pixels is then that component. With `line-blur`, the ring's inner edge fades
+ * into the gap over the blur, as the lines' inner edges do (see `lineOffset_getCapRingCoverage`).
  */
 const OFFSET_JOIN_PLUGIN = createShaderInjectionPlugin({
   name: 'lineOffset',
@@ -255,6 +256,20 @@ flat in vec4 lineOffset_radii;
 /** The coverage of a ring: 1 inside, 0 outside, over a pixel at its edges. */
 float lineOffset_getRingCoverage(float radius, vec2 radii, float gradient) {
   return clamp(min(radii.x - radius, radius - radii.y) / gradient + 0.5, 0.0, 1.0);
+}
+
+/**
+ * The coverage of a gap's round cap ring, in device pixels: as MapLibre GL JS fades a gap's stroke
+ * by the distance from its center (\`line.fragment.glsl\`), and as the gap's two lines fade across
+ * (see \`getBlurredLineWidth\`), the inner edge fades over \`blur\` and a pixel, from half a pixel
+ * inside the gap's edge to \`blur\` and half a pixel into the gap. The outer edge has a pixel of
+ * antialiasing, on which LineBlurExtension's fade draws the blur.
+ */
+vec2 lineOffset_getCapRingCoverage(float radius, vec2 radii, float gradient, float blur) {
+  return vec2(
+    clamp((radii.x - radius) / gradient + 0.5, 0.0, 1.0),
+    clamp(((radius - radii.y) / gradient + blur + 0.5) / (blur + 1.0), 0.0, 1.0)
+  );
 }
 
 /** The coverage of one end's join or cap. */
@@ -361,8 +376,17 @@ float lineOffset_getCoverage(
       injection: /* glsl */ `
   // Taken before any fragment of the quad is discarded.
   vec2 lineOffset_radius = vec2(length(lineOffset_q.xy), length(lineOffset_q.zw));
+  // A radius changes in every direction around its center, where fwidth would be up to 1.41
+  // times its Euclidean gradient and shorten a blurred fade: the radii take the gradient's length.
+  vec2 lineOffset_radiusDx = dFdx(lineOffset_radius);
+  vec2 lineOffset_radiusDy = dFdy(lineOffset_radius);
   vec4 lineOffset_gradient = max(
-    fwidth(vec4(lineOffset_radius, lineOffset_beyond.zw)), vec4(1e-6)
+    vec4(
+      length(vec2(lineOffset_radiusDx.x, lineOffset_radiusDy.x)),
+      length(vec2(lineOffset_radiusDx.y, lineOffset_radiusDy.y)),
+      fwidth(lineOffset_beyond.zw)
+    ),
+    vec4(1e-6)
   );
 `
     },
@@ -374,11 +398,25 @@ float lineOffset_getCoverage(
     // Only past an end of the path, between the gap and the outer edge of the gap's lines.
     bool atStart = lineOffset_joint.z == ${OFFSET_JOIN_KIND.RING}.0 && lineOffset_beyond.x > 0.0;
     bool atEnd = lineOffset_joint.w == ${OFFSET_JOIN_KIND.RING}.0 && lineOffset_beyond.y > 0.0;
-    lineOffset_coverage = atStart
-      ? lineOffset_getRingCoverage(lineOffset_radius.x, lineOffset_radii.xy, lineOffset_gradient.x)
-      : atEnd
-        ? lineOffset_getRingCoverage(lineOffset_radius.y, lineOffset_radii.zw, lineOffset_gradient.y)
-        : 0.0;
+    float lineOffset_ringBlur = 0.0;
+    // The coverage that LineBlurExtension drew, whose fade follows the ring's outer circle.
+    float lineOffset_blurFade = 1.0;
+#if defined(LINE_BLUR_ENABLED) && defined(ANTIALIASING)
+    lineOffset_ringBlur = lineBlur_blur;
+    lineOffset_blurFade = lineBlur_fade;
+#endif
+    vec2 lineOffset_ring = atStart
+      ? lineOffset_getCapRingCoverage(
+          lineOffset_radius.x, lineOffset_radii.xy, lineOffset_gradient.x, lineOffset_ringBlur
+        )
+      : lineOffset_getCapRingCoverage(
+          lineOffset_radius.y, lineOffset_radii.zw, lineOffset_gradient.y, lineOffset_ringBlur
+        );
+    // The lines take the lesser of their two fades, so the ring takes the lesser of the outer
+    // edge's coverage and the inner edge's fade, not their product.
+    lineOffset_coverage = atStart || atEnd
+      ? min(lineOffset_ring.x, min(lineOffset_ring.y / max(lineOffset_blurFade, 1e-6), 1.0))
+      : 0.0;
   } else {
     lineOffset_coverage = min(
       lineOffset_getCoverage(

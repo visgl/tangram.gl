@@ -4281,9 +4281,10 @@ function createGeometrySubLayer({
   // objects and indices stay those of the features. Features without a gap draw only once.
   const getGap = gapWidth.value;
   const getWidth = styles[0].lineWidth.value;
+  // A gap's lines of no width draw no ring: MapLibre's stroke then ends inside its own hole.
   const getRingWidth = (feature: any) => {
     const [, gap, width] = getOffsetValues(feature);
-    return gap > 0 ? gap + 2 * width : width;
+    return gap > 0 && width > 0 ? gap + 2 * width : width;
   };
   const capRing = drawsCapRing
     ? [

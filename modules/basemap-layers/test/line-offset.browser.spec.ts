@@ -134,6 +134,12 @@ function isInked(image: ImageData, x: number, y: number): boolean {
   return image.data[i] + image.data[i + 1] + image.data[i + 2] < 600;
 }
 
+/** How much black covers a pixel on the white background, from 0 to 1. */
+function inkAt(image: ImageData, x: number, y: number): number {
+  const i = (y * SIZE + x) * 4;
+  return 1 - (image.data[i] + image.data[i + 1] + image.data[i + 2]) / (3 * 255);
+}
+
 /** The inked runs along a column (`axis: 'y'`) or row (`axis: 'x'`), as [first, last] pixels. */
 function inkedRuns(image: ImageData, axis: 'x' | 'y', at: number): [number, number][] {
   const runs: [number, number][] = [];
@@ -308,5 +314,67 @@ describe('the joins and caps of offset lines', () => {
       [CENTER - 10, CENTER - 7],
       [CENTER + 6, CENTER + 9]
     ]);
+  });
+
+  test('the blurred round caps of a gap fade by radius as its lines fade across', async () => {
+    // MapLibre GL JS fades a gap's stroke by the distance from the gap's center, past the line's
+    // ends too (src/shaders/glsl/line.fragment.glsl): over the blur and a pixel, in to half the
+    // gap less the blur. With a blur of 8, the lines fade into the gap's center, and so must the
+    // half ring past each end.
+    const image = await render(
+      styleSublayers(
+        {'line-width': 4, 'line-gap-width': 12, 'line-blur': 8},
+        [feature('LineString', EASTWARD)],
+        {'line-cap': 'round'}
+      )
+    );
+    const end = CENTER + 40;
+    const across: number[] = [];
+    const pastEnd: number[] = [];
+    for (let distance = 0; distance < 10; distance++) {
+      // Half way along the line, and along the gap's center past its east end.
+      across.push(inkAt(image, CENTER, CENTER + distance));
+      pastEnd.push(inkAt(image, end + distance, CENTER));
+    }
+    // Inside the gap, at 3 pixels from its center, the line is a third inked.
+    expect(across[3]).toBeGreaterThan(0.3);
+    pastEnd.forEach((ink, distance) => {
+      expect(Math.abs(ink - across[distance]), `${distance} pixels from the center`).toBeLessThanOrEqual(
+        0.08
+      );
+    });
+  });
+
+  test('a gap\'s lines of no width draw no round caps', async () => {
+    // MapLibre's stroke of a gap with no line width has its outer edge inside its inner edge
+    // (src/shaders/glsl/line.vertex.glsl), and draws nothing.
+    const image = await render(
+      styleSublayers(
+        {'line-width': ['get', 'width'], 'line-gap-width': 12},
+        [
+          {...feature('LineString', EASTWARD), properties: {layerName: 'land', width: 0}},
+          {
+            ...feature('LineString', [
+              [-40, 30],
+              [40, 30]
+            ]),
+            properties: {layerName: 'land', width: 4}
+          }
+        ],
+        {'line-cap': 'round'}
+      )
+    );
+    let darkest = 0;
+    for (let y = CENTER - 12; y <= CENTER + 12; y++) {
+      for (let x = 0; x < SIZE; x++) {
+        darkest = Math.max(darkest, inkAt(image, x, y));
+      }
+    }
+    expect(darkest).toBe(0);
+    // The line with width still draws its caps, 30 pixels north of the center.
+    expectRuns(
+      inkedRuns(image, 'x', CENTER - 30).filter(([first]) => first > CENTER + 40),
+      [[CENTER + 46, CENTER + 49]]
+    );
   });
 });

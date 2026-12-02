@@ -54,7 +54,8 @@ const STRAIGHT: Point[][] = [
 // Measured in Chromium with SwiftShader WebGL, XOR over union before / after the offset line
 // drew its own joins and caps: round join 4.25% / 0.35%, bevel join 1.98% / 0.43%, miter join
 // 0.23% / 0.23%, round caps of a gap 9.36% / 0.34%, round join of a gap 11.57% / 11.63% (13.07%
-// with each line's join around its own vertex). Most of the gap's join difference is along its
+// with each line's join around its own vertex). Blurred round caps of a gap: 6.44% with the
+// ring's inner edge sharp, 0.15% with it faded over the blur. Most of the gap's join difference is along its
 // diagonal edges, about a pixel apart in both; MapLibre also fills the gap inside the join.
 const CASES: LineCase[] = [
   {
@@ -83,6 +84,13 @@ const CASES: LineCase[] = [
     lines: STRAIGHT,
     layout: {'line-cap': 'round'},
     paint: {'line-width': 12, 'line-gap-width': 24},
+    maxDisagreement: 0.01
+  },
+  {
+    name: 'blurred round caps of a gap',
+    lines: STRAIGHT,
+    layout: {'line-cap': 'round'},
+    paint: {'line-width': 12, 'line-gap-width': 24, 'line-blur': 16},
     maxDisagreement: 0.01
   },
   {
