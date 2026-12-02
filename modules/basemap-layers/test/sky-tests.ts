@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {MapView, _GlobeView as GlobeView} from '@deck.gl/core';
+import {MapView, _GlobeView as GlobeView, type Viewport} from '@deck.gl/core';
 import {describe, expect, test} from 'vitest';
+import {getSkyUniforms} from '../src/atmosphere-layer';
 import {BasemapLayer} from '../src/basemap-layer';
+import {evaluateStyleSky} from '../src/style-expression';
 import {
   SIZE,
   createBackendRenderer,
@@ -78,6 +80,42 @@ function referenceSkyColor(row: number, pitch: number, margin = 0): number[] | n
   }
   const t = (1 - blend / band) ** 2;
   return SKY_COLOR.map((value, i) => value + (HORIZON_COLOR[i] - value) * t);
+}
+
+/**
+ * The pixels of a globe view whose ray meets the sphere of the globe at least a pixel inside its
+ * limb (`inside`), and those of them that show the white page (`page`).
+ */
+function getGlobeGaps(image: ImageData, viewport: Viewport): {inside: number; page: number} {
+  const uniforms = getSkyUniforms(viewport, {
+    pass: 'sky',
+    sky: evaluateStyleSky({}, 0),
+    light: {anchor: 'viewport', position: [1.15, 210, 30]}
+  })!;
+  const [centerX, centerY, centerZ, radius] = uniforms.globe;
+  const focalLength = uniforms.screen[1];
+  let inside = 0;
+  let page = 0;
+  for (let row = 0; row < SIZE; row++) {
+    for (let column = 0; column < SIZE; column++) {
+      const clipX = ((column + 0.5) / SIZE) * 2 - 1;
+      const clipY = 1 - ((row + 0.5) / SIZE) * 2;
+      const [x, y, z, w] = uniforms.inverseProjection.transform([clipX, clipY, -1, 1]) as number[];
+      const size = Math.hypot(x, y, z);
+      // The distance along the ray to the point closest to the center of the globe.
+      const along = (x * centerX + y * centerY + z * centerZ) / size;
+      const closest = Math.sqrt(Math.max(centerX ** 2 + centerY ** 2 + centerZ ** 2 - along ** 2, 0));
+      if (w === 0 || along <= 0 || closest > radius - along / focalLength) {
+        continue;
+      }
+      inside++;
+      const [r, g, b] = pixel(image, column, row);
+      if (r + g + b === 765) {
+        page++;
+      }
+    }
+  }
+  return {inside, page};
 }
 
 /** Registers the tests of the style's `sky` for one GPU backend. */
@@ -163,6 +201,21 @@ export function defineSkyTests(options: BackendPaintTestOptions): void {
       const glow = [...Array(center).keys()].map(x => pixel(image, x, center));
       expect(glow.some(([r, g, b]) => b > r + 10 && r + g + b < 750)).toBe(true);
     });
+
+    // deck.gl draws the globe from flat 10-degree patches, which end inside the sphere at the limb.
+    const GROUND_VIEWS: [string, {zoom: number; pitch: number}][] = [
+      ['at the limb', {zoom: 4, pitch: 60}],
+      ['up to the horizon close to the ground', {zoom: 9, pitch: 80}]
+    ];
+    for (const [name, {zoom, pitch}] of GROUND_VIEWS) {
+      test(`draws the ground ${name}, with no gap before the sky`, async () => {
+        const viewState = {longitude: 0, latitude: 0, zoom, pitch, bearing: 0};
+        const image = await render([skyBasemap({'atmosphere-blend': 0})], {view, viewState});
+        const gaps = getGlobeGaps(image, view.makeViewport({width: SIZE, height: SIZE, viewState})!);
+        expect(gaps.inside).toBeGreaterThan(SIZE);
+        expect(gaps.page, 'pixels of the globe that show the page').toBe(0);
+      });
+    }
 
     test('draws the sky above the horizon close to the ground', async () => {
       const viewState = {longitude: 0, latitude: 0, zoom: 9, pitch: 80, bearing: 0};

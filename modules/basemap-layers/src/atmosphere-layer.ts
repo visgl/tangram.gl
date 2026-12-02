@@ -35,10 +35,16 @@ export type BasemapSkyLayerProps = {
   zoom: number;
   /** The style's `light`, which sets the position of the sun of the atmosphere. */
   light: Pick<FillExtrusionLight, 'anchor' | 'position'>;
+  /**
+   * The color of the ground of a globe, in 0-255 RGBA, or null. The `sky` pass draws it where a
+   * ray meets the sphere of the globe: deck.gl draws the globe from flat patches, which end inside
+   * the sphere, so without it the sky and the page show between the patches and the limb.
+   */
+  globeColor?: number[] | null;
 };
 
 /** A pass of the sky with the style's `sky` evaluated, which {@link getSkyUniforms} draws. */
-export type BasemapSkyPassProps = Pick<BasemapSkyLayerProps, 'pass' | 'light'> & {
+export type BasemapSkyPassProps = Pick<BasemapSkyLayerProps, 'pass' | 'light' | 'globeColor'> & {
   /** The style's `sky`, evaluated at the zoom of the view. */
   sky: EvaluatedStyleSky;
 };
@@ -64,6 +70,8 @@ export type BasemapSkyUniforms = {
   ground: [number, number, number, number];
   /** The drawing mode (`SKY_MODE_*`), and the distance to the far plane in view space. */
   options: [number, number, number, number];
+  /** The color of the ground of a globe, premultiplied, in 0-1; transparent for none. */
+  globeColor: [number, number, number, number];
 };
 
 /** The sky above a map. */
@@ -88,6 +96,7 @@ layout(std140) uniform basemapSkyUniforms {
   vec4 screen;
   vec4 ground;
   vec4 options;
+  vec4 globeColor;
 } basemapSky;
 `;
 
@@ -101,6 +110,7 @@ struct BasemapSkyUniforms {
   screen: vec4<f32>,
   ground: vec4<f32>,
   options: vec4<f32>,
+  globeColor: vec4<f32>,
 };
 
 @group(0) @binding(auto) var<uniform> basemapSky: BasemapSkyUniforms;
@@ -119,7 +129,8 @@ const basemapSkyUniforms = {
     sun: 'vec4<f32>',
     screen: 'vec4<f32>',
     ground: 'vec4<f32>',
-    options: 'vec4<f32>'
+    options: 'vec4<f32>',
+    globeColor: 'vec4<f32>'
   }
 } as const satisfies ShaderModule<BasemapSkyUniforms>;
 
@@ -272,6 +283,11 @@ void main(void) {
     // A globe: the sky around it, which fades out as the camera leaves the atmosphere.
     float angle = acos(clamp(dot(ray, center) / centerDistance, -1.0, 1.0));
     float horizonAngle = asin(min(radius / centerDistance, 1.0));
+    // The ray meets the globe: its ground, up to the limb that the flat patches do not reach.
+    if (angle < horizonAngle && basemapSky.globeColor.a > 0.0) {
+      fragColor = basemapSky.globeColor;
+      return;
+    }
     float blend = (angle - horizonAngle) * basemapSky.screen.y + 1.0;
     if (blend <= 0.0) {
       discard;
@@ -429,6 +445,9 @@ fn fragmentMain(input: Varyings) -> @location(0) vec4<f32> {
   if (mode < 1.5) {
     let angle = acos(clamp(dot(ray, center) / centerDistance, -1.0, 1.0));
     let horizonAngle = asin(min(radius / centerDistance, 1.0));
+    if (angle < horizonAngle && basemapSky.globeColor.a > 0.0) {
+      return basemapSky.globeColor;
+    }
     let blend = (angle - horizonAngle) * basemapSky.screen.y + 1.0;
     if (blend <= 0.0) {
       discard;
@@ -519,7 +538,7 @@ export function getAtmosphereAltitudeBlend(altitude: number, globeRadius: number
  */
 export function getSkyUniforms(
   viewport: Viewport,
-  {pass, sky, light}: BasemapSkyPassProps
+  {pass, sky, light, globeColor}: BasemapSkyPassProps
 ): BasemapSkyUniforms | null {
   const isGlobe = isGlobeViewport(viewport);
   const {pitch} = viewport as Viewport & {pitch?: number};
@@ -541,7 +560,8 @@ export function getSkyUniforms(
     sun: [0, 0, 1, 0],
     screen: [height, focalLength, 0, (sky['sky-horizon-blend'] * height) / 2],
     ground: [0, 0, 1, 0],
-    options: [SKY_MODE_MAP, far, 0, 0]
+    options: [SKY_MODE_MAP, far, 0, 0],
+    globeColor: [0, 0, 0, 0]
   };
 
   if (!isGlobe) {
@@ -570,6 +590,9 @@ export function getSkyUniforms(
   const atmosphereBlend =
     sky['atmosphere-blend'] * getAtmosphereAltitudeBlend(length(center) - radius, radius);
   uniforms.globe = [center[0], center[1], center[2], radius];
+  if (globeColor) {
+    uniforms.globeColor = premultiply([...globeColor.slice(0, 3), (globeColor[3] ?? 255) / 255]);
+  }
   const [sunX, sunY, sunZ] = getSunDirection(light, viewMatrix);
   uniforms.sun = [sunX, sunY, sunZ, atmosphereBlend];
   uniforms.options[0] = pass === 'atmosphere' ? SKY_MODE_ATMOSPHERE : SKY_MODE_GLOBE;
@@ -590,7 +613,8 @@ export class BasemapSkyLayer extends Layer<Required<BasemapSkyLayerProps> & Laye
     pass: 'sky',
     sky: {type: 'object', value: null, compare: true},
     zoom: 0,
-    light: {type: 'object', value: null, compare: true}
+    light: {type: 'object', value: null, compare: true},
+    globeColor: {type: 'array', value: null, compare: true}
   } as any;
 
   declare state: {model?: Model};
@@ -621,10 +645,10 @@ export class BasemapSkyLayer extends Layer<Required<BasemapSkyLayerProps> & Laye
       return;
     }
     const {viewport} = this.context;
-    const {pass, light} = this.props;
+    const {pass, light, globeColor} = this.props;
     const zoom = getZoomPaintZoom(getStyleZoom(viewport), this.props.zoom);
     const sky = evaluateStyleSky(this.props.sky, zoom);
-    const uniforms = getSkyUniforms(viewport, {pass, sky, light});
+    const uniforms = getSkyUniforms(viewport, {pass, sky, light, globeColor});
     if (!uniforms) {
       return;
     }

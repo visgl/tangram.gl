@@ -112,6 +112,30 @@ describe('the sky layers of getBasemapLayers', () => {
     expect(atmosphere).toBeGreaterThan(layers.findIndex(layer => layer.id === 'test-background'));
   });
 
+  test('give the sky the color of the ground of the globe: the last opaque background', () => {
+    const globeColor = (layers: unknown[]) => {
+      const styleDefinition = {...STYLE, layers};
+      return getLayers({mode: 'globe', styleDefinition})[0].props.globeColor;
+    };
+    const background = (paint: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+      id: `background-${Object.keys(paint).join('-')}`,
+      type: 'background',
+      paint,
+      ...extra
+    });
+    expect(globeColor(STYLE.layers)).toEqual([255, 238, 221, 255]);
+    expect(
+      globeColor([background({'background-color': '#ff0000'}), ...STYLE.layers])
+    ).toEqual([255, 238, 221, 255]);
+    // A hidden background, or none: the fallback that the globe draws.
+    expect(globeColor([])).toEqual([10, 24, 46, 255]);
+    expect(globeColor([background({}, {layout: {visibility: 'none'}})])).toEqual([10, 24, 46, 255]);
+    // A pattern or a translucent background: no color, so the sky does not draw a different one.
+    expect(globeColor([background({'background-pattern': 'dots'})])).toBeNull();
+    expect(globeColor([background({'background-opacity': 0.5})])).toBeNull();
+    expect(globeColor([background({'background-color': 'rgba(0, 0, 0, 0.5)'})])).toBeNull();
+  });
+
   test('draw no sky for a style without sky, as MapLibre GL JS', () => {
     const style = {...STYLE, sky: undefined};
     expect(skyLayers(getLayers({mode: 'globe', styleDefinition: style}))).toEqual([]);
@@ -182,6 +206,19 @@ describe('getSkyUniforms', () => {
     expect(getSkyUniforms(globe, {pass: 'atmosphere', sky, light: LIGHT})!.options[0]).toBe(
       SKY_MODE_ATMOSPHERE
     );
+  });
+
+  test('gives the color of the ground of a globe, premultiplied, or transparent', () => {
+    const globe = new GlobeViewport({width: 400, height: 300, zoom: 2});
+    const globeColor = [255, 0, 51, 255];
+    expect(getSkyUniforms(globe, {pass: 'sky', sky, light: LIGHT, globeColor})!.globeColor).toEqual([
+      1, 0, 0.2, 1
+    ]);
+    expect(getSkyUniforms(globe, {pass: 'sky', sky, light: LIGHT})!.globeColor).toEqual([0, 0, 0, 0]);
+    const map = new WebMercatorViewport({width: 400, height: 300, zoom: 5, pitch: 60});
+    expect(getSkyUniforms(map, {pass: 'sky', sky, light: LIGHT, globeColor})!.globeColor).toEqual([
+      0, 0, 0, 0
+    ]);
   });
 
   test('draws nothing in other views', () => {

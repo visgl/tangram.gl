@@ -396,6 +396,8 @@ function getGlobeBackgroundPatches(south: number, north: number): number[][][] {
 }
 
 const GLOBE_BACKGROUND_DATA = getGlobeBackgroundPatches(-90, 90);
+/** The color of the globe of a style without a visible `background`. */
+const GLOBE_FALLBACK_COLOR: [number, number, number, number] = [10, 24, 46, 255];
 const BACKGROUND_NORTH_POLE_DATA = getGlobeBackgroundPatches(85, 90);
 
 const SUPPORTED_TYPES = new Set([
@@ -2792,7 +2794,9 @@ export function getBasemapLayers({
 
   // The sky draws in Web Mercator and globe views only, not in projected or first-person views.
   const sky =
-    config.atmosphere && !projected && !firstPerson ? getSkyProps(styleDefinition, zoom) : null;
+    config.atmosphere && !projected && !firstPerson
+      ? getSkyProps(styleDefinition, styleLayers, zoom)
+      : null;
   layers.push(...getGlobePreLayers({idPrefix, mode, config, styleLayers, zoom, sky}));
 
   if (config.basemap) {
@@ -4926,6 +4930,7 @@ function getStyleLayers({
  */
 function getSkyProps(
   styleDefinition: ResolvedBasemapStyle,
+  styleLayers: BasemapStyleLayer[],
   zoom: number
 ): Omit<BasemapSkyLayerProps, 'pass'> | null {
   const {sky} = styleDefinition;
@@ -4933,7 +4938,29 @@ function getSkyProps(
     return null;
   }
   const {anchor, position} = getFillExtrusionLight(styleDefinition, zoom);
-  return {sky, zoom, light: {anchor, position}};
+  return {sky, zoom, light: {anchor, position}, globeColor: getGlobeColor(styleLayers, zoom)};
+}
+
+/**
+ * The color of the ground of a globe: of the last visible `background`, or of the fallback when
+ * none is visible. Null for a pattern or a translucent background, which the sky does not draw.
+ */
+function getGlobeColor(styleLayers: BasemapStyleLayer[], zoom: number): number[] | null {
+  const background = styleLayers
+    .filter(layer => layer.type === 'background' && isStyleLayerVisibleAtZoom(layer, zoom))
+    .pop();
+  if (!background) {
+    return GLOBE_FALLBACK_COLOR;
+  }
+  const paint = getPaint(background, zoom);
+  if (paint['background-pattern'] !== undefined) {
+    return null;
+  }
+  const color = withOpacity(
+    (paint['background-color'] ?? getStylePropertyDefault('background-color')) as number[],
+    paint['background-opacity'] ?? 1
+  );
+  return color[3] === 255 ? color : null;
 }
 
 function getGlobePreLayers({
@@ -4969,7 +4996,7 @@ function getGlobePreLayers({
         getPolygon: d => d,
         stroked: false,
         filled: true,
-        getFillColor: [10, 24, 46, 255],
+        getFillColor: GLOBE_FALLBACK_COLOR,
         parameters: getBackgroundParameters(mode)
       })
     );
