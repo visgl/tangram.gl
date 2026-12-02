@@ -254,9 +254,10 @@ const MAX_CACHED_PATTERN_IMAGES = 3;
 /**
  * Pattern atlases of one pattern's images per sprite, by their names. A sprite has a fixed set of
  * images, and a style few zoom steps per pattern, so this holds a few small canvases per pattern
- * a style draws, for as long as the sprite is loaded. Atlases of more images depend on a tile's
- * features and are kept on their group instead (see `getFillPatternProps`), so they are released
- * with the tile.
+ * a style draws, for as long as the sprite is loaded. Atlases of more images, and atlases of
+ * several images that a data-driven pattern picks per feature, depend on a tile's features and
+ * are kept on their group instead (see `getGroupPatternAtlas`), so they are released with the
+ * tile.
  */
 const patternAtlasCache = new WeakMap<SpriteAtlas, Map<string, PatternAtlas>>();
 
@@ -297,6 +298,27 @@ export function getPatternAtlas(atlas: SpriteAtlas, names: string[]): PatternAtl
     byNames.set(key, result);
   }
   return result;
+}
+
+/**
+ * The pattern atlas of a group, made on first use and kept on the group. The images of a pattern
+ * that does not depend on feature data are the same in every tile at a zoom step, and one image
+ * is one of the sprite's: those atlases are shared through `getPatternAtlas`. A data-driven
+ * pattern can pick a different set of images in each tile, so its atlas of several images
+ * is the group's own and is released with the tile's groups. Each layer makes its own texture
+ * from the atlas image, and destroys it with the layer.
+ */
+function getGroupPatternAtlas(group: FillPatternGroup): PatternAtlas {
+  const shared = typeof group.getFillPattern === 'string' || group.names.length === 1;
+  group.patternAtlas ??= shared
+    ? getPatternAtlas(group.atlas, group.names)
+    : createPatternAtlas(group.atlas, group.names);
+  return group.patternAtlas;
+}
+
+/** The number of pattern atlases `getPatternAtlas` keeps for a sprite, for tests. */
+export function getCachedPatternAtlasCount(atlas: SpriteAtlas): number {
+  return patternAtlasCache.get(atlas)?.size ?? 0;
 }
 
 /**
@@ -527,8 +549,7 @@ export function getFillPatternProps(group: FillPatternGroup, zoom: number) {
   // Kept on the group: a tile's groups, and so their atlases, are released with its features.
   // A layer turns the atlas image into its own texture and keeps the image as a prop, so no live
   // layer loses its texture when an atlas is released.
-  group.patternAtlas ??= getPatternAtlas(group.atlas, group.names);
-  const {image, mapping} = group.patternAtlas;
+  const {image, mapping} = getGroupPatternAtlas(group);
   return {
     fillPatternAtlas: image,
     fillPatternMapping: mapping,
@@ -570,8 +591,7 @@ export function getFadeTransform(
  * the pattern's repeats are measured in.
  */
 export function getLinePatternProps(group: FillPatternGroup, zoom: number) {
-  group.patternAtlas ??= getPatternAtlas(group.atlas, group.names);
-  const {image, mapping} = group.patternAtlas;
+  const {image, mapping} = getGroupPatternAtlas(group);
   return {
     linePatternAtlas: image,
     linePatternMapping: mapping,

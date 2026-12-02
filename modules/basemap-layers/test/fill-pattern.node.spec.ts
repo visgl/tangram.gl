@@ -11,6 +11,7 @@ import {describe, expect, test} from 'vitest';
 import {
   MAX_PATTERN_ATLAS_SIZE,
   bleedIntoTransparentPixels,
+  getCachedPatternAtlasCount,
   getFeaturesWithoutPattern,
   getFillPatternGroups,
   getFillPatternProps,
@@ -554,6 +555,63 @@ describe('pattern atlases', () => {
     // A new zoom step regenerates the tile's layers from the same group and atlas.
     getFillPatternProps(group, 13);
     expect(group.patternAtlas).toBe(atlas);
+  });
+
+  test('per-feature sets of images are kept by their tile, not by the sprite', () => {
+    const names = Array.from({length: 12}, (_, index) => `image-${index}`);
+    const sprite: SpriteAtlas = {
+      id: 'default',
+      image: {name: 'many images'} as any,
+      mapping: Object.fromEntries(names.map(name => [name, entry()]))
+    };
+    const paint = {'fill-pattern': ['get', 'pattern']};
+    // 200 tiles, each with its own data-driven set of two or three images, as a pan loads them.
+    const tileAtlases = Array.from({length: 200}, (_, tile) => {
+      const count = 2 + (tile % 2);
+      const features = Array.from({length: count}, (_, index) =>
+        polygon({pattern: names[(tile * 7 + index * (1 + (tile % 5))) % names.length]})
+      );
+      const [group] = getFillPatternGroups(features, {paint}, 12, [sprite]);
+      expect(group.names.length).toBeGreaterThanOrEqual(2);
+      getFillPatternProps(group, 12);
+      return group.patternAtlas;
+    });
+    expect(tileAtlases.every(Boolean)).toBe(true);
+    // Unloaded tiles take their atlases with them: the sprite keeps none of these sets.
+    expect(getCachedPatternAtlasCount(sprite)).toBe(0);
+    // Two tiles with the same set of images do not share an atlas that outlives them.
+    const tileFeatures = () => [polygon({pattern: names[0]}), polygon({pattern: names[1]})];
+    const [first] = getFillPatternGroups(tileFeatures(), {paint}, 12, [sprite]);
+    const [second] = getFillPatternGroups(tileFeatures(), {paint}, 12, [sprite]);
+    getFillPatternProps(first, 12);
+    getFillPatternProps(second, 12);
+    expect(first.patternAtlas).not.toBe(second.patternAtlas);
+    expect(getCachedPatternAtlasCount(sprite)).toBe(0);
+  });
+
+  test('a pattern that does not depend on feature data shares its atlas across tiles', () => {
+    const sprite: SpriteAtlas = {
+      id: 'default',
+      image: {name: 'zoom images'} as any,
+      mapping: {a: entry(), b: entry(), c: entry()}
+    };
+    // A "to" image and two "from" images at each zoom step.
+    const paint = {'fill-pattern': ['step', ['zoom'], 'a', 12, 'b', 13, 'c']};
+    const atlasesAt = (zoom: number) =>
+      Array.from({length: 50}, () => {
+        const [group] = getFillPatternGroups([polygon()], {paint}, zoom, [sprite]);
+        getFillPatternProps(group, zoom);
+        return group.patternAtlas;
+      });
+    const atZoom12 = atlasesAt(12.5);
+    expect(atZoom12.every(atlas => atlas === atZoom12[0])).toBe(true);
+    expect(getCachedPatternAtlasCount(sprite)).toBe(1);
+    const atZoom13 = atlasesAt(13.5);
+    expect(atZoom13[0]).not.toBe(atZoom12[0]);
+    expect(getCachedPatternAtlasCount(sprite)).toBe(2);
+    // One image at a zoom step far from the stops.
+    expect(atlasesAt(16)[0]).toBe(atlasesAt(16)[0]);
+    expect(getCachedPatternAtlasCount(sprite)).toBe(3);
   });
 
   test('packs images into rows within the texture size limit', () => {
