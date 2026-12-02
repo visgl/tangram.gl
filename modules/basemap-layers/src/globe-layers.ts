@@ -54,6 +54,7 @@ import {
 } from './geojson-source';
 import {
   type FillPatternGroup,
+  getFadeTransform,
   getFeaturesWithoutPattern,
   getFillPatternGroups,
   getPatternRuns,
@@ -447,6 +448,11 @@ const FILL_OUTLINE_EXTENSION = new FillOutlineExtension();
 
 /** `fill-pattern` and `fill-translate`, shared by every fill that sets them. */
 const FILL_PATTERN_EXTENSION = new FillPatternExtension();
+/**
+ * An extrusion's pattern, without the cross-fade: its walls already use 16 vertex attributes, as
+ * many as WebGL 2 guarantees.
+ */
+const EXTRUSION_FILL_PATTERN_EXTENSION = new FillPatternExtension({crossfade: false});
 const FILL_TRANSLATE_EXTENSION = new FillTranslateExtension();
 
 /** Applies the `raster-*` color adjustments, shared by every raster layer that sets them. */
@@ -998,8 +1004,41 @@ function getConfig(globe?: {config?: BasemapGlobeConfig}): BasemapLayerConfig {
 function getBackgroundPatternOffset(pattern: FillPatternGroup, zoom: number): [number, number] {
   const name = pattern.getFillPattern as string;
   const pixelRatio = pattern.getPixelRatio as number;
-  const repeats = (512 * 2 ** Math.floor(zoom) * pixelRatio) / pattern.atlas.mapping[name].height;
-  return [0, repeats - Math.floor(repeats)];
+  return [0, getBackgroundRowOffset(pattern, name, pixelRatio, zoom)];
+}
+
+/**
+ * The vertical offset, in its own repeats, of a background image drawn at `scale` times its size
+ * at the integer zoom (see `getBackgroundPatternOffset`).
+ */
+function getBackgroundRowOffset(
+  pattern: FillPatternGroup,
+  name: string,
+  pixelRatio: number,
+  zoom: number,
+  scale = 1
+): number {
+  const repeats =
+    (512 * 2 ** Math.floor(zoom) * pixelRatio) / (pattern.atlas.mapping[name].height * scale);
+  return repeats - Math.floor(repeats);
+}
+
+/**
+ * `FillPatternExtension`'s `getFillPatternFadeTransform` for a background: the cross-fade's
+ * "from" images are placed from the top of the world as the "to" image is, at twice (zooming in)
+ * or half (zooming out) their size.
+ */
+function getBackgroundPatternFadeTransform(
+  pattern: FillPatternGroup,
+  zoom: number
+): [number, number, number, number] {
+  const pixelRatio = pattern.getPixelRatio as number;
+  const {zoomIn, zoomOut, scales} = pattern.getFillPatternFade;
+  const [scaleIn, scaleOut] = scales as [number, number];
+  return getFadeTransform(scales, [
+    getBackgroundRowOffset(pattern, zoomIn as string, pixelRatio / scaleIn, zoom, 2),
+    getBackgroundRowOffset(pattern, zoomOut as string, pixelRatio / scaleOut, zoom, 0.5)
+  ]) as [number, number, number, number];
 }
 
 function createBackgroundLayer({
@@ -1052,6 +1091,7 @@ function createBackgroundLayer({
       // `background-pattern` does not depend on feature data: its image, and so its scale, is one.
       getFillPatternScale: getFillPatternScale as number,
       getFillPatternOffset: getBackgroundPatternOffset(pattern, zoom),
+      getFillPatternFadeTransform: getBackgroundPatternFadeTransform(pattern, zoom),
       getFillColor: getFillColor as Color,
       parameters
     };
@@ -4528,7 +4568,7 @@ function createExtrusionSubLayer(
     extensions: [
       ...(baseProps.extensions || []),
       // The pattern before the light, which shades it in the fragment stage on WebGPU.
-      ...(pattern ? [FILL_PATTERN_EXTENSION] : []),
+      ...(pattern ? [EXTRUSION_FILL_PATTERN_EXTENSION] : []),
       FILL_EXTRUSION_LIGHTING_EXTENSION,
       ...(pattern ? [FILL_EXTRUSION_PATTERN_EXTENSION] : []),
       ...(translates ? [FILL_TRANSLATE_EXTENSION] : [])

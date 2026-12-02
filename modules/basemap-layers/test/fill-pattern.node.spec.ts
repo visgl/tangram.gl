@@ -523,13 +523,24 @@ describe('missing pattern images', () => {
 });
 
 describe('pattern atlases', () => {
-  test('a single image is cached per sprite; several images are kept by their group', () => {
+  test('up to three images are cached per sprite; more images are kept by their group', () => {
     expect(getPatternAtlas(DEFAULT_SPRITE, ['wetland'])).toBe(
       getPatternAtlas(DEFAULT_SPRITE, ['wetland'])
     );
-    // Sets of images vary from tile to tile, so they are not cached beyond their group.
-    expect(getPatternAtlas(DEFAULT_SPRITE, ['sand', 'wetland'])).not.toBe(
+    // A pattern and the two images it cross-fades from.
+    expect(getPatternAtlas(DEFAULT_SPRITE, ['sand', 'wetland'])).toBe(
       getPatternAtlas(DEFAULT_SPRITE, ['sand', 'wetland'])
+    );
+    expect(getPatternAtlas(DEFAULT_SPRITE, ['sand', 'wetland'])).not.toBe(
+      getPatternAtlas(DEFAULT_SPRITE, ['wetland'])
+    );
+    // Larger sets of images vary from tile to tile, so they are not cached beyond their group.
+    const sprite: SpriteAtlas = {
+      ...DEFAULT_SPRITE,
+      mapping: {a: entry(), b: entry(), c: entry(), d: entry()}
+    };
+    expect(getPatternAtlas(sprite, ['a', 'b', 'c', 'd'])).not.toBe(
+      getPatternAtlas(sprite, ['a', 'b', 'c', 'd'])
     );
     const group = getFillPatternGroups(
       [polygon({pattern: 'wetland'}), polygon({pattern: 'sand'})],

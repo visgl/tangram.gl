@@ -40,6 +40,11 @@ const stableFrames = createStableFrameWait({
   isReady: current => Boolean(getBasemap(current)?.state.spriteAtlases?.length)
 });
 
+/** Whether two frames have the same pixels. */
+function isSameImage(previous: ImageData, current: ImageData): boolean {
+  return previous.data.every((value, index) => value === current.data[index]);
+}
+
 /** Releases the deck of the latest render. A test can render more than once. */
 function release(): void {
   deck?.finalize();
@@ -83,7 +88,9 @@ async function render(
   let image = await stableFrames.waitForStableFrame({frames: 6});
   if (nextViewState) {
     deck.setProps({viewState: nextViewState as any});
-    image = await stableFrames.waitForStableFrame({frames: 6});
+    // A move across an integer zoom cross-fades the pattern for 300 ms: wait until the frames
+    // stop changing.
+    image = await stableFrames.waitForStableFrame({frames: 3, isSame: isSameImage});
   }
   const gray = new Float64Array(SIZE * SIZE);
   const {data} = image;
