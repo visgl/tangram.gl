@@ -273,10 +273,8 @@ describe('fill-translate', () => {
 
   test('a fill without fill-translate has no extension', () => {
     const [layer] = renderFills({'fill-color': '#000000'});
-    // Only the extension of its antialiasing outline.
-    expect(
-      (layer.props.extensions || []).map((extension: any) => extension.constructor.name)
-    ).toEqual(['FillOutlineExtension']);
+    // Its antialiasing outline is a sublayer of its own, not an extension.
+    expect(layer.props.extensions || []).toEqual([]);
     expect(layer.props.fillTranslate).toBeUndefined();
   });
 

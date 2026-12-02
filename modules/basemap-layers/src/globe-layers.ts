@@ -66,7 +66,7 @@ import {
   FillTranslateExtension,
   type FillTranslateAnchor
 } from './fill-style-extensions';
-import {FillOutlineExtension} from './fill-outline-extension';
+import {FillOutlineLayer} from './fill-outline-layer';
 import {LineBlurExtension, getBlurredLineWidth} from './line-blur-extension';
 import {LineDashExtension, getDashPattern, getDashPatternRow} from './line-dash-extension';
 import {
@@ -443,8 +443,11 @@ const LINE_BLUR_PER_FEATURE_EXTENSION = new LineBlurExtension({perFeature: true}
 const LINE_GRADIENT_EXTENSION = new LineGradientExtension();
 const LINE_PATTERN_EXTENSION = new LinePatternExtension();
 const warnedGradientLayers = new Set<string>();
-/** A fill's outline, drawn as a line; shared for the same reason. */
-const FILL_OUTLINE_EXTENSION = new FillOutlineExtension();
+/** The sublayers of a fill's outline: its polygons' rings and its line strings, drawn as lines. */
+const FILL_OUTLINE_SUBLAYER_PROPS = {
+  'polygons-stroke': {type: FillOutlineLayer},
+  linestrings: {type: FillOutlineLayer}
+};
 
 /** `fill-pattern` and `fill-translate`, shared by every fill that sets them. */
 const FILL_PATTERN_EXTENSION = new FillPatternExtension();
@@ -2381,7 +2384,6 @@ function createStyledVectorSubLayer({
       features,
       zoom,
       featureState,
-      globe: mode === 'globe',
       webgpu: Boolean(props[WEBGPU_DEVICE]),
       styleProps,
       translate:
@@ -2390,7 +2392,8 @@ function createStyledVectorSubLayer({
           : getTranslateProps(styleLayer, zoom, 'circle'),
       // Depth-tested against the globe without writing depth: a circle's quad, blur and
       // antialiased edge included, would otherwise cut holes in the circles drawn after it.
-      // Circles face the viewer, so back-face culling does not hide those on the far side.
+      // Back-face culling hides the circles that lie on the globe past its horizon. Billboards face
+      // the viewer, so ScatterplotLayer's shader hides those.
       parameters: {
         ...getTileParameters(mode),
         depthCompare: 'less-equal',
@@ -4159,8 +4162,8 @@ function createGeometrySubLayer({
   // MapLibre fades a line's edges, over its blur and a device pixel, from half a device pixel past
   // the line: a line narrower than a pixel still draws, fainter. `LineBlurExtension` draws that
   // fade, without a blur too; deck.gl draws lines without antialiasing aliased, and drops most of
-  // a line narrower than a pixel. A fill's outline is MapLibre's aliased 1 pixel line, drawn as
-  // deck.gl draws lines without antialiasing and cut to a line's pixels by `FillOutlineExtension`.
+  // a line narrower than a pixel. A fill's outline is MapLibre's aliased 1 device pixel line, drawn
+  // as a line primitive by `FillOutlineLayer`.
   const fadesLines = drawsLines && !isFill;
   const drawsOutline = drawsLines && isFill;
   // `line-translate` takes the extension of `fill-translate`, which moves any vertex.
@@ -4172,7 +4175,7 @@ function createGeometrySubLayer({
     (lineShape.lineCapSquare ||
       (!lineOffset && !lineShape.lineJointRounded && lineShape.lineMiterLimit + 1 < MAX_LINE_SHAPE_MITER_RATIO));
   const geometryExtensions =
-    dashArray || lineOffset || fadesLines || drawsOutline || zoomPaint || translatesLine
+    dashArray || lineOffset || fadesLines || zoomPaint || translatesLine
       ? [
           ...(baseProps.extensions || []),
           ...(dashArray
@@ -4188,7 +4191,6 @@ function createGeometrySubLayer({
                   : LINE_BLUR_EXTENSION
               ]
             : []),
-          ...(drawsOutline ? [FILL_OUTLINE_EXTENSION] : []),
           ...(needsLineShape ? [LINE_SHAPE_EXTENSION] : []),
           ...(lineGradient ? [LINE_GRADIENT_EXTENSION] : []),
           ...(linePattern ? [LINE_PATTERN_EXTENSION] : []),
@@ -4221,6 +4223,7 @@ function createGeometrySubLayer({
     getLineColor: lineColor.value as any,
     getLineWidth: lineWidth.value as any,
     ...(geometryExtensions ? {extensions: geometryExtensions} : {}),
+    ...(drawsOutline ? {_subLayerProps: FILL_OUTLINE_SUBLAYER_PROPS} : {}),
     ...(zoomPaint
       ? {
           zoomPaint,

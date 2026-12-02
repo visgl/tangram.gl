@@ -35,6 +35,7 @@ import {describe, expect, test} from 'vitest';
 import {CircleBlurExtension, createCircleSubLayer} from '../src/circle-layer';
 import {FillExtrusionLightingExtension} from '../src/fill-extrusion-lighting-extension';
 import {FillExtrusionPatternExtension} from '../src/fill-extrusion-pattern-extension';
+import {FillOutlineLayer} from '../src/fill-outline-layer';
 import {FillPatternExtension, FillTranslateExtension} from '../src/fill-style-extensions';
 import {GlobeHorizonExtension} from '../src/globe-horizon-extension';
 import {LabelCharactersLayer} from '../src/label-text-layer';
@@ -507,6 +508,27 @@ describe('shader injection targets in the installed deck.gl', () => {
     }
   );
 
+  test.each([false, true])(
+    'ZoomPaintExtension: the size, color and main hooks of FillOutlineLayer (composite: %s)',
+    composite => {
+      const extension = new ZoomPaintExtension({composite, packedPath: false});
+      const props = {getPath: (datum: typeof POINT) => datum.path};
+      const shaderSets = getModelShaders(FillOutlineLayer, {...props, extensions: [extension]}, extension);
+      for (const shaders of shaderSets) {
+        expectInjectionsApplied({
+          extensionName: 'ZoomPaintExtension',
+          layerName: 'FillOutlineLayer',
+          injections: shaderSets.injections,
+          shaders
+        });
+      }
+      const [base] = getModelShaders(FillOutlineLayer, props);
+      expectNames('ZoomPaintExtension', 'FillOutlineLayer', base, {
+        vs: ['instanceStrokeWidths', 'path.widthScale', 'path.widthUnits', 'uniform pathUniforms']
+      });
+    }
+  );
+
   test('FillPatternExtension: DECKGL_FILTER_GL_POSITION of SolidPolygonLayer', () => {
     const extension = new FillPatternExtension();
     const props = {getPolygon: (d: any) => d.polygon};
@@ -644,7 +666,7 @@ describe('shader injection targets in the installed deck.gl', () => {
     });
   });
 
-  for (const Layer of [SolidPolygonLayer, PathLayer] as any[]) {
+  for (const Layer of [SolidPolygonLayer, PathLayer, FillOutlineLayer] as any[]) {
     test(`FillTranslateExtension: DECKGL_FILTER_GL_POSITION of ${Layer.layerName}`, () => {
       const extension = new FillTranslateExtension();
       const props = {
@@ -703,7 +725,6 @@ describe('shader injection targets in the installed deck.gl', () => {
       },
       features: [{geometry: {type: 'Point', coordinates: [0, 0]}, properties: {radius: 4}}],
       zoom: 15,
-      globe: false,
       parameters: {}
     })!;
     const [{vs, fs}] = getModelShaders(circle.constructor, {...circle.props, id: 'circle-shaders'});
