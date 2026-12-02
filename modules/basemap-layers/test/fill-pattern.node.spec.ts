@@ -7,7 +7,7 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {describe, expect, test} from 'vitest';
+import {afterEach, describe, expect, test, vi} from 'vitest';
 import {
   MAX_PATTERN_ATLAS_SIZE,
   bleedIntoTransparentPixels,
@@ -543,6 +543,51 @@ describe('pattern atlases', () => {
     // A new zoom step regenerates the tile's layers from the same group and atlas.
     getFillPatternProps(group, 13);
     expect(group.patternAtlas).toBe(atlas);
+  });
+
+  describe('with a canvas', () => {
+    /** The options of each `getContext` call, and the size of each `getImageData` read. */
+    const contextOptions: unknown[] = [];
+    const reads: number[][] = [];
+
+    /** A 2D canvas that records how it is asked for its context and read. */
+    class RecordingCanvas {
+      constructor(
+        readonly width: number,
+        readonly height: number
+      ) {}
+
+      getContext(type: string, options?: unknown) {
+        contextOptions.push(options);
+        return type === '2d'
+          ? {
+              drawImage: () => {},
+              getImageData: (_x: number, _y: number, width: number, height: number) => {
+                reads.push([width, height]);
+                return {width, height, data: new Uint8ClampedArray(width * height * 4)};
+              }
+            }
+          : null;
+      }
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      contextOptions.length = 0;
+      reads.length = 0;
+    });
+
+    test('reads the atlas back from a canvas that is kept in memory, not on the GPU', () => {
+      vi.stubGlobal('OffscreenCanvas', RecordingCanvas);
+      // A set of images that no other test makes, so that no cache answers.
+      const atlas = getPatternAtlas(BASE_SPRITE, ['hatched', 'striped']);
+      // Two images of 16 by 16 pixels in one row, each with a 1 pixel border.
+      expect(reads).toEqual([[36, 18]]);
+      expect(atlas.image).toMatchObject({width: 36, height: 18});
+      // A GPU canvas gives its pixels back only after the GPU has drawn all earlier work, the
+      // map's frames included: on a busy GPU that blocks the main thread for the whole queue.
+      expect(contextOptions).toEqual([{willReadFrequently: true}]);
+    });
   });
 
   test('packs images into rows within the texture size limit', () => {
