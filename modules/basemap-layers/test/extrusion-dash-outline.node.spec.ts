@@ -275,11 +275,11 @@ describe('fill-extrusion', () => {
 
     // The paint values follow the zoom step: they change only in a paint transition.
     expect(sublayer.props.updateTriggers.getElevation).toEqual([
-      15.5,
+      expect.stringMatching(/^15\.5\|/),
       ['interpolate', ['linear'], ['zoom'], 15, 0, 16, ['get', 'h']],
       undefined
     ]);
-    expect(sublayer.props.updateTriggers.getFillColor).toBeUndefined();
+    expect(sublayer.props.updateTriggers.getFillColor).toMatch(/^\|/);
     expect(sublayer.props.getElevation(features[0])).toBeCloseTo(15, 6);
   });
 
@@ -442,7 +442,8 @@ describe('line-dasharray', () => {
     );
     expect(sublayer.props.getDashArray(features[0])).toEqual(getDashArray([2, 1]));
     expect(sublayer.props.getDashArray(features[1])).toEqual(getDashArray([1, 1]));
-    expect(sublayer.props.updateTriggers.getDashArray).toBeUndefined();
+    // The style value of the property, with no zoom step.
+    expect(sublayer.props.updateTriggers.getDashArray).toMatch(/^\|\["match"/);
   });
 
   test('evaluates zoom-dependent patterns at integer zooms, as the style spec specifies', () => {
@@ -464,9 +465,9 @@ describe('line-dasharray', () => {
     const at162 = renderStyleLayer(styleLayer, features, 16.2);
     // z15.6 evaluates at z15, below the step.
     expect(at156.props.getDashArray(features[0])).toEqual(getDashArray([1, 1]));
-    expect(at156.props.updateTriggers.getDashArray).toBe(15);
+    expect(at156.props.updateTriggers.getDashArray).toMatch(/^15\|/);
     expect(at162.props.getDashArray(features[0])).toEqual(getDashArray([3, 3]));
-    expect(at162.props.updateTriggers.getDashArray).toBe(16);
+    expect(at162.props.updateTriggers.getDashArray).toMatch(/^16\|/);
   });
 
   test('draws a solid line for an empty or zero-length pattern', () => {

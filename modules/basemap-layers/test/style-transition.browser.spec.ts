@@ -66,6 +66,37 @@ function createStyle(water: string): any {
   };
 }
 
+/** A red point near each corner of each tile: the corners at the middle of the view show. */
+async function fetchPointTile() {
+  return [0.95, 0.05].flatMap(x =>
+    [0.95, 0.05].map(y => ({
+      type: 'Feature',
+      properties: {layerName: 'places', color: '#ff0000'},
+      geometry: {type: 'Point', coordinates: [x, y]}
+    }))
+  );
+}
+
+/** A white background and a circle in the color of each point, with `opacity`. */
+function createCircleLayer(opacity: number): BasemapLayer {
+  const style = {
+    version: 8,
+    transition: {duration: 1000, delay: 0},
+    sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+    layers: [
+      {id: 'background', type: 'background', paint: {'background-color': '#ffffff'}},
+      {
+        id: 'places',
+        type: 'circle',
+        source: 'tiles',
+        'source-layer': 'places',
+        paint: {'circle-color': ['get', 'color'], 'circle-radius': 12, 'circle-opacity': opacity}
+      }
+    ]
+  };
+  return new BasemapLayer({id: 'basemap', mode: 'map', fetch: fetchPointTile, style} as any);
+}
+
 function createLayer(water: string): BasemapLayer {
   return new BasemapLayer({id: 'basemap', mode: 'map', fetch: fetchTile, style: createStyle(water)} as any);
 }
@@ -188,5 +219,30 @@ describe('paint transitions in the browser', () => {
     for (const [id, data] of lastData) {
       expect(data).toBe(middleData.get(id));
     }
+  }, 120_000);
+
+  test('a changed opacity changes the colors of circles with a per-feature color', async () => {
+    createDeck(createCircleLayer(1));
+    const first = await settledFrame();
+    const circles = countColor(first, RED);
+    expect(circles).toBeGreaterThan(100);
+
+    const timeline = getTimeline();
+    timeline.pause();
+    const start = timeline.getTime();
+    deck!.setProps({layers: [createCircleLayer(0.2)]});
+    await frameAtTimelineTime();
+
+    // Half of the way from an opacity of 1 to 0.2 is 0.6: red at 0.6 over white.
+    timeline.setTime(start + 500);
+    const middle = await frameAtTimelineTime();
+    expect(countColor(middle, [255, 102, 102])).toBeCloseTo(circles, -2);
+    expect(countColor(middle, RED)).toBe(0);
+
+    // Red at 0.2 over white.
+    timeline.setTime(start + 1000);
+    const last = await settledFrame();
+    expect(countColor(last, [255, 204, 204])).toBeCloseTo(circles, -2);
+    expect(countColor(last, RED)).toBe(0);
   }, 120_000);
 });

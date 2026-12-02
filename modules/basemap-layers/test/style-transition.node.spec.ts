@@ -337,6 +337,66 @@ describe('BasemapLayer paint transitions', () => {
   });
 });
 
+describe('per-feature paint transitions', () => {
+  /** Points of the tile, each with its color in `color`. */
+  const points = ['#ff0000', '#00ff00'].map((color, index) => ({
+    type: 'Feature',
+    geometry: {type: 'Point', coordinates: [0.25 + index * 0.5, 0.5]},
+    properties: {layerName: 'places', color}
+  }));
+
+  function circleStyle(paint: Record<string, unknown>): ResolvedBasemapStyle {
+    return {
+      ...styleOf({type: 'circle', 'source-layer': 'places', paint} as any),
+      sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}}
+    } as ResolvedBasemapStyle;
+  }
+
+  /** The circle sublayer of the tile, in a frame of `style`. */
+  function renderSublayer(style: ResolvedBasemapStyle): any {
+    const layers = getBasemapLayers({idPrefix: 'test', mode: 'map', zoom: 10, styleDefinition: style} as any);
+    const vectorLayer: any = layers.find(layer => layer.id === 'test-tiles');
+    const [sublayer] = vectorLayer.props.renderSubLayers({
+      id: 'test-tiles-tile',
+      data: points,
+      tile: {index: {x: 0, y: 0, z: 10}}
+    });
+    return sublayer;
+  }
+
+  test('updates per-feature colors of the same data when a constant opacity changes', () => {
+    const from = circleStyle({'circle-color': ['get', 'color'], 'circle-opacity': 1});
+    const to = circleStyle({'circle-color': ['get', 'color'], 'circle-opacity': 0.2});
+    const transitions = startTransition(from, to);
+    const frames = [1000, 1150, 1300].map(now => renderSublayer(transitions.apply(to, 10, now)));
+    // The drawn layer and its features stay the same for the whole transition and after it.
+    expect(frames[1].props.data).toBe(frames[0].props.data);
+    expect(frames[2].props.data).toBe(frames[0].props.data);
+    const alphas = frames.map(frame => frame.props.getFillColor(points[0])[3]);
+    expect(alphas).toEqual([255, 153, 51]);
+    // deck.gl calculates the colors of the same data again only for a new update trigger.
+    const triggers = frames.map(frame => frame.props.updateTriggers.getFillColor);
+    expect(triggers[1]).not.toEqual(triggers[0]);
+    expect(triggers[2]).not.toEqual(triggers[1]);
+    // A frame with the same paint keeps the trigger: no colors are calculated again.
+    expect(renderSublayer(transitions.apply(to, 10, 1400)).props.updateTriggers.getFillColor).toEqual(
+      triggers[2]
+    );
+  });
+
+  test('updates per-feature colors of the same data for a style change without a transition', () => {
+    // A layer without a `filter` keeps the features of its source layer for a new layer object.
+    const from = renderSublayer(circleStyle({'circle-color': ['get', 'color'], 'circle-opacity': 1}));
+    const to = renderSublayer(circleStyle({'circle-color': ['get', 'color'], 'circle-opacity': 0.2}));
+    expect(to.props.data).toBe(from.props.data);
+    expect(to.props.getFillColor(points[1])).toEqual([0, 255, 0, 51]);
+    expect(to.props.updateTriggers.getFillColor).not.toEqual(from.props.updateTriggers.getFillColor);
+    // The same values in another style object keep the trigger.
+    const again = renderSublayer(circleStyle({'circle-color': ['get', 'color'], 'circle-opacity': 0.2}));
+    expect(again.props.updateTriggers.getFillColor).toEqual(to.props.updateTriggers.getFillColor);
+  });
+});
+
 describe('fill-extrusion height transitions', () => {
   /** Buildings of the tile, each with a base of 0, 1 or 2 in `b`. */
   const buildings = Array.from({length: 30}, (_, index) => {
