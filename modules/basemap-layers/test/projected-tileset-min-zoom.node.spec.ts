@@ -47,7 +47,7 @@ describe('a hidden tileset', () => {
   test('selects no tiles, and selects them again when it is shown', () => {
     const tileset = new ProjectedTileset2D({getTileData: () => null, tileSize: 512, minZoom: 3, maxZoom: 14});
     tileset.update(viewport);
-    const shown = tileset.selectedTiles.length;
+    const shown = tileset.selectedTiles?.length ?? 0;
     expect(shown).toBeGreaterThan(0);
     tileset.setOptions({hidden: true} as any);
     tileset.update(viewport);
@@ -56,7 +56,7 @@ describe('a hidden tileset', () => {
     expect(tileset.tiles.length).toBeGreaterThanOrEqual(shown);
     tileset.setOptions({hidden: false} as any);
     tileset.update(viewport);
-    expect(tileset.selectedTiles.length).toBe(shown);
+    expect(tileset.selectedTiles?.length).toBe(shown);
     tileset.finalize();
   });
 });
