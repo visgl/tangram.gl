@@ -397,11 +397,19 @@ describe('RasterFadeTileLayer', () => {
     function keepsTileLayers(oldProps: Record<string, unknown>, props: Record<string, unknown>) {
       const tile = {layers: ['tile-layer']};
       const options: unknown[] = [];
+      const calls: string[] = [];
       const layer = new RasterFadeTileLayer({id: 'fade', data: 'https://tiles.example.com/{z}/{x}/{y}.png'});
       (layer as any).state = {
-        tileset: {tiles: [tile], setOptions: (value: unknown) => options.push(value), reloadAll: () => {}}
+        tileset: {
+          tiles: [tile],
+          setOptions: (value: unknown) => {
+            options.push(value);
+            calls.push('setOptions');
+          },
+          reloadAll: () => {}
+        }
       };
-      (layer as any)._updateTileset = () => {};
+      (layer as any)._updateTileset = () => calls.push('updateTileset');
       (layer as any).usesNormalizedColors = () => false;
       (layer as any).state.normalizedTileColors = false;
       (layer as any)._getTilesetOptions = () => ({hidden: props.hidden});
@@ -411,7 +419,7 @@ describe('RasterFadeTileLayer', () => {
         oldProps: {...base, ...oldProps},
         changeFlags: {propsChanged: 'changed', propsOrDataChanged: 'changed', dataChanged: false, updateTriggersChanged: false}
       } as any);
-      return {kept: tile.layers !== null, options};
+      return {kept: tile.layers !== null, options, calls};
     }
 
     test('when only the opacity changes', () => {
@@ -419,9 +427,12 @@ describe('RasterFadeTileLayer', () => {
     });
 
     test('when only hidden changes, and the tiles are selected again', () => {
-      const {kept, options} = keepsTileLayers({hidden: false}, {hidden: true});
+      const {kept, options, calls} = keepsTileLayers({hidden: false}, {hidden: true});
       expect(kept).toBe(true);
       expect(options).toEqual([{hidden: true}]);
+      // The tileset takes the new option before the tiles are selected in this update, so the
+      // layer does not wait for another update to show or hide its tiles.
+      expect(calls).toEqual(['setOptions', 'updateTileset']);
     });
 
     test('when a plain object is made again with the same values', () => {

@@ -333,14 +333,15 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
       !changeFlags.updateTriggersChanged &&
       changesOnly(props as Record<string, unknown>, oldProps as Record<string, unknown>, TILE_KEEPING_PROPS)
     ) {
+      if (props.hidden !== oldProps.hidden) {
+        // The tileset takes the new option first, so that this update selects the tiles with it.
+        // The tile sublayers are kept.
+        this.state.tileset?.setOptions(this._getTilesetOptions());
+      }
       super.updateState({
         ...params,
         changeFlags: {...changeFlags, propsChanged: false, propsOrDataChanged: false}
       });
-      if (props.hidden !== oldProps.hidden) {
-        // Selects the tiles again at the next update, with the tile sublayers kept.
-        this.state.tileset?.setOptions(this._getTilesetOptions());
-      }
       return;
     }
     super.updateState(params);
