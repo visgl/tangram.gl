@@ -1236,7 +1236,8 @@ function createRasterLayer({
   rejectRasterTile,
   onError,
   depthTested,
-  projectedMaxStretch
+  projectedMaxStretch,
+  hidden = false
 }: {
   idPrefix: string;
   layer: BasemapStyleLayer;
@@ -1251,6 +1252,8 @@ function createRasterLayer({
   /** Drawn after an extrusion, see `getTileParameters`. */
   depthTested?: boolean;
   projectedMaxStretch?: number;
+  /** Outside the style layer's zoom range (see `ProjectedTileLayer`'s `hidden`). */
+  hidden?: boolean;
 }) {
   const paint = getPaint(layer, zoom);
   const rasterColorAdjustments = getRasterColorAdjustments(paint);
@@ -1271,6 +1274,7 @@ function createRasterLayer({
   // Also selects tiles in a projected view.
   return new RasterFadeTileLayer({
     id: `${idPrefix}-${layer.id}`,
+    hidden,
     data: getSourceTileTemplates(source),
     ...(projectedMaxStretch === undefined ? {} : {maxStretch: projectedMaxStretch}),
     ...tilePyramidProps,
@@ -4989,8 +4993,11 @@ function getStyleLayers({
     insertions.map(insertion => styleLayers[insertion.index]).filter(layer => Boolean(layer))
   );
   const allRuns = getStyleLayerRuns(styleLayers, styleDefinition, config, cutBefore);
-  const runs = allRuns.filter(run =>
-    run.styleLayers.some(layer => isStyleLayerVisibleAtZoom(layer, zoom))
+  const runs = allRuns.filter(
+    run =>
+      // A raster tile layer outside its zoom range stays, hidden (see `ProjectedTileLayer`).
+      (run.type === 'raster' && run.source?.type !== 'image' && run.styleLayers[0].layout?.visibility !== 'none') ||
+      run.styleLayers.some(layer => isStyleLayerVisibleAtZoom(layer, zoom))
   );
   const styleLayerIndex = new Map(styleLayers.map((layer, index) => [layer, index]));
 
@@ -5038,7 +5045,8 @@ function getStyleLayers({
         rejectRasterTile,
         onError,
         depthTested: depthTested.has(layer),
-        projectedMaxStretch
+        projectedMaxStretch,
+        hidden: !isStyleLayerVisibleAtZoom(layer, zoom)
       });
     }
     if (run.type === 'hillshade' || run.type === 'color-relief') {
