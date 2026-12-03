@@ -19,7 +19,15 @@ export type RasterImage = {
   level: RasterLevel;
 };
 
-type Pending = {resolve: (response: RasterResponse) => void; reject: (error: Error) => void};
+type Pending = {
+  readerId: number;
+  resolve: (response: RasterResponse) => void;
+  reject: (error: Error) => void;
+};
+
+function createAbortError(): DOMException {
+  return new DOMException('Aborted', 'AbortError');
+}
 
 /** One worker decodes the blocks of all rasters, away from the main thread. */
 class RasterWorker {
@@ -27,6 +35,8 @@ class RasterWorker {
   private readonly pending = new Map<number, Pending>();
   private nextId = 1;
   private readers = 0;
+  /** Set when the worker failed: later requests reject with it at once. */
+  private failure: Error | null = null;
 
   createReader(url: string, tint?: RasterTint): number {
     const readerId = this.nextId++;
@@ -35,10 +45,18 @@ class RasterWorker {
     return readerId;
   }
 
+  /** Closes a reader. Its pending requests reject, and the last reader stops the worker. */
   finalizeReader(readerId: number): void {
+    for (const [requestId, pending] of this.pending) {
+      if (pending.readerId === readerId) {
+        this.pending.delete(requestId);
+        this.post({type: 'abort', requestId});
+        pending.reject(createAbortError());
+      }
+    }
     this.post({type: 'finalize', readerId});
     this.readers--;
-    if (this.readers === 0 && this.pending.size === 0) {
+    if (this.readers === 0) {
       this.worker?.terminate();
       this.worker = null;
     }
@@ -50,17 +68,21 @@ class RasterWorker {
     signal?: AbortSignal
   ): Promise<RasterResponse> {
     if (signal?.aborted) {
-      return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+      return Promise.reject(signal.reason ?? createAbortError());
+    }
+    if (this.failure) {
+      return Promise.reject(this.failure);
     }
     const requestId = this.nextId++;
     return new Promise<RasterResponse>((resolve, reject) => {
       const onAbort = () => {
         this.pending.delete(requestId);
         this.post({type: 'abort', requestId});
-        reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+        reject(signal?.reason ?? createAbortError());
       };
       signal?.addEventListener('abort', onAbort, {once: true});
       this.pending.set(requestId, {
+        readerId: message.readerId,
         resolve: response => {
           signal?.removeEventListener('abort', onAbort);
           resolve(response);
@@ -75,7 +97,9 @@ class RasterWorker {
   }
 
   private post(message: RasterRequest): void {
-    this.getWorker().postMessage(message);
+    if (!this.failure) {
+      this.getWorker().postMessage(message);
+    }
   }
 
   private getWorker(): Worker {
@@ -99,10 +123,12 @@ class RasterWorker {
       };
       worker.onerror = event => {
         const error = new Error(`The raster worker failed: ${event.message}`);
+        this.failure = error;
         for (const pending of this.pending.values()) {
           pending.reject(error);
         }
         this.pending.clear();
+        worker.terminate();
       };
       this.worker = worker;
     }
