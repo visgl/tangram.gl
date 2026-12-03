@@ -156,6 +156,20 @@ describe('native CRS raster example: raster worker requests', () => {
     await expect(later).rejects.toThrow('The raster worker failed: script error');
   });
 
+  test('a new raster gets a new worker after the failed one closes', async () => {
+    const {raster, worker} = await openRaster();
+    worker.fail('script error');
+    raster.finalize();
+
+    const {NativeRaster} = await import('../examples/layers/basemap-native-crs-raster/native-raster');
+    const next = new NativeRaster('https://example.com/next.tif');
+    const nextWorker = FakeWorker.instances.at(-1)!;
+    expect(nextWorker).not.toBe(worker);
+    const opened = next.open();
+    nextWorker.reply({type: 'open', requestId: nextWorker.lastRequestId('open'), info: {} as never});
+    expect(await settled(opened)).toBe('resolved');
+  });
+
   test('the worker stops when the last raster closes', async () => {
     const {raster, worker} = await openRaster();
 

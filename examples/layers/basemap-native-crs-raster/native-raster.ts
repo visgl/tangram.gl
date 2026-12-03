@@ -35,7 +35,7 @@ class RasterWorker {
   private readonly pending = new Map<number, Pending>();
   private nextId = 1;
   private readers = 0;
-  /** Set when the worker failed: later requests reject with it at once. */
+  /** Set when the worker failed: requests reject with it at once until the last reader closes. */
   private failure: Error | null = null;
 
   createReader(url: string, tint?: RasterTint): number {
@@ -57,8 +57,10 @@ class RasterWorker {
     this.post({type: 'finalize', readerId});
     this.readers--;
     if (this.readers === 0) {
+      // The next reader starts a new worker, also after a worker error.
       this.worker?.terminate();
       this.worker = null;
+      this.failure = null;
     }
   }
 
