@@ -29,6 +29,7 @@ const RASTER_BETWEEN_LAYERS = [
   {id: 'places', type: 'symbol', source: 'tiles', 'source-layer': 'place', layout: {}}
 ];
 
+/** The ids of the layers, with a hidden raster tile layer marked `(hidden)`. */
 function getLayerIds(layers: unknown[], zoom: number, config?: Record<string, boolean>): string[] {
   return getBasemapLayers({
     idPrefix: 'test',
@@ -36,7 +37,7 @@ function getLayerIds(layers: unknown[], zoom: number, config?: Record<string, bo
     zoom,
     globe: config ? {config} : undefined,
     styleDefinition: {version: 8, sources: SOURCES, layers} as any
-  }).map((layer: any) => layer.id);
+  }).map((layer: any) => (layer.props.hidden ? `${layer.id} (hidden)` : layer.id));
 }
 
 function getRuns(layers: unknown[], config?: any) {
@@ -64,8 +65,13 @@ describe('draw order across sources', () => {
       'test-relief',
       'test-tiles'
     ]);
-    // Out of its zoom range, the raster draws nothing.
-    expect(getLayerIds(RASTER_FIRST_LAYERS, 8)).toEqual(['test-background', 'test-tiles']);
+    // Out of its zoom range, the raster draws nothing. It stays hidden, so that it keeps its
+    // loaded tiles for when the zoom comes back.
+    expect(getLayerIds(RASTER_FIRST_LAYERS, 8)).toEqual([
+      'test-background',
+      'test-relief (hidden)',
+      'test-tiles'
+    ]);
   });
 
   test('a raster layer between vector layers splits their source into two tile layers', () => {
@@ -89,7 +95,11 @@ describe('draw order across sources', () => {
     ];
     expect(getLayerIds(layers, 4)).toEqual(['test-tiles', 'test-relief', 'test-tiles-"roads"']);
     // The hidden raster still separates the runs: the second tile layer keeps its id and tiles.
-    expect(getLayerIds(layers, 8)).toEqual(['test-tiles', 'test-tiles-"roads"']);
+    expect(getLayerIds(layers, 8)).toEqual([
+      'test-tiles',
+      'test-relief (hidden)',
+      'test-tiles-"roads"'
+    ]);
   });
 
   test("a later run's id cannot equal another source's id", () => {

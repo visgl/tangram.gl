@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {LayerExtension} from '@deck.gl/core';
-import type {Layer, LayerProps} from '@deck.gl/core';
+import type {Layer, LayerProps, UpdateParameters} from '@deck.gl/core';
 import type {_Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
 import type {Texture} from '@luma.gl/core';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
@@ -224,6 +224,54 @@ const RELEASED_PARENT_IMAGE_SIZE = 1;
  * tile lets go of the ancestor's image. The layer is loaded once its selected tiles have been
  * drawn faded in, as MapLibre GL JS is idle only once its raster tiles have.
  */
+type TileSubLayerProps = {
+  fade: TileFadeProps | null;
+  opacity: number | undefined;
+  props: Partial<LayerProps>;
+};
+
+/** The props whose change keeps the tile sublayers (see `RasterFadeTileLayer.updateState`). */
+const TILE_KEEPING_PROPS = new Set(['opacity', 'hidden', 'updateTriggers']);
+
+/**
+ * Whether two prop sets differ only in `keys`. Functions are skipped, as deck.gl does not
+ * compare them unless a prop type asks for it, and so is `updateTriggers`, which deck.gl compares
+ * itself (`changeFlags.updateTriggersChanged`). Plain objects and arrays, such as `parameters`,
+ * are made again at each render with the same values, so they are compared by value.
+ */
+function changesOnly(
+  props: Record<string, unknown>,
+  oldProps: Record<string, unknown>,
+  keys: ReadonlySet<string>
+): boolean {
+  for (const key of new Set([...Object.keys(props), ...Object.keys(oldProps)])) {
+    if (keys.has(key)) {
+      continue;
+    }
+    const value = props[key];
+    const oldValue = oldProps[key];
+    if (value === oldValue || typeof value === 'function') {
+      continue;
+    }
+    if (!isPlainValue(value) || !isPlainValue(oldValue) || JSON.stringify(value) !== JSON.stringify(oldValue)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** A plain object or array, which `JSON.stringify` compares by value. */
+function isPlainValue(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    return true;
+  }
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
 export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> extends ProjectedTileLayer<
   DataT,
   ExtraPropsT & RasterFadeTileLayerProps
@@ -237,6 +285,8 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
 
   declare state: ProjectedTileLayer<DataT, ExtraPropsT & RasterFadeTileLayerProps>['state'] & {
     tileFades?: WeakMap<Tile2DHeader, TileFadeProps>;
+    /** The last props that each tile's sublayers took (see `getSubLayerPropsByTile`). */
+    tileSubLayerProps?: WeakMap<Tile2DHeader, TileSubLayerProps>;
     releasedParentImage?: Texture;
   };
 
@@ -268,10 +318,58 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
     return this.props.rasterFadeDuration! > 0 && isRasterFadeSupported(this as unknown as Layer);
   }
 
+  /**
+   * A change of `opacity` or `hidden` alone keeps the tiles' sublayers: `getSubLayerPropsByTile`
+   * gives them the new opacity, and `hidden` acts on the tile selection only. A zoom-dependent
+   * `raster-opacity` changes at each frame of a zoom, and deck.gl's `TileLayer` makes every
+   * tile's sublayers again on any prop change: a `ProjectedBitmapLayer` then builds its mesh
+   * again, on the main thread, for each tile at each frame.
+   */
+  updateState(params: UpdateParameters<this>): void {
+    const {props, oldProps, changeFlags} = params;
+    if (
+      changeFlags.propsChanged &&
+      !changeFlags.dataChanged &&
+      !changeFlags.updateTriggersChanged &&
+      changesOnly(props as Record<string, unknown>, oldProps as Record<string, unknown>, TILE_KEEPING_PROPS)
+    ) {
+      super.updateState({
+        ...params,
+        changeFlags: {...changeFlags, propsChanged: false, propsOrDataChanged: false}
+      });
+      if (props.hidden !== oldProps.hidden) {
+        // Selects the tiles again at the next update, with the tile sublayers kept.
+        this.state.tileset?.setOptions(this._getTilesetOptions());
+      }
+      return;
+    }
+    super.updateState(params);
+  }
+
+  /**
+   * The tile's fade and the layer's opacity. The tile sublayers keep the opacity that they were
+   * built with, as `updateState` does not build them again for a new opacity. The same object is
+   * returned while neither changes, so that `TileLayer` does not clone the tile's layers at every
+   * render.
+   */
   getSubLayerPropsByTile(tile: Tile2DHeader): Partial<LayerProps> | null {
-    if (!tile.content || !this.fades()) {
+    if (!tile.content) {
       return null;
     }
+    const fade = this.fades() ? this.getTileFade(tile) : null;
+    const {opacity} = this.props;
+    this.state.tileSubLayerProps ||= new WeakMap();
+    const last = this.state.tileSubLayerProps.get(tile);
+    if (last && last.fade === fade && last.opacity === opacity) {
+      return last.props;
+    }
+    const props = (fade ? {...fade, opacity} : {opacity}) as Partial<LayerProps>;
+    this.state.tileSubLayerProps.set(tile, {fade, opacity, props});
+    return props;
+  }
+
+  /** The tile's fade record. A new record starts the fade, or ends it and lets the ancestor go. */
+  private getTileFade(tile: Tile2DHeader): TileFadeProps {
     this.state.tileFades ||= new WeakMap();
     let fade = this.state.tileFades.get(tile);
     if (!fade) {
@@ -297,7 +395,7 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
       };
       this.state.tileFades.set(tile, fade);
     }
-    return fade as Partial<LayerProps>;
+    return fade;
   }
 
   /** Whether the selected tiles are loaded and their fades have been drawn to completion. */
