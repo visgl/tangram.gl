@@ -7,6 +7,7 @@ import {SharedMVTLayer, SharedTile2DLayer, SharedTileset2D} from '@deck.gl-commu
 import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport} from './projected-viewport';
 import {getTileFeaturesInLngLat} from './projected-tile-data';
+import {getFillOutlineRows, getFillRings} from './fill-rings';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';
@@ -2137,6 +2138,9 @@ class StyledMVTLayer extends SharedMVTLayer {
   } as any;
 }
 
+/** The polygon of a fill sublayer row: its rings, limited by `getFillRings`. */
+const getFillPolygon = (feature: any) => getFillRings(feature.geometry.coordinates);
+
 /**
  * A `GeoJsonLayer` that creates only the sublayers its style layer type draws. Fill, line and
  * fill-extrusion layers draw no points; a line layer draws polygons as their outlines only; and
@@ -2184,6 +2188,29 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
         ))) &&
       super.filterSubLayer(context)
     );
+  }
+
+  /**
+   * A fill draws and outlines at most `MAX_FILL_RINGS` rings of each polygon (see
+   * `getFillRings`). The features and the picked objects keep all rings, and a line layer
+   * outlines all of them.
+   */
+  updateState(params: UpdateParameters<this>): void {
+    super.updateState(params);
+    const {binary, layerProps} = this.state as {binary?: boolean; layerProps?: any};
+    if (!params.changeFlags.dataChanged || binary || !layerProps?.polygons) {
+      return;
+    }
+    layerProps.polygons.getPolygon = getFillPolygon;
+    const outline = layerProps.polygonsOutline;
+    if (this.props.filled && outline?.data) {
+      const data = getFillOutlineRows(outline.data, layerProps.polygons.data);
+      if (data !== outline.data) {
+        outline.data = data;
+        // The rows of a partial update no longer match the filtered rows: update all of them.
+        delete outline._dataDiff;
+      }
+    }
   }
 
   protected shouldRenderSubLayer(subLayerId: string, data: any): boolean {
