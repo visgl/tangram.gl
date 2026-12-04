@@ -7,6 +7,7 @@ import {SharedMVTLayer, SharedTile2DLayer, SharedTileset2D} from '@deck.gl-commu
 import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport} from './projected-viewport';
 import {getTileFeaturesInLngLat} from './projected-tile-data';
+import {getFillRings} from './fill-rings';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';
@@ -2137,6 +2138,9 @@ class StyledMVTLayer extends SharedMVTLayer {
   } as any;
 }
 
+/** The polygon of a fill sublayer row: its rings, limited by `getFillRings`. */
+const getFillPolygon = (feature: any) => getFillRings(feature.geometry.coordinates);
+
 /**
  * A `GeoJsonLayer` that creates only the sublayers its style layer type draws. Fill, line and
  * fill-extrusion layers draw no points; a line layer draws polygons as their outlines only; and
@@ -2184,6 +2188,18 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
         ))) &&
       super.filterSubLayer(context)
     );
+  }
+
+  /**
+   * The fill triangulates at most `MAX_FILL_RINGS` rings of each polygon (see `getFillRings`). The
+   * features, the picked objects and the outlines keep all rings.
+   */
+  updateState(params: Parameters<GeoJsonLayer['updateState']>[0]): void {
+    super.updateState(params);
+    const {binary, layerProps} = this.state as {binary?: boolean; layerProps?: any};
+    if (params.changeFlags.dataChanged && !binary && layerProps?.polygons) {
+      layerProps.polygons.getPolygon = getFillPolygon;
+    }
   }
 
   protected shouldRenderSubLayer(subLayerId: string, data: any): boolean {
