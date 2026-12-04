@@ -2194,7 +2194,7 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
    * The fill triangulates at most `MAX_FILL_RINGS` rings of each polygon (see `getFillRings`). The
    * features, the picked objects and the outlines keep all rings.
    */
-  updateState(params: Parameters<GeoJsonLayer['updateState']>[0]): void {
+  updateState(params: UpdateParameters<this>): void {
     super.updateState(params);
     const {binary, layerProps} = this.state as {binary?: boolean; layerProps?: any};
     if (params.changeFlags.dataChanged && !binary && layerProps?.polygons) {
