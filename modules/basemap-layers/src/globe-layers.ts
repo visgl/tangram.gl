@@ -7,7 +7,7 @@ import {SharedMVTLayer, SharedTile2DLayer, SharedTileset2D} from '@deck.gl-commu
 import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport} from './projected-viewport';
 import {getTileFeaturesInLngLat} from './projected-tile-data';
-import {getFillRings} from './fill-rings';
+import {getFillOutlineRows, getFillRings} from './fill-rings';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';
@@ -2191,14 +2191,25 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   }
 
   /**
-   * The fill triangulates at most `MAX_FILL_RINGS` rings of each polygon (see `getFillRings`). The
-   * features, the picked objects and the outlines keep all rings.
+   * A fill draws and outlines at most `MAX_FILL_RINGS` rings of each polygon (see
+   * `getFillRings`). The features and the picked objects keep all rings, and a line layer
+   * outlines all of them.
    */
   updateState(params: UpdateParameters<this>): void {
     super.updateState(params);
     const {binary, layerProps} = this.state as {binary?: boolean; layerProps?: any};
-    if (params.changeFlags.dataChanged && !binary && layerProps?.polygons) {
-      layerProps.polygons.getPolygon = getFillPolygon;
+    if (!params.changeFlags.dataChanged || binary || !layerProps?.polygons) {
+      return;
+    }
+    layerProps.polygons.getPolygon = getFillPolygon;
+    const outline = layerProps.polygonsOutline;
+    if (this.props.filled && outline?.data) {
+      const data = getFillOutlineRows(outline.data, layerProps.polygons.data);
+      if (data !== outline.data) {
+        outline.data = data;
+        // The rows of a partial update no longer match the filtered rows: update all of them.
+        delete outline._dataDiff;
+      }
     }
   }
 

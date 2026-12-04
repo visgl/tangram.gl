@@ -64,8 +64,11 @@ describe('getFillRings', () => {
 
 const SOURCES = {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}};
 
-/** Initializes a fill's geometry layer for `features` and returns its sublayers by kind. */
-function initializeFill(features: unknown[]): Record<string, any> {
+const FILL = {id: 'wood', type: 'fill', paint: {'fill-color': '#0f0'}};
+const LINE = {id: 'wood', type: 'line', paint: {'line-color': '#0f0'}};
+
+/** Initializes a style layer's geometry layer for `features` and returns its sublayers by kind. */
+function initializeFill(features: unknown[], styleLayer: Record<string, unknown> = FILL): Record<string, any> {
   const vectorLayer: any = getBasemapLayers({
     idPrefix: 'test',
     mode: 'map',
@@ -73,9 +76,7 @@ function initializeFill(features: unknown[]): Record<string, any> {
     styleDefinition: {
       version: 8,
       sources: SOURCES,
-      layers: [
-        {id: 'wood', type: 'fill', source: 'tiles', 'source-layer': 'wood', paint: {'fill-color': '#0f0'}}
-      ]
+      layers: [{...styleLayer, source: 'tiles', 'source-layer': 'wood'}]
     } as any
   }).find(layer => layer.id === 'test-tiles');
   const [layer] = [
@@ -143,10 +144,19 @@ describe('a fill of a polygon with many holes', () => {
     );
   });
 
-  test('keeps the feature and the outlines of all rings', () => {
-    const sublayers = initializeFill([feature]);
+  test('outlines the kept rings only, as MapLibre GL JS does', () => {
+    const outline = initializeFill([feature])['polygons-stroke'];
+    const kept = new Set(getFillRings(rings));
+    expect(outline.props.data).toHaveLength(MAX_FILL_RINGS);
+    for (const row of outline.props.data) {
+      expect(kept.has(row.geometry.coordinates)).toBe(true);
+    }
+  });
+
+  test('keeps all rings of the feature, and of a line layer', () => {
+    const outline = initializeFill([feature], LINE)['polygons-stroke'];
     expect(feature.geometry.coordinates).toBe(rings);
     expect(feature.geometry.coordinates).toHaveLength(601);
-    expect(sublayers['polygons-stroke'].props.data).toHaveLength(601);
+    expect(outline.props.data).toHaveLength(601);
   });
 });

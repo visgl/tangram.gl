@@ -3,9 +3,10 @@
 // Copyright (c) vis.gl contributors
 
 /**
- * The most rings of one polygon that a fill triangulates, as in MapLibre GL JS: the outer ring and
- * the largest holes. earcut slows down with the count of holes. A tile can hold a polygon with
- * thousands of them, such as a forest with its lakes, which takes seconds to triangulate.
+ * The most rings of one polygon that a fill draws: the outer ring and the largest holes. MapLibre
+ * GL JS has the same limit (`EARCUT_MAX_RINGS`) and also keeps the largest holes, but in no fixed
+ * order. earcut slows down with the count of holes. A tile can hold a polygon with thousands of
+ * them, such as a forest with its lakes, which takes seconds to triangulate.
  */
 export const MAX_FILL_RINGS = 500;
 
@@ -41,4 +42,33 @@ export function getFillRings(rings: number[][][]): number[][][] {
     fillRings.set(rings, result);
   }
   return result;
+}
+
+/** A row of a `GeoJsonLayer` sublayer: one polygon, or one ring as a line string. */
+type GeometryRow = {geometry: {coordinates: any}};
+
+/**
+ * The outline rows of a fill without the rings that `getFillRings` leaves out of its polygons. As
+ * in MapLibre GL JS, the fill outlines only the rings that it draws. Returns `outlineRows` itself
+ * when no polygon has too many rings.
+ */
+export function getFillOutlineRows<T extends GeometryRow>(
+  outlineRows: T[],
+  polygonRows: GeometryRow[]
+): T[] {
+  const dropped = new Set<number[][]>();
+  for (const row of polygonRows) {
+    const rings: number[][][] = row.geometry.coordinates;
+    if (rings.length > MAX_FILL_RINGS) {
+      const kept = new Set(getFillRings(rings));
+      for (const ring of rings) {
+        if (!kept.has(ring)) {
+          dropped.add(ring);
+        }
+      }
+    }
+  }
+  return dropped.size > 0
+    ? outlineRows.filter(row => !dropped.has(row.geometry.coordinates))
+    : outlineRows;
 }
