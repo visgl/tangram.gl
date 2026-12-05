@@ -42,9 +42,10 @@ function getRows(features: any[]) {
 type FakeWorker = {url: string; options: unknown; inputs: FillPolygons[]};
 
 /** Loads the fill worker client afresh, with workers that run the task or fail. */
-async function loadWithFakeWorker(mode: 'run' | 'fail') {
+async function loadWithFakeWorker(mode: 'run' | 'fail', cores = 4) {
   vi.resetModules();
   const workers: FakeWorker[] = [];
+  vi.stubGlobal('navigator', {hardwareConcurrency: cores});
   vi.stubGlobal(
     'Worker',
     class {
@@ -99,6 +100,20 @@ describe('triangulateTileFills', () => {
     const data = triangles.getFillPolygonData(getRows([wood]));
     expect(data?.attributes.indices).toHaveLength(6);
     expect(triangles.getFillPolygonData(getRows([road]))).toBeNull();
+  });
+
+  test('starts a worker for each core past two, from two to four', async () => {
+    for (const [cores, count] of [
+      [1, 2],
+      [4, 2],
+      [5, 3],
+      [10, 4],
+      [0, 2]
+    ]) {
+      const {client, workers} = await loadWithFakeWorker('run', cores);
+      await client.triangulateTileFills([squareFeature('wood', 0)], null);
+      expect(workers).toHaveLength(count);
+    }
   });
 
   test('spreads tiles over the workers', async () => {

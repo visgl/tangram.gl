@@ -8,10 +8,22 @@ import {flattenFillPolygons, getTileFillPolygons, setFillTriangles} from './fill
 import type {FillTaskResult} from './fill-task';
 
 /**
- * How many workers triangulate fills. Tiles arrive in bursts, and one tile can take a few hundred
- * milliseconds of earcut; two workers let a small tile pass a large one.
+ * The fewest and the most workers that triangulate fills (see `getFillWorkerCount`). Tiles arrive
+ * in bursts, and one tile can take a few hundred milliseconds of earcut; two workers let a small
+ * tile pass a large one.
  */
-const FILL_WORKER_COUNT = 2;
+const MIN_FILL_WORKERS = 2;
+const MAX_FILL_WORKERS = 4;
+
+/**
+ * The count of workers that triangulate fills: a worker for each core past two, from
+ * `MIN_FILL_WORKERS` to `MAX_FILL_WORKERS`. One core is left to the main thread and one to the
+ * workers that decode the tiles.
+ */
+function getFillWorkerCount(): number {
+  const cores = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 0;
+  return Math.min(MAX_FILL_WORKERS, Math.max(MIN_FILL_WORKERS, cores - 2));
+}
 
 /** Whether fills are triangulated in workers where workers are available. For tests. */
 let workerEnabled = true;
@@ -38,11 +50,12 @@ type FillWorkerSlot = {
  */
 class FillWorker {
   failed = false;
-  private readonly runner = new TaskRunner({maxConcurrency: FILL_WORKER_COUNT});
+  private readonly count = getFillWorkerCount();
+  private readonly runner = new TaskRunner({maxConcurrency: this.count});
   private readonly slots: FillWorkerSlot[];
 
   constructor() {
-    this.slots = Array.from({length: FILL_WORKER_COUNT}, () => ({
+    this.slots = Array.from({length: this.count}, () => ({
       task: this.runner.initializeTask(FillTask, {}, {execution: 'worker'}),
       queue: Promise.resolve(),
       pending: 0
