@@ -37,6 +37,7 @@ import {getBasemapTileFetch, type BasemapTransformRequest} from './basemap-reque
 import {
   createDemTileset,
   getBasemapLayers,
+  getFillSourceLayers,
   getInsertionError,
   getSourceLoadOptions,
   getStyleDefinitionZoomLimits,
@@ -412,6 +413,8 @@ type BasemapLayerState = {
    * `getStyleSourceLayers`), for a raster-dem source its encoding.
    */
   tilesetSourceLayers: Map<BasemapSource, string>;
+  /** The source layers that the fill layers of each vector source draw (see `getFillSourceLayers`). */
+  fillSourceLayers: Map<BasemapSource, Set<string> | null>;
   /** Loading configuration used to construct the current source caches. */
   tileLoadOptions: unknown;
   /** The `projectedMaxStretch` the current source caches select tiles with. */
@@ -528,6 +531,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       zoomKey: null,
       tilesets: new Map(),
       tilesetSourceLayers: new Map(),
+      fillSourceLayers: new Map(),
       tileLoadOptions: null,
       tileMaxStretch: null,
       tileFetch: null,
@@ -1181,6 +1185,9 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         this.state.tilesetSourceLayers.delete(source);
       }
     }
+    this.state.fillSourceLayers = new Map(
+      [...sources].map(source => [source, getFillSourceLayers(style.layers || [], style, source)])
+    );
     this.state.tileLoadOptions = this.props.loadOptions;
     this.state.tileFetch = this.props.fetch;
     this.state.tileTransformRequest = transformRequest;
@@ -1198,7 +1205,16 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         });
         loader.context = this.context;
         const gate = this.state.zoomLoadGate;
-        const loadTile = getVectorTileLoader(source, loader, geoJson);
+        const loadTile = getVectorTileLoader(source, loader, geoJson, {
+          // Read when each tile has loaded: a tile loaded in a map view draws the worker's
+          // triangles, and one loaded on a globe or in a projected view does not need them.
+          enabled: () => {
+            const layer = (this.getCurrentLayer() ?? this) as BasemapLayer;
+            const {viewport} = layer.context;
+            return !isProjectedViewport(viewport) && layer.getDrawMode(viewport) === 'map';
+          },
+          sourceLayers: () => this.state.fillSourceLayers.get(source) ?? null
+        });
         const tileset: SharedTileset2D = new SharedTileset2D({
           ...loader._getTilesetOptions(),
           adapter: getZoomGatedAdapter(

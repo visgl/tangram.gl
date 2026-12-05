@@ -62,7 +62,11 @@ for (const packageName of packages) {
     }
   }
   if (packageName === 'basemap-layers') {
-    for (const path of ['package/dist/geojson-worker.js', 'package/dist/geojson-task-worker.js']) {
+    for (const path of [
+      'package/dist/geojson-worker.js',
+      'package/dist/geojson-task-worker.js',
+      'package/dist/fill-task-worker.js'
+    ]) {
       const worker = read(path);
       if (/^\s*import\s/m.test(worker)) {
         throw new Error(`basemap-layers: ${path} has unresolved module imports.`);

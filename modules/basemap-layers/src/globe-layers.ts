@@ -8,6 +8,8 @@ import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport} from './projected-viewport';
 import {getTileFeaturesInLngLat} from './projected-tile-data';
 import {getFillOutlineRows, getFillRings} from './fill-rings';
+import {getFillPolygonData} from './fill-triangles';
+import {triangulateTileFills} from './fill-worker';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';
@@ -2194,6 +2196,9 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
    * A fill draws and outlines at most `MAX_FILL_RINGS` rings of each polygon (see
    * `getFillRings`). The features and the picked objects keep all rings, and a line layer
    * outlines all of them.
+   *
+   * In a map view, a flat fill whose polygons a worker has triangulated (see
+   * `triangulateTileFills`) draws the worker's triangles, and deck.gl does not run earcut.
    */
   updateState(params: UpdateParameters<this>): void {
     super.updateState(params);
@@ -2211,6 +2216,30 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
         delete outline._dataDiff;
       }
     }
+    if (this.drawsWorkerTriangles()) {
+      const data = getFillPolygonData(layerProps.polygons.data);
+      if (data) {
+        layerProps.polygons.data = data;
+        layerProps.polygons._normalize = false;
+        // The binary data replaces all rows.
+        delete layerProps.polygons._dataDiff;
+      }
+    }
+  }
+
+  /**
+   * Whether the fill can draw the worker's triangles: a flat fill of tile-local positions, which
+   * a map view draws without converting them on the CPU, and on WebGL. A globe and a projected
+   * view draw other positions, which have no triangles from the worker.
+   */
+  private drawsWorkerTriangles(): boolean {
+    const {filled, extruded, coordinateSystem} = this.props;
+    return (
+      Boolean(filled) &&
+      !extruded &&
+      coordinateSystem === 'cartesian' &&
+      this.context.device?.type !== 'webgpu'
+    );
   }
 
   protected shouldRenderSubLayer(subLayerId: string, data: any): boolean {
@@ -4776,11 +4805,60 @@ export function isVectorTileSource(source: BasemapSource | undefined): boolean {
 export function getVectorTileLoader(
   source: BasemapSource,
   loader: SharedMVTLayer,
-  geoJson?: GeoJsonTileOptions
+  geoJson?: GeoJsonTileOptions,
+  fills?: VectorTileFillOptions
 ): (tile: Parameters<SharedMVTLayer['getTileData']>[0]) => Promise<any> {
-  return source.type === 'geojson'
-    ? tile => getGeoJsonTileFeatures(source, tile.index, geoJson)
-    : tile => loader.getTileData(tile);
+  if (source.type === 'geojson') {
+    return tile => getGeoJsonTileFeatures(source, tile.index, geoJson);
+  }
+  if (!fills) {
+    return tile => loader.getTileData(tile);
+  }
+  return async tile => {
+    const features = await loader.getTileData(tile);
+    // In a map view, the fills of the tile are triangulated in a worker before it is drawn.
+    if (fills.enabled() && !tile.signal?.aborted) {
+      await triangulateTileFills(features, fills.sourceLayers());
+    }
+    return features;
+  };
+}
+
+/**
+ * Whether a vector source's tiles have their fills triangulated in a worker (see
+ * `triangulateTileFills`), read when each tile has loaded.
+ */
+export type VectorTileFillOptions = {
+  /**
+   * Whether the tiles are drawn in a map view, where a fill draws the worker's triangles. A
+   * globe or a projected view draws the fills from other positions, which deck.gl triangulates.
+   */
+  enabled: () => boolean;
+  /** The source layers that fill layers draw, or null for all. */
+  sourceLayers: () => ReadonlySet<string> | null;
+};
+
+/**
+ * The source layers of `source` that its flat fills draw (`fill` layers), or null when such a
+ * layer names none. Their polygons are triangulated in a worker (see `VectorTileFillOptions`).
+ */
+export function getFillSourceLayers(
+  styleLayers: readonly BasemapStyleLayer[],
+  styleDefinition: ResolvedBasemapStyle,
+  source: BasemapSource
+): Set<string> | null {
+  const names = new Set<string>();
+  for (const layer of styleLayers) {
+    if (layer.type !== 'fill' || styleDefinition.sources?.[layer.source as string] !== source) {
+      continue;
+    }
+    const sourceLayer = layer['source-layer'];
+    if (typeof sourceLayer !== 'string') {
+      return null;
+    }
+    names.add(sourceLayer);
+  }
+  return names;
 }
 
 /**
@@ -5114,6 +5192,11 @@ function getStyleLayers({
       if (!owner) {
         // Tiles decode the source layers of all of the source's runs, at every zoom.
         sourceLayers ??= getRunSourceLayers(allRuns);
+        const fillSourceLayers = getFillSourceLayers(
+          allRuns.flatMap(other => other.styleLayers),
+          styleDefinition,
+          run.source!
+        );
         const loader = new SharedMVTLayer({
           data: getSourceTileTemplates(run.source!)!,
           fetch: getBasemapTileFetch(DEFAULT_MVT_FETCH, 'arrayBuffer', transformRequest),
@@ -5128,9 +5211,12 @@ function getStyleLayers({
           ...getTilePyramidProps(run.source!),
           tileSize: run.source!.tileSize || 512,
           zoomOffset: VECTOR_TILE_ZOOM_OFFSET,
-          getTileData: getVectorTileLoader(run.source!, loader, {
-            clipToMercatorRange: mode === 'globe' || Boolean(projected)
-          })
+          getTileData: getVectorTileLoader(
+            run.source!,
+            loader,
+            {clipToMercatorRange: mode === 'globe' || Boolean(projected)},
+            {enabled: () => mode === 'map' && !projected, sourceLayers: () => fillSourceLayers}
+          )
         });
         owner = {tileset: ownedTileset, consumers: new Set()};
         ownedTilesets.set(run.source!, owner);

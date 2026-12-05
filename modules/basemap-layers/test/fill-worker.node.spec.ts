@@ -1,0 +1,199 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+/**
+ * The workers that triangulate the fills of vector tiles, exercised in Node with a fake task
+ * transport. The task itself runs as it runs in the worker.
+ */
+
+import {afterEach, describe, expect, test, vi} from 'vitest';
+import {FillTask} from '../src/fill-task';
+import type {FillPolygons} from '../src/fill-triangles';
+
+/** A feature of the source layer `layerName` with a square polygon. */
+function squareFeature(layerName: string, x: number) {
+  return {
+    type: 'Feature',
+    geometry: {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [x, 0],
+          [x + 0.1, 0],
+          [x + 0.1, 0.1],
+          [x, 0.1],
+          [x, 0]
+        ]
+      ]
+    },
+    properties: {layerName}
+  };
+}
+
+/** The polygon rows of `GeoJsonLayer` for `features`. */
+function getRows(features: any[]) {
+  return features.map((feature, index) => ({
+    geometry: feature.geometry,
+    __source: {object: feature, index}
+  }));
+}
+
+type FakeWorker = {url: string; options: unknown; inputs: FillPolygons[]};
+
+/** Loads the fill worker client afresh, with workers that run the task or fail. */
+async function loadWithFakeWorker(mode: 'run' | 'fail') {
+  vi.resetModules();
+  const workers: FakeWorker[] = [];
+  vi.stubGlobal(
+    'Worker',
+    class {
+      constructor(url: URL, options: unknown) {
+        workers.push({url: String(url), options, inputs: []});
+      }
+    }
+  );
+  let terminated = 0;
+  vi.doMock('@math.gl/tasks', () => ({
+    TaskRunner: class {
+      async initializeTask(task: {worker: {create: () => unknown}}) {
+        task.worker.create();
+        const worker = workers[workers.length - 1];
+        return {
+          runTask: async (input: FillPolygons, controls: unknown) => {
+            expect(controls).toEqual({inputOwnership: 'transfer', outputOwnership: 'transfer'});
+            if (mode === 'fail') throw new Error('worker failed');
+            worker.inputs.push(input);
+            return FillTask.process(structuredClone(input));
+          }
+        };
+      }
+      async terminate() {
+        terminated++;
+      }
+    }
+  }));
+  const client = await import('../src/fill-worker');
+  const triangles = await import('../src/fill-triangles');
+  const layers = await import('../src/globe-layers');
+  return {client, triangles, layers, workers, getTerminated: () => terminated};
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.doUnmock('@math.gl/tasks');
+});
+
+describe('triangulateTileFills', () => {
+  test('triangulates the polygons of fill source layers in module workers', async () => {
+    const {client, triangles, workers} = await loadWithFakeWorker('run');
+    const wood = squareFeature('wood', 0);
+    const road = squareFeature('road', 0.5);
+    await client.triangulateTileFills([wood, road], new Set(['wood']));
+    expect(workers).toHaveLength(2);
+    for (const worker of workers) {
+      expect(worker.url).toMatch(/\/fill-task-worker\.js$/);
+      expect(worker.options).toEqual({type: 'module'});
+    }
+    expect(workers.flatMap(worker => worker.inputs).map(input => input.polygonStarts.length)).toEqual([2]);
+    const data = triangles.getFillPolygonData(getRows([wood]));
+    expect(data?.attributes.indices).toHaveLength(6);
+    expect(triangles.getFillPolygonData(getRows([road]))).toBeNull();
+  });
+
+  test('spreads tiles over the workers', async () => {
+    const {client, workers} = await loadWithFakeWorker('run');
+    await Promise.all([
+      client.triangulateTileFills([squareFeature('wood', 0)], null),
+      client.triangulateTileFills([squareFeature('wood', 0.2)], null)
+    ]);
+    expect(workers.map(worker => worker.inputs.length)).toEqual([1, 1]);
+  });
+
+  test('leaves the fills to the main thread when the worker fails', async () => {
+    const {client, triangles, getTerminated} = await loadWithFakeWorker('fail');
+    const wood = squareFeature('wood', 0);
+    await client.triangulateTileFills([wood], null);
+    expect(getTerminated()).toBe(1);
+    expect(triangles.getFillPolygonData(getRows([wood]))).toBeNull();
+    // Later tiles do not wait for a failed worker.
+    await client.triangulateTileFills([squareFeature('wood', 0.3)], null);
+    expect(getTerminated()).toBe(1);
+  });
+
+  test('leaves the fills to the main thread without workers', async () => {
+    vi.resetModules();
+    const client = await import('../src/fill-worker');
+    const triangles = await import('../src/fill-triangles');
+    const wood = squareFeature('wood', 0);
+    await client.triangulateTileFills([wood], null);
+    expect(triangles.getFillPolygonData(getRows([wood]))).toBeNull();
+  });
+
+  test('can be turned off for tests', async () => {
+    const {client, triangles, workers} = await loadWithFakeWorker('run');
+    client.setFillWorkerEnabled(false);
+    const wood = squareFeature('wood', 0);
+    await client.triangulateTileFills([wood], null);
+    expect(workers).toHaveLength(0);
+    expect(triangles.getFillPolygonData(getRows([wood]))).toBeNull();
+  });
+});
+
+describe('getVectorTileLoader', () => {
+  const source = {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']} as any;
+
+  test('triangulates the fills of a tile loaded in a map view', async () => {
+    const {triangles, layers} = await loadWithFakeWorker('run');
+    const features = [squareFeature('wood', 0)];
+    const loader = {getTileData: async () => features} as any;
+    const load = layers.getVectorTileLoader(source, loader, undefined, {
+      enabled: () => true,
+      sourceLayers: () => new Set(['wood'])
+    });
+    expect(await load({index: {x: 0, y: 0, z: 0}} as any)).toBe(features);
+    expect(triangles.getFillPolygonData(getRows(features))).not.toBeNull();
+  });
+
+  test('leaves a tile loaded in another view, or cancelled, to the main thread', async () => {
+    const {triangles, layers, workers} = await loadWithFakeWorker('run');
+    const features = [squareFeature('wood', 0)];
+    const loader = {getTileData: async () => features} as any;
+    const fills = {enabled: () => false, sourceLayers: () => null};
+    await layers.getVectorTileLoader(source, loader, undefined, fills)({} as any);
+    const signal = AbortSignal.abort();
+    await layers.getVectorTileLoader(source, loader, undefined, {...fills, enabled: () => true})({
+      signal
+    } as any);
+    expect(workers.flatMap(worker => worker.inputs)).toHaveLength(0);
+    expect(triangles.getFillPolygonData(getRows(features))).toBeNull();
+  });
+});
+
+describe('getFillSourceLayers', () => {
+  test('lists the source layers of the fill layers of a source', async () => {
+    const {getFillSourceLayers} = await import('../src/globe-layers');
+    const tiles = {type: 'vector'};
+    const other = {type: 'vector'};
+    const style = {version: 8, sources: {tiles, other}, layers: []} as any;
+    const layer = (type: string, sourceId: string, sourceLayer?: string) => ({
+      id: `${type}-${sourceLayer}`,
+      type,
+      source: sourceId,
+      ...(sourceLayer ? {'source-layer': sourceLayer} : {})
+    });
+    const styleLayers = [
+      layer('fill', 'tiles', 'water'),
+      layer('fill', 'tiles', 'landcover'),
+      layer('fill-extrusion', 'tiles', 'building'),
+      layer('line', 'tiles', 'road'),
+      layer('fill', 'other', 'park')
+    ] as any[];
+    expect(getFillSourceLayers(styleLayers, style, tiles as any)).toEqual(
+      new Set(['water', 'landcover'])
+    );
+    expect(
+      getFillSourceLayers([...styleLayers, layer('fill', 'tiles')] as any[], style, tiles as any)
+    ).toBeNull();
+  });
+});
