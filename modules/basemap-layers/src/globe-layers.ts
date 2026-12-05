@@ -8,6 +8,10 @@ import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport} from './projected-viewport';
 import {getTileFeaturesInLngLat} from './projected-tile-data';
 import {getFillOutlineRows, getFillRings} from './fill-rings';
+import {getFillPolygonData, type FillProjection} from './fill-triangles';
+import {getPathPositionData} from './path-positions';
+import {getFillProjection} from './fill-projection';
+import {triangulateTileFills} from './fill-worker';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';
@@ -2142,6 +2146,30 @@ class StyledMVTLayer extends SharedMVTLayer {
 const getFillPolygon = (feature: any) => getFillRings(feature.geometry.coordinates);
 
 /**
+ * Draws a path sublayer (`lines` or `polygonsOutline` of `GeoJsonLayer`'s sublayer props) from the
+ * projected worker's positions in `projection`, in the view's projection, where it has them for
+ * every row (see `getPathPositionData`); else from the rows, which deck.gl converts on the CPU.
+ */
+function updatePathPositions(
+  paths: any,
+  rows: any[] | undefined,
+  projection: string | undefined
+): void {
+  const data = rows && projection ? getPathPositionData(rows, projection) : null;
+  if (data) {
+    paths.data = data;
+    paths.coordinateSystem = projection;
+  } else if (rows && paths.data !== rows) {
+    paths.data = rows;
+    delete paths.coordinateSystem;
+  } else {
+    return;
+  }
+  // The binary data replaces all rows.
+  delete paths._dataDiff;
+}
+
+/**
  * A `GeoJsonLayer` that creates only the sublayers its style layer type draws. Fill, line and
  * fill-extrusion layers draw no points; a line layer draws polygons as their outlines only; and
  * `drawsLineStrings: false` leaves out line strings, which a fill without an outline would draw
@@ -2194,23 +2222,116 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
    * A fill draws and outlines at most `MAX_FILL_RINGS` rings of each polygon (see
    * `getFillRings`). The features and the picked objects keep all rings, and a line layer
    * outlines all of them.
+   *
+   * A flat fill whose polygons a worker has triangulated (see `triangulateTileFills`) draws the
+   * worker's triangles, and deck.gl does not run earcut. In a projected view, the worker's
+   * positions are in the view's projection, and deck.gl does not convert them on the CPU. The
+   * same holds for the lines and outlines whose paths the projected worker has converted.
    */
   updateState(params: UpdateParameters<this>): void {
     super.updateState(params);
-    const {binary, layerProps} = this.state as {binary?: boolean; layerProps?: any};
-    if (!params.changeFlags.dataChanged || binary || !layerProps?.polygons) {
+    const state = this.state as {
+      binary?: boolean;
+      layerProps?: any;
+      fillRows?: any[];
+      fillProjection?: string | null;
+      pathRows?: {lines?: any[]; polygonsOutline?: any[]};
+      pathProjection?: string | null;
+    };
+    const {binary, layerProps} = state;
+    if (binary || !layerProps?.polygons) {
       return;
     }
-    layerProps.polygons.getPolygon = getFillPolygon;
-    const outline = layerProps.polygonsOutline;
-    if (this.props.filled && outline?.data) {
-      const data = getFillOutlineRows(outline.data, layerProps.polygons.data);
-      if (data !== outline.data) {
-        outline.data = data;
-        // The rows of a partial update no longer match the filtered rows: update all of them.
-        delete outline._dataDiff;
+    const dataChanged = Boolean(params.changeFlags.dataChanged);
+    if (dataChanged) {
+      layerProps.polygons.getPolygon = getFillPolygon;
+      const outline = layerProps.polygonsOutline;
+      if (this.props.filled && outline?.data) {
+        const data = getFillOutlineRows(outline.data, layerProps.polygons.data);
+        if (data !== outline.data) {
+          outline.data = data;
+          // The rows of a partial update no longer match the filtered rows: update all of them.
+          delete outline._dataDiff;
+        }
+      }
+      state.fillRows = layerProps.polygons.data;
+      state.pathRows = {lines: layerProps.lines?.data, polygonsOutline: outline?.data};
+    }
+    // A projected view of another projection draws the same rows from other positions.
+    const projection = this.getWorkerTrianglesProjection();
+    if (dataChanged || projection !== state.fillProjection) {
+      state.fillProjection = projection;
+      this.updateFillTriangles(layerProps.polygons, state.fillRows, projection);
+    }
+    const pathProjection = this.getWorkerPathsProjection();
+    if (dataChanged || pathProjection !== state.pathProjection) {
+      state.pathProjection = pathProjection;
+      for (const key of ['lines', 'polygonsOutline'] as const) {
+        if (layerProps[key]) {
+          updatePathPositions(layerProps[key], state.pathRows?.[key], pathProjection);
+        }
       }
     }
+  }
+
+  /** Draws the fill from the worker's triangles for `projection`, where it has them, else the rows. */
+  private updateFillTriangles(
+    polygons: any,
+    rows: any[] | undefined,
+    projection: string | null | undefined
+  ): void {
+    const data = rows && projection !== undefined ? getFillPolygonData(rows, projection) : null;
+    if (data) {
+      polygons.data = data;
+      polygons._normalize = false;
+      if (projection) {
+        polygons.coordinateSystem = projection;
+      } else {
+        delete polygons.coordinateSystem;
+      }
+    } else if (rows && polygons.data !== rows) {
+      polygons.data = rows;
+      delete polygons._normalize;
+      delete polygons.coordinateSystem;
+    } else {
+      return;
+    }
+    // The binary data replaces all rows.
+    delete polygons._dataDiff;
+  }
+
+  /**
+   * Where the fill can draw the worker's triangles: `null` for a flat fill of tile-local
+   * positions, which a map view draws without converting them on the CPU; the signature of the
+   * projection of a projected view, for a flat fill of longitude/latitude positions; else
+   * `undefined`. A globe, an extrusion and WebGPU draw the fill from deck.gl's triangles.
+   */
+  private getWorkerTrianglesProjection(): string | null | undefined {
+    const {filled, extruded, coordinateSystem} = this.props;
+    if (!filled || extruded || this.context.device?.type === 'webgpu') {
+      return undefined;
+    }
+    if (coordinateSystem === 'cartesian') {
+      return null;
+    }
+    if (coordinateSystem === 'lnglat') {
+      return getFillProjection(this.context.viewport)?.crs;
+    }
+    return undefined;
+  }
+
+  /**
+   * The signature of the projection of a projected view, in which the lines and outlines of
+   * longitude/latitude positions can draw the projected worker's positions; else `undefined`. A
+   * map view draws tile-local positions without a conversion on the CPU. A globe, an extrusion and
+   * WebGPU draw the paths from deck.gl's conversion.
+   */
+  private getWorkerPathsProjection(): string | undefined {
+    const {extruded, coordinateSystem} = this.props;
+    if (extruded || coordinateSystem !== 'lnglat' || this.context.device?.type === 'webgpu') {
+      return undefined;
+    }
+    return getFillProjection(this.context.viewport)?.crs;
   }
 
   protected shouldRenderSubLayer(subLayerId: string, data: any): boolean {
@@ -4776,11 +4897,90 @@ export function isVectorTileSource(source: BasemapSource | undefined): boolean {
 export function getVectorTileLoader(
   source: BasemapSource,
   loader: SharedMVTLayer,
-  geoJson?: GeoJsonTileOptions
+  geoJson?: GeoJsonTileOptions,
+  fills?: VectorTileFillOptions
 ): (tile: Parameters<SharedMVTLayer['getTileData']>[0]) => Promise<any> {
-  return source.type === 'geojson'
-    ? tile => getGeoJsonTileFeatures(source, tile.index, geoJson)
-    : tile => loader.getTileData(tile);
+  if (source.type === 'geojson') {
+    return tile => getGeoJsonTileFeatures(source, tile.index, geoJson);
+  }
+  if (!fills) {
+    return tile => loader.getTileData(tile);
+  }
+  return async tile => {
+    const features = await loader.getTileData(tile);
+    // In a map view and a projected view, the fills of the tile are triangulated in a worker
+    // before it is drawn.
+    const target = tile.signal?.aborted ? null : fills.target();
+    if (target) {
+      const {projection} = target;
+      // A projected view draws the densified longitude/latitude features of the tile.
+      const fillFeatures =
+        projection && Array.isArray(features) && tile.index
+          ? getTileFeaturesInLngLat(features, tile.index)
+          : features;
+      // A projected view also converts the tile's lines and rings in the worker.
+      const pathSourceLayers = projection && fills.pathSourceLayers ? fills.pathSourceLayers() : undefined;
+      await triangulateTileFills(fillFeatures, fills.sourceLayers(), projection, pathSourceLayers);
+    }
+    return features;
+  };
+}
+
+/**
+ * Whether a vector source's tiles have their fills triangulated in a worker (see
+ * `triangulateTileFills`), read when each tile has loaded.
+ */
+export type VectorTileFillOptions = {
+  /**
+   * Where the tiles are drawn, if a fill can draw the worker's triangles there: in a map view
+   * (no projection), or in a projected view (its projection). Null on a globe, which draws the
+   * fills from positions that deck.gl cuts and triangulates.
+   */
+  target: () => {projection: FillProjection | null} | null;
+  /** The source layers that fill layers draw, or null for all. */
+  sourceLayers: () => ReadonlySet<string> | null;
+  /**
+   * The source layers whose lines and rings line layers and fill outlines draw, or null for all
+   * (see `getPathSourceLayers`). In a projected view, the worker converts their positions too.
+   */
+  pathSourceLayers?: () => ReadonlySet<string> | null;
+};
+
+/**
+ * The source layers of `source` that its flat fills draw (`fill` layers), or null when such a
+ * layer names none. Their polygons are triangulated in a worker (see `VectorTileFillOptions`).
+ */
+export function getFillSourceLayers(
+  styleLayers: readonly BasemapStyleLayer[],
+  styleDefinition: ResolvedBasemapStyle,
+  source: BasemapSource,
+  types: readonly string[] = ['fill']
+): Set<string> | null {
+  const names = new Set<string>();
+  for (const layer of styleLayers) {
+    if (!types.includes(layer.type) || styleDefinition.sources?.[layer.source as string] !== source) {
+      continue;
+    }
+    const sourceLayer = layer['source-layer'];
+    if (typeof sourceLayer !== 'string') {
+      return null;
+    }
+    names.add(sourceLayer);
+  }
+  return names;
+}
+
+/**
+ * The source layers of `source` whose lines and rings path sublayers draw: those of its `line`
+ * layers, and of its `fill` layers, which draw outlines. Null when such a layer names none. In a
+ * projected view their positions are converted in a worker (see `VectorTileFillOptions`).
+ */
+export function getPathSourceLayers(
+  styleLayers: readonly BasemapStyleLayer[],
+  styleDefinition: ResolvedBasemapStyle,
+  source: BasemapSource
+): Set<string> | null {
+  return getFillSourceLayers(styleLayers, styleDefinition, source, ['line', 'fill']);
 }
 
 /**
@@ -5114,6 +5314,11 @@ function getStyleLayers({
       if (!owner) {
         // Tiles decode the source layers of all of the source's runs, at every zoom.
         sourceLayers ??= getRunSourceLayers(allRuns);
+        const fillSourceLayers = getFillSourceLayers(
+          allRuns.flatMap(other => other.styleLayers),
+          styleDefinition,
+          run.source!
+        );
         const loader = new SharedMVTLayer({
           data: getSourceTileTemplates(run.source!)!,
           fetch: getBasemapTileFetch(DEFAULT_MVT_FETCH, 'arrayBuffer', transformRequest),
@@ -5128,9 +5333,16 @@ function getStyleLayers({
           ...getTilePyramidProps(run.source!),
           tileSize: run.source!.tileSize || 512,
           zoomOffset: VECTOR_TILE_ZOOM_OFFSET,
-          getTileData: getVectorTileLoader(run.source!, loader, {
-            clipToMercatorRange: mode === 'globe' || Boolean(projected)
-          })
+          getTileData: getVectorTileLoader(
+            run.source!,
+            loader,
+            {clipToMercatorRange: mode === 'globe' || Boolean(projected)},
+            {
+              // These layers do not know the projection of a projected view.
+              target: () => (mode === 'map' && !projected ? {projection: null} : null),
+              sourceLayers: () => fillSourceLayers
+            }
+          )
         });
         owner = {tileset: ownedTileset, consumers: new Set()};
         ownedTilesets.set(run.source!, owner);
