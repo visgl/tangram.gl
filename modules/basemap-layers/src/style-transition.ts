@@ -46,6 +46,16 @@ type PaintTransitionStep = {
 type GlobalState = Readonly<Record<string, unknown>> | undefined;
 
 /**
+ * A key of a global state that keeps all its values apart: JSON writes `NaN`, `Infinity` and
+ * `-Infinity` as `null`, so a non-finite number is written as a string of its own.
+ */
+function getGlobalStateKey(globalState: Readonly<Record<string, unknown>>): string {
+  return JSON.stringify(globalState, (_key, value) =>
+    typeof value === 'number' && !Number.isFinite(value) ? `number:${value}` : value
+  );
+}
+
+/**
  * The holder to evaluate a step on: with a global state, a copy of the step's holder that reads it
  * (see `bindStyleGlobalState`). The copy is made again only when the state changes, so that its
  * compiled value stays in the cache while the state is the same.
@@ -54,7 +64,7 @@ function getStepHolder(step: PaintTransitionStep, globalState: GlobalState): {pa
   if (!globalState) {
     return step.holder;
   }
-  const key = JSON.stringify(globalState);
+  const key = getGlobalStateKey(globalState);
   if (step.bound?.key !== key) {
     const holder = {paint: step.holder.paint};
     bindStyleGlobalState(holder, globalState);

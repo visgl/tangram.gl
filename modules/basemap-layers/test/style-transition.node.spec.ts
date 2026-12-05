@@ -553,3 +553,14 @@ describe('PaintTransitions with global state', () => {
     expect(changed).toBeCloseTo(0.4);
   });
 });
+
+describe('PaintTransitions with non-finite global state', () => {
+  test('reads a change between Infinity and -Infinity in a running transition', () => {
+    const opacity = ['case', ['>', ['global-state', 'o'], 0], 0.2, 0.8];
+    const to = styleOf({paint: {'fill-opacity': opacity}});
+    const transitions = startTransition(styleOf({paint: {'fill-opacity': 0}}), to);
+    transitions.apply(to, 10, 1150, {o: Infinity});
+    const changed = transitions.apply(to, 10, 1150, {o: -Infinity}).layers[0].paint?.['fill-opacity'];
+    expect(changed).toBeCloseTo(0.4);
+  });
+});
