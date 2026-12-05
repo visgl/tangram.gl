@@ -147,6 +147,48 @@ describe('triangulateTileFills', () => {
     expect(triangles.getFillPolygonData(getRows([lngLatWood]), UTM)).not.toBeNull();
   });
 
+  test('converts the paths of a projected tile in the projected workers', async () => {
+    const {client, workers} = await loadWithFakeWorker('run');
+    const paths = await import('../src/path-positions');
+    const wood = squareFeature('wood', 10);
+    const road = {
+      type: 'Feature',
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [10, 60],
+          [10.1, 60.1]
+        ]
+      },
+      properties: {layerName: 'road'}
+    };
+    await client.triangulateTileFills([wood, road], new Set(['wood']), UTM_PROJECTION, new Set(['road', 'wood']));
+    const [input] = workers.flatMap(worker => worker.inputs) as any[];
+    expect(input.paths.pathStarts).toEqual(new Uint32Array([0, 5, 7]));
+    const lineRows = getRows([road]);
+    const data = paths.getPathPositionData(lineRows, UTM);
+    expect(data?.attributes.getPath.value).toHaveLength(6);
+    // Projected positions, in metres.
+    expect(data!.attributes.getPath.value[0]).toBeGreaterThan(1000);
+    const ringRows = getRows([{geometry: {coordinates: wood.geometry.coordinates[0]}}]);
+    expect(paths.getPathPositionData(ringRows, UTM)).not.toBeNull();
+  });
+
+  test('converts no paths for a map view, or without path source layers', async () => {
+    const {client, workers} = await loadWithFakeWorker('run');
+    const paths = await import('../src/path-positions');
+    const wood = squareFeature('wood', 0);
+    await client.triangulateTileFills([wood], null, null, null);
+    const lngLatWood = squareFeature('wood', 10);
+    await client.triangulateTileFills([lngLatWood], null, UTM_PROJECTION);
+    expect(workers.flatMap(worker => worker.inputs).map((input: any) => input.paths)).toEqual([
+      undefined,
+      undefined
+    ]);
+    const ringRows = getRows([{geometry: {coordinates: lngLatWood.geometry.coordinates[0]}}]);
+    expect(paths.getPathPositionData(ringRows, UTM)).toBeNull();
+  });
+
   test('leaves projected fills to the main thread when the projected workers fail', async () => {
     const {client, triangles, getTerminated} = await loadWithFakeWorker(
       'run',
@@ -243,6 +285,24 @@ describe('getVectorTileLoader', () => {
     expect(Math.abs(data!.attributes.getPolygon.value[0])).toBeGreaterThan(1000);
   });
 
+  test('converts the paths of a tile loaded in a projected view only', async () => {
+    const {layers, workers} = await loadWithFakeWorker('run');
+    const projection = {crs: UTM, unitsPerWorldUnit: [1e-5, 1e-5, 1e-5]};
+    const features = [squareFeature('wood', 0)];
+    const loader = {getTileData: async () => features} as any;
+    const pathSourceLayers = vi.fn(() => new Set(['wood']));
+    for (const target of [{projection: null}, {projection}]) {
+      await layers.getVectorTileLoader(source, loader, undefined, {
+        target: () => target,
+        sourceLayers: () => new Set(['wood']),
+        pathSourceLayers
+      })({index: {x: 135, y: 72, z: 8}} as any);
+    }
+    expect(pathSourceLayers).toHaveBeenCalledTimes(1);
+    const inputs = workers.flatMap(worker => worker.inputs) as any[];
+    expect(inputs.map(input => Boolean(input.paths))).toEqual([false, true]);
+  });
+
   test('leaves a tile loaded in another view, or cancelled, to the main thread', async () => {
     const {triangles, layers, workers} = await loadWithFakeWorker('run');
     const features = [squareFeature('wood', 0)];
@@ -256,6 +316,28 @@ describe('getVectorTileLoader', () => {
     })({signal} as any);
     expect(workers.flatMap(worker => worker.inputs)).toHaveLength(0);
     expect(triangles.getFillPolygonData(getRows(features))).toBeNull();
+  });
+});
+
+describe('getPathSourceLayers', () => {
+  test('lists the source layers of the line and fill layers of a source', async () => {
+    const {getPathSourceLayers} = await import('../src/globe-layers');
+    const tiles = {type: 'vector'};
+    const style = {version: 8, sources: {tiles}, layers: []} as any;
+    const layer = (type: string, sourceLayer?: string) => ({
+      id: `${type}-${sourceLayer}`,
+      type,
+      source: 'tiles',
+      ...(sourceLayer ? {'source-layer': sourceLayer} : {})
+    });
+    const styleLayers = [
+      layer('fill', 'water'),
+      layer('line', 'road'),
+      layer('fill-extrusion', 'building'),
+      layer('symbol', 'place')
+    ] as any[];
+    expect(getPathSourceLayers(styleLayers, style, tiles as any)).toEqual(new Set(['water', 'road']));
+    expect(getPathSourceLayers([...styleLayers, layer('line')] as any[], style, tiles as any)).toBeNull();
   });
 });
 

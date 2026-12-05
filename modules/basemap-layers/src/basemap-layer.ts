@@ -39,6 +39,7 @@ import {
   createDemTileset,
   getBasemapLayers,
   getFillSourceLayers,
+  getPathSourceLayers,
   getInsertionError,
   getSourceLoadOptions,
   getStyleDefinitionZoomLimits,
@@ -416,6 +417,8 @@ type BasemapLayerState = {
   tilesetSourceLayers: Map<BasemapSource, string>;
   /** The source layers that the fill layers of each vector source draw (see `getFillSourceLayers`). */
   fillSourceLayers: Map<BasemapSource, Set<string> | null>;
+  /** The source layers whose paths line layers and fill outlines draw (see `getPathSourceLayers`). */
+  pathSourceLayers: Map<BasemapSource, Set<string> | null>;
   /** Loading configuration used to construct the current source caches. */
   tileLoadOptions: unknown;
   /** The `projectedMaxStretch` the current source caches select tiles with. */
@@ -533,6 +536,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       tilesets: new Map(),
       tilesetSourceLayers: new Map(),
       fillSourceLayers: new Map(),
+      pathSourceLayers: new Map(),
       tileLoadOptions: null,
       tileMaxStretch: null,
       tileFetch: null,
@@ -1189,6 +1193,9 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     this.state.fillSourceLayers = new Map(
       [...sources].map(source => [source, getFillSourceLayers(style.layers || [], style, source)])
     );
+    this.state.pathSourceLayers = new Map(
+      [...sources].map(source => [source, getPathSourceLayers(style.layers || [], style, source)])
+    );
     this.state.tileLoadOptions = this.props.loadOptions;
     this.state.tileFetch = this.props.fetch;
     this.state.tileTransformRequest = transformRequest;
@@ -1218,7 +1225,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
             }
             return layer.getDrawMode(viewport) === 'map' ? {projection: null} : null;
           },
-          sourceLayers: () => this.state.fillSourceLayers.get(source) ?? null
+          sourceLayers: () => this.state.fillSourceLayers.get(source) ?? null,
+          pathSourceLayers: () => this.state.pathSourceLayers.get(source) ?? null
         });
         const tileset: SharedTileset2D = new SharedTileset2D({
           ...loader._getTilesetOptions(),

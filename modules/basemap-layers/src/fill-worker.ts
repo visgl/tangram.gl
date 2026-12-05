@@ -4,7 +4,7 @@
 
 import {TaskRunner, type InitializedTask} from '@math.gl/tasks';
 import {FillTask} from './fill-task';
-import {ProjectedFillTask} from './projected-fill-task';
+import {ProjectedFillTask, type ProjectedFillInput} from './projected-fill-task';
 import {
   flattenFillPolygons,
   getTileFillPolygons,
@@ -12,6 +12,7 @@ import {
   type FillProjection
 } from './fill-triangles';
 import type {FillTaskResult} from './fill-task';
+import {flattenPaths, getTilePaths, setProjectedPaths} from './path-positions';
 
 /**
  * The fewest and the most workers that triangulate fills (see `getFillWorkerCount`). Tiles arrive
@@ -74,18 +75,27 @@ class FillWorker {
   /**
    * Triangulates the polygons of a tile's fills in the worker with the fewest pending tiles, and
    * keeps their triangles for the fill sublayers (see `getFillPolygonData`). With a projection,
-   * the polygons are longitude/latitude, and the worker converts them to the projection.
+   * the polygons are longitude/latitude, and the worker converts them to the projection; it also
+   * converts `paths`, and keeps their positions for the path sublayers (see
+   * `getPathPositionData`).
    */
-  triangulate(polygons: number[][][][], projection: FillProjection | null): Promise<void> {
+  triangulate(
+    polygons: number[][][][],
+    projection: FillProjection | null,
+    paths: number[][][] = []
+  ): Promise<void> {
     const slot = this.slots.reduce((a, b) => (b.pending < a.pending ? b : a));
     slot.pending++;
     const operation = slot.queue.then(async () => {
       if (this.failed) return;
       let result: FillTaskResult;
       try {
-        const input = flattenFillPolygons(polygons);
+        const input: ProjectedFillInput = flattenFillPolygons(polygons);
         if (projection) {
           input.projection = projection;
+          if (paths.length > 0) {
+            input.paths = flattenPaths(paths);
+          }
         }
         const task = await slot.task;
         result = await task.runTask(input, {
@@ -100,6 +110,9 @@ class FillWorker {
       // A polygon the worker could not triangulate is drawn as before.
       if ('triangles' in result) {
         setFillTriangles(polygons, result.triangles);
+        if (result.paths) {
+          setProjectedPaths(paths, result.paths);
+        }
       }
     });
     slot.queue = operation.finally(() => {
@@ -138,14 +151,17 @@ function getFillWorker(task: FillWorkerTask): FillWorker | null {
 /**
  * Triangulates the fills of a vector tile's features in a worker: the polygons of the features of
  * `sourceLayers`, or of all features when it is null. The features are tile-local, or, with the
- * projection of a projected view, longitude/latitude (see `getTileFeaturesInLngLat`). Resolves
- * when their triangles are kept, or at once where no worker can start; a fill sublayer whose
- * polygons have no triangles from the worker triangulates them on the main thread, as before.
+ * projection of a projected view, longitude/latitude (see `getTileFeaturesInLngLat`). In a
+ * projected view, the worker also converts the lines and rings of the features of
+ * `pathSourceLayers` (null for all, `undefined` for none) to the projection. Resolves when their
+ * triangles and positions are kept, or at once where no worker can start; a sublayer whose rows
+ * have nothing from the worker is drawn on the main thread, as before.
  */
 export async function triangulateTileFills(
   features: unknown,
   sourceLayers: ReadonlySet<string> | null,
-  projection: FillProjection | null = null
+  projection: FillProjection | null = null,
+  pathSourceLayers?: ReadonlySet<string> | null
 ): Promise<void> {
   if (!Array.isArray(features)) {
     return;
@@ -155,7 +171,9 @@ export async function triangulateTileFills(
     return;
   }
   const polygons = getTileFillPolygons(features, sourceLayers);
-  if (polygons.length > 0) {
-    await worker.triangulate(polygons, projection);
+  const paths =
+    projection && pathSourceLayers !== undefined ? getTilePaths(features, pathSourceLayers) : [];
+  if (polygons.length > 0 || paths.length > 0) {
+    await worker.triangulate(polygons, projection, paths);
   }
 }

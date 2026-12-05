@@ -4,9 +4,13 @@
 
 import type {Task} from '@math.gl/tasks';
 import {triangulateFillPolygons, type FillPolygons, type FillTriangles} from './fill-triangles';
+import type {ProjectedPaths} from './path-positions';
 
-/** The triangles of the fills of a tile, or why they could not be made. */
-export type FillTaskResult = {triangles: FillTriangles} | {error: string};
+/**
+ * The triangles of the fills of a tile, and in a projected view the projected positions of its
+ * paths, or why they could not be made.
+ */
+export type FillTaskResult = {triangles: FillTriangles; paths?: ProjectedPaths} | {error: string};
 
 /**
  * Triangulates the fills of a vector tile in a map view with earcut in a worker (see
