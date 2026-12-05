@@ -1210,7 +1210,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
           // triangles, and one loaded on a globe or in a projected view does not need them.
           enabled: () => {
             const layer = (this.getCurrentLayer() ?? this) as BasemapLayer;
-            const {viewport} = layer.context;
+            const viewport = layer.context?.viewport;
             return !isProjectedViewport(viewport) && layer.getDrawMode(viewport) === 'map';
           },
           sourceLayers: () => this.state.fillSourceLayers.get(source) ?? null

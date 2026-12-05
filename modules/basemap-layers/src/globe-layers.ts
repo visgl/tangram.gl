@@ -4817,7 +4817,7 @@ export function getVectorTileLoader(
   return async tile => {
     const features = await loader.getTileData(tile);
     // In a map view, the fills of the tile are triangulated in a worker before it is drawn.
-    if (fills.enabled() && !tile.signal?.aborted) {
+    if (!tile.signal?.aborted && fills.enabled()) {
       await triangulateTileFills(features, fills.sourceLayers());
     }
     return features;

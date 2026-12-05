@@ -60,8 +60,9 @@ class FillWorker {
       if (this.failed) return;
       let result: FillTaskResult;
       try {
+        const input = flattenFillPolygons(polygons);
         const task = await slot.task;
-        result = await task.runTask(flattenFillPolygons(polygons), {
+        result = await task.runTask(input, {
           inputOwnership: 'transfer',
           outputOwnership: 'transfer'
         });
