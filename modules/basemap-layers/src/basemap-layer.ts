@@ -1377,8 +1377,15 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     // The paint values of this frame of the paint transitions, then the global state. The
     // transitions run first: they follow the style layers of `resolvedStyle` by their objects,
     // and a style layer that reads the global state is a copy (see `getStyleWithGlobalState`).
+    // A transition step that reads the global state is evaluated with it.
+    const globalStateValues = getGlobalStateValues(styleWithSourceData, this.props.globalState);
     const resolvedStyle = getStyleWithGlobalState(
-      this.state.paintTransitions.apply(styleWithSourceData, zoom, this.getTransitionTime()),
+      this.state.paintTransitions.apply(
+        styleWithSourceData,
+        zoom,
+        this.getTransitionTime(),
+        globalStateValues
+      ),
       this.props.globalState,
       this.state.globalStateCache
     );

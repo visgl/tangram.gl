@@ -523,3 +523,33 @@ describe('fill-extrusion height transitions', () => {
     expect(last.every(feature => feature.geometry.coordinates[0][0][2] === undefined)).toBe(true);
   });
 });
+
+describe('PaintTransitions with global state', () => {
+  const opacity = ['global-state', 'o'];
+
+  test('evaluates a target that reads the global state with that state', () => {
+    const to = styleOf({paint: {'fill-opacity': opacity}});
+    const transitions = startTransition(styleOf({paint: {'fill-opacity': 0}}), to);
+    // At the middle of the default 300 ms, the value is half of the state's 0.2.
+    const middle = transitions.apply(to, 10, 1150, {o: 0.2}).layers[0].paint?.['fill-opacity'];
+    expect(middle).toBeCloseTo(0.1);
+  });
+
+  test('evaluates a start value that reads the global state with that state', () => {
+    const from = styleOf({paint: {'fill-opacity': opacity}});
+    const to = styleOf({paint: {'fill-opacity': 0}});
+    const transitions = new PaintTransitions();
+    transitions.apply(from, 10, 0, {o: 0.4});
+    transitions.update(from, to, 1000);
+    const middle = transitions.apply(to, 10, 1150, {o: 0.4}).layers[0].paint?.['fill-opacity'];
+    expect(middle).toBeCloseTo(0.2);
+  });
+
+  test('reads a changed state in a running transition', () => {
+    const to = styleOf({paint: {'fill-opacity': opacity}});
+    const transitions = startTransition(styleOf({paint: {'fill-opacity': 0}}), to);
+    transitions.apply(to, 10, 1150, {o: 0.2});
+    const changed = transitions.apply(to, 10, 1150, {o: 0.8}).layers[0].paint?.['fill-opacity'];
+    expect(changed).toBeCloseTo(0.4);
+  });
+});
