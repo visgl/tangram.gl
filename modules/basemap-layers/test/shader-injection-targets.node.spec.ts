@@ -41,6 +41,7 @@ import {GlobeHorizonExtension} from '../src/globe-horizon-extension';
 import {LabelCharactersLayer} from '../src/label-text-layer';
 import {LineBlurExtension} from '../src/line-blur-extension';
 import {RasterColorExtension} from '../src/raster-color-extension';
+import {SdfIconExtension} from '../src/sdf-icon-extension';
 import {TextHaloBlurExtension} from '../src/text-halo-blur-extension';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 
@@ -390,6 +391,27 @@ describe('shader injection targets in the installed deck.gl', () => {
     expectNames('TextHaloBlurExtension', 'LabelCharactersLayer', base, {
       fs: ['sdf.outlineBuffer', 'labelHaloGamma', 'labelEdge.foreshortening', 'distance', 'alpha']
     });
+  });
+
+  test('SdfIconExtension: the icon alpha statement of IconLayer', () => {
+    const extension = new SdfIconExtension();
+    const shaders = getModelShaders(IconLayer, {extensions: [extension]}, extension);
+    expectInjectionsApplied({
+      extensionName: 'SdfIconExtension',
+      layerName: 'IconLayer',
+      injections: shaders.injections,
+      shaders: shaders[0]
+    });
+    const [base] = getModelShaders(IconLayer, {});
+    expectNames('SdfIconExtension', 'IconLayer', base, {
+      vs: ['project.devicePixelRatio'],
+      fs: ['texColor', 'vColor', 'layer.opacity', 'color', 'a', 'icon.alphaCutoff']
+    });
+    // The alpha is replaced before the cutoff discards the fragment.
+    const {fs} = shaders[0];
+    expect(fs.indexOf('sdfIcon_alpha * layer.opacity')).toBeLessThan(
+      fs.indexOf('a < icon.alphaCutoff')
+    );
   });
 
   for (const Layer of [MultiIconLayer, TextBackgroundLayer, IconLayer] as any[]) {

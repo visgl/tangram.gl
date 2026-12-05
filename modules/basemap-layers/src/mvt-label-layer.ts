@@ -63,6 +63,7 @@ import {
 } from './globe-line-angle-extension';
 import {isGeographicFirstPersonViewport} from './projected-background-layer';
 import {DEFAULT_TEXT_FONT, getTextLayerFontWeight, resolveLabelFont} from './text-font';
+import {SdfIconExtension} from './sdf-icon-extension';
 import {getHaloBlurGamma, TextHaloBlurExtension} from './text-halo-blur-extension';
 import {
   GLYPH_FONT_SETTINGS,
@@ -779,6 +780,9 @@ function getGlyphFontRendererFactory(glyphs: GlyphStore, fontStack: string): () 
 /** Shared by every text sublayer, so deck.gl does not see their extensions change. */
 const TEXT_HALO_BLUR_EXTENSION = new TextHaloBlurExtension();
 
+/** Shared by every icon sublayer with SDF images, so deck.gl does not see extensions change. */
+const SDF_ICON_EXTENSION = new SdfIconExtension();
+
 /**
  * Most halos one label layer draws, each with its own text sublayer. Labels without a halo get
  * one more sublayer, and with more than one sublayer, another places the labels. Each sublayer
@@ -1269,6 +1273,35 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
+   * `SdfIconExtension` `getSdfIcon`: `[1, icon-size, icon-halo-width, icon-halo-blur]` for an SDF
+   * image, and `[0, 1, 0, 0]` for any other image, which MapLibre draws without a halo.
+   */
+  getSdfIcon(feature: FeatureLike): [number, number, number, number] {
+    if (!this.getIcon(feature)?.entry.mask) {
+      return [0, 1, 0, 0];
+    }
+    const scale = Number(this.evaluateStyleProperty('icon-size', feature) ?? 1);
+    const width = Number(this.evaluateStyleProperty('icon-halo-width', feature) ?? 0);
+    const blur = Number(this.evaluateStyleProperty('icon-halo-blur', feature) ?? 0);
+    return [1, scale, Math.max(width, 0) || 0, Math.max(blur, 0) || 0];
+  }
+
+  /**
+   * `SdfIconExtension` `getSdfIconHaloColor`: `icon-halo-color` with `icon-opacity` as alpha, for
+   * an SDF image with a positive `icon-halo-width`. Transparent otherwise: MapLibre draws no halo
+   * at a width of 0 (the default) and none for other images.
+   */
+  getIconHaloColor(feature: FeatureLike): number[] {
+    const [sdf, , width] = this.getSdfIcon(feature);
+    if (!sdf || !(width > 0)) {
+      return [0, 0, 0, 0];
+    }
+    const color = this.evaluateStyleProperty('icon-halo-color', feature) as number[] | undefined;
+    const opacity = Number(this.evaluateStyleProperty('icon-opacity', feature) ?? 1);
+    return withOpacity(color, opacity);
+  }
+
+  /**
    * Icon pixel offset: `icon-anchor` places that edge or corner of the icon on the point, and
    * `icon-offset` shifts it by pixels scaled with `icon-size`, as in MapLibre.
    */
@@ -1428,6 +1461,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       getIcon: getTrigger('icon-image'),
       getSize: getTrigger('icon-image', 'icon-size'),
       getColor: getTrigger('icon-image', 'icon-color', 'icon-opacity'),
+      getSdfIcon: getTrigger('icon-image', 'icon-size', 'icon-halo-width', 'icon-halo-blur'),
+      getSdfIconHaloColor: getTrigger(
+        'icon-image',
+        'icon-halo-color',
+        'icon-halo-width',
+        'icon-opacity'
+      ),
       // Turned icons turn their offset too (see `withIconAngle`).
       getPixelOffset: `${angle}|${getTrigger('icon-image', 'icon-size', 'icon-anchor', 'icon-offset')}`,
       getAngle: angle
@@ -1482,6 +1522,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     return groups.flatMap(({idSuffix, rows}) =>
       [...atlases].flatMap(atlas => {
         const isOwnRow = (index: number) => icons[index]?.atlas === atlas && (!rows || rows[index]);
+        const hasSdfIcons = icons.some(
+          (icon, index) => icon?.entry.mask && isOwnRow(index)
+        );
         // Accessors over every row: `fallback` for rows whose icon is not in this layer.
         const forOwnRows = <T>(accessor: (feature: FeatureLike) => T, fallback: T) => {
           const getValue = this.getSubLayerAccessor(accessor) as any;
@@ -1503,12 +1546,26 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             GLOBE_HORIZON_EXTENSION,
             ...angleExtensions,
             ...(scaleBillboard ? [FIRST_PERSON_LABEL_SIZE_EXTENSION] : []),
-            ...iconTranslate.extensions
+            ...iconTranslate.extensions,
+            // Only for sprites with SDF images among the rows: other icons draw without it.
+            ...(hasSdfIcons ? [SDF_ICON_EXTENSION] : [])
           ],
           ...iconTranslate.props,
           ...this.getPlacementProps(1),
           getPosition: (d: LabelRow) => d.position,
-          getColor: forOwnRows(feature => this.getIconColor(feature), [0, 0, 0, 0]) as any
+          getColor: forOwnRows(feature => this.getIconColor(feature), [0, 0, 0, 0]) as any,
+          ...(hasSdfIcons
+            ? {
+                getSdfIcon: forOwnRows(
+                  feature => this.getSdfIcon(feature),
+                  [0, 1, 0, 0] as [number, number, number, number]
+                ),
+                getSdfIconHaloColor: forOwnRows(
+                  feature => this.getIconHaloColor(feature),
+                  [0, 0, 0, 0]
+                )
+              }
+            : {})
         };
         const iconTriggers = this.getIconUpdateTriggers();
         const updateTriggers = {
@@ -1558,6 +1615,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             ...props,
             data: pieces,
             getColor: onRow(props.getColor) as any,
+            ...(props.getSdfIcon
+              ? {
+                  getSdfIcon: onRow(props.getSdfIcon),
+                  getSdfIconHaloColor: onRow(props.getSdfIconHaloColor!)
+                }
+              : {}),
             getPlacementSlot:
               typeof getPlacementSlot === 'function'
                 ? (piece: FittedIconPiece) => getPlacementSlot(piece.row)
