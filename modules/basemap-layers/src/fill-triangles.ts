@@ -5,6 +5,29 @@
 import earcut from 'earcut';
 import {modifyPolygonWindingDirection} from '@math.gl/geometry/polygon';
 import {getFillRings} from './fill-rings';
+import {isProjectedViewport} from './projected-viewport';
+
+/**
+ * The projection of a projected view (deck.gl's `_CustomProjectionView`), for the worker. In such
+ * a view a fill draws the densified longitude/latitude rings of `getTileFeaturesInLngLat`, which
+ * deck.gl converts to the view's coordinate reference system and triangulates there.
+ */
+export type FillProjection = {
+  /** The signature of the view's coordinate reference system, which math.gl resolves. */
+  crs: string;
+  /** deck.gl's common units for each unit of the system (the viewport's `unitsPerWorldUnit`). */
+  unitsPerWorldUnit: number[];
+};
+
+/** What the worker uses of the math.gl converter between longitude/latitude and a projection. */
+export type FillConverter = {
+  /** Converts longitude/latitude to the projection. */
+  from: (position: number[]) => number[];
+  /** Converts the projection to longitude/latitude. */
+  to: (position: number[]) => number[];
+  /** Brings longitude/latitude into the range that `from` takes. */
+  normalize: (position: number[]) => number[];
+};
 
 /**
  * The polygons of a tile's fills, flat, for the worker that triangulates them (see
@@ -18,6 +41,11 @@ export type FillPolygons = {
   ringStarts: Uint32Array;
   /** The first ring of each polygon, and the number of rings at the end. */
   polygonStarts: Uint32Array;
+  /**
+   * In a projected view, its projection: the positions are longitude/latitude, and the triangles
+   * have positions in the projection. Else the positions are tile-local.
+   */
+  projection?: FillProjection;
 };
 
 /**
@@ -33,6 +61,8 @@ export type FillTriangles = {
   /** The corners of each triangle, as indices into the positions of their polygon. */
   indices: Uint32Array;
   indexStarts: Uint32Array;
+  /** The signature of the projection of the positions, or none for tile-local positions. */
+  projection?: string;
 };
 
 /** A row of a `GeoJsonLayer` polygon sublayer. */
@@ -50,6 +80,29 @@ export type FillPolygonData<RowT> = RowT[] & {
 /** The winding that deck.gl gives an outer ring, and a hole (see its `Polygon.normalize`). */
 const OUTER_WINDING = 'clockwise';
 const HOLE_WINDING = 'counter-clockwise';
+
+/**
+ * The projection of a projected viewport in which the worker can triangulate fills as deck.gl
+ * does, or null. A view with a `resolution` cuts polygons by a grid, and one with a
+ * `targetToCommonMatrix` converts positions in another way: deck.gl triangulates their fills.
+ */
+export function getFillProjection(viewport: unknown): FillProjection | null {
+  if (!isProjectedViewport(viewport)) {
+    return null;
+  }
+  const {crs, resolution, targetToCommonMatrix, distanceScales} = viewport as {
+    crs?: {signature?: unknown};
+    resolution?: number;
+    targetToCommonMatrix?: unknown;
+    distanceScales?: {unitsPerWorldUnit?: ArrayLike<number>};
+  };
+  const unitsPerWorldUnit = distanceScales?.unitsPerWorldUnit;
+  const cutsOrRefines = Boolean(resolution) || Boolean(targetToCommonMatrix);
+  if (typeof crs?.signature !== 'string' || cutsOrRefines || !unitsPerWorldUnit) {
+    return null;
+  }
+  return {crs: crs.signature, unitsPerWorldUnit: Array.from(unitsPerWorldUnit)};
+}
 
 /** Whether a value is an array of polygon rings. */
 function isRings(value: unknown): value is number[][][] {
@@ -133,17 +186,71 @@ class NumberList {
 }
 
 /**
- * Triangulates each polygon with earcut, as `SolidPolygonLayer` does on the main thread in a map
- * view (deck.gl's `Polygon.normalize` and `getSurfaceIndices`): each ring is closed, the outer
- * ring is made clockwise and each hole counterclockwise, and earcut triangulates the positions
- * with the holes. An empty ring is left out; a polygon without positions has no triangles. Runs in
- * the fill worker, or in tests.
+ * Converts the closed longitude/latitude rings of a polygon to a projection, as deck.gl converts
+ * each position of a layer on the CPU, and winds the rings again in the projection, as deck.gl's
+ * `Polygon.normalize` does after the conversion.
  */
-export function triangulateFillPolygons({
-  positions: input,
-  ringStarts,
-  polygonStarts
-}: FillPolygons): FillTriangles {
+function projectRings(
+  positions: Float64Array,
+  ringEnds: readonly number[],
+  converter: FillConverter
+): Float64Array {
+  const projected = new Float64Array(positions.length);
+  for (let i = 0; i < positions.length; i += 2) {
+    const position = converter.from(converter.normalize([positions[i], positions[i + 1], 0]));
+    projected[i] = position[0];
+    projected[i + 1] = position[1];
+  }
+  let start = 0;
+  ringEnds.forEach((end, ring) => {
+    modifyPolygonWindingDirection(projected, ring === 0 ? OUTER_WINDING : HOLE_WINDING, {
+      start,
+      end,
+      size: 2,
+      isClosed: true
+    });
+    start = end;
+  });
+  return projected;
+}
+
+/**
+ * The positions in deck.gl's common space that it triangulates a projected polygon in: each
+ * position converted back to longitude/latitude and to the projection again, then scaled, as
+ * the viewport's `projectPosition` does with the projection as the source.
+ */
+function getCommonPositions(
+  projected: Float64Array,
+  converter: FillConverter,
+  unitsPerWorldUnit: readonly number[]
+): Float64Array {
+  const common = new Float64Array(projected.length);
+  for (let i = 0; i < projected.length; i += 2) {
+    const lngLat = converter.to([projected[i], projected[i + 1]]);
+    const position = converter.from(converter.normalize(lngLat));
+    common[i] = position[0] * unitsPerWorldUnit[0];
+    common[i + 1] = position[1] * unitsPerWorldUnit[1];
+  }
+  return common;
+}
+
+/**
+ * Triangulates each polygon with earcut, as `SolidPolygonLayer` does on the main thread (deck.gl's
+ * `Polygon.normalize` and `getSurfaceIndices`): each ring is closed, the outer ring is made
+ * clockwise and each hole counterclockwise, and earcut triangulates the positions with the holes.
+ * An empty ring is left out; a polygon without positions has no triangles.
+ *
+ * With a projection, the positions are longitude/latitude. They are converted with `converter`
+ * and wound again, and earcut triangulates them in deck.gl's common space; the triangles have
+ * the positions in the projection. Runs in the fill worker, or in tests.
+ */
+export function triangulateFillPolygons(
+  {positions: input, ringStarts, polygonStarts, projection}: FillPolygons,
+  converter?: FillConverter
+): FillTriangles {
+  if (projection && !converter) {
+    throw new Error(`No converter for the projection ${projection.crs}`);
+  }
   const polygonCount = polygonStarts.length - 1;
   const vertexStarts = new Uint32Array(polygonCount + 1);
   const indexStarts = new Uint32Array(polygonCount + 1);
@@ -179,8 +286,14 @@ export function triangulateFillPolygons({
         {start: ringStart, end: scratch.length, size: 2, isClosed: true}
       );
     }
-    const positions = scratch.values.subarray(0, scratch.length);
-    const indices = positions.length > 0 ? earcut(positions, holeIndices, 2) : [];
+    let positions: Float64Array = scratch.values.subarray(0, scratch.length);
+    let earcutPositions: Float64Array = positions;
+    if (projection && converter && positions.length > 0) {
+      const ringEnds = [...holeIndices.map(index => index * 2), positions.length];
+      positions = projectRings(positions, ringEnds, converter);
+      earcutPositions = getCommonPositions(positions, converter, projection.unitsPerWorldUnit);
+    }
+    const indices = positions.length > 0 ? earcut(earcutPositions, holeIndices, 2) : [];
     triangles.push(indices);
     indexCount += indices.length;
     indexStarts[polygon + 1] = indexCount;
@@ -195,7 +308,13 @@ export function triangulateFillPolygons({
     indices.set(polygonIndices, offset);
     offset += polygonIndices.length;
   }
-  return {positions: output.values.slice(0, output.length), vertexStarts, indices, indexStarts};
+  return {
+    positions: output.values.slice(0, output.length),
+    vertexStarts,
+    indices,
+    indexStarts,
+    ...(projection ? {projection: projection.crs} : {})
+  };
 }
 
 /** The worker's triangles of a polygon: its table, and its index in the table. */
@@ -217,11 +336,14 @@ export function setFillTriangles(polygons: readonly number[][][][], triangles: F
 /**
  * The rows of a fill sublayer as binary data with the worker's triangles, in the order of the rows
  * (the filtered features in their `fill-sort-key` order), or null if a row has no triangles from
- * the worker: its tile was triangulated on another view, or no worker could start. The rows stay
- * the data objects, so that accessors and picking get the same rows as on the main-thread path.
+ * the worker for `projection` (the signature of a projected view's projection, or null for
+ * tile-local positions): its tile was triangulated for another view, or no worker could start.
+ * The rows stay the data objects, so that accessors and picking get the same rows as on the
+ * main-thread path.
  */
 export function getFillPolygonData<RowT extends PolygonRow>(
-  rows: readonly RowT[]
+  rows: readonly RowT[],
+  projection: string | null = null
 ): FillPolygonData<RowT> | null {
   if (rows.length === 0) {
     return null;
@@ -233,7 +355,7 @@ export function getFillPolygonData<RowT extends PolygonRow>(
     const coordinates = row.geometry?.coordinates;
     const entry =
       coordinates && typeof coordinates === 'object' ? fillTriangles.get(coordinates) : undefined;
-    if (!entry) {
+    if (!entry || (entry.triangles.projection ?? null) !== projection) {
       return null;
     }
     const {vertexStarts, indexStarts} = entry.triangles;

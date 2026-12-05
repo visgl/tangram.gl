@@ -163,23 +163,49 @@ describe('getVectorTileLoader', () => {
     const features = [squareFeature('wood', 0)];
     const loader = {getTileData: async () => features} as any;
     const load = layers.getVectorTileLoader(source, loader, undefined, {
-      enabled: () => true,
+      target: () => ({projection: null}),
       sourceLayers: () => new Set(['wood'])
     });
     expect(await load({index: {x: 0, y: 0, z: 0}} as any)).toBe(features);
     expect(triangles.getFillPolygonData(getRows(features))).not.toBeNull();
   });
 
+  test('triangulates the fills of a tile loaded in a projected view', async () => {
+    const {triangles, layers, workers} = await loadWithFakeWorker('run');
+    const {getTileFeaturesInLngLat} = await import('../src/projected-tile-data');
+    const crs =
+      '+proj=tmerc +lat_0=0 +lon_0=9 +k=0.9996 +x_0=500000 +y_0=0 +datum=WGS84 +units=m +no_defs';
+    const projection = {crs, unitsPerWorldUnit: [1e-5, 1e-5, 1e-5]};
+    const features = [squareFeature('wood', 0)];
+    const index = {x: 135, y: 72, z: 8};
+    const loader = {getTileData: async () => features} as any;
+    const load = layers.getVectorTileLoader(source, loader, undefined, {
+      target: () => ({projection}),
+      sourceLayers: () => new Set(['wood'])
+    });
+    expect(await load({index} as any)).toBe(features);
+    expect(workers.flatMap(worker => worker.inputs).map(input => input.projection)).toEqual([
+      projection
+    ]);
+    const rows = getRows(getTileFeaturesInLngLat(features, index));
+    expect(triangles.getFillPolygonData(rows)).toBeNull();
+    const data = triangles.getFillPolygonData(rows, crs);
+    expect(data?.attributes.indices.length).toBeGreaterThan(0);
+    // Projected positions, in metres.
+    expect(Math.abs(data!.attributes.getPolygon.value[0])).toBeGreaterThan(1000);
+  });
+
   test('leaves a tile loaded in another view, or cancelled, to the main thread', async () => {
     const {triangles, layers, workers} = await loadWithFakeWorker('run');
     const features = [squareFeature('wood', 0)];
     const loader = {getTileData: async () => features} as any;
-    const fills = {enabled: () => false, sourceLayers: () => null};
+    const fills = {target: () => null, sourceLayers: () => null};
     await layers.getVectorTileLoader(source, loader, undefined, fills)({} as any);
     const signal = AbortSignal.abort();
-    await layers.getVectorTileLoader(source, loader, undefined, {...fills, enabled: () => true})({
-      signal
-    } as any);
+    await layers.getVectorTileLoader(source, loader, undefined, {
+      ...fills,
+      target: () => ({projection: null})
+    })({signal} as any);
     expect(workers.flatMap(worker => worker.inputs)).toHaveLength(0);
     expect(triangles.getFillPolygonData(getRows(features))).toBeNull();
   });

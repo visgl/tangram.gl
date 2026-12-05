@@ -4,7 +4,12 @@
 
 import {TaskRunner, type InitializedTask} from '@math.gl/tasks';
 import {FillTask} from './fill-task';
-import {flattenFillPolygons, getTileFillPolygons, setFillTriangles} from './fill-triangles';
+import {
+  flattenFillPolygons,
+  getTileFillPolygons,
+  setFillTriangles,
+  type FillProjection
+} from './fill-triangles';
 import type {FillTaskResult} from './fill-task';
 
 /**
@@ -64,9 +69,10 @@ class FillWorker {
 
   /**
    * Triangulates the polygons of a tile's fills in the worker with the fewest pending tiles, and
-   * keeps their triangles for the fill sublayers (see `getFillPolygonData`).
+   * keeps their triangles for the fill sublayers (see `getFillPolygonData`). With a projection,
+   * the polygons are longitude/latitude, and the worker converts them to the projection.
    */
-  triangulate(polygons: number[][][][]): Promise<void> {
+  triangulate(polygons: number[][][][], projection: FillProjection | null): Promise<void> {
     const slot = this.slots.reduce((a, b) => (b.pending < a.pending ? b : a));
     slot.pending++;
     const operation = slot.queue.then(async () => {
@@ -74,6 +80,9 @@ class FillWorker {
       let result: FillTaskResult;
       try {
         const input = flattenFillPolygons(polygons);
+        if (projection) {
+          input.projection = projection;
+        }
         const task = await slot.task;
         result = await task.runTask(input, {
           inputOwnership: 'transfer',
@@ -118,13 +127,15 @@ function getFillWorker(): FillWorker | null {
 
 /**
  * Triangulates the fills of a vector tile's features in a worker: the polygons of the features of
- * `sourceLayers`, or of all features when it is null. Resolves when their triangles are kept, or
- * at once where no worker can start; a fill sublayer whose polygons have no triangles from the
- * worker triangulates them on the main thread, as before.
+ * `sourceLayers`, or of all features when it is null. The features are tile-local, or, with the
+ * projection of a projected view, longitude/latitude (see `getTileFeaturesInLngLat`). Resolves
+ * when their triangles are kept, or at once where no worker can start; a fill sublayer whose
+ * polygons have no triangles from the worker triangulates them on the main thread, as before.
  */
 export async function triangulateTileFills(
   features: unknown,
-  sourceLayers: ReadonlySet<string> | null
+  sourceLayers: ReadonlySet<string> | null,
+  projection: FillProjection | null = null
 ): Promise<void> {
   if (!Array.isArray(features)) {
     return;
@@ -135,6 +146,6 @@ export async function triangulateTileFills(
   }
   const polygons = getTileFillPolygons(features, sourceLayers);
   if (polygons.length > 0) {
-    await worker.triangulate(polygons);
+    await worker.triangulate(polygons, projection);
   }
 }

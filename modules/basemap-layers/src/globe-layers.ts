@@ -8,7 +8,7 @@ import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport} from './projected-viewport';
 import {getTileFeaturesInLngLat} from './projected-tile-data';
 import {getFillOutlineRows, getFillRings} from './fill-rings';
-import {getFillPolygonData} from './fill-triangles';
+import {getFillPolygonData, getFillProjection, type FillProjection} from './fill-triangles';
 import {triangulateTileFills} from './fill-worker';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
@@ -2197,49 +2197,82 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
    * `getFillRings`). The features and the picked objects keep all rings, and a line layer
    * outlines all of them.
    *
-   * In a map view, a flat fill whose polygons a worker has triangulated (see
-   * `triangulateTileFills`) draws the worker's triangles, and deck.gl does not run earcut.
+   * A flat fill whose polygons a worker has triangulated (see `triangulateTileFills`) draws the
+   * worker's triangles, and deck.gl does not run earcut. In a projected view, the worker's
+   * positions are in the view's projection, and deck.gl does not convert them on the CPU.
    */
   updateState(params: UpdateParameters<this>): void {
     super.updateState(params);
-    const {binary, layerProps} = this.state as {binary?: boolean; layerProps?: any};
-    if (!params.changeFlags.dataChanged || binary || !layerProps?.polygons) {
+    const state = this.state as {
+      binary?: boolean;
+      layerProps?: any;
+      fillRows?: any[];
+      fillProjection?: string | null;
+    };
+    const {binary, layerProps} = state;
+    if (binary || !layerProps?.polygons) {
       return;
     }
-    layerProps.polygons.getPolygon = getFillPolygon;
-    const outline = layerProps.polygonsOutline;
-    if (this.props.filled && outline?.data) {
-      const data = getFillOutlineRows(outline.data, layerProps.polygons.data);
-      if (data !== outline.data) {
-        outline.data = data;
-        // The rows of a partial update no longer match the filtered rows: update all of them.
-        delete outline._dataDiff;
+    const dataChanged = Boolean(params.changeFlags.dataChanged);
+    if (dataChanged) {
+      layerProps.polygons.getPolygon = getFillPolygon;
+      const outline = layerProps.polygonsOutline;
+      if (this.props.filled && outline?.data) {
+        const data = getFillOutlineRows(outline.data, layerProps.polygons.data);
+        if (data !== outline.data) {
+          outline.data = data;
+          // The rows of a partial update no longer match the filtered rows: update all of them.
+          delete outline._dataDiff;
+        }
       }
+      state.fillRows = layerProps.polygons.data;
     }
-    if (this.drawsWorkerTriangles()) {
-      const data = getFillPolygonData(layerProps.polygons.data);
-      if (data) {
-        layerProps.polygons.data = data;
-        layerProps.polygons._normalize = false;
-        // The binary data replaces all rows.
-        delete layerProps.polygons._dataDiff;
+    // A projected view of another projection draws the same rows from other positions.
+    const projection = this.getWorkerTrianglesProjection();
+    if (!dataChanged && projection === state.fillProjection) {
+      return;
+    }
+    state.fillProjection = projection;
+    const rows = state.fillRows;
+    const data = rows && projection !== undefined ? getFillPolygonData(rows, projection) : null;
+    const polygons = layerProps.polygons;
+    if (data) {
+      polygons.data = data;
+      polygons._normalize = false;
+      if (projection) {
+        polygons.coordinateSystem = projection;
+      } else {
+        delete polygons.coordinateSystem;
       }
+    } else if (rows && polygons.data !== rows) {
+      polygons.data = rows;
+      delete polygons._normalize;
+      delete polygons.coordinateSystem;
+    } else {
+      return;
     }
+    // The binary data replaces all rows.
+    delete polygons._dataDiff;
   }
 
   /**
-   * Whether the fill can draw the worker's triangles: a flat fill of tile-local positions, which
-   * a map view draws without converting them on the CPU, and on WebGL. A globe and a projected
-   * view draw other positions, which have no triangles from the worker.
+   * Where the fill can draw the worker's triangles: `null` for a flat fill of tile-local
+   * positions, which a map view draws without converting them on the CPU; the signature of the
+   * projection of a projected view, for a flat fill of longitude/latitude positions; else
+   * `undefined`. A globe, an extrusion and WebGPU draw the fill from deck.gl's triangles.
    */
-  private drawsWorkerTriangles(): boolean {
+  private getWorkerTrianglesProjection(): string | null | undefined {
     const {filled, extruded, coordinateSystem} = this.props;
-    return (
-      Boolean(filled) &&
-      !extruded &&
-      coordinateSystem === 'cartesian' &&
-      this.context.device?.type !== 'webgpu'
-    );
+    if (!filled || extruded || this.context.device?.type === 'webgpu') {
+      return undefined;
+    }
+    if (coordinateSystem === 'cartesian') {
+      return null;
+    }
+    if (coordinateSystem === 'lnglat') {
+      return getFillProjection(this.context.viewport)?.crs;
+    }
+    return undefined;
   }
 
   protected shouldRenderSubLayer(subLayerId: string, data: any): boolean {
@@ -4816,9 +4849,17 @@ export function getVectorTileLoader(
   }
   return async tile => {
     const features = await loader.getTileData(tile);
-    // In a map view, the fills of the tile are triangulated in a worker before it is drawn.
-    if (!tile.signal?.aborted && fills.enabled()) {
-      await triangulateTileFills(features, fills.sourceLayers());
+    // In a map view and a projected view, the fills of the tile are triangulated in a worker
+    // before it is drawn.
+    const target = tile.signal?.aborted ? null : fills.target();
+    if (target) {
+      const {projection} = target;
+      // A projected view draws the densified longitude/latitude features of the tile.
+      const fillFeatures =
+        projection && Array.isArray(features) && tile.index
+          ? getTileFeaturesInLngLat(features, tile.index)
+          : features;
+      await triangulateTileFills(fillFeatures, fills.sourceLayers(), projection);
     }
     return features;
   };
@@ -4830,10 +4871,11 @@ export function getVectorTileLoader(
  */
 export type VectorTileFillOptions = {
   /**
-   * Whether the tiles are drawn in a map view, where a fill draws the worker's triangles. A
-   * globe or a projected view draws the fills from other positions, which deck.gl triangulates.
+   * Where the tiles are drawn, if a fill can draw the worker's triangles there: in a map view
+   * (no projection), or in a projected view (its projection). Null on a globe, which draws the
+   * fills from positions that deck.gl cuts and triangulates.
    */
-  enabled: () => boolean;
+  target: () => {projection: FillProjection | null} | null;
   /** The source layers that fill layers draw, or null for all. */
   sourceLayers: () => ReadonlySet<string> | null;
 };
@@ -5215,7 +5257,11 @@ function getStyleLayers({
             run.source!,
             loader,
             {clipToMercatorRange: mode === 'globe' || Boolean(projected)},
-            {enabled: () => mode === 'map' && !projected, sourceLayers: () => fillSourceLayers}
+            {
+              // These layers do not know the projection of a projected view.
+              target: () => (mode === 'map' && !projected ? {projection: null} : null),
+              sourceLayers: () => fillSourceLayers
+            }
           )
         });
         owner = {tileset: ownedTileset, consumers: new Set()};

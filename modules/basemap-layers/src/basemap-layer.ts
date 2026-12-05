@@ -15,6 +15,7 @@ import {pickTerrainSurface, type TerrainSurface, type TerrainSurfaceHit} from '.
 import {isGlobeViewport} from './is-globe-viewport';
 import {ZoomLoadGate} from './zoom-load-gate';
 import {getStyleZoom, isProjectedViewport} from './projected-viewport';
+import {getFillProjection} from './fill-triangles';
 import {isGeographicFirstPersonViewport} from './projected-background-layer';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';
@@ -1206,12 +1207,16 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         loader.context = this.context;
         const gate = this.state.zoomLoadGate;
         const loadTile = getVectorTileLoader(source, loader, geoJson, {
-          // Read when each tile has loaded: a tile loaded in a map view draws the worker's
-          // triangles, and one loaded on a globe or in a projected view does not need them.
-          enabled: () => {
+          // Read when each tile has loaded: a tile loaded in a map view or a projected view draws
+          // the worker's triangles, and one loaded on a globe does not need them.
+          target: () => {
             const layer = (this.getCurrentLayer() ?? this) as BasemapLayer;
             const viewport = layer.context?.viewport;
-            return !isProjectedViewport(viewport) && layer.getDrawMode(viewport) === 'map';
+            if (isProjectedViewport(viewport)) {
+              const projection = getFillProjection(viewport);
+              return projection && {projection};
+            }
+            return layer.getDrawMode(viewport) === 'map' ? {projection: null} : null;
           },
           sourceLayers: () => this.state.fillSourceLayers.get(source) ?? null
         });

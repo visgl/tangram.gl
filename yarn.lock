@@ -6647,6 +6647,7 @@ __metadata:
     "@maplibre/maplibre-gl-style-spec": "npm:^24.8.1"
     "@math.gl/core": "npm:5.0.5"
     "@math.gl/geometry": "npm:5.0.5"
+    "@math.gl/geospatial": "npm:5.0.5"
     "@math.gl/tasks": "npm:5.0.5"
     "@tangram.gl/map-utils": "workspace:*"
     "@turf/polygon-to-line": "npm:^6.0.3"

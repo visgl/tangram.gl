@@ -67,6 +67,7 @@
     "@maplibre/maplibre-gl-style-spec": "^24.8.1",
     "@math.gl/core": "5.0.5",
     "@math.gl/geometry": "5.0.5",
+    "@math.gl/geospatial": "5.0.5",
     "@math.gl/tasks": "5.0.5",
     "@turf/polygon-to-line": "^6.0.3",
     "bidi-js": "^1.1.0",
