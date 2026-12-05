@@ -6655,7 +6655,7 @@ __metadata:
     maplibre-gl: "npm:6.13.0"
     pmtiles: "npm:^4.5.0"
     vitest: "npm:^4.0.18"
-    zod: "npm:^4.0.0"
+    zod: "npm:^4.6.6"
   peerDependencies:
     "@deck.gl-community/layers": 10.0.0-alpha.4
     "@deck.gl/core": 10.0.0-alpha.3
@@ -20851,6 +20851,13 @@ __metadata:
   version: 4.5.1
   resolution: "zod@npm:4.5.1"
   checksum: 10c0/3ea10ef9366fa79e9b89bafadb223183ef080b46b5d6e4fe5b7012dce79a38b832c4a428a5098b84615d4f69eb77318c18434ee2980031f19ecee3e72678851f
+  languageName: node
+  linkType: hard
+
+"zod@npm:^4.6.6":
+  version: 4.6.6
+  resolution: "zod@npm:4.6.6"
+  checksum: 10c0/447a3113bb743c54ab839213ff95e9e8c197cc1206f65270c18aac35aa70c47a5c8cab753be911b574df9a8a9801ea74ed6be776575232cae0084e51dab3e970
   languageName: node
   linkType: hard
 
