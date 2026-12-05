@@ -7,6 +7,7 @@ import {SharedMVTLayer, SharedTile2DLayer, SharedTileset2D} from '@deck.gl-commu
 import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport} from './projected-viewport';
 import {getTileFeaturesInLngLat} from './projected-tile-data';
+import {getFillOutlineRows, getFillRings} from './fill-rings';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';
@@ -54,6 +55,7 @@ import {
 } from './geojson-source';
 import {
   type FillPatternGroup,
+  getFadeTransform,
   getFeaturesWithoutPattern,
   getFillPatternGroups,
   getPatternRuns,
@@ -65,7 +67,7 @@ import {
   FillTranslateExtension,
   type FillTranslateAnchor
 } from './fill-style-extensions';
-import {FillOutlineExtension} from './fill-outline-extension';
+import {FillOutlineLayer} from './fill-outline-layer';
 import {LineBlurExtension, getBlurredLineWidth} from './line-blur-extension';
 import {LineDashExtension, getDashPattern, getDashPatternRow} from './line-dash-extension';
 import {
@@ -442,11 +444,19 @@ const LINE_BLUR_PER_FEATURE_EXTENSION = new LineBlurExtension({perFeature: true}
 const LINE_GRADIENT_EXTENSION = new LineGradientExtension();
 const LINE_PATTERN_EXTENSION = new LinePatternExtension();
 const warnedGradientLayers = new Set<string>();
-/** A fill's outline, drawn as a line; shared for the same reason. */
-const FILL_OUTLINE_EXTENSION = new FillOutlineExtension();
+/** The sublayers of a fill's outline: its polygons' rings and its line strings, drawn as lines. */
+const FILL_OUTLINE_SUBLAYER_PROPS = {
+  'polygons-stroke': {type: FillOutlineLayer},
+  linestrings: {type: FillOutlineLayer}
+};
 
 /** `fill-pattern` and `fill-translate`, shared by every fill that sets them. */
 const FILL_PATTERN_EXTENSION = new FillPatternExtension();
+/**
+ * An extrusion's pattern, without the cross-fade: its walls already use 16 vertex attributes, as
+ * many as WebGL 2 guarantees.
+ */
+const EXTRUSION_FILL_PATTERN_EXTENSION = new FillPatternExtension({crossfade: false});
 const FILL_TRANSLATE_EXTENSION = new FillTranslateExtension();
 
 /** Applies the `raster-*` color adjustments, shared by every raster layer that sets them. */
@@ -998,8 +1008,41 @@ function getConfig(globe?: {config?: BasemapGlobeConfig}): BasemapLayerConfig {
 function getBackgroundPatternOffset(pattern: FillPatternGroup, zoom: number): [number, number] {
   const name = pattern.getFillPattern as string;
   const pixelRatio = pattern.getPixelRatio as number;
-  const repeats = (512 * 2 ** Math.floor(zoom) * pixelRatio) / pattern.atlas.mapping[name].height;
-  return [0, repeats - Math.floor(repeats)];
+  return [0, getBackgroundRowOffset(pattern, name, pixelRatio, zoom)];
+}
+
+/**
+ * The vertical offset, in its own repeats, of a background image drawn at `scale` times its size
+ * at the integer zoom (see `getBackgroundPatternOffset`).
+ */
+function getBackgroundRowOffset(
+  pattern: FillPatternGroup,
+  name: string,
+  pixelRatio: number,
+  zoom: number,
+  scale = 1
+): number {
+  const repeats =
+    (512 * 2 ** Math.floor(zoom) * pixelRatio) / (pattern.atlas.mapping[name].height * scale);
+  return repeats - Math.floor(repeats);
+}
+
+/**
+ * `FillPatternExtension`'s `getFillPatternFadeTransform` for a background: the cross-fade's
+ * "from" images are placed from the top of the world as the "to" image is, at twice (zooming in)
+ * or half (zooming out) their size.
+ */
+function getBackgroundPatternFadeTransform(
+  pattern: FillPatternGroup,
+  zoom: number
+): [number, number, number, number] {
+  const pixelRatio = pattern.getPixelRatio as number;
+  const {zoomIn, zoomOut, scales} = pattern.getFillPatternFade;
+  const [scaleIn, scaleOut] = scales as [number, number];
+  return getFadeTransform(scales, [
+    getBackgroundRowOffset(pattern, zoomIn as string, pixelRatio / scaleIn, zoom, 2),
+    getBackgroundRowOffset(pattern, zoomOut as string, pixelRatio / scaleOut, zoom, 0.5)
+  ]) as [number, number, number, number];
 }
 
 function createBackgroundLayer({
@@ -1052,6 +1095,7 @@ function createBackgroundLayer({
       // `background-pattern` does not depend on feature data: its image, and so its scale, is one.
       getFillPatternScale: getFillPatternScale as number,
       getFillPatternOffset: getBackgroundPatternOffset(pattern, zoom),
+      getFillPatternFadeTransform: getBackgroundPatternFadeTransform(pattern, zoom),
       getFillColor: getFillColor as Color,
       parameters
     };
@@ -1193,7 +1237,8 @@ function createRasterLayer({
   rejectRasterTile,
   onError,
   depthTested,
-  projectedMaxStretch
+  projectedMaxStretch,
+  hidden = false
 }: {
   idPrefix: string;
   layer: BasemapStyleLayer;
@@ -1208,6 +1253,8 @@ function createRasterLayer({
   /** Drawn after an extrusion, see `getTileParameters`. */
   depthTested?: boolean;
   projectedMaxStretch?: number;
+  /** Outside the style layer's zoom range (see `ProjectedTileLayer`'s `hidden`). */
+  hidden?: boolean;
 }) {
   const paint = getPaint(layer, zoom);
   const rasterColorAdjustments = getRasterColorAdjustments(paint);
@@ -1228,6 +1275,7 @@ function createRasterLayer({
   // Also selects tiles in a projected view.
   return new RasterFadeTileLayer({
     id: `${idPrefix}-${layer.id}`,
+    hidden,
     data: getSourceTileTemplates(source),
     ...(projectedMaxStretch === undefined ? {} : {maxStretch: projectedMaxStretch}),
     ...tilePyramidProps,
@@ -2090,6 +2138,9 @@ class StyledMVTLayer extends SharedMVTLayer {
   } as any;
 }
 
+/** The polygon of a fill sublayer row: its rings, limited by `getFillRings`. */
+const getFillPolygon = (feature: any) => getFillRings(feature.geometry.coordinates);
+
 /**
  * A `GeoJsonLayer` that creates only the sublayers its style layer type draws. Fill, line and
  * fill-extrusion layers draw no points; a line layer draws polygons as their outlines only; and
@@ -2137,6 +2188,29 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
         ))) &&
       super.filterSubLayer(context)
     );
+  }
+
+  /**
+   * A fill draws and outlines at most `MAX_FILL_RINGS` rings of each polygon (see
+   * `getFillRings`). The features and the picked objects keep all rings, and a line layer
+   * outlines all of them.
+   */
+  updateState(params: UpdateParameters<this>): void {
+    super.updateState(params);
+    const {binary, layerProps} = this.state as {binary?: boolean; layerProps?: any};
+    if (!params.changeFlags.dataChanged || binary || !layerProps?.polygons) {
+      return;
+    }
+    layerProps.polygons.getPolygon = getFillPolygon;
+    const outline = layerProps.polygonsOutline;
+    if (this.props.filled && outline?.data) {
+      const data = getFillOutlineRows(outline.data, layerProps.polygons.data);
+      if (data !== outline.data) {
+        outline.data = data;
+        // The rows of a partial update no longer match the filtered rows: update all of them.
+        delete outline._dataDiff;
+      }
+    }
   }
 
   protected shouldRenderSubLayer(subLayerId: string, data: any): boolean {
@@ -2388,42 +2462,41 @@ function createStyledVectorSubLayer({
   if (styleLayer.type === 'fill' && styleLayer.paint?.['fill-pattern'] !== undefined) {
     const groups = getFillPatternGroups(features, styleLayer, zoom, spriteAtlases);
     if (groups.length > 0) {
-      const layers = groups.map(pattern =>
-        createGeometrySubLayer({
-          props,
-          styles: [
-            getGeometryStyle({
-              styleLayer,
-              features: pattern.features,
-              mode,
-              zoom,
-              depthTested,
-              pattern,
-              featureState
-            })
-          ],
-          mode,
-          idSuffix: groups.length > 1 ? `-pattern-${pattern.atlasIndex}` : ''
-        })
-      );
+      // A sublayer per run of consecutive fills whose images are in one sprite atlas, so that the
+      // runs keep the fills' order (`fill-sort-key`) across atlases.
+      const runs = getPatternRuns(features, groups);
       // Features whose image is missing draw no fill, but keep their outline, as in MapLibre.
-      const unpatterned = getFeaturesWithoutPattern(features, groups);
-      if (unpatterned.length > 0 && styleLayer.paint?.['fill-outline-color'] !== undefined) {
+      const outlined = hasOutlineColor(styleLayer);
+      const unpatterned = outlined ? getFeaturesWithoutPattern(features, groups) : [];
+      // MapLibre GL JS draws all fills of a layer, then all of its outlines (`drawFillAndOutline`).
+      // A sublayer draws its fills before its outlines; with more than one sublayer, the runs draw
+      // their fills only, and one last sublayer draws the outlines of all features in their order.
+      const separateOutline = outlined && (runs.length > 1 || unpatterned.length > 0);
+      const layers = runs.map(run => {
+        const style = getGeometryStyle({
+          styleLayer,
+          features: run.features,
+          mode,
+          zoom,
+          depthTested,
+          pattern: run.group,
+          featureState
+        });
+        return createGeometrySubLayer({
+          props,
+          styles: [separateOutline ? {...style, drawsLines: false} : style],
+          mode,
+          idSuffix: runs.length > 1 ? `-pattern-${run.key}` : ''
+        });
+      });
+      if (separateOutline) {
+        // Without a pattern, the style draws no fill, only the outline.
         layers.push(
           createGeometrySubLayer({
             props,
-            styles: [
-              getGeometryStyle({
-                styleLayer,
-                features: unpatterned,
-                mode,
-                zoom,
-                depthTested,
-                featureState
-              })
-            ],
+            styles: [getGeometryStyle({styleLayer, features, mode, zoom, depthTested, featureState})],
             mode,
-            idSuffix: '-missing-pattern'
+            idSuffix: '-outline'
           })
         );
       }
@@ -2681,11 +2754,14 @@ function createVectorLayerGroup({
         }
 
         const depthTested = depthTestedFrom >= 0 && styleLayerIndex >= depthTestedFrom;
-        // A sublayer draws its features in order: a line layer's, in the order of their keys.
+        // A sublayer draws its features in order: a line or fill layer's, in the order of their
+        // keys. A fill's antialiasing outline takes the same order, as in MapLibre GL JS.
         const layerFeatures =
           styleLayer.type === 'line'
             ? sortFeaturesByKey(filteredData, styleLayer, 'line-sort-key', zoom)
-            : filteredData;
+            : styleLayer.type === 'fill'
+              ? sortFeaturesByKey(filteredData, styleLayer, 'fill-sort-key', zoom)
+              : filteredData;
         const style = getBatchableGeometryStyle(
           styleLayer,
           layerFeatures,
@@ -4119,8 +4195,8 @@ function createGeometrySubLayer({
   // MapLibre fades a line's edges, over its blur and a device pixel, from half a device pixel past
   // the line: a line narrower than a pixel still draws, fainter. `LineBlurExtension` draws that
   // fade, without a blur too; deck.gl draws lines without antialiasing aliased, and drops most of
-  // a line narrower than a pixel. A fill's outline is MapLibre's aliased 1 pixel line, drawn as
-  // deck.gl draws lines without antialiasing and cut to a line's pixels by `FillOutlineExtension`.
+  // a line narrower than a pixel. A fill's outline is MapLibre's aliased 1 device pixel line, drawn
+  // as a line primitive by `FillOutlineLayer`.
   const fadesLines = drawsLines && !isFill;
   const drawsOutline = drawsLines && isFill;
   // `line-translate` takes the extension of `fill-translate`, which moves any vertex.
@@ -4132,7 +4208,7 @@ function createGeometrySubLayer({
     (lineShape.lineCapSquare ||
       (!lineOffset && !lineShape.lineJointRounded && lineShape.lineMiterLimit + 1 < MAX_LINE_SHAPE_MITER_RATIO));
   const geometryExtensions =
-    dashArray || lineOffset || fadesLines || drawsOutline || zoomPaint || translatesLine
+    dashArray || lineOffset || fadesLines || zoomPaint || translatesLine
       ? [
           ...(baseProps.extensions || []),
           ...(dashArray
@@ -4148,7 +4224,6 @@ function createGeometrySubLayer({
                   : LINE_BLUR_EXTENSION
               ]
             : []),
-          ...(drawsOutline ? [FILL_OUTLINE_EXTENSION] : []),
           ...(needsLineShape ? [LINE_SHAPE_EXTENSION] : []),
           ...(lineGradient ? [LINE_GRADIENT_EXTENSION] : []),
           ...(linePattern ? [LINE_PATTERN_EXTENSION] : []),
@@ -4181,6 +4256,7 @@ function createGeometrySubLayer({
     getLineColor: lineColor.value as any,
     getLineWidth: lineWidth.value as any,
     ...(geometryExtensions ? {extensions: geometryExtensions} : {}),
+    ...(drawsOutline ? {_subLayerProps: FILL_OUTLINE_SUBLAYER_PROPS} : {}),
     ...(zoomPaint
       ? {
           zoomPaint,
@@ -4568,7 +4644,7 @@ function createExtrusionSubLayer(
     extensions: [
       ...(baseProps.extensions || []),
       // The pattern before the light, which shades it in the fragment stage on WebGPU.
-      ...(pattern ? [FILL_PATTERN_EXTENSION] : []),
+      ...(pattern ? [EXTRUSION_FILL_PATTERN_EXTENSION] : []),
       FILL_EXTRUSION_LIGHTING_EXTENSION,
       ...(pattern ? [FILL_EXTRUSION_PATTERN_EXTENSION] : []),
       ...(translates ? [FILL_TRANSLATE_EXTENSION] : [])
@@ -4944,8 +5020,11 @@ function getStyleLayers({
     insertions.map(insertion => styleLayers[insertion.index]).filter(layer => Boolean(layer))
   );
   const allRuns = getStyleLayerRuns(styleLayers, styleDefinition, config, cutBefore);
-  const runs = allRuns.filter(run =>
-    run.styleLayers.some(layer => isStyleLayerVisibleAtZoom(layer, zoom))
+  const runs = allRuns.filter(
+    run =>
+      // A raster tile layer outside its zoom range stays, hidden (see `ProjectedTileLayer`).
+      (run.type === 'raster' && run.source?.type !== 'image' && run.styleLayers[0].layout?.visibility !== 'none') ||
+      run.styleLayers.some(layer => isStyleLayerVisibleAtZoom(layer, zoom))
   );
   const styleLayerIndex = new Map(styleLayers.map((layer, index) => [layer, index]));
 
@@ -4993,7 +5072,8 @@ function getStyleLayers({
         rejectRasterTile,
         onError,
         depthTested: depthTested.has(layer),
-        projectedMaxStretch
+        projectedMaxStretch,
+        hidden: !isStyleLayerVisibleAtZoom(layer, zoom)
       });
     }
     if (run.type === 'hillshade' || run.type === 'color-relief') {

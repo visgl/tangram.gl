@@ -35,7 +35,46 @@ export type FillPatternGroup = {
   names: string[];
   /** The group's pattern atlas, made on first use and released with the group. */
   patternAtlas?: PatternAtlas;
+  /**
+   * The "from" images of the cross-fade (see `pattern-crossfade.ts`), for every feature or per
+   * feature: evaluated one integer zoom below (`zoomIn`) and above (`zoomOut`) the image of
+   * `getFillPattern`. A feature whose "from" image is in another sprite, or in none, takes its
+   * "to" image. `names` includes them.
+   */
+  getFillPatternFade: PatternFadeAccessors;
 };
+
+/** The "from" images of a group's cross-fade (see `FillPatternGroup.getFillPatternFade`). */
+export type PatternFadeAccessors = {
+  /** The image a view that zoomed in fades from. */
+  zoomIn: string | ((feature: StyleFeature) => string);
+  /** The image a view that zoomed out fades from. */
+  zoomOut: string | ((feature: StyleFeature) => string);
+  /**
+   * The "to" image's pixel ratio over each "from" image's, `[zoomIn, zoomOut]`: the size of a
+   * "from" image relative to the "to" image's scale.
+   */
+  scales: [number, number] | ((feature: StyleFeature) => [number, number]);
+};
+
+/** The three images of a feature: the "to" image and the "from" images of the cross-fade. */
+type ResolvedFadeIcons = {
+  to: ResolvedSpriteIcon;
+  zoomIn: ResolvedSpriteIcon;
+  zoomOut: ResolvedSpriteIcon;
+};
+
+/** The "from" icon, or the "to" icon where the "from" icon is missing or in another sprite. */
+function sameAtlasOr(icon: ResolvedSpriteIcon | null, to: ResolvedSpriteIcon): ResolvedSpriteIcon {
+  return icon && icon.atlas === to.atlas ? icon : to;
+}
+
+function getFadeScales({to, zoomIn, zoomOut}: ResolvedFadeIcons): [number, number] {
+  return [
+    to.entry.pixelRatio / zoomIn.entry.pixelRatio,
+    to.entry.pixelRatio / zoomOut.entry.pixelRatio
+  ];
+}
 
 const warnedMissingPatterns = new Set<string>();
 
@@ -82,8 +121,8 @@ export function getFillPatternGroups(
   }
   const patternZoom = Math.floor(zoom);
   const imageNames = getSpriteImageNames(spriteAtlases);
-  const resolve = (feature?: StyleFeature): ResolvedSpriteIcon | null => {
-    const value = property.evaluate(patternZoom, feature, imageNames);
+  const resolveAt = (evaluationZoom: number, feature?: StyleFeature): ResolvedSpriteIcon | null => {
+    const value = property.evaluate(evaluationZoom, feature, imageNames);
     const name = value === null || value === undefined ? '' : String(value);
     if (!name) {
       return null;
@@ -94,21 +133,51 @@ export function getFillPatternGroups(
     }
     return icon;
   };
+  // The "to" image at the integer zoom, and the "from" images one zoom below and above it, as
+  // MapLibre GL JS evaluates cross-faded properties.
+  const resolve = (feature?: StyleFeature): ResolvedFadeIcons | null => {
+    const to = resolveAt(patternZoom, feature);
+    if (!to) {
+      return null;
+    }
+    if (!property.isZoomDependent) {
+      return {to, zoomIn: to, zoomOut: to};
+    }
+    const zoomIn = sameAtlasOr(resolveAt(patternZoom - 1, feature), to);
+    const zoomOut = sameAtlasOr(resolveAt(patternZoom + 1, feature), to);
+    // MapLibre GL JS draws a fill with the images of its tile's atlas, which its worker fills
+    // without a zoom history: a `fill-pattern` that depends only on the zoom adds the images of
+    // the tile's zoom and the zoom above. Zooming in, it draws the "to" image in place of a "from"
+    // image that is neither. A data-driven pattern adds the images of all three zooms, and
+    // `background-pattern` reads the map's atlas of every image.
+    const fromBelowDrawn =
+      propertyName !== 'fill-pattern' ||
+      property.isFeatureDependent ||
+      zoomIn.name === zoomOut.name;
+    return {to, zoomIn: fromBelowDrawn ? zoomIn : to, zoomOut};
+  };
 
   if (!property.isFeatureDependent) {
-    const icon = resolve();
-    return icon
-      ? [
-          {
-            atlas: icon.atlas,
-            atlasIndex: spriteAtlases.indexOf(icon.atlas),
-            features,
-            getFillPattern: icon.name,
-            getPixelRatio: icon.entry.pixelRatio,
-            names: [icon.name]
-          }
-        ]
-      : [];
+    const icons = resolve();
+    if (!icons) {
+      return [];
+    }
+    const {to: icon, zoomIn, zoomOut} = icons;
+    return [
+      {
+        atlas: icon.atlas,
+        atlasIndex: spriteAtlases.indexOf(icon.atlas),
+        features,
+        getFillPattern: icon.name,
+        getPixelRatio: icon.entry.pixelRatio,
+        names: [...new Set([icon.name, zoomIn.name, zoomOut.name])].sort(),
+        getFillPatternFade: {
+          zoomIn: zoomIn.name,
+          zoomOut: zoomOut.name,
+          scales: getFadeScales(icons)
+        }
+      }
+    ];
   }
 
   const key = [spriteAtlases, property.isZoomDependent ? patternZoom : null];
@@ -122,41 +191,52 @@ export function getFillPatternGroups(
     return cached.groups;
   }
 
-  const icons = new Map<StyleFeature, ResolvedSpriteIcon>();
+  const icons = new Map<StyleFeature, ResolvedFadeIcons>();
   const groups = new Map<SpriteAtlas, FillPatternGroup>();
   const pixelRatios = new Map<SpriteAtlas, Set<number>>();
   for (const feature of features) {
-    const icon = resolve(feature);
-    if (!icon) {
+    const resolved = resolve(feature);
+    if (!resolved) {
       continue;
     }
-    icons.set(feature, icon);
+    const icon = resolved.to;
+    icons.set(feature, resolved);
     let group = groups.get(icon.atlas);
     if (!group) {
       group = {
         atlas: icon.atlas,
         atlasIndex: spriteAtlases.indexOf(icon.atlas),
         features: [],
-        getFillPattern: feature => icons.get(feature)!.name,
-        getPixelRatio: feature => icons.get(feature)!.entry.pixelRatio,
-        names: []
+        getFillPattern: feature => icons.get(feature)!.to.name,
+        getPixelRatio: feature => icons.get(feature)!.to.entry.pixelRatio,
+        names: [],
+        getFillPatternFade: {
+          zoomIn: feature => icons.get(feature)!.zoomIn.name,
+          zoomOut: feature => icons.get(feature)!.zoomOut.name,
+          scales: feature => getFadeScales(icons.get(feature)!)
+        }
       };
       groups.set(icon.atlas, group);
       pixelRatios.set(icon.atlas, new Set());
     }
     group.features.push(feature);
-    group.names.push(icon.name);
-    pixelRatios.get(icon.atlas)!.add(icon.entry.pixelRatio);
+    group.names.push(icon.name, resolved.zoomIn.name, resolved.zoomOut.name);
+    const ratios = pixelRatios.get(icon.atlas)!;
+    ratios.add(icon.entry.pixelRatio);
+    ratios.add(resolved.zoomIn.entry.pixelRatio);
+    ratios.add(resolved.zoomOut.entry.pixelRatio);
   }
   const result = [...groups.values()];
   for (const group of result) {
     group.names = [...new Set(group.names)].sort();
   }
-  // A constant pixel ratio, as a sprite normally has, keeps the pattern scale a constant.
+  // A constant pixel ratio, as a sprite normally has, keeps the pattern scale a constant, and
+  // the cross-fade's scales 1.
   for (const group of result) {
     const ratios = pixelRatios.get(group.atlas)!;
     if (ratios.size === 1) {
       group.getPixelRatio = [...ratios][0];
+      group.getFillPatternFade.scales = [1, 1];
     }
   }
   byStyleLayer.set(styleLayer, {key, groups: result});
@@ -173,10 +253,18 @@ type PatternAtlas = {
 };
 
 /**
- * Single-image pattern atlases per sprite. A sprite has a fixed set of images, so this holds at
- * most one small canvas per image a style draws as a pattern, for as long as the sprite is loaded.
- * Atlases of several images depend on a tile's features and are kept on their group instead (see
- * `getFillPatternProps`), so they are released with the tile.
+ * The most images of a pattern atlas kept per sprite: a pattern's image and the two images it
+ * cross-fades from (see `getFillPatternGroups`).
+ */
+const MAX_CACHED_PATTERN_IMAGES = 3;
+
+/**
+ * Pattern atlases of one pattern's images per sprite, by their names. A sprite has a fixed set of
+ * images, and a style few zoom steps per pattern, so this holds a few small canvases per pattern
+ * a style draws, for as long as the sprite is loaded. Atlases of more images, and atlases of
+ * several images that a data-driven pattern picks per feature, depend on a tile's features and
+ * are kept on their group instead (see `getGroupPatternAtlas`), so they are released with the
+ * tile.
  */
 const patternAtlasCache = new WeakMap<SpriteAtlas, Map<string, PatternAtlas>>();
 
@@ -202,20 +290,42 @@ function createCanvas(width: number, height: number): OffscreenCanvas | HTMLCanv
  * sprite image is a URL, or no canvas is available, it returns the sprite itself.
  */
 export function getPatternAtlas(atlas: SpriteAtlas, names: string[]): PatternAtlas {
-  if (names.length !== 1) {
+  if (names.length === 0 || names.length > MAX_CACHED_PATTERN_IMAGES) {
     return createPatternAtlas(atlas, names);
   }
-  let byName = patternAtlasCache.get(atlas);
-  if (!byName) {
-    byName = new Map();
-    patternAtlasCache.set(atlas, byName);
+  let byNames = patternAtlasCache.get(atlas);
+  if (!byNames) {
+    byNames = new Map();
+    patternAtlasCache.set(atlas, byNames);
   }
-  let result = byName.get(names[0]);
+  const key = JSON.stringify(names);
+  let result = byNames.get(key);
   if (!result) {
     result = createPatternAtlas(atlas, names);
-    byName.set(names[0], result);
+    byNames.set(key, result);
   }
   return result;
+}
+
+/**
+ * The pattern atlas of a group, made on first use and kept on the group. The images of a pattern
+ * that does not depend on feature data are the same in every tile at a zoom step, and one image
+ * is one of the sprite's: those atlases are shared through `getPatternAtlas`. A data-driven
+ * pattern can pick a different set of images in each tile, so its atlas of several images
+ * is the group's own and is released with the tile's groups. Each layer makes its own texture
+ * from the atlas image, and destroys it with the layer.
+ */
+function getGroupPatternAtlas(group: FillPatternGroup): PatternAtlas {
+  const shared = typeof group.getFillPattern === 'string' || group.names.length === 1;
+  group.patternAtlas ??= shared
+    ? getPatternAtlas(group.atlas, group.names)
+    : createPatternAtlas(group.atlas, group.names);
+  return group.patternAtlas;
+}
+
+/** The number of pattern atlases `getPatternAtlas` keeps for a sprite, for tests. */
+export function getCachedPatternAtlasCount(atlas: SpriteAtlas): number {
+  return patternAtlasCache.get(atlas)?.size ?? 0;
 }
 
 /**
@@ -272,7 +382,10 @@ function createPatternAtlas(atlas: SpriteAtlas, names: string[]): PatternAtlas {
   }
   const canvas =
     typeof atlas.image === 'string' ? null : createCanvas(packing.width, packing.height);
-  const context = canvas?.getContext('2d') as
+  // The atlas is read back once with `getImageData`. A canvas that the browser keeps on the GPU
+  // returns its pixels only after the GPU has done all earlier work, the map's frames included,
+  // and blocks the main thread for that time. `willReadFrequently` keeps the canvas in memory.
+  const context = canvas?.getContext('2d', {willReadFrequently: true}) as
     | OffscreenCanvasRenderingContext2D
     | CanvasRenderingContext2D
     | null
@@ -436,8 +549,9 @@ export function getFeaturesWithoutPattern(features: any[], groups: FillPatternGr
 /**
  * `FillPatternExtension` props for a group: the sprite atlas and mapping, and each image repeated
  * at its CSS-pixel size at the integer zoom, as MapLibre GL JS sizes patterns. Between integer
- * zooms the pattern scales with the map, and it steps back at the next integer zoom. The image
- * supplies the colors, so the fill color is only the opacity.
+ * zooms the pattern scales with the map, and it steps back at the next integer zoom, where
+ * `FillPatternExtension` cross-fades it with the "from" images of the group. The image supplies
+ * the colors, so the fill color is only the opacity.
  */
 export function getFillPatternProps(group: FillPatternGroup, zoom: number) {
   const unitScale = 2 ** -Math.floor(zoom);
@@ -445,8 +559,7 @@ export function getFillPatternProps(group: FillPatternGroup, zoom: number) {
   // Kept on the group: a tile's groups, and so their atlases, are released with its features.
   // A layer turns the atlas image into its own texture and keeps the image as a prop, so no live
   // layer loses its texture when an atlas is released.
-  group.patternAtlas ??= getPatternAtlas(group.atlas, group.names);
-  const {image, mapping} = group.patternAtlas;
+  const {image, mapping} = getGroupPatternAtlas(group);
   return {
     fillPatternAtlas: image,
     fillPatternMapping: mapping,
@@ -460,8 +573,26 @@ export function getFillPatternProps(group: FillPatternGroup, zoom: number) {
     getFillPatternScale:
       typeof getPixelRatio === 'function'
         ? (feature: StyleFeature) => unitScale / getPixelRatio(feature)
-        : unitScale / getPixelRatio
+        : unitScale / getPixelRatio,
+    getFillPatternFadeIn: group.getFillPatternFade.zoomIn,
+    getFillPatternFadeOut: group.getFillPatternFade.zoomOut,
+    getFillPatternFadeTransform: getFadeTransform(group.getFillPatternFade.scales, [0, 0])
   };
+}
+
+/**
+ * `FillPatternExtension`'s `getFillPatternFadeTransform` from a group's cross-fade scales and the
+ * vertical offsets of its "from" images, `[zoomIn, zoomOut]`, in their own repeats.
+ */
+export function getFadeTransform(
+  scales: PatternFadeAccessors['scales'],
+  offsets: [number, number]
+):
+  | [number, number, number, number]
+  | ((feature: StyleFeature) => [number, number, number, number]) {
+  return typeof scales === 'function'
+    ? (feature: StyleFeature) => [...scales(feature), ...offsets]
+    : [...scales, ...offsets];
 }
 
 /**
@@ -470,8 +601,7 @@ export function getFillPatternProps(group: FillPatternGroup, zoom: number) {
  * the pattern's repeats are measured in.
  */
 export function getLinePatternProps(group: FillPatternGroup, zoom: number) {
-  group.patternAtlas ??= getPatternAtlas(group.atlas, group.names);
-  const {image, mapping} = group.patternAtlas;
+  const {image, mapping} = getGroupPatternAtlas(group);
   return {
     linePatternAtlas: image,
     linePatternMapping: mapping,

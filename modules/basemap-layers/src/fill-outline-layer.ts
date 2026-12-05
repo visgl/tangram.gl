@@ -1,0 +1,583 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+import type {Attribute, AttributeManager, UpdateParameters} from '@deck.gl/core';
+import {PathLayer} from '@deck.gl/layers';
+import {Model} from '@luma.gl/engine';
+
+// Each segment of a path is drawn on its own as an aliased line, one device pixel across, as
+// `gl.LINES` draws it on a canvas without multisampling. The OpenGL ES 3.0 specification, section
+// 3.5.1, defines its pixels by "diamond exit": a pixel is drawn when the segment leaves the
+// diamond |x - xc| + |y - yc| < 1/2 around the pixel's center (xc, yc), with the segment's ends
+// moved by (e, e^2) for a small e so that none lies on a diamond's edge. Two segments that meet at a
+// vertex draw no pixel twice, and a line draws one pixel in each row or column it crosses along the
+// screen axis it crosses most steeply (its major axis).
+//
+// A line primitive draws other pixels on a multisampled canvas, as deck.gl's is by default: a
+// rectangle one pixel across, which spreads over two rows of pixels (section 3.5.4). So each
+// segment is drawn as a strip of two triangles that covers the whole of every pixel the line can
+// draw, about a pixel to each side of the segment along its minor axis and past its ends along its
+// major axis, and the fragment shader keeps the pixels whose diamond the segment exits.
+//
+// The strips are drawn in one draw call without instancing, as MapLibre draws its outlines: each
+// segment has four vertices of its own, which carry both of its ends, and six indices. A software
+// renderer such as SwiftShader runs an instanced draw about one instance at a time, which made the
+// `PathLayer` outline, one instance per segment, the costliest draw of a map.
+//
+// Each strip winds counterclockwise on the screen, whichever way its segment runs, so that the
+// back-face culling of a globe keeps it. On the far side of a globe, where the fill's own triangles
+// face away from the camera and are culled, the strip winds clockwise and is culled too. A segment
+// is on the far side when the ground under its midpoint faces away from the camera, as in the
+// horizon test of MapLibre GL JS's globe: with a perspective camera at C, a point of the sphere
+// of radius R with unit normal n faces it when dot(n, C) >= R.
+//
+// MapLibre GL JS's outline shader also fades each pixel with its distance d from the line, in
+// pixels, to an opacity of 1 - smoothstep(0, 1, d): so does this one.
+//
+// Positions are measured in device pixels of the viewport, from its lower left corner: pixel
+// centers are at half-integers.
+
+/**
+ * The vertex shader. The four vertices of a segment are, by their index modulo 4: its start below
+ * and above the segment along the minor axis, then its end below and above.
+ */
+const FILL_OUTLINE_VS = /* glsl */ `\
+#version 300 es
+#define SHADER_NAME fill-outline-layer-vertex-shader
+
+in vec3 outlineStartPositions;
+in vec3 outlineEndPositions;
+in vec3 outlineStartPositions64Low;
+in vec3 outlineEndPositions64Low;
+in float instanceStrokeWidths;
+in vec4 instanceColors;
+in float rowIndexes;
+
+out vec4 vColor;
+// The vertex's position in device pixels, times its clip w, and its clip w: their ratio is
+// interpolated linearly in screen space.
+out vec3 vPixel;
+// The segment's start and end in device pixels.
+flat out vec4 vEnds;
+
+const float EPSILON = 0.001;
+// The reach of the strip past the segment, in pixels, along each axis: a pixel the line draws has
+// its center within half a pixel of the segment, and its edges within another half.
+const float FILL_OUTLINE_REACH = 1.05;
+
+/** A position in clip space, as the layer's extensions move it. Sets \`geometry.position\`. */
+vec4 fillOutline_getClipPosition(vec3 position, vec3 position64Low) {
+  geometry.worldPosition = position;
+  vec4 clipPosition = project_position_to_clipspace(position, position64Low, vec3(0.0), geometry.position);
+  DECKGL_FILTER_GL_POSITION(clipPosition, geometry);
+  return clipPosition;
+}
+
+/** Moves a point behind the camera along the segment to just in front of it. */
+vec4 fillOutline_clip(vec4 position, vec4 other) {
+  if (position.w < EPSILON) {
+    float ratio = (EPSILON - other.w) / (position.w - other.w);
+    return other + (position - other) * ratio;
+  }
+  return position;
+}
+
+vec2 fillOutline_toPixels(vec4 clipPosition) {
+  return (clipPosition.xy / clipPosition.w * 0.5 + 0.5) * project.viewportSize;
+}
+
+/** Whether the ground under a common position faces away from the camera, on a globe. */
+bool fillOutline_isFarSide(vec3 commonPosition) {
+  if (project.projectionMode != PROJECTION_MODE_GLOBE && project.projectionMode != PROJECTION_MODE_GLOBE_METER_OFFSETS) {
+    return false;
+  }
+  vec3 normal = normalize(commonPosition);
+  mat4 matrix = project.viewProjectionMatrix;
+  vec3 wRow = vec3(matrix[0][3], matrix[1][3], matrix[2][3]);
+  // An orthographic camera looks along the direction in which depth grows.
+  return dot(wRow, wRow) == 0.0
+    ? dot(normal, vec3(matrix[0][2], matrix[1][2], matrix[2][2])) > 0.0
+    : dot(normal, project.cameraPosition) < GLOBE_RADIUS;
+}
+
+void main() {
+  geometry.pickingColor = picking_getPickingColorFromIndex(rowIndexes);
+  int corner = gl_VertexID % 4;
+  bool isEnd = corner >= 2;
+  float side = corner % 2 == 0 ? -1.0 : 1.0;
+
+  // The other end first, so that \`geometry\` holds this vertex's own end for the later hooks.
+  vec4 other = isEnd
+    ? fillOutline_getClipPosition(outlineStartPositions, outlineStartPositions64Low)
+    : fillOutline_getClipPosition(outlineEndPositions, outlineEndPositions64Low);
+  vec3 otherCommon = geometry.position.xyz;
+  vec4 own = isEnd
+    ? fillOutline_getClipPosition(outlineEndPositions, outlineEndPositions64Low)
+    : fillOutline_getClipPosition(outlineStartPositions, outlineStartPositions64Low);
+  // Both ends give the same sum, so the four vertices of a strip agree.
+  bool isFarSide = fillOutline_isFarSide(geometry.position.xyz + otherCommon);
+  bool isVisible = own.w >= EPSILON || other.w >= EPSILON;
+  own = fillOutline_clip(own, other);
+  other = fillOutline_clip(other, own);
+
+  float widthPixels = clamp(
+    project_size_to_pixel(instanceStrokeWidths * path.widthScale, path.widthUnits),
+    path.widthMinPixels, path.widthMaxPixels
+  ) / 2.0;
+  vec3 size = vec3(project_pixel_size(vec2(widthPixels)), 0.0);
+  DECKGL_FILTER_SIZE(size, geometry);
+
+  vec2 ownPixels = fillOutline_toPixels(own);
+  vec2 otherPixels = fillOutline_toPixels(other);
+  vec2 startPixels = isEnd ? otherPixels : ownPixels;
+  vec2 endPixels = isEnd ? ownPixels : otherPixels;
+  vec2 delta = endPixels - startPixels;
+  bool isXMajor = abs(delta.x) >= abs(delta.y);
+  float majorLength = isXMajor ? abs(delta.x) : abs(delta.y);
+  // Counterclockwise: the side below a segment that runs in +x is -y, that of one in +y is +x.
+  vec2 minorAxis = isXMajor ? vec2(0.0, -sign(delta.x)) : vec2(sign(delta.y), 0.0);
+  if (isFarSide) {
+    minorAxis = -minorAxis;
+  }
+  vec2 along = delta / max(majorLength, EPSILON) * FILL_OUTLINE_REACH;
+  vec2 offsetPixels = along * (isEnd ? 1.0 : -1.0) + minorAxis * side * FILL_OUTLINE_REACH;
+
+  gl_Position = own + vec4(offsetPixels / project.viewportSize * 2.0 * own.w, 0.0, 0.0);
+  vPixel = vec3((ownPixels + offsetPixels) * gl_Position.w, gl_Position.w);
+  vEnds = vec4(startPixels, endPixels);
+
+  vColor = vec4(instanceColors.rgb, instanceColors.a * layer.opacity);
+  DECKGL_FILTER_COLOR(vColor, geometry);
+
+  // Outside the clip volume: a line without width, a segment of no length on screen, or one behind
+  // the camera.
+  if (size.x <= 0.0 || majorLength == 0.0 || !isVisible) {
+    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+  }
+}
+`;
+
+/** The fragment shader: keeps the pixels whose diamond the segment exits. */
+const FILL_OUTLINE_FS = /* glsl */ `\
+#version 300 es
+#define SHADER_NAME fill-outline-layer-fragment-shader
+
+precision highp float;
+
+in vec4 vColor;
+in vec3 vPixel;
+flat in vec4 vEnds;
+
+out vec4 fragColor;
+
+// The specification's e: large enough that e^2 is not lost to rounding a few thousand pixels
+// from the origin, small enough not to show.
+const vec2 FILL_OUTLINE_NUDGE = vec2(1.0 / 32.0, 1.0 / 1024.0);
+
+float fillOutline_diamondDistance(vec2 offset) {
+  return abs(offset.x) + abs(offset.y);
+}
+
+/** The least diamond (L1) distance from the pixel center, at the origin, to the segment a to b. */
+float fillOutline_segmentDistance(vec2 a, vec2 b) {
+  vec2 delta = b - a;
+  float distance = min(fillOutline_diamondDistance(a), fillOutline_diamondDistance(b));
+  // The distance is piecewise linear along the segment: least at an end or an axis crossing.
+  if (delta.x != 0.0) {
+    distance = min(distance, fillOutline_diamondDistance(a + delta * clamp(-a.x / delta.x, 0.0, 1.0)));
+  }
+  if (delta.y != 0.0) {
+    distance = min(distance, fillOutline_diamondDistance(a + delta * clamp(-a.y / delta.y, 0.0, 1.0)));
+  }
+  return distance;
+}
+
+/** The opacity of a pixel, at the origin, at its distance from the line through a and b. */
+float fillOutline_getFade(vec2 a, vec2 b) {
+  vec2 delta = b - a;
+  float distance = abs(a.x * b.y - a.y * b.x) / length(delta);
+  return 1.0 - smoothstep(0.0, 1.0, distance);
+}
+
+void main(void) {
+  // The pixel's center: the interpolated position can be that of a sample of the pixel, on a
+  // multisampled canvas, anywhere within it.
+  vec2 pixel = floor(vPixel.xy / vPixel.z) + 0.5;
+  vec2 start = vEnds.xy + FILL_OUTLINE_NUDGE - pixel;
+  vec2 end = vEnds.zw + FILL_OUTLINE_NUDGE - pixel;
+  if (fillOutline_segmentDistance(start, end) >= 0.5 || fillOutline_diamondDistance(end) < 0.5) {
+    discard;
+  }
+  geometry.uv = vec2(0.0);
+  fragColor = vColor;
+  fragColor.a *= fillOutline_getFade(start, end);
+  DECKGL_FILTER_COLOR(fragColor, geometry);
+}
+`;
+
+/** The WGSL of the same shaders. WGSL interpolates `linear` varyings in screen space. */
+const FILL_OUTLINE_WGSL = /* wgsl */ `\
+const EPSILON: f32 = 0.001;
+const FILL_OUTLINE_REACH: f32 = 1.05;
+const FILL_OUTLINE_NUDGE = vec2<f32>(1.0 / 32.0, 1.0 / 1024.0);
+
+struct Attributes {
+  @builtin(vertex_index) vertexIndex: u32,
+  @location(0) outlineStartPositions: vec3<f32>,
+  @location(1) outlineEndPositions: vec3<f32>,
+  @location(2) outlineStartPositions64Low: vec3<f32>,
+  @location(3) outlineEndPositions64Low: vec3<f32>,
+  @location(4) instanceStrokeWidths: f32,
+  @location(5) instanceColors: vec4<f32>,
+  @location(6) rowIndexes: u32,
+};
+
+struct Varyings {
+  @builtin(position) position: vec4<f32>,
+  @location(0) vColor: vec4<f32>,
+  @location(1) @interpolate(linear) vPixel: vec2<f32>,
+  @location(2) @interpolate(flat) vEnds: vec4<f32>,
+  @location(3) @interpolate(flat) pickingColor: vec3<f32>,
+};
+
+fn fillOutline_getClipPosition(position: vec3<f32>, position64Low: vec3<f32>) -> vec4<f32> {
+  geometry.worldPosition = position;
+  let projection = project_position_to_clipspace_and_commonspace(position, position64Low, vec3<f32>(0.0));
+  geometry.position = projection.commonPosition;
+  var clipPosition = projection.clipPosition;
+  DECKGL_FILTER_GL_POSITION(&clipPosition, geometry);
+  return clipPosition;
+}
+
+fn fillOutline_clip(position: vec4<f32>, other: vec4<f32>) -> vec4<f32> {
+  if (position.w < EPSILON) {
+    let ratio = (EPSILON - other.w) / (position.w - other.w);
+    return other + (position - other) * ratio;
+  }
+  return position;
+}
+
+fn fillOutline_toPixels(clipPosition: vec4<f32>) -> vec2<f32> {
+  return (clipPosition.xy / clipPosition.w * 0.5 + 0.5) * project.viewportSize;
+}
+
+fn fillOutline_isFarSide(commonPosition: vec3<f32>) -> bool {
+  if (project.projectionMode != PROJECTION_MODE_GLOBE && project.projectionMode != PROJECTION_MODE_GLOBE_METER_OFFSETS) {
+    return false;
+  }
+  let normal = normalize(commonPosition);
+  let matrix = project.viewProjectionMatrix;
+  let wRow = vec3<f32>(matrix[0][3], matrix[1][3], matrix[2][3]);
+  if (dot(wRow, wRow) == 0.0) {
+    return dot(normal, vec3<f32>(matrix[0][2], matrix[1][2], matrix[2][2])) > 0.0;
+  }
+  return dot(normal, project.cameraPosition) < GLOBE_RADIUS;
+}
+
+fn fillOutline_diamondDistance(offset: vec2<f32>) -> f32 {
+  return abs(offset.x) + abs(offset.y);
+}
+
+fn fillOutline_getFade(a: vec2<f32>, b: vec2<f32>) -> f32 {
+  let distance = abs(a.x * b.y - a.y * b.x) / length(b - a);
+  return 1.0 - smoothstep(0.0, 1.0, distance);
+}
+
+fn fillOutline_segmentDistance(a: vec2<f32>, b: vec2<f32>) -> f32 {
+  let delta = b - a;
+  var distance = min(fillOutline_diamondDistance(a), fillOutline_diamondDistance(b));
+  if (delta.x != 0.0) {
+    distance = min(distance, fillOutline_diamondDistance(a + delta * clamp(-a.x / delta.x, 0.0, 1.0)));
+  }
+  if (delta.y != 0.0) {
+    distance = min(distance, fillOutline_diamondDistance(a + delta * clamp(-a.y / delta.y, 0.0, 1.0)));
+  }
+  return distance;
+}
+
+@vertex
+fn vertexMain(attributes: Attributes) -> Varyings {
+  var varyings: Varyings;
+  geometry.pickingColor = picking_getPickingColorFromIndex(attributes.rowIndexes);
+  let corner = attributes.vertexIndex % 4u;
+  let isEnd = corner >= 2u;
+  let side = select(1.0, -1.0, corner % 2u == 0u);
+
+  var other: vec4<f32>;
+  var own: vec4<f32>;
+  var otherCommon: vec3<f32>;
+  if (isEnd) {
+    other = fillOutline_getClipPosition(attributes.outlineStartPositions, attributes.outlineStartPositions64Low);
+    otherCommon = geometry.position.xyz;
+    own = fillOutline_getClipPosition(attributes.outlineEndPositions, attributes.outlineEndPositions64Low);
+  } else {
+    other = fillOutline_getClipPosition(attributes.outlineEndPositions, attributes.outlineEndPositions64Low);
+    otherCommon = geometry.position.xyz;
+    own = fillOutline_getClipPosition(attributes.outlineStartPositions, attributes.outlineStartPositions64Low);
+  }
+  let isFarSide = fillOutline_isFarSide(geometry.position.xyz + otherCommon);
+  let isVisible = own.w >= EPSILON || other.w >= EPSILON;
+  own = fillOutline_clip(own, other);
+  other = fillOutline_clip(other, own);
+
+  let widthPixels = clamp(
+    project_unit_size_to_pixel(attributes.instanceStrokeWidths * path.widthScale, path.widthUnits),
+    path.widthMinPixels,
+    path.widthMaxPixels
+  ) / 2.0;
+  var size = vec3<f32>(project_pixel_size_float(widthPixels), project_pixel_size_float(widthPixels), 0.0);
+  DECKGL_FILTER_SIZE(&size, geometry);
+
+  let ownPixels = fillOutline_toPixels(own);
+  let otherPixels = fillOutline_toPixels(other);
+  let startPixels = select(ownPixels, otherPixels, isEnd);
+  let endPixels = select(otherPixels, ownPixels, isEnd);
+  let delta = endPixels - startPixels;
+  let isXMajor = abs(delta.x) >= abs(delta.y);
+  let majorLength = select(abs(delta.y), abs(delta.x), isXMajor);
+  let minorAxis = select(vec2<f32>(sign(delta.y), 0.0), vec2<f32>(0.0, -sign(delta.x)), isXMajor)
+    * select(1.0, -1.0, isFarSide);
+  let along = delta / max(majorLength, EPSILON) * FILL_OUTLINE_REACH;
+  let offsetPixels = along * select(-1.0, 1.0, isEnd) + minorAxis * side * FILL_OUTLINE_REACH;
+
+  varyings.position = own + vec4<f32>(offsetPixels / project.viewportSize * 2.0 * own.w, 0.0, 0.0);
+  varyings.vPixel = ownPixels + offsetPixels;
+  varyings.vEnds = vec4<f32>(startPixels, endPixels);
+  varyings.vColor = vec4<f32>(attributes.instanceColors.rgb, attributes.instanceColors.a * layer.opacity);
+  varyings.pickingColor = geometry.pickingColor;
+
+  if (size.x <= 0.0 || majorLength == 0.0 || !isVisible) {
+    varyings.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+  }
+  return varyings;
+}
+
+@fragment
+fn fragmentMain(varyings: Varyings) -> @location(0) vec4<f32> {
+  let pixel = floor(varyings.vPixel) + 0.5;
+  let start = varyings.vEnds.xy + FILL_OUTLINE_NUDGE - pixel;
+  let end = varyings.vEnds.zw + FILL_OUTLINE_NUDGE - pixel;
+  if (fillOutline_segmentDistance(start, end) >= 0.5 || fillOutline_diamondDistance(end) < 0.5) {
+    discard;
+  }
+  fragmentGeometry.uv = vec2<f32>(0.0);
+  if (picking.isActive > 0.5) {
+    if (!picking_isColorValid(varyings.pickingColor)) {
+      discard;
+    }
+    var extensionColor = vec4<f32>(varyings.pickingColor, 1.0);
+    DECKGL_FILTER_COLOR(&extensionColor, fragmentGeometry);
+    return vec4<f32>(varyings.pickingColor, 1.0);
+  }
+  var color = varyings.vColor;
+  color.a *= fillOutline_getFade(start, end);
+  if (picking.isHighlightActive > 0.5) {
+    let selected = picking_normalizeColor(picking.highlightedObjectColor);
+    if (picking_isColorZero(abs(varyings.pickingColor - selected))) {
+      let alpha = picking.highlightColor.a;
+      let blendedAlpha = alpha + color.a * (1.0 - alpha);
+      let ratio = alpha / max(blendedAlpha, 0.000001);
+      color = vec4<f32>(mix(color.rgb, picking.highlightColor.rgb, ratio), blendedAlpha);
+    }
+  }
+  DECKGL_FILTER_COLOR(&color, fragmentGeometry);
+  return deckgl_premultiplied_alpha(color);
+}
+`;
+
+/** The vertices and indices of the strips of a layer's segments. */
+type OutlineGeometry = {
+  /** Each vertex's segment start, 3 values per vertex. */
+  startPositions: Float64Array;
+  /** Each vertex's segment end, 3 values per vertex. */
+  endPositions: Float64Array;
+  /** The two triangles of each segment, 6 indices per segment. */
+  indices: Uint32Array;
+  /** The first vertex of each object's segments, and their end. */
+  vertexStarts: number[];
+};
+
+/** The `segmentTypes` of a path tesselator that marks no segment: the gap between two paths. */
+const INVALID_SEGMENT = 4;
+/** The two triangles of a segment's strip, by corner: start below, start above, end below, end above. */
+const STRIP_INDICES = [0, 1, 2, 2, 1, 3];
+
+/**
+ * Lays out the segments of a path tesselator as strips: four vertices per segment, with the
+ * segment's ends, in the order of the tesselator's objects. Each segment of the tesselator joins
+ * one of its positions to the next; the segments between two paths are left out.
+ */
+function getOutlineGeometry(
+  positions: ArrayLike<number>,
+  segmentTypes: ArrayLike<number>,
+  instanceCount: number,
+  objectStarts: ArrayLike<number>,
+  objectCount: number
+): OutlineGeometry {
+  let segmentCount = 0;
+  for (let index = 0; index + 1 < instanceCount; index++) {
+    if (segmentTypes[index] < INVALID_SEGMENT) {
+      segmentCount++;
+    }
+  }
+  const startPositions = new Float64Array(segmentCount * 12);
+  const endPositions = new Float64Array(segmentCount * 12);
+  const indices = new Uint32Array(segmentCount * 6);
+  const vertexStarts: number[] = [0];
+  let segment = 0;
+  for (let object = 0; object < objectCount; object++) {
+    const end = Math.min(objectStarts[object + 1] ?? instanceCount, instanceCount - 1);
+    for (let index = objectStarts[object]; index < end; index++) {
+      if (segmentTypes[index] >= INVALID_SEGMENT) {
+        continue;
+      }
+      for (let corner = 0; corner < 4; corner++) {
+        for (let axis = 0; axis < 3; axis++) {
+          startPositions[segment * 12 + corner * 3 + axis] = positions[index * 3 + axis];
+          endPositions[segment * 12 + corner * 3 + axis] = positions[index * 3 + 3 + axis];
+        }
+      }
+      for (let corner = 0; corner < 6; corner++) {
+        indices[segment * 6 + corner] = segment * 4 + STRIP_INDICES[corner];
+      }
+      segment++;
+    }
+    vertexStarts.push(segment * 4);
+  }
+  return {startPositions, endPositions, indices, vertexStarts};
+}
+
+/**
+ * Draws a fill's antialiasing outline (`fill-antialias`) as MapLibre GL JS draws it with
+ * `gl.LINES`: each edge of each ring on its own, an aliased line one device pixel across, faded with
+ * its distance from the line, without joins or caps, also on a multisampled canvas. It draws in one
+ * draw call without instancing, with four vertices and two triangles per segment. A `PathLayer`
+ * stroke draws an instance per segment, of four triangles three pixels across.
+ *
+ * It keeps `PathLayer`'s data handling, props, accessors and picking, so that the extensions of a
+ * fill's outline apply unchanged: `fill-translate`, the zoom-dependent paint and the feature states,
+ * which reach it as colors. Every attribute holds a value per vertex. The line takes the color of
+ * the path; its width only hides it at 0.
+ */
+export class FillOutlineLayer extends PathLayer<any> {
+  static layerName = 'FillOutlineLayer';
+
+  declare state: PathLayer['state'] & {
+    /** The strips of the segments, laid out at the last change of the tesselated paths. */
+    outline?: OutlineGeometry;
+    /** Whether the tesselated paths changed since the strips were laid out. */
+    outlineChanged?: boolean;
+  };
+
+  getShaders() {
+    return {...super.getShaders(), vs: FILL_OUTLINE_VS, fs: FILL_OUTLINE_FS, source: FILL_OUTLINE_WGSL};
+  }
+
+  /** The layer's attributes, each of which holds a value per vertex: this layer draws no instances. */
+  getAttributeManager(): AttributeManager | null {
+    const attributeManager = super.getAttributeManager();
+    for (const attribute of Object.values(attributeManager?.attributes ?? {})) {
+      // The settings are sealed: they are replaced.
+      if (attribute.settings.stepMode !== 'vertex') {
+        attribute.settings = {...attribute.settings, stepMode: 'vertex'};
+      }
+    }
+    return attributeManager;
+  }
+
+  initializeState() {
+    super.initializeState();
+    const attributeManager = this.getAttributeManager()!;
+    // The positions of `PathLayer`, read by each segment from a window of the path's positions,
+    // are replaced by each vertex's own segment ends.
+    attributeManager.remove(['vertexPositions', 'pathPositions', 'instanceTypes']);
+    const fp64 = this.use64bitPositions();
+    attributeManager.add({
+      indices: {size: 1, isIndexed: true, noAlloc: true, update: this.calculateOutlineIndices},
+      outlineStartPositions: {
+        ...this.usePositionTransforms(),
+        size: 3,
+        type: 'float64',
+        fp64,
+        transition: false,
+        noAlloc: true,
+        update: this.calculateOutlineStartPositions
+      },
+      outlineEndPositions: {
+        ...this.usePositionTransforms(),
+        size: 3,
+        type: 'float64',
+        fp64,
+        transition: false,
+        noAlloc: true,
+        update: this.calculateOutlineEndPositions
+      }
+    });
+    // Lays the strips out again whenever `PathLayer` tesselates its paths again.
+    const {pathTesselator} = this.state;
+    const updateGeometry = pathTesselator.updateGeometry;
+    pathTesselator.updateGeometry = options => {
+      updateGeometry.call(pathTesselator, options);
+      this.state.outlineChanged = true;
+    };
+  }
+
+  updateState(params: UpdateParameters<this>) {
+    super.updateState(params);
+    if (this.state.outlineChanged) {
+      const {pathTesselator} = this.state;
+      const outline = getOutlineGeometry(
+        pathTesselator.get('positions') ?? [],
+        pathTesselator.get('segmentTypes') ?? [],
+        pathTesselator.instanceCount,
+        pathTesselator.vertexStarts,
+        pathTesselator.vertexStarts.length - 1
+      );
+      // Accessors fill each object's range of vertices.
+      this.setState({
+        outline,
+        outlineChanged: false,
+        numInstances: outline.vertexStarts[outline.vertexStarts.length - 1],
+        startIndices: outline.vertexStarts
+      });
+      this.getAttributeManager()!.invalidateAll();
+    }
+  }
+
+  getBounds(): [number[], number[]] | null {
+    return this.context.device.type === 'webgpu'
+      ? null
+      : (this.getAttributeManager()?.getBounds(['outlineStartPositions']) ?? null);
+  }
+
+  draw(options: {uniforms: any}) {
+    this.state.model?.setVertexCount(this.state.outline?.indices.length ?? 0);
+    super.draw(options);
+  }
+
+  protected _getModel(): Model {
+    return new Model(this.context.device, {
+      ...this.getShaders(),
+      id: this.props.id,
+      bufferLayout: this.getAttributeManager()!.getBufferLayouts(),
+      topology: 'triangle-list',
+      vertexCount: 0,
+      isInstanced: false
+    });
+  }
+
+  protected calculateOutlineIndices(attribute: Attribute) {
+    attribute.value = this.state.outline?.indices ?? new Uint32Array(0);
+  }
+
+  protected calculateOutlineStartPositions(attribute: Attribute) {
+    attribute.startIndices = this.state.outline?.vertexStarts ?? null;
+    attribute.value = this.state.outline?.startPositions ?? new Float64Array(0);
+  }
+
+  protected calculateOutlineEndPositions(attribute: Attribute) {
+    attribute.startIndices = this.state.outline?.vertexStarts ?? null;
+    attribute.value = this.state.outline?.endPositions ?? new Float64Array(0);
+  }
+}

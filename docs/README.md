@@ -26,9 +26,44 @@ Original rendering by Tangram/Mapzen; vector tiles by OpenFreeMap; elevation
 tiles in the terrain POC by Mapterhorn. These acknowledgements do not replace
 [source-specific map attribution](developer-guide/tile-providers.md) or imply endorsement.
 
+## BasemapLayer for deck.gl
+
+`BasemapLayer` from `@tangram.gl/basemap-layers` gives a deck.gl app a basemap.
+It reads a MapLibre or Mapbox style and draws the style with deck.gl layers.
+The app needs no second map library: deck.gl owns the view, the controller and
+the canvas.
+
+```ts
+import {Deck, MapView} from '@deck.gl/core';
+import {BasemapLayer} from '@tangram.gl/basemap-layers';
+
+new Deck({
+  views: new MapView(),
+  initialViewState: {longitude: -122.4194, latitude: 37.7749, zoom: 12},
+  controller: true,
+  layers: [
+    new BasemapLayer({
+      id: 'basemap',
+      style: 'https://tiles.openfreemap.org/styles/liberty'
+    })
+  ]
+});
+```
+
+`BasemapLayer` supports a subset of the style specification. The
+[style specification support](basemap-layers/developer-guide/style-specification-support.md)
+page lists each part. To go on, read:
+
+- [BasemapLayer overview](basemap-layers/README.md)
+- [Get started with BasemapLayer](basemap-layers/developer-guide/get-started.md)
+- [Replace react-map-gl and MapLibre with BasemapLayer](basemap-layers/developer-guide/replace-react-map-gl.md)
+- [BasemapLayer API](basemap-layers/api-reference/basemap-layer.md)
+
+## Classic Tangram renderer
+
 tangram.gl combines a standalone luma.gl-backed Tangram renderer with a deck.gl
 basemap adapter. It is an experimental custodian fork, not the official Tangram
-website. Both module packages remain private and unpublished.
+website. The module packages are published to npm as alpha releases, under the `beta` tag.
 
 Start with [Getting started](get-started/getting-started.md), try the
 [examples](/tangram.gl/examples), or read [What's new](whats-new.md) and the
@@ -48,6 +83,14 @@ Start with [Getting started](get-started/getting-started.md), try the
 - [vis.gl conformance](developer-guide/visgl-conformance.md) — replacement criteria and parser gaps.
 
 ## API reference
+
+### `@tangram.gl/basemap-layers`
+
+[Overview](basemap-layers/README.md) ·
+[BasemapLayer](basemap-layers/api-reference/basemap-layer.md) ·
+[Map style](basemap-layers/api-reference/map-style.md) ·
+[Map style loader](basemap-layers/api-reference/map-style-loader.md) ·
+[Style specification support](basemap-layers/developer-guide/style-specification-support.md)
 
 ### `@tangram.gl/tangram-renderer`
 

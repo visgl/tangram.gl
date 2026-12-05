@@ -10,6 +10,7 @@
 import {testLayer} from '@deck.gl/test-utils/vitest';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {describe, expect, test} from 'vitest';
+import {FillOutlineLayer} from '../src/fill-outline-layer';
 import {getLineShape} from '../src/globe-layers';
 import {getBasemapLayers} from '../src/index.ts';
 import {LineDashExtension} from '../src/line-dash-extension';
@@ -344,7 +345,7 @@ describe('line-cap and line-join', () => {
     expect(sublayers[0].props.lineJointRounded).toBe(true);
   });
 
-  test('fill outlines keep square joins', () => {
+  test('fill outlines draw as lines, without joins or caps', () => {
     const square = {
       type: 'Feature',
       geometry: {
@@ -365,7 +366,9 @@ describe('line-cap and line-join', () => {
     ]);
     expect(sublayer.props.lineCapRounded).toBe(false);
     expect(sublayer.props.lineJointRounded).toBe(false);
-    expect(sublayer.props.extensions.some((extension: unknown) => extension instanceof LineShapeExtension))
-      .toBe(false);
+    expect(sublayer.props._subLayerProps['polygons-stroke'].type).toBe(FillOutlineLayer);
+    expect(
+      (sublayer.props.extensions ?? []).some((extension: unknown) => extension instanceof LineShapeExtension)
+    ).toBe(false);
   });
 });

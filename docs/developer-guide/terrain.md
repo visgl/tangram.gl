@@ -8,6 +8,9 @@ Copyright (c) vis.gl contributors
 
 <span className="badge badge--warning">Status: Experimental</span>
 
+This page describes terrain in the classic renderer (`TangramLayer`). For terrain from a
+MapLibre style, see [Draping on terrain](../basemap-layers/api-reference/basemap-layer.md#draping-on-terrain-experimental).
+
 For remaining work and batch acceptance gates, see the
 [consolidated roadmap](./roadmap.md). The contracts below describe implemented
 behavior; per-stage budgets are not a whole-renderer memory guarantee.
