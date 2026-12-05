@@ -64,7 +64,9 @@ not separate worker threads.
 
 The basemap layer packages a stateful GeoJSON task worker next to its entry bundle;
 it keeps source indexes in the worker and falls back to main-thread tiling when
-the worker cannot be used. The terrain examples package a task worker and retain
+the worker cannot be used. It also packages a stateless fill task worker
+(`fill-task-worker.js`). In a map view, this worker triangulates the fill polygons
+of vector tiles. When it cannot be used, deck.gl triangulates them on the main thread. The terrain examples package a task worker and retain
 their older worker URL for compatibility. Monaco workers use Monaco's own protocol.
 
 ## Minimal application shape

@@ -44,6 +44,7 @@ import {BasemapLayer} from '@tangram.gl/basemap-layers';
 - accepts a style URL or parsed style object
 - resolves TileJSON-backed sources, and fetches the data of GeoJSON sources given by URL
 - cuts GeoJSON sources into vector tiles on the client, in a web worker
+- in a map view, triangulates the `fill` polygons of vector tiles in web workers (on the main thread where none can start)
 - generates sublayers for the `background`, `fill`, `line`, `symbol`, `circle`, `fill-extrusion`, `raster` and `hillshade` style layers
 - supports flat map rendering, globe rendering, and rendering in a projected view (`_CustomProjectionView`)
 - reads `["feature-state", ...]` from its `featureState` prop, and names its picked features (see [Picking](#picking))

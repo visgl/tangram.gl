@@ -8,6 +8,7 @@ Copyright (c) vis.gl contributors
 
 ## December 2026
 
+- In a map view, web workers triangulate the `fill` polygons of vector tiles with earcut, at most 500 rings of each polygon. The main thread no longer runs earcut for these fills. The fills, their order, filters, feature state, patterns and picking do not change. On a globe, in a projected view, on WebGPU, for `fill-extrusion` and where no worker can start, deck.gl triangulates the fills on the main thread as before.
 - A paint value that a new `style` object changes by diff goes to its new value over the style's `transition`, as in MapLibre GL JS: 300 ms with no delay by default, or the `duration` and `delay` of the property's `<property>-transition`. Numbers, number arrays and colors interpolate on MapLibre's ease-in-out curve. A change to a data-driven value applies at once. Other values change at the end. The layer updates at each frame only while a transition runs, and `isLoaded` is `false` until it ends.
 
 ## November 2026
