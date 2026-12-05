@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {SharedMVTLayer} from '@deck.gl-community/geo-layers';
+import {SharedMVTLayer} from '@deck.gl-community/layers/geo-layers';
 import {_GlobeViewport as GlobeViewport, log} from '@deck.gl/core';
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
@@ -71,8 +71,8 @@ describe('BasemapLayer labels and atmosphere props', () => {
   });
 
   test('atmosphere sets the atmosphere toggle of the basemap helpers', () => {
-    // The atmosphere layers themselves are placeholders that draw nothing yet.
     expect(basemap({atmosphere: true}).getStyleConfig().config.atmosphere).toBe(true);
+    expect(basemap({atmosphere: false}).getStyleConfig().config.atmosphere).toBe(false);
     expect(basemap().getStyleConfig().config.atmosphere).toBe(false);
   });
 

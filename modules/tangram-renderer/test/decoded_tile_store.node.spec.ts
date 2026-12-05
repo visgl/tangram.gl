@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {expect, test, vi} from 'vitest';
-import {Tileset2D} from '@loaders.gl/tiles';
+import {Tileset2D} from '@loaders.gl/tiles/tileset-2d';
 import DecodedTileStore from '../src/sources/decoded_tile_store';
 
 /** Deterministic completion for cancellation and source-revision races. */

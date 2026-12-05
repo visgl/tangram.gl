@@ -31,17 +31,27 @@ const config = getVitestConfig({
         {find: '@maplibre-test/path-interpolator',
           replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/symbol/path_interpolator.ts', import.meta.url))},
         {find: '@maplibre-test/merge-lines',
-          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/symbol/merge_lines.ts', import.meta.url))}
+          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/symbol/merge_lines.ts', import.meta.url))},
+        // The cross-fade of `*-pattern` images: MapLibre's zoom history, evaluation and the
+        // pattern positions a fill draws with.
+        {find: '@maplibre-test/zoom-history',
+          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/style/zoom_history.ts', import.meta.url))},
+        {find: '@maplibre-test/evaluation-parameters',
+          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/style/evaluation_parameters.ts', import.meta.url))},
+        {find: '@maplibre-test/properties',
+          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/style/properties.ts', import.meta.url))},
+        {find: '@maplibre-test/pattern-positions',
+          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/render/update_pattern_positions_in_program.ts', import.meta.url))}
       ]
     },
     optimizeDeps: {include: [
-      'sinon', '@luma.gl/engine/experimental/webxr', '@deck.gl/mesh-layers',
+      'sinon', '@luma.gl/engine/experimental-webxr', '@deck.gl/mesh-layers',
       // Surface queries must not reload a browser test during lazy dependency discovery.
       '@math.gl/geometry/culling', '@math.gl/tasks', 'quickselect',
       // Archive/parser conformance imports must not reload unrelated tests mid-run.
       '@loaders.gl/tiles/pmtiles', '@loaders.gl/tiles/mvt-geojson-loader',
       '@loaders.gl/tiles',
-      '@loaders.gl/raster/terrain', '@loaders.gl/images',
+      '@loaders.gl/raster/terrain', '@loaders.gl/images', '@loaders.gl/images/image',
       '@deck.gl-community/panels',
       './examples/classic/app/community-playground.js',
       'monaco-editor',

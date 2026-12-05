@@ -70,7 +70,7 @@ describe('fractional zoom steps', () => {
     const sublayer = renderTile(vectorLayerAt(style, 15.6), features);
 
     expect(sublayer.props.getLineWidth(features[0])).toBeCloseTo(4, 6);
-    expect(sublayer.props.updateTriggers.getLineWidth).toBe(15.5);
+    expect(sublayer.props.updateTriggers.getLineWidth).toMatch(/^15\.5\|/);
   });
 
   test('tiles from different pyramid levels get the value of the viewport zoom step', () => {

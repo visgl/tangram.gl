@@ -10,6 +10,7 @@
 import {testLayer} from '@deck.gl/test-utils/vitest';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {describe, expect, test} from 'vitest';
+import {FillOutlineLayer} from '../src/fill-outline-layer';
 import {getLineShape} from '../src/globe-layers';
 import {getBasemapLayers} from '../src/index.ts';
 import {LineDashExtension} from '../src/line-dash-extension';
@@ -71,6 +72,17 @@ function shapeOf(sublayer: any) {
 
 const webglPath = {context: {device: {type: 'webgl'}}, state: {pathTesselator: {}}};
 
+test('dash shaders use the current deck.gl path-mode guard', () => {
+  const extension = new LineDashExtension();
+  const {plugins} = Reflect.apply(extension.getShaders, webglPath, [extension]);
+  const shader = [plugins[0].module.vs, plugins[0].module.fs,
+    ...plugins[0].injections.map(({glsl}: {glsl: string}) => glsl)].join('\n');
+  expect(shader).toContain('#ifdef DASH_MODE_PATH');
+  expect(shader).not.toContain('HIGH_PRECISION_DASH');
+  expect(shader).toContain('clamp(vDashSegment.x, 0.0, vDashSegment.y)');
+  expect(shader).not.toContain('vPathBounds');
+});
+
 test('square cap shifts are gated by the path endpoint flags', () => {
   const extension = new LineShapeExtension();
   const {plugins} = Reflect.apply(extension.getShaders, webglPath, []);
@@ -129,7 +141,7 @@ describe('line-cap and line-join', () => {
     expect(unlimited.props.extensions).not.toContainEqual(new LineShapeExtension());
   });
 
-  test('square gap caps use the per-feature gap and unblurred width on both sides', () => {
+  test('square gap caps and joins use the per-feature gap and unblurred width on both sides', () => {
     const features = [lineFeature({gap: 10}), lineFeature({gap: 0})];
     const layers = sublayersFor(
       {
@@ -146,9 +158,11 @@ describe('line-cap and line-join', () => {
       features
     );
     expect(layers).toHaveLength(2);
-    for (const layer of layers) {
-      expect(features.map(layer.props.getSquareGapCap)).toEqual([7, 0]);
-    }
+    // Half the gap and the width, toward each line from the gap's center.
+    expect(layers.map(layer => features.map(layer.props.getGapEdge))).toEqual([
+      [7, 0],
+      [-7, 0]
+    ]);
     const device = new NullDevice({_cachePipelines: false});
     Object.defineProperty(device, 'type', {value: 'webgl'});
     try {
@@ -175,8 +189,16 @@ describe('line-cap and line-join', () => {
             const [model] = subLayer?.getModels() ?? [];
             expect(model.vs).toContain('in vec2 instanceOffsetAndCap;');
             expect(model.vs).toContain('#define instanceOffsets instanceOffsetAndCap.x');
-            expect(model.vs).toContain('capLength = project_pixel_size(instanceOffsetAndCap.y);');
+            expect(model.vs).toContain(
+              'capLength = project_pixel_size(abs(instanceOffsetAndCap.y));'
+            );
             expect(model.vs).not.toContain('in float instanceOffsets;');
+            // The offset line's own joins and caps, after the square caps are moved.
+            expect(model.vs).toContain('vec2 lineOffset_getCorner(vec2 dirA, vec2 dirB)');
+            expect(model.vs.indexOf('lineOffset_q = vec4(qStart, qEnd);')).toBeGreaterThan(
+              model.vs.indexOf('vec3 shift = vec3(normalize(segment) * capDirection * capLength')
+            );
+            expect(model.fs).toContain('if (lineOffset_coverage <= 0.0) {');
           }
         }]
       });
@@ -323,7 +345,7 @@ describe('line-cap and line-join', () => {
     expect(sublayers[0].props.lineJointRounded).toBe(true);
   });
 
-  test('fill outlines keep square joins', () => {
+  test('fill outlines draw as lines, without joins or caps', () => {
     const square = {
       type: 'Feature',
       geometry: {
@@ -344,7 +366,9 @@ describe('line-cap and line-join', () => {
     ]);
     expect(sublayer.props.lineCapRounded).toBe(false);
     expect(sublayer.props.lineJointRounded).toBe(false);
-    expect(sublayer.props.extensions.some((extension: unknown) => extension instanceof LineShapeExtension))
-      .toBe(false);
+    expect(sublayer.props._subLayerProps['polygons-stroke'].type).toBe(FillOutlineLayer);
+    expect(
+      (sublayer.props.extensions ?? []).some((extension: unknown) => extension instanceof LineShapeExtension)
+    ).toBe(false);
   });
 });

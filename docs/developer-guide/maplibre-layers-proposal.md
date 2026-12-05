@@ -6,9 +6,10 @@ Copyright (c) vis.gl contributors
 
 # Proposal: MapLibre style layers in tangram.gl
 
-**Status:** proposal, open for discussion. Phase 1 has a runner in this
-repository; see [Shared basemap conformance scenes](./visgl-conformance.md#shared-basemap-conformance-scenes).
-The other phases are not implemented yet.
+**Status:** done. The package moved into this repository as
+`@tangram.gl/basemap-layers`. See [BasemapLayer](../basemap-layers/README.md).
+This page keeps the original proposal as a record. Some of its comparisons are
+out of date.
 
 This page proposes moving `@deck.gl-community/basemap-layers` from
 [visgl/deck.gl-community](https://github.com/visgl/deck.gl-community/tree/master/modules/basemap-layers)
@@ -130,7 +131,7 @@ Before cross-repository use, the harness gets two changes from the #975 review:
 - Add the module to the WebGL and WebGPU render matrix. Some effects have no WebGPU
   path today: hillshade, halo blur, line blur and extrusion lighting. The WebGPU
   tests record these gaps as known.
-- Keep `@deck.gl-community/geo-layers` as a peer dependency at first. The package
+- Keep `@deck.gl-community/layers` as a peer dependency at first. The package
   uses its `SharedMVTLayer`, `SharedTileset2D` and `SharedTile2DLayer`.
 
 ### 3. Extract shared map services

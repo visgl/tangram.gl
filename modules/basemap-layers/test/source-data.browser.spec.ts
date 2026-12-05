@@ -6,6 +6,7 @@ import {Deck, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
+import {isFrameReady} from './stable-frame';
 
 const SIZE = 128;
 
@@ -107,7 +108,6 @@ test('sourceData moves a GeoJSON shape without loading the other sources again',
         clearTimeout(timeout);
         resolve();
       };
-      window.requestAnimationFrame(() => deck?.redraw('frame'));
     });
   try {
     const initial = waitFor(({redLeft, redRight, blue}) => redLeft > 50 && !redRight && blue > 10);
@@ -120,21 +120,18 @@ test('sourceData moves a GeoJSON shape without loading the other sources again',
       views: new MapView({id: 'view'}),
       initialViewState: {longitude: 0, latitude: 0, zoom: 0},
       layers: [new BasemapLayer({id: 'basemap', style, fetch})],
+      // Advance Deck's normal update/render lifecycle while asynchronous sources settle.
+      _animate: true,
       onError: error => {
         throw error;
       },
       onAfterRender: () => {
-        if (
-          !check ||
-          !(deck as any)?.layerManager.getLayers().every((layer: any) => layer.isLoaded)
-        ) {
+        if (!check || !isFrameReady(deck!)) {
           return;
         }
         const counts = countPixels(deck!);
         latest = `${JSON.stringify(counts)} requests=${requests}`;
         if (!check(counts)) {
-          // `redraw` draws at once, so wait for the browser's next frame first.
-          window.setTimeout(() => window.requestAnimationFrame(() => deck?.redraw('settle')), 20);
           return;
         }
         const done = complete!;

@@ -5,7 +5,7 @@
 import {afterEach, beforeEach, expect, test} from 'vitest';
 import {commands} from 'vitest/browser';
 import {Deck, FirstPersonView} from '@deck.gl/core';
-import {MVTWriter} from '@loaders.gl/tiles/mvt';
+import {MVTWriter} from '@loaders.gl/tiles/mvt/bundled';
 import {BasemapLayer} from '@tangram.gl/basemap-layers';
 import {createBasemapBackground} from '../../examples/deck/basemap-background';
 import {RenderingHarness, DEVICE_TYPE, readCanvasPixels} from './harness';

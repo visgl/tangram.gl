@@ -4,7 +4,7 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {readFileSync} from 'node:fs';
-import {SharedTileset2D} from '@deck.gl-community/geo-layers';
+import {SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
 import {log} from '@deck.gl/core';
 import {afterEach, describe, expect, expectTypeOf, test, vi} from 'vitest';
 import {
@@ -87,7 +87,8 @@ describe('getGlobeTopLayers', () => {
     expect(getGlobeTopLayers()).toEqual([]);
     expect(getGlobeTopLayers({})).toEqual([]);
     expect(getGlobeTopLayers({globe: {}})).toEqual([]);
-    expect(getGlobeTopLayers({globe: {config: {atmosphere: true}}})).toHaveLength(1);
+    // `getBasemapLayers` draws the atmosphere of the style's `sky`.
+    expect(getGlobeTopLayers({globe: {config: {atmosphere: true}}})).toEqual([]);
   });
 });
 

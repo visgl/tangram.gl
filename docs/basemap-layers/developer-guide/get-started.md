@@ -9,12 +9,12 @@ Copyright (c) vis.gl contributors
 ## Installing
 
 ```sh
-yarn add @tangram.gl/basemap-layers \
-  @deck.gl/core@10.0.0-alpha.1 @deck.gl/layers@10.0.0-alpha.1 \
-  @deck.gl/geo-layers@10.0.0-alpha.1 @deck.gl/extensions@10.0.0-alpha.1 \
-  @deck.gl-community/geo-layers@10.0.0-alpha.1 \
-  @luma.gl/core@10.0.0-alpha.14 @luma.gl/engine@10.0.0-alpha.14 \
-  @loaders.gl/core@5.0.0-beta.8
+yarn add @tangram.gl/basemap-layers@10.0.0-alpha.3 \
+  @deck.gl/core@10.0.0-alpha.3 @deck.gl/layers@10.0.0-alpha.3 \
+  @deck.gl/geo-layers@10.0.0-alpha.3 @deck.gl/extensions@10.0.0-alpha.3 \
+  @deck.gl-community/layers@10.0.0-alpha.4 \
+  @luma.gl/core@10.0.0 @luma.gl/engine@10.0.0 \
+  @loaders.gl/core@5.0.3
 ```
 
 ## Using in deck.gl
@@ -63,6 +63,11 @@ yarn
 yarn --cwd modules/basemap-layers test
 yarn lint
 ```
+
+## Replace react-map-gl or MapLibre
+
+To move an app from react-map-gl or a MapLibre map to `BasemapLayer`, read
+[Replace react-map-gl and MapLibre with BasemapLayer](./replace-react-map-gl.md).
 
 ## Compare with MapLibre
 

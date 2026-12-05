@@ -8,7 +8,7 @@ import {
   SharedTileset2D,
   type SharedTile2DHeader,
   type SharedTileset2DAdapter
-} from '@deck.gl-community/geo-layers';
+} from '@deck.gl-community/layers/geo-layers';
 import type {RequestScheduler} from '@loaders.gl/core/loader-utils';
 import {TileLayer, type Tile2DHeader} from '@deck.gl/geo-layers';
 import {pickTerrainSurface, type TerrainSurface, type TerrainSurfaceHit} from './terrain-query';
@@ -64,6 +64,7 @@ import {BasemapStyleSchema, ResolvedBasemapStyleSchema} from './map-style-schema
 import {getDemUnpackVector} from './hillshade-layer';
 import {getTileLoadOptions} from './pmtiles-source';
 import {getStyleZoomKey} from './style-accessor';
+import {PaintTransitions} from './style-transition';
 import {getResolvedBasemapStyleBaseUrl, isResolvedBasemapStyle} from './style-resolver';
 import type {
   BasemapLoadOptions,
@@ -122,7 +123,7 @@ function getMapStyleLoaderOptions(
  * on a globe. `BasemapLayer` takes them as the flat `labels` and `atmosphere` props.
  */
 export type BasemapGlobeConfig = {
-  /** Draws the atmosphere in globe mode. Default `false`. */
+  /** Draws the style's `sky`: the sky, the horizon and the atmosphere. Default `false`. */
   atmosphere?: boolean;
   /** Draws the style layers. Default `true`. `false` draws only the atmosphere. */
   basemap?: boolean;
@@ -207,8 +208,9 @@ export type BasemapLayerProps = {
    */
   labels?: boolean;
   /**
-   * Draws the atmosphere around the globe in globe mode. Default `false`. The atmosphere layers
-   * are placeholders that draw nothing yet.
+   * Draws the style's `sky`, as MapLibre GL JS does: the sky and the horizon above a pitched map,
+   * and the sky and the atmosphere around a globe. Default `false`. A style without `sky` draws no
+   * sky; add `sky: {}` to the style to draw the default sky and atmosphere.
    */
   atmosphere?: boolean;
   /**
@@ -454,6 +456,8 @@ type BasemapLayerState = {
   reportedErrors: WeakSet<Error>;
   /** The `transformRequest` the current source caches request tiles with. */
   tileTransformRequest: BasemapTransformRequest | null;
+  /** The paint transitions of the last style change by diff (see `updateStyleByDiff`). */
+  paintTransitions: PaintTransitions;
   /** The config `getStyleConfig` last returned, kept while its inputs do not change. */
   styleConfig: {
     labels: unknown;
@@ -559,6 +563,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       insertedLayers: new Set(),
       insertionError: null,
       reportedErrors: new WeakSet(),
+      paintTransitions: new PaintTransitions(),
       styleConfig: null
     };
   }
@@ -575,6 +580,10 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     // Until the sublayers of the style exist, the sublayers that `super` checks are not its own.
     const {resolvedStyle, spriteAtlases, renderedStyle} = state;
     if (resolvedStyle && (!spriteAtlases || renderedStyle !== resolvedStyle)) {
+      return false;
+    }
+    // As MapLibre GL JS's `loaded()`, false while a paint transition runs.
+    if (state.paintTransitions.isActive) {
       return false;
     }
     return super.isLoaded;
@@ -852,8 +861,23 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       return false;
     }
     logBasemapLayerEvent('Updated basemap style', {commands: commands.length});
+    this.state.paintTransitions.update(resolvedStyle, updatedStyle, this.getTransitionTime());
     this.setState({resolvedStyle: updatedStyle, styleInput: style, styleSnapshot: snapshot});
     return true;
+  }
+
+  /** The time of the frame, in milliseconds, on the clock of deck.gl's transitions. */
+  private getTransitionTime(): number {
+    return this.context.timeline?.getTime() ?? 0;
+  }
+
+  /**
+   * True while a paint transition runs (see `PaintTransitions`): deck.gl then updates the layer at
+   * each frame, as it does for its own uniform transitions, and `renderLayers` draws the paint
+   * values of the frame. Without a transition, no frame updates the layer.
+   */
+  hasUniformTransition(): boolean {
+    return super.hasUniformTransition() || Boolean(this.state?.paintTransitions.isActive);
   }
 
   /**
@@ -874,8 +898,10 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       const loadToken = this.state.loadToken + 1;
       logBasemapLayerEvent('Clearing basemap style');
       this.clearSourceTilesets();
+      // A transition of the cleared style does not run on: `renderLayers` does not draw it.
       this.setState({
         resolvedStyle: null,
+        paintTransitions: new PaintTransitions(),
         styleInput: null,
         styleSnapshot: null,
         loadError: null,
@@ -938,6 +964,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
           this.clearSourceTilesets();
           this.setState({
             resolvedStyle: null,
+            paintTransitions: new PaintTransitions(),
             styleInput: null,
             styleSnapshot: null,
             loadError: error,
@@ -1329,13 +1356,19 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       this.setInsertedLayers(insertLayers);
       return insertLayers.map(insertion => insertion.layers);
     }
-    const resolvedStyle = this.getStyleWithSourceData(baseStyle);
+    const styleWithSourceData = this.getStyleWithSourceData(baseStyle);
+    // The paint values of this frame of the paint transitions.
+    const resolvedStyle = this.state.paintTransitions.apply(
+      styleWithSourceData,
+      zoom,
+      this.getTransitionTime()
+    );
 
     this.state.zoomLoadGate.delay = Math.max(0, Number(this.props.zoomLoadDelay) || 0);
     this.updateSourceTilesets(resolvedStyle);
     this.state.zoomKey = this.getZoomKey(resolvedStyle, viewport);
 
-    const insertLayers = this.getValidInsertions(resolvedStyle);
+    const insertLayers = this.getValidInsertions(styleWithSourceData);
     const styleConfig = this.getStyleConfig();
     const layers = getBasemapLayers({
       insertLayers,
@@ -1361,7 +1394,11 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       projected: isProjectedViewport(viewport),
       firstPerson: isGeographicFirstPersonViewport(viewport),
       projectedMaxStretch: this.props.projectedMaxStretch,
-      styleLayerProps: this.getStyleLayerPropsMap(resolvedStyle)
+      styleLayerProps: getDrawnStyleLayerProps(
+        this.getStyleLayerPropsMap(styleWithSourceData),
+        styleWithSourceData,
+        resolvedStyle
+      )
     });
     this.setInsertedLayers(insertLayers);
     const {extensions} = this.props;
@@ -1447,6 +1484,28 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     }
     return info;
   }
+}
+
+/**
+ * The extra sublayer props of the layers of `drawnStyle`, from those of `style`: a layer that a
+ * paint transition draws in place of a layer of `style` takes the props of that layer.
+ */
+function getDrawnStyleLayerProps(
+  props: StyleLayerPropsMap | null,
+  style: ResolvedBasemapStyle,
+  drawnStyle: ResolvedBasemapStyle
+): StyleLayerPropsMap | null {
+  if (!props || drawnStyle === style) {
+    return props;
+  }
+  const drawnProps = new Map(props);
+  style.layers.forEach((layer, index) => {
+    const layerProps = props.get(layer);
+    if (layerProps) {
+      drawnProps.set(drawnStyle.layers[index], layerProps);
+    }
+  });
+  return drawnProps;
 }
 
 /** Diff commands that load a source, the sprite or the glyphs (see `diff`). */

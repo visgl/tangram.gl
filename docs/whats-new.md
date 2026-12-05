@@ -8,15 +8,19 @@ Copyright (c) vis.gl contributors
 
 ## 1.0.0-alpha.0 — vis.gl integration line
 
+- `BasemapLayer` draws `fill-extrusion-pattern` on WebGL and WebGPU. The sprite
+  image repeats on the roofs and along and up the walls, as in MapLibre GL JS, and
+  the style's `light` shades it.
+
 - `BasemapLayer` accepts a `poleColor` prop to override the globe's north-pole cap color.
 
 - Website examples lazy-load installed workspace modules through Docusaurus.
   Standalone Deck, WebXR, projected and terrain pages bundle their npm dependencies
   normally, without import maps, esm.sh or a separate math.gl asset build.
 
-- math.gl 5.x dependencies and browser imports now use `5.0.0-alpha.18`.
-  Targeted resolutions align loaders.gl's older 5.x alpha pins without overriding
-  deck.gl's math.gl 4.x dependencies. Published BVH conformance covers accepted-hit
+- The development stack uses deck.gl `10.0.0-alpha.3`, community `10.0.0-alpha.4`,
+  luma.gl `10.0.0`, math.gl `5.0.5` and loaders.gl `5.0.3`, without legacy
+  dependency resolutions. Published BVH conformance covers accepted-hit
   filtering and ray-distance rounding; the production terrain index is unchanged.
 
 - Terrain ground drawing, physical queries and camera clearance can share the final
@@ -107,6 +111,10 @@ Copyright (c) vis.gl contributors
   math.gl 5.0.0-alpha.18 and optional loaders.gl 5.0.0-alpha.11 adapters.
   The community playground uses loaders.gl 4.5.3; its Arrow dependency is
   patched to the same release to avoid the older package's stale 4.4 core peer.
+- `BasemapLayer` draws the style's `sky` as MapLibre GL JS does: the sky and the
+  horizon above a pitched map, and the sky and the atmosphere around a globe, on
+  WebGL and WebGPU, when the `atmosphere` prop is `true`. The prop still
+  defaults to `false`. A style without `sky` draws no sky. Fog is not drawn.
 
 This is an alpha boundary. Renderer and adapter APIs may change before a
 stable release.

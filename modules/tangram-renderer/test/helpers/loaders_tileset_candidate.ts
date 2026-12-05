@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Tileset2D} from '@loaders.gl/tiles';
-import type {Tile2DHeader, Tileset2DAdapter} from '@loaders.gl/tiles';
+import {Tileset2D} from '@loaders.gl/tiles/tileset-2d';
+import type {Tile2DHeader, Tileset2DAdapter} from '@loaders.gl/tiles/tileset-2d';
 import {TileID} from '../../src/tile/tile_id';
 import type {TileCoordinates, TileSource} from '../../src/tile/tile_id';
 import type {TangramTraversalState} from '../../src/tile/tile_traversal_adapter';

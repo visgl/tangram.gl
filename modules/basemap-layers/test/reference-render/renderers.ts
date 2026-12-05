@@ -18,6 +18,7 @@ import {BasemapLayer, BasemapLoadError} from '../../src/index';
 import type {GlyphStore} from '../../src/glyph-store';
 import {MVTLabelLayer} from '../../src/mvt-label-layer';
 import {renderMapLibreScene} from '../../../../dev/basemap-conformance/src/maplibre';
+import {createStableFrameWait, type StableFrameOptions} from '../stable-frame';
 import {fromFixtureUrl} from './fixtures';
 import {VIEWPORT, type ReferenceScene} from './scenes';
 
@@ -77,43 +78,15 @@ export type RenderOptions = {
 export type BasemapLayerRenderOptions = RenderOptions & {
   /**
    * Runs once the render read back is read, before the deck is finalized: to move the view, say.
+   * The deck draws no frame by itself then; `waitForStableFrame` makes it draw every frame until
+   * the wait resolves, with the checks of the render, and resolves with the frame composited on
+   * white.
    */
-  onRendered?: (deck: Deck<any>) => Promise<void>;
+  onRendered?: (
+    deck: Deck<any>,
+    waitForStableFrame: (options: StableFrameOptions) => Promise<ImageData>
+  ) => Promise<void>;
 };
-
-/**
- * The pixels of a WebGL canvas composited on white, `pixelRatio` times the viewport. Call while its
- * drawing buffer is valid.
- */
-function readCanvas(source: HTMLCanvasElement, pixelRatio = 1): Uint8ClampedArray {
-  const canvas = document.createElement('canvas');
-  canvas.width = VIEWPORT.width * pixelRatio;
-  canvas.height = VIEWPORT.height * pixelRatio;
-  const context = canvas.getContext('2d')!;
-  context.fillStyle = '#ffffff';
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.drawImage(source, 0, 0, canvas.width, canvas.height);
-  return context.getImageData(0, 0, canvas.width, canvas.height).data;
-}
-
-function withTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = window.setTimeout(
-      () => reject(new Error(`${label} timed out after ${RENDER_TIMEOUT} ms`)),
-      RENDER_TIMEOUT
-    );
-    promise.then(
-      value => {
-        window.clearTimeout(timer);
-        resolve(value);
-      },
-      error => {
-        window.clearTimeout(timer);
-        reject(error);
-      }
-    );
-  });
-}
 
 /**
  * Renders a scene with MapLibre GL JS and reads back the placed labels. The renderer lives in
@@ -213,8 +186,34 @@ function getResourceRequests(start: number): Array<{url: string; status: number}
     }));
 }
 
-/** Frames drawn after everything has loaded and before the frame is read. */
+/** Ready frames drawn after everything has loaded and before the frame that is read. */
 const SETTLE_FRAMES = 1;
+
+/**
+ * Whether a frame of the render's deck shows its basemap drawn, beyond the checks of
+ * `isFrameReady` (no layer update pending, every layer loaded).
+ */
+function isBasemapDrawn(deck: Deck<any>): boolean {
+  const layerManager = (deck as any).layerManager;
+  const basemap = layerManager.getLayers({layerIds: ['basemap']})[0];
+  const resolvedStyle = basemap?.state?.resolvedStyle;
+  // A tile layer reports loaded before it has selected any tiles.
+  const tileLayers = layerManager.getLayers().filter((layer: any) => layer.state?.tileset);
+  // A style whose sources have no tiles (an image over a background) draws no tile layer.
+  const hasTiles = Object.values(resolvedStyle?.sources || {}).some(
+    (source: any) => source?.tiles || source?.type === 'geojson'
+  );
+  return Boolean(
+    resolvedStyle &&
+      (!resolvedStyle.sprite || basemap.state.spriteAtlases) &&
+      (tileLayers.length > 0 || !hasTiles) &&
+      tileLayers.every((layer: any) => layer.state.tileset.selectedTiles) &&
+      // Labels along lines are placed by a length estimate until their web font has loaded, and
+      // again once it has: a frame read before then shows the estimate. The deck draws every
+      // frame during a wait, so a font that loads without changing a layer is still drawn.
+      document.fonts.status === 'loaded'
+  );
+}
 
 /**
  * Fonts a scene may draw without one evicting another from deck.gl's font atlas cache (3 by
@@ -382,112 +381,87 @@ async function drawBasemapLayer(
   performance.setResourceTimingBufferSize(100_000);
   const start = performance.now();
   let deck: Deck<any> | null = null;
-  let settled = 0;
   // Model draws per frame (every pass: collision maps, shadows and the screen).
   let draws = 0;
   let frameDraws = 0;
-  let frameLayers = 0;
-  let fontAtlases: FontAtlas[] = [];
+  const frameWait = createStableFrameWait({
+    getDeck: () => deck,
+    width: VIEWPORT.width * pixelRatio,
+    height: VIEWPORT.height * pixelRatio,
+    background: '#ffffff',
+    isReady: isBasemapDrawn
+  });
+  // The deck draws every frame while a wait runs, after it has updated its layers, and no frame
+  // after: a test of `onRendered` draws the frames it needs itself.
+  const waitForStableFrame = async (options: StableFrameOptions): Promise<ImageData> => {
+    deck!.setProps({_animate: true});
+    try {
+      return await frameWait.waitForStableFrame(options);
+    } finally {
+      deck!.setProps({_animate: false});
+    }
+  };
   const modelDraw = Model.prototype.draw;
   Model.prototype.draw = function countedDraw(this: Model, ...args: Parameters<Model['draw']>) {
     draws++;
     return modelDraw.apply(this, args);
   };
   try {
-    const pixels = await withTimeout(
-      new Promise<Uint8ClampedArray>((resolve, reject) => {
-        deck = new Deck({
-          parent,
-          canvas,
-          width: VIEWPORT.width,
-          height: VIEWPORT.height,
-          useDevicePixels: pixelRatio === 1 ? false : pixelRatio,
-          deviceProps: {adapters: [webgl2Adapter]},
-          views: new MapView(),
-          initialViewState: {
-            longitude: scene.center[0],
-            latitude: scene.center[1],
-            zoom: scene.zoom,
-            pitch,
-            bearing
-          },
-          layers: [
-            new ProbeBasemapLayer({
-              id: 'basemap',
-              style,
-              loadOptions: {mvt: {workerUrl: mvtWorkerUrl}},
-              // Placed at every frame, as MapLibre with `fadeDuration: 0`.
-              labelPlacementInterval: 0,
-              ...layerProps
-            })
-          ],
-          onAfterRender: () => {
-            const layerManager = (deck as any)?.layerManager;
-            const basemap = layerManager?.getLayers({
-              layerIds: ['basemap']
-            })[0];
-            const resolvedStyle = basemap?.state?.resolvedStyle;
-            const layers = layerManager?.getLayers() || [];
-            // A tile layer reports loaded before it has selected any tiles.
-            const tileLayers = layers.filter((layer: any) => layer.state?.tileset);
-            // A style whose sources have no tiles (an image over a background) draws no tile layer.
-            const hasTiles = Object.values(resolvedStyle?.sources || {}).some(
-              (source: any) => source?.tiles || source?.type === 'geojson'
-            );
-            frameDraws = draws;
-            draws = 0;
-            const ready =
-              resolvedStyle &&
-              (!resolvedStyle.sprite || basemap.state.spriteAtlases) &&
-              (tileLayers.length > 0 || !hasTiles) &&
-              tileLayers.every((layer: any) => layer.state.tileset.selectedTiles) &&
-              layers.every((layer: any) => layer.isLoaded) &&
-              // Labels along lines are placed by a length estimate until their web font has
-              // loaded, and again once it has: a frame read before then shows the estimate.
-              document.fonts.status === 'loaded';
-            if (!ready) {
-              settled = 0;
-              // A font that loads without changing a layer would not draw another frame.
-              if (document.fonts.status !== 'loaded') {
-                document.fonts.ready.then(() => {
-                  // Unless the render is over, and the deck finalized.
-                  const current = deck as any;
-                  if (current?.layerManager) {
-                    current.redraw('reference-render fonts');
-                  }
-                });
-              }
-              return;
-            }
-            if (settled < SETTLE_FRAMES) {
-              settled++;
-              deck!.redraw('reference-render settle');
-              return;
-            }
-            frameLayers = layers.filter(
-              (layer: any) => !layer.isComposite && layer.props.visible
-            ).length;
-            try {
-              fontAtlases = getFontAtlases(layers);
-            } catch (error) {
-              reject(error);
-              return;
-            }
-            resolve(readCanvas(deck!.getCanvas()!, pixelRatio));
-          },
-          onError: error => {
-            // The fixtures hold only the tiles a scene draws. Another raster-dem tile answers 404:
-            // it draws nothing, in both renderers, and is not a render failure.
-            const tile = error instanceof BasemapLoadError && error.kind === 'tile';
-            if (tile && error.status === 404) {
-              return;
-            }
-            reject(error);
-          }
-        });
-      }),
-      'BasemapLayer render'
-    );
+    deck = new Deck({
+      ...frameWait.deckProps,
+      parent,
+      canvas,
+      width: VIEWPORT.width,
+      height: VIEWPORT.height,
+      useDevicePixels: pixelRatio === 1 ? false : pixelRatio,
+      deviceProps: {adapters: [webgl2Adapter]},
+      views: new MapView(),
+      initialViewState: {
+        longitude: scene.center[0],
+        latitude: scene.center[1],
+        zoom: scene.zoom,
+        pitch,
+        bearing
+      },
+      layers: [
+        new ProbeBasemapLayer({
+          id: 'basemap',
+          style,
+          loadOptions: {mvt: {workerUrl: mvtWorkerUrl}},
+          // Placed at every frame, as MapLibre with `fadeDuration: 0`.
+          labelPlacementInterval: 0,
+          ...layerProps
+        })
+      ],
+      onAfterRender: () => {
+        frameDraws = draws;
+        draws = 0;
+        frameWait.deckProps.onAfterRender();
+      },
+      onError: error => {
+        // The fixtures hold only the tiles a scene draws. Another raster-dem tile answers 404:
+        // it draws nothing, in both renderers, and is not a render failure.
+        const tile = error instanceof BasemapLoadError && error.kind === 'tile';
+        if (tile && error.status === 404) {
+          return;
+        }
+        frameWait.fail(error);
+      }
+    });
+    // The wait resolves in the `onAfterRender` of the frame it reads, and the deck draws its next
+    // frame in a later animation frame: until then, the deck and the counts are those of the frame
+    // read.
+    const {data: pixels} = await frameWait
+      .waitForStableFrame({frames: SETTLE_FRAMES + 1, timeout: RENDER_TIMEOUT})
+      .catch(error => {
+        throw new Error(`BasemapLayer render: ${error.message}`, {cause: error});
+      });
+    const readDraws = frameDraws;
+    const layers = (deck as any).layerManager.getLayers();
+    const frameLayers = layers.filter(
+      (layer: any) => !layer.isComposite && layer.props.visible
+    ).length;
+    const fontAtlases = getFontAtlases(layers);
 
     const {width, height} = VIEWPORT;
     const labels = new Set<string>();
@@ -508,7 +482,8 @@ async function drawBasemapLayer(
       }
     }
 
-    await onRendered?.(deck!);
+    deck.setProps({_animate: false});
+    await onRendered?.(deck!, waitForStableFrame);
     const resources = getResourceRequests(start);
     const problems = resources
       .filter(({url}) => !url.startsWith(location.origin))
@@ -525,10 +500,11 @@ async function drawBasemapLayer(
       problems,
       duration: performance.now() - start,
       layers: frameLayers,
-      draws: frameDraws,
+      draws: readDraws,
       fontAtlases
     };
   } finally {
+    frameWait.cancel();
     Model.prototype.draw = modelDraw;
     (deck as Deck<any> | null)?.finalize();
     parent.remove();

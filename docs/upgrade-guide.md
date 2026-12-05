@@ -8,29 +8,29 @@ Copyright (c) vis.gl contributors
 
 ## Dependency compatibility
 
-The development line uses math.gl `5.0.0-alpha.18` and the renderer's optional
-loaders.gl packages use `5.0.0-alpha.11`. The layer's math.gl peer dependency and
-the standalone and embedded examples use the same math.gl version. These are
-prerelease dependencies; the production YAML and MVT parser selection is unchanged.
-Root resolutions align loaders.gl's exact math.gl alpha.15 pins with alpha.18.
-They do not redirect math.gl 4.x: deck.gl 9.4 still needs its private 4.x APIs.
+The development line uses deck.gl `10.0.0-alpha.3`, deck.gl-community
+`10.0.0-alpha.4`, luma.gl `10.0.0`, math.gl `5.0.5` and loaders.gl `5.0.3`.
+The packages and examples share the same math, device and loader runtimes;
+the production YAML and MVT parser selection is unchanged.
+
+Replace the retired `@deck.gl-community/geo-layers` dependency with
+`@deck.gl-community/layers`, and import its shared tile APIs from
+`@deck.gl-community/layers/geo-layers`. The consolidated package no longer needs
+Tangram's old dependency resolutions or TerrainLoader import patch.
 
 Standalone examples now require the application build (`yarn build`), rather than
 loading package sources with import maps. Website examples import the same installed
 workspace runtimes through Docusaurus. Remove old import maps when adapting an example.
 
-The `9.4-release` branch preserves the previous dependency stack. The development
-line uses deck.gl and luma.gl 9.4. Published deck.gl 9.4 depends on luma.gl 9.4; installing
-an independent luma.gl 10 device alongside it is not a supported migration.
-The classic community playground also retains its loaders.gl v4 dependency to
-satisfy the published playground's peer contract. This is separate from the
-renderer's optional v5 adapters.
+The `9.4-release` branch preserves the previous dependency stack. Published
+deck.gl 9.4 depends on luma.gl 9.4; installing an independent luma.gl 10 device
+alongside that older release is not a supported migration.
 
 ## From the legacy Tangram package
 
 The old root package published the renderer as `tangram`. In this integration
-line, the renderer and adapter are separate private workspaces, not npm releases.
-Build a clone before importing them:
+line, the renderer and adapter are separate packages. Both are alpha releases on npm,
+under the `beta` tag. To work from a clone, build it before importing them:
 
 ```sh
 yarn install --immutable
