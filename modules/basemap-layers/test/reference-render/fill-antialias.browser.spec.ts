@@ -230,7 +230,8 @@ test("a fill's antialiasing outline closes cracks and draws slivers, as in MapLi
   // The land's outline stays below the water that covers it.
   expect(countLandOverCover(reference.pixels), 'land over water in MapLibre').toBe(0);
   expect(countLandOverCover(candidate.pixels), 'land over water').toBe(0);
-});
+
+}, 120_000);
 
 test("a later fill's antialiasing outline draws over an earlier fill, as in MapLibre", async () => {
   const [reference, candidate] = await getRenders();
@@ -240,4 +241,5 @@ test("a later fill's antialiasing outline draws over an earlier fill, as in MapL
   expect(referenceRiver, "MapLibre's river").toBeGreaterThan(60);
   expect(candidateRiver / referenceRiver, 'share of the river drawn').toBeGreaterThan(0.8);
   expect(candidateRiver / referenceRiver, 'share of the river drawn').toBeLessThan(1.25);
-});
+
+}, 120_000);

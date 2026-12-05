@@ -26,3 +26,52 @@ declare module '@maplibre-test/merge-lines' {
   type Point = {x: number; y: number};
   export function mergeLines<T extends {geometry: Point[][]}>(features: T[]): T[];
 }
+declare module '@maplibre-test/zoom-history' {
+  export class ZoomHistory {
+    lastIntegerZoom: number;
+    lastIntegerZoomTime: number;
+    update(zoom: number, now: number): boolean;
+  }
+}
+declare module '@maplibre-test/evaluation-parameters' {
+  import type {ZoomHistory} from '@maplibre-test/zoom-history';
+  export class EvaluationParameters {
+    constructor(
+      zoom: number,
+      options?: {now: number; fadeDuration: number; zoomHistory: ZoomHistory; transition: object}
+    );
+    getCrossfadeParameters(): {fromScale: number; toScale: number; t: number};
+  }
+}
+declare module '@maplibre-test/properties' {
+  import type {EvaluationParameters} from '@maplibre-test/evaluation-parameters';
+  type CrossFaded = {from: {toString(): string}; to: {toString(): string}};
+  export class CrossFadedDataDrivenProperty {
+    constructor(specification: unknown, name: string);
+    possiblyEvaluate(
+      value: PropertyValue,
+      parameters: EvaluationParameters
+    ): {constantOr(value: null): CrossFaded | null};
+  }
+  export class CrossFadedProperty {
+    constructor(specification: unknown, name: string);
+    possiblyEvaluate(value: PropertyValue, parameters: EvaluationParameters): CrossFaded;
+  }
+  export class PropertyValue {
+    constructor(
+      property: CrossFadedDataDrivenProperty | CrossFadedProperty,
+      value: unknown,
+      rootKey: string,
+      globalState: Record<string, unknown>
+    );
+  }
+}
+declare module '@maplibre-test/pattern-positions' {
+  export function updatePatternPositionsInProgram(
+    programConfiguration: {setConstantPatternPositions(to: unknown, from: unknown): void},
+    propertyName: 'fill-pattern' | 'fill-extrusion-pattern',
+    constantPattern: unknown,
+    tile: {imageAtlas: {patternPositions: Record<string, unknown>}},
+    layer: {getPaintProperty(name: string): unknown}
+  ): void;
+}

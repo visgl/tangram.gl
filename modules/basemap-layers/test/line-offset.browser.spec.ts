@@ -28,7 +28,11 @@ afterEach(() => {
 });
 
 /** The deck.gl sublayers that one line style layer draws for one tile of features. */
-function styleSublayers(paint: Record<string, unknown>, features: unknown[]) {
+function styleSublayers(
+  paint: Record<string, unknown>,
+  features: unknown[],
+  layout: Record<string, unknown> = {}
+) {
   const layers = getBasemapLayers({
     idPrefix: 'test',
     mode: 'map',
@@ -42,6 +46,7 @@ function styleSublayers(paint: Record<string, unknown>, features: unknown[]) {
           type: 'line',
           source: 'tiles',
           'source-layer': 'land',
+          layout,
           paint: {'line-color': '#000000', ...paint}
         }
       ]
@@ -127,6 +132,12 @@ function render(layers: unknown[]) {
 function isInked(image: ImageData, x: number, y: number): boolean {
   const i = (y * SIZE + x) * 4;
   return image.data[i] + image.data[i + 1] + image.data[i + 2] < 600;
+}
+
+/** How much black covers a pixel on the white background, from 0 to 1. */
+function inkAt(image: ImageData, x: number, y: number): number {
+  const i = (y * SIZE + x) * 4;
+  return 1 - (image.data[i] + image.data[i + 1] + image.data[i + 2]) / (3 * 255);
 }
 
 /** The inked runs along a column (`axis: 'y'`) or row (`axis: 'x'`), as [first, last] pixels. */
@@ -219,5 +230,151 @@ describe('line-gap-width in the browser', () => {
       [CENTER + 8, CENTER + 11],
       [CENTER + 28, CENTER + 31]
     ]);
+  });
+});
+
+/** A path that turns left by 90 degrees at a vertex `VERTEX_DEPTH` pixels below the center. */
+const VERTEX_DEPTH = 16;
+const RIGHT_ANGLE = [
+  [-48, 32],
+  [0, -VERTEX_DEPTH],
+  [48, 32]
+];
+
+/** The last inked pixel down a column. */
+function lastInkedRow(image: ImageData, x: number): number {
+  const runs = inkedRuns(image, 'y', x);
+  return runs.length > 0 ? runs[runs.length - 1][1] : -1;
+}
+
+describe('the joins and caps of offset lines', () => {
+  test('a round join closes the corner outside the path', async () => {
+    // Travelling down and then up the screen, the right of the path is outside the corner. The
+    // offset line turns at sqrt(2) * 10 pixels below the path's vertex, as in MapLibre, and its
+    // round join is a disc of the line's half width there. Drawn on the wide stroke's own join,
+    // it was cut by a circle of 13 pixels around the path's vertex.
+    const image = await render(
+      styleSublayers(
+        {'line-width': 6, 'line-offset': 10},
+        [feature('LineString', RIGHT_ANGLE)],
+        {'line-join': 'round'}
+      )
+    );
+    const vertexRow = CENTER + VERTEX_DEPTH + 10 * Math.SQRT2;
+    const background: number[][] = [];
+    for (let y = Math.floor(vertexRow) - 3; y <= Math.ceil(vertexRow) + 3; y++) {
+      for (let x = CENTER - 3; x <= CENTER + 3; x++) {
+        // Pixel centers within 2 pixels of the vertex, inside the disc of radius 3.
+        if (Math.hypot(x + 0.5 - (CENTER + 0.5), y + 0.5 - vertexRow) <= 2 && !isInked(image, x, y)) {
+          background.push([x, y]);
+        }
+      }
+    }
+    expect(background).toEqual([]);
+    expect(lastInkedRow(image, CENTER)).toBeGreaterThanOrEqual(Math.floor(vertexRow + 2));
+  });
+
+  test('a bevel join cuts the chord between the offset line\'s outer corners', async () => {
+    // The offset line turns 12 * sqrt(2) pixels below the path's vertex; its outer corners are a
+    // half width of 6 pixels from there, and the chord between them sqrt(2) / 2 half widths below
+    // the line's vertex. The wide stroke's miter reached 18 * sqrt(2) pixels below the path.
+    const image = await render(
+      styleSublayers(
+        {'line-width': 12, 'line-offset': 12},
+        [feature('LineString', RIGHT_ANGLE)],
+        {'line-join': 'bevel'}
+      )
+    );
+    const chordRow = CENTER + VERTEX_DEPTH + 12 * Math.SQRT2 + 6 * Math.SQRT1_2;
+    expect(Math.abs(lastInkedRow(image, CENTER) + 0.5 - chordRow)).toBeLessThanOrEqual(1);
+  });
+
+  test('round caps join the two lines of a gap in a half ring', async () => {
+    // As MapLibre's stroke with a hole of line-gap-width: past each end, a half ring around the
+    // gap's center, from half the gap (6 pixels) to half the gap and the line width (10 pixels).
+    const image = await render(
+      styleSublayers(
+        {'line-width': 4, 'line-gap-width': 12},
+        [feature('LineString', EASTWARD)],
+        {'line-cap': 'round'}
+      )
+    );
+    const end = CENTER + 40;
+    const start = CENTER - 40;
+    // Along the gap's center: the hole, then the ring, then nothing.
+    expectRuns(
+      inkedRuns(image, 'x', CENTER).filter(([first]) => first < start || first > end),
+      [
+        [start - 10, start - 7],
+        [end + 6, end + 9]
+      ]
+    );
+    // Just past the end, the ring continues the two lines.
+    expectRuns(inkedRuns(image, 'y', end + 2), [
+      [CENTER - 10, CENTER - 7],
+      [CENTER + 6, CENTER + 9]
+    ]);
+  });
+
+  test('the blurred round caps of a gap fade by radius as its lines fade across', async () => {
+    // MapLibre GL JS fades a gap's stroke by the distance from the gap's center, past the line's
+    // ends too (src/shaders/glsl/line.fragment.glsl): over the blur and a pixel, in to half the
+    // gap less the blur. With a blur of 8, the lines fade into the gap's center, and so must the
+    // half ring past each end.
+    const image = await render(
+      styleSublayers(
+        {'line-width': 4, 'line-gap-width': 12, 'line-blur': 8},
+        [feature('LineString', EASTWARD)],
+        {'line-cap': 'round'}
+      )
+    );
+    const end = CENTER + 40;
+    const across: number[] = [];
+    const pastEnd: number[] = [];
+    for (let distance = 0; distance < 10; distance++) {
+      // Half way along the line, and along the gap's center past its east end.
+      across.push(inkAt(image, CENTER, CENTER + distance));
+      pastEnd.push(inkAt(image, end + distance, CENTER));
+    }
+    // Inside the gap, at 3 pixels from its center, the line is a third inked.
+    expect(across[3]).toBeGreaterThan(0.3);
+    pastEnd.forEach((ink, distance) => {
+      expect(Math.abs(ink - across[distance]), `${distance} pixels from the center`).toBeLessThanOrEqual(
+        0.08
+      );
+    });
+  });
+
+  test('a gap\'s lines of no width draw no round caps', async () => {
+    // MapLibre's stroke of a gap with no line width has its outer edge inside its inner edge
+    // (src/shaders/glsl/line.vertex.glsl), and draws nothing.
+    const image = await render(
+      styleSublayers(
+        {'line-width': ['get', 'width'], 'line-gap-width': 12},
+        [
+          {...feature('LineString', EASTWARD), properties: {layerName: 'land', width: 0}},
+          {
+            ...feature('LineString', [
+              [-40, 30],
+              [40, 30]
+            ]),
+            properties: {layerName: 'land', width: 4}
+          }
+        ],
+        {'line-cap': 'round'}
+      )
+    );
+    let darkest = 0;
+    for (let y = CENTER - 12; y <= CENTER + 12; y++) {
+      for (let x = 0; x < SIZE; x++) {
+        darkest = Math.max(darkest, inkAt(image, x, y));
+      }
+    }
+    expect(darkest).toBe(0);
+    // The line with width still draws its caps, 30 pixels north of the center.
+    expectRuns(
+      inkedRuns(image, 'x', CENTER - 30).filter(([first]) => first > CENTER + 40),
+      [[CENTER + 46, CENTER + 49]]
+    );
   });
 });

@@ -6,6 +6,10 @@ Copyright (c) vis.gl contributors
 
 # What's New
 
+## December 2026
+
+- A paint value that a new `style` object changes by diff goes to its new value over the style's `transition`, as in MapLibre GL JS: 300 ms with no delay by default, or the `duration` and `delay` of the property's `<property>-transition`. Numbers, number arrays and colors interpolate on MapLibre's ease-in-out curve. A change to a data-driven value applies at once. Other values change at the end. The layer updates at each frame only while a transition runs, and `isLoaded` is `false` until it ends.
+
 ## November 2026
 
 - A style's root `terrain` draws the basemap on a 3D surface, as in MapLibre GL JS. The surface is made from the tiles of the `raster-dem` source that `terrain.source` names, with the elevations multiplied by `terrain.exaggeration`. The source shares its decoded tiles with its `hillshade` and `color-relief` layers. `BasemapLayer` adds deck.gl's `_TerrainExtension` to its sublayers: fills, lines and rasters are draped on the surface, and labels, circles and extrusions move to its height. In `MapView` and `GlobeView`, on WebGL and WebGPU. `@deck.gl/mesh-layers` is a new peer dependency. See [Draping on terrain](./api-reference/basemap-layer.md#draping-on-terrain-experimental).

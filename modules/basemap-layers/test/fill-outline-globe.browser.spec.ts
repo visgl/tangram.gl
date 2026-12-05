@@ -1,0 +1,251 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+/**
+ * Checks that a fill's antialiasing outline draws every edge of a ring on the near side of a
+ * globe, and no edge on its far side. A globe culls the faces that look away from the camera:
+ * the strip of each outline segment must face the camera on the near side whichever way the
+ * segment runs on the screen, and face away on the far side, as the fill's own triangles do.
+ * On a map nothing is culled, and every edge draws too.
+ *
+ * The fill is transparent and its outline red, on black, so that only the outline lights pixels.
+ * The tiles are made by the test: the scene has no network data.
+ */
+
+import {Deck, MapView, _GlobeView as GlobeView} from '@deck.gl/core';
+import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {lngLatToWorld} from '@math.gl/geospatial/web-mercator';
+import {afterEach, describe, expect, test} from 'vitest';
+import {BasemapLayer} from '../src/basemap-layer';
+import {createStableFrameWait} from './stable-frame';
+
+const SIZE = 256;
+
+let deck: Deck<any> | null = null;
+let parent: HTMLDivElement | null = null;
+
+function cleanup() {
+  deck?.finalize();
+  deck = null;
+  stableFrames.cancel();
+  parent?.remove();
+  parent = null;
+}
+
+afterEach(cleanup);
+
+const stableFrames = createStableFrameWait({
+  getDeck: () => deck,
+  width: SIZE,
+  background: '#000000',
+  minLayers: 2
+});
+
+/** A closed ring from its west, south, east and north bounds, in degrees. */
+function getRing(west: number, south: number, east: number, north: number): number[][] {
+  return [
+    [west, south],
+    [east, south],
+    [east, north],
+    [west, north],
+    [west, south]
+  ];
+}
+
+/**
+ * A basemap whose vector source, up to `maxZoom`, holds `ring` as a fill with a transparent color
+ * and a red outline, on a black background. A tile holds the ring only when the ring lies inside
+ * it: the ring must lie inside one tile at `maxZoom`.
+ */
+function basemap(ring: number[][], mode: 'map' | 'globe', maxZoom: number) {
+  const fetch = async (url: string) => {
+    const [z, x, y] = url
+      .match(/(\d+)\/(\d+)\/(\d+)\.mvt/)!
+      .slice(1)
+      .map(Number);
+    const scale = 2 ** z;
+    const local = ring.map(position => {
+      const [worldX, worldY] = lngLatToWorld(position as [number, number]);
+      return [(worldX / 512) * scale - x, (1 - worldY / 512) * scale - y];
+    });
+    const inside = local.every(([u, v]) => u >= 0 && u <= 1 && v >= 0 && v <= 1);
+    return inside
+      ? [{type: 'Feature', properties: {layerName: 'shape'}, geometry: {type: 'Polygon', coordinates: [local]}}]
+      : [];
+  };
+  return new BasemapLayer({
+    id: 'basemap',
+    mode,
+    fetch,
+    style: {
+      version: 8,
+      sources: {
+        tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt'], maxzoom: maxZoom}
+      },
+      layers: [
+        {id: 'background', type: 'background', paint: {'background-color': '#000000'}},
+        {
+          id: 'shape',
+          type: 'fill',
+          source: 'tiles',
+          'source-layer': 'shape',
+          paint: {'fill-color': 'rgba(0, 0, 0, 0)', 'fill-outline-color': '#ff0000'}
+        }
+      ]
+    } as any
+  });
+}
+
+/** A frame, and the deck's projection of a longitude and latitude to CSS pixels from the top left. */
+type Frame = {image: ImageData; project: (position: number[]) => number[]};
+
+async function render(
+  layer: unknown,
+  view: unknown,
+  viewState: {longitude: number; latitude: number; zoom: number}
+): Promise<Frame> {
+  cleanup();
+  parent = document.createElement('div');
+  document.body.append(parent);
+  const frame = stableFrames.waitForStableFrame({frames: 5, timeout: 20_000});
+  deck = new Deck({
+    parent,
+    width: SIZE,
+    height: SIZE,
+    useDevicePixels: false,
+    deviceProps: {adapters: [webgl2Adapter]},
+    views: view as any,
+    viewState: {...viewState, pitch: 0, bearing: 0} as any,
+    layers: [layer] as any,
+    ...stableFrames.deckProps,
+    onError: error => {
+      throw error;
+    }
+  });
+  const image = await frame;
+  const viewport = deck.getViewports()[0];
+  return {image, project: position => viewport.project(position)};
+}
+
+/** Whether a red pixel lies within `radius` pixels of the CSS position. */
+function isRedNear(image: ImageData, [x, y]: number[], radius = 2): boolean {
+  for (let row = Math.round(y) - radius; row <= Math.round(y) + radius; row++) {
+    for (let column = Math.round(x) - radius; column <= Math.round(x) + radius; column++) {
+      if (row < 0 || column < 0 || row >= image.height || column >= image.width) {
+        continue;
+      }
+      const index = (row * image.width + column) * 4;
+      if (image.data[index] > 60 && image.data[index + 1] < 40) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** The number of red pixels of the frame. */
+function countRed(image: ImageData): number {
+  let count = 0;
+  for (let index = 0; index < image.data.length; index += 4) {
+    count += Number(image.data[index] > 60 && image.data[index + 1] < 40);
+  }
+  return count;
+}
+
+/** The share of points between `from` and `to`, away from both ends, with a red pixel near. */
+function getDrawnShare(frame: Frame, from: number[], to: number[]): number {
+  const samples = 40;
+  let drawn = 0;
+  for (let sample = 0; sample < samples; sample++) {
+    // From 10% to 90% of the edge: the corners are left out.
+    const t = 0.1 + (0.8 * sample) / (samples - 1);
+    const position = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
+    drawn += Number(isRedNear(frame.image, frame.project(position)));
+  }
+  return drawn / samples;
+}
+
+/** The share of each edge of the ring, south, east, north and west, that is drawn. */
+function getEdgeShares(frame: Frame, ring: number[][]): Record<string, number> {
+  const names = ['south', 'east', 'north', 'west'];
+  return Object.fromEntries(
+    names.map((name, index) => [name, getDrawnShare(frame, ring[index], ring[index + 1])])
+  );
+}
+
+/** A square of 6 degrees inside the z4 tile 8/7, which spans 0 to 22.5 east and 0 to 21.9 north. */
+const NEAR_RING = getRing(1, 1, 7, 7);
+const NEAR_VIEW = {longitude: 4, latitude: 4, zoom: 4};
+
+describe("a fill's outline", () => {
+  test('draws every edge of a ring on the near side of a globe', async () => {
+    const frame = await render(
+      basemap(NEAR_RING, 'globe', 4),
+      new GlobeView({id: 'globe', resolution: 10}),
+      NEAR_VIEW
+    );
+    const shares = getEdgeShares(frame, NEAR_RING);
+    for (const [edge, share] of Object.entries(shares)) {
+      expect(share, `${edge} edge: ${JSON.stringify(shares)}`).toBeGreaterThan(0.95);
+    }
+  }, 60_000);
+
+  test('draws every edge of a ring on a map', async () => {
+    const frame = await render(basemap(NEAR_RING, 'map', 4), new MapView({id: 'map'}), NEAR_VIEW);
+    const shares = getEdgeShares(frame, NEAR_RING);
+    for (const [edge, share] of Object.entries(shares)) {
+      expect(share, `${edge} edge: ${JSON.stringify(shares)}`).toBeGreaterThan(0.95);
+    }
+  }, 60_000);
+
+  test('draws no edge on the far side of a globe', async () => {
+    // The same square, seen from its antipode: it lies right behind the center of the globe, in
+    // a tile that the view loads at zoom 0.
+    const frame = await render(basemap(NEAR_RING, 'globe', 0), new GlobeView({id: 'globe', resolution: 10}), {
+      longitude: -176,
+      latitude: -4,
+      zoom: 0.5
+    });
+    const shares = getEdgeShares(frame, NEAR_RING);
+    expect(countRed(frame.image), JSON.stringify(shares)).toBe(0);
+  }, 60_000);
+
+  test('draws the near part of a ring that crosses the horizon, and not its far part', async () => {
+    // Seen from (20, 20), the horizon of the globe is less than 90 degrees of longitude away. The
+    // ring spans 60 to 150 degrees east of the view, in edges of at most 6 degrees: outlines are
+    // straight between their vertices. Its west edge, and the west of its north and south edges,
+    // are on the near side. Its east edge, and the east of its north and south edges, are on the
+    // far side, where they project onto the disc of the globe near where points 30 to 50 degrees
+    // east of the view would, away from any part of the near side. The west edge runs south on
+    // the screen, the east edge north.
+    const south = 15;
+    const north = 21;
+    const longitudes = Array.from({length: 19}, (_, index) => 80 + index * 5);
+    const ring = [
+      ...longitudes.map(longitude => [longitude, south]),
+      ...[...longitudes].reverse().map(longitude => [longitude, north]),
+      [80, south]
+    ];
+    const frame = await render(basemap(ring, 'globe', 1), new GlobeView({id: 'globe', resolution: 10}), {
+      longitude: 20,
+      latitude: 20,
+      zoom: 0.5
+    });
+    const shares = {
+      west: getDrawnShare(frame, [80, north], [80, south]),
+      nearNorth: getDrawnShare(frame, [80, north], [90, north]),
+      nearSouth: getDrawnShare(frame, [80, south], [90, south]),
+      east: getDrawnShare(frame, [170, south], [170, north]),
+      farNorth: getDrawnShare(frame, [150, north], [170, north]),
+      farSouth: getDrawnShare(frame, [150, south], [170, south])
+    };
+    const message = JSON.stringify(shares);
+    expect(shares.west, message).toBeGreaterThan(0.95);
+    expect(shares.nearNorth, message).toBeGreaterThan(0.95);
+    expect(shares.nearSouth, message).toBeGreaterThan(0.95);
+    expect(shares.east, message).toBe(0);
+    expect(shares.farNorth, message).toBe(0);
+    expect(shares.farSouth, message).toBe(0);
+  }, 60_000);
+});

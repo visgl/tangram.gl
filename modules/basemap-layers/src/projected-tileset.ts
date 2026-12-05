@@ -112,9 +112,12 @@ export class ProjectedTileset2D<DataT = any, ViewStateT = Viewport> extends Tile
 > {
   private selectionViewport: Viewport | null = null;
 
-  getTileIndices(options: Parameters<Tileset2D<DataT, ViewStateT>['getTileIndices']>[0]) {
-    const {tileBounds} = this.opts as {tileBounds?: SourceTileBounds | null};
-    return filterTileIndicesByBounds(this.getViewTileIndices(options), tileBounds);
+  getTileIndices(
+    options: Parameters<Tileset2D<DataT, ViewStateT>['getTileIndices']>[0]
+  ): ReturnType<Tileset2D<DataT, ViewStateT>['getTileIndices']> {
+    const {tileBounds, hidden} = this.opts as {tileBounds?: SourceTileBounds | null; hidden?: boolean};
+    // A hidden layer selects no tile, so none loads or draws. The cache keeps the loaded tiles.
+    return filterTileIndicesByBounds(hidden ? [] : this.getViewTileIndices(options), tileBounds);
   }
 
   /** The tiles that cover the view, before the `tileBounds` are applied. */
@@ -165,20 +168,25 @@ export class ProjectedTileset2D<DataT = any, ViewStateT = Viewport> extends Tile
  */
 export class ProjectedTileLayer<DataT = any, ExtraPropsT extends {} = {}> extends TileLayer<
   DataT,
-  ExtraPropsT & {maxStretch?: number; tileBounds?: SourceTileBounds | null}
+  ExtraPropsT & {maxStretch?: number; tileBounds?: SourceTileBounds | null; hidden?: boolean}
 > {
   static layerName = 'ProjectedTileLayer';
   static defaultProps = {
     TilesetClass: ProjectedTileset2D,
     maxStretch: DEFAULT_MAX_STRETCH,
-    tileBounds: null
+    tileBounds: null,
+    // A hidden layer selects no tiles, but keeps its tileset, its cache and its tile sublayers.
+    // A style layer outside its `minzoom`/`maxzoom` is hidden, not removed: a removed tile layer
+    // loses its tileset, and loads and builds all its tiles again when the zoom comes back.
+    hidden: false
   };
 
   _getTilesetOptions() {
     return {
       ...super._getTilesetOptions(),
       maxStretch: this.props.maxStretch,
-      tileBounds: this.props.tileBounds
+      tileBounds: this.props.tileBounds,
+      hidden: this.props.hidden
     };
   }
 

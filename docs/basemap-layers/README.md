@@ -13,8 +13,30 @@ import useBaseUrl from '@docusaurus/useBaseUrl';
   <img src="https://img.shields.io/badge/stability-experimental-orange.svg?style=flat-square" alt="experimental" />
 </p>
 
-An implementation of a subset of the [Mapbox Style
-Specification][mapbox_style_spec] using deck.gl layers and helpers.
+`BasemapLayer` gives a deck.gl app a basemap. It reads a MapLibre or Mapbox
+style and draws the style with deck.gl layers. The app needs no second map
+library: deck.gl owns the view, the controller and the canvas. The layer implements a subset of
+the [Mapbox Style Specification][mapbox_style_spec]. The
+[style specification support](./developer-guide/style-specification-support.md)
+page lists each part. To move an app from react-map-gl or MapLibre, read
+[Replace react-map-gl and MapLibre with BasemapLayer](./developer-guide/replace-react-map-gl.md).
+
+```ts
+import {Deck, MapView} from '@deck.gl/core';
+import {BasemapLayer} from '@tangram.gl/basemap-layers';
+
+new Deck({
+  views: new MapView(),
+  initialViewState: {longitude: -122.4194, latitude: 37.7749, zoom: 12},
+  controller: true,
+  layers: [
+    new BasemapLayer({
+      id: 'basemap',
+      style: 'https://tiles.openfreemap.org/styles/liberty'
+    })
+  ]
+});
+```
 
 _A work in progress_.
 
@@ -33,6 +55,24 @@ when you tilt down. Differences in rendering show the module's current style sup
 </div>
 
 <a href={useBaseUrl('/examples/basemap-layers/split-view')}>Open the full split view example</a>.
+
+## Examples on loaders.gl
+
+These loaders.gl website examples draw their basemap with `BasemapLayer` and an
+[OpenFreeMap](https://openfreemap.org/) style. They show it under data from loaders.gl sources.
+The links go to the loaders.gl site for the `master` branch. The released loaders.gl site shows
+these examples on a MapLibre GL JS basemap until the next loaders.gl release.
+
+- [FSQ Places GeoParquet Query](https://loaders.gl/next/examples/geospatial/fsq-places): 104
+  million places from GeoParquet files.
+- [Overture GeoParquet Query](https://loaders.gl/next/examples/geospatial/overture-parquet):
+  Overture Maps features from GeoParquet files.
+- [GeoTIFF Raster Source](https://loaders.gl/next/examples/geospatial/geotiff): Cloud Optimized
+  GeoTIFF rasters.
+- [GeoZarr Raster Source](https://loaders.gl/next/examples/geospatial/geo-zarr): GeoZarr
+  rasters.
+- [WMS](https://loaders.gl/next/examples/tiles/wms) and
+  [WMTS](https://loaders.gl/next/examples/tiles/wmts): OGC map services.
 
 ## Overview
 
@@ -166,7 +206,7 @@ Overview of each key:
 Each supported style layer type is drawn with a deck.gl layer: `background` with a
 `SolidPolygonLayer`, `fill`, `line` and `fill-extrusion` with a `GeoJsonLayer` per vector tile,
 `symbol` with `TextLayer` and `IconLayer`, and `raster` with a `TileLayer` of `BitmapLayer`s.
-See [Style Specification Support](/docs/modules/basemap-layers/developer-guide/style-specification-support)
+See [Style Specification Support](./developer-guide/style-specification-support.md)
 for what is supported in each part of the specification.
 
 The module evaluates styles with [`@maplibre/maplibre-gl-style-spec`][maplibre-style-spec-js], the standalone style-spec package from MapLibre GL JS. It:
@@ -196,7 +236,7 @@ browser's `sans-serif` font instead (MapLibre's default `localIdeographFontFamil
 24 atlas pixels where MapLibre draws them at twice that. A character missing from its range is not
 drawn. A relative `glyphs` URL resolves against the style URL.
 
-Without `glyphs`, or with the [`fontFamily`](/docs/modules/basemap-layers/api-reference/basemap-layer#fontfamily)
+Without `glyphs`, or with the [`fontFamily`](./api-reference/basemap-layer.md#fontfamily)
 prop set, labels are drawn with the browser's fonts. Each font name of `text-font`, or of the
 style spec's default (`Open Sans Regular`, `Arial Unicode MS Regular`) when the layer does not set
 it, is split into a family and its trailing weight and style words (`Thin`, `Light`, `Regular`,
