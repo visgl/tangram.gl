@@ -15,7 +15,7 @@ import {pickTerrainSurface, type TerrainSurface, type TerrainSurfaceHit} from '.
 import {isGlobeViewport} from './is-globe-viewport';
 import {ZoomLoadGate} from './zoom-load-gate';
 import {getStyleZoom, isProjectedViewport} from './projected-viewport';
-import {getFillProjection} from './fill-triangles';
+import {getFillProjection} from './fill-projection';
 import {isGeographicFirstPersonViewport} from './projected-background-layer';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';

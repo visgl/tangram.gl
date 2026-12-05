@@ -4,6 +4,7 @@
 
 import {TaskRunner, type InitializedTask} from '@math.gl/tasks';
 import {FillTask} from './fill-task';
+import {ProjectedFillTask} from './projected-fill-task';
 import {
   flattenFillPolygons,
   getTileFillPolygons,
@@ -41,17 +42,20 @@ export function setFillWorkerEnabled(enabled: boolean): void {
   workerEnabled = enabled;
 }
 
+/** The task of a pool: tile-local fills, or the fills of projected views. */
+type FillWorkerTask = typeof FillTask | typeof ProjectedFillTask;
+
 /** One worker, with the operations sent to it in order. */
 type FillWorkerSlot = {
-  task: Promise<InitializedTask<typeof FillTask>>;
+  task: Promise<InitializedTask<FillWorkerTask>>;
   queue: Promise<unknown>;
   pending: number;
 };
 
 /**
- * The workers that triangulate the fills of vector tiles. If one cannot start (a bundle that does
- * not emit it, a content security policy without `worker-src`) or fails, the tiles are drawn as
- * before: deck.gl triangulates their fills on the main thread.
+ * A pool of workers that triangulate the fills of vector tiles with one task. If one cannot start
+ * (a bundle that does not emit it, a content security policy without `worker-src`) or fails, the
+ * tiles are drawn as before: deck.gl triangulates their fills on the main thread.
  */
 class FillWorker {
   failed = false;
@@ -59,9 +63,9 @@ class FillWorker {
   private readonly runner = new TaskRunner({maxConcurrency: this.count});
   private readonly slots: FillWorkerSlot[];
 
-  constructor() {
+  constructor(task: FillWorkerTask) {
     this.slots = Array.from({length: this.count}, () => ({
-      task: this.runner.initializeTask(FillTask, {}, {execution: 'worker'}),
+      task: this.runner.initializeTask(task, {}, {execution: 'worker'}),
       queue: Promise.resolve(),
       pending: 0
     }));
@@ -105,22 +109,28 @@ class FillWorker {
   }
 }
 
-/** The shared workers, once started; `null` where none can start. */
-let fillWorker: FillWorker | null | undefined;
+/**
+ * The shared pools, once started, by task: the map pool for tile-local fills, and the projected
+ * pool, which also loads the math.gl projection code, for the fills of projected views. Each
+ * starts with the first tile that needs it. `null` where a pool cannot start.
+ */
+const fillWorkers = new Map<FillWorkerTask, FillWorker | null>();
 
-/** The shared workers, or `null` where fills are triangulated on the main thread. */
-function getFillWorker(): FillWorker | null {
+/** The shared pool of a task, or `null` where fills are triangulated on the main thread. */
+function getFillWorker(task: FillWorkerTask): FillWorker | null {
   if (!workerEnabled || typeof Worker === 'undefined') {
     return null;
   }
+  let fillWorker = fillWorkers.get(task);
   if (fillWorker === undefined) {
     try {
-      // Bundlers emit the worker from the literal `new URL` in `FillTask`. The CommonJS build has
+      // Bundlers emit each worker from the literal `new URL` in its task. The CommonJS build has
       // no `import.meta.url` and throws here.
-      fillWorker = new FillWorker();
+      fillWorker = new FillWorker(task);
     } catch {
       fillWorker = null;
     }
+    fillWorkers.set(task, fillWorker);
   }
   return fillWorker?.failed ? null : fillWorker;
 }
@@ -140,7 +150,7 @@ export async function triangulateTileFills(
   if (!Array.isArray(features)) {
     return;
   }
-  const worker = getFillWorker();
+  const worker = getFillWorker(projection ? ProjectedFillTask : FillTask);
   if (!worker) {
     return;
   }

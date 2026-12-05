@@ -15,11 +15,12 @@ import {Matrix4} from '@math.gl/core/matrix';
 import {projectionEngine} from '@math.gl/geospatial/projection';
 import {beforeAll, describe, expect, test} from 'vitest';
 import {FillTask} from '../src/fill-task';
+import {getFillProjection} from '../src/fill-projection';
+import {ProjectedFillTask} from '../src/projected-fill-task';
 import {getFillRings, MAX_FILL_RINGS} from '../src/fill-rings';
 import {
   flattenFillPolygons,
   getFillPolygonData,
-  getFillProjection,
   getTileFillPolygons,
   setFillTriangles,
   type FillPolygons,
@@ -160,7 +161,7 @@ function getWorkerInput(polygons: number[][][][], viewport: any): FillPolygons {
 
 /** Runs the task as the worker runs it, on a copy of its input. */
 async function runTask(input: FillPolygons): Promise<FillTriangles> {
-  const result = await FillTask.process(structuredClone(input));
+  const result = await ProjectedFillTask.process(structuredClone(input));
   if ('error' in result) {
     throw new Error(result.error);
   }
@@ -243,6 +244,12 @@ describe('the fill task in a projected view', () => {
     const polygons = toLngLat([[square(0, 0, 1000)]], VIEWS[0].tile);
     const input = getWorkerInput(polygons, viewports.get(UTM_32N));
     input.projection = {...input.projection!, crs: 'EPSG:999999'};
+    expect(await ProjectedFillTask.process(input)).toHaveProperty('error');
+  });
+
+  test('is not triangulated by the map fill task, which has no projections', async () => {
+    const polygons = toLngLat([[square(0, 0, 1000)]], VIEWS[0].tile);
+    const input = getWorkerInput(polygons, viewports.get(UTM_32N));
     expect(await FillTask.process(input)).toHaveProperty('error');
   });
 });

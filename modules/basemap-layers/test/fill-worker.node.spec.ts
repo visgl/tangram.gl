@@ -8,7 +8,6 @@
  */
 
 import {afterEach, describe, expect, test, vi} from 'vitest';
-import {FillTask} from '../src/fill-task';
 import type {FillPolygons} from '../src/fill-triangles';
 
 /** A feature of the source layer `layerName` with a square polygon. */
@@ -39,10 +38,17 @@ function getRows(features: any[]) {
   }));
 }
 
+const UTM =
+  '+proj=tmerc +lat_0=0 +lon_0=9 +k=0.9996 +x_0=500000 +y_0=0 +datum=WGS84 +units=m +no_defs';
+const UTM_PROJECTION = {crs: UTM, unitsPerWorldUnit: [1e-5, 1e-5, 1e-5]};
+
 type FakeWorker = {url: string; options: unknown; inputs: FillPolygons[]};
 
-/** Loads the fill worker client afresh, with workers that run the task or fail. */
-async function loadWithFakeWorker(mode: 'run' | 'fail', cores = 4) {
+/**
+ * Loads the fill worker client afresh, with workers that run their task, or fail: all of them, or
+ * those whose URL matches `failing`.
+ */
+async function loadWithFakeWorker(mode: 'run' | 'fail', cores = 4, failing?: RegExp) {
   vi.resetModules();
   const workers: FakeWorker[] = [];
   vi.stubGlobal('navigator', {hardwareConcurrency: cores});
@@ -57,15 +63,18 @@ async function loadWithFakeWorker(mode: 'run' | 'fail', cores = 4) {
   let terminated = 0;
   vi.doMock('@math.gl/tasks', () => ({
     TaskRunner: class {
-      async initializeTask(task: {worker: {create: () => unknown}}) {
+      async initializeTask(task: {
+        worker: {create: () => unknown};
+        process: (input: FillPolygons) => unknown;
+      }) {
         task.worker.create();
         const worker = workers[workers.length - 1];
         return {
           runTask: async (input: FillPolygons, controls: unknown) => {
             expect(controls).toEqual({inputOwnership: 'transfer', outputOwnership: 'transfer'});
-            if (mode === 'fail') throw new Error('worker failed');
+            if (mode === 'fail' || failing?.test(worker.url)) throw new Error('worker failed');
             worker.inputs.push(input);
-            return FillTask.process(structuredClone(input));
+            return task.process(structuredClone(input));
           }
         };
       }
@@ -114,6 +123,45 @@ describe('triangulateTileFills', () => {
       await client.triangulateTileFills([squareFeature('wood', 0)], null);
       expect(workers).toHaveLength(count);
     }
+  });
+
+  test('starts the projected workers for the first tile of a projected view only', async () => {
+    const {client, triangles, workers} = await loadWithFakeWorker('run');
+    const wood = squareFeature('wood', 0);
+    await client.triangulateTileFills([wood], null);
+    expect(workers.map(worker => worker.url.split('/').pop())).toEqual([
+      'fill-task-worker.js',
+      'fill-task-worker.js'
+    ]);
+    const lngLatWood = squareFeature('wood', 10);
+    await client.triangulateTileFills([lngLatWood], null, UTM_PROJECTION);
+    expect(workers.map(worker => worker.url.split('/').pop())).toEqual([
+      'fill-task-worker.js',
+      'fill-task-worker.js',
+      'projected-fill-task-worker.js',
+      'projected-fill-task-worker.js'
+    ]);
+    expect(workers[2].options).toEqual({type: 'module'});
+    expect(workers[2].inputs.map(input => input.projection)).toEqual([UTM_PROJECTION]);
+    expect(triangles.getFillPolygonData(getRows([wood]))).not.toBeNull();
+    expect(triangles.getFillPolygonData(getRows([lngLatWood]), UTM)).not.toBeNull();
+  });
+
+  test('leaves projected fills to the main thread when the projected workers fail', async () => {
+    const {client, triangles, getTerminated} = await loadWithFakeWorker(
+      'run',
+      4,
+      /projected-fill-task-worker/
+    );
+    const lngLatWood = squareFeature('wood', 10);
+    await client.triangulateTileFills([lngLatWood], null, UTM_PROJECTION);
+    expect(getTerminated()).toBe(1);
+    expect(triangles.getFillPolygonData(getRows([lngLatWood]), UTM)).toBeNull();
+    // The map workers still triangulate the tiles of a map view.
+    const wood = squareFeature('wood', 0);
+    await client.triangulateTileFills([wood], null);
+    expect(triangles.getFillPolygonData(getRows([wood]))).not.toBeNull();
+    expect(getTerminated()).toBe(1);
   });
 
   test('spreads tiles over the workers', async () => {
