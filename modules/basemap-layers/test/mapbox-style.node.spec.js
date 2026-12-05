@@ -492,8 +492,7 @@ describe('raster overzoom', () => {
     }
   }
   test('respects an explicit raster layer visibility limit', () => {
-    expect(
-      getBasemapLayers({
+    const layers = getBasemapLayers({
         zoom: 10,
         styleDefinition: {
           version: 8,
@@ -501,6 +500,22 @@ describe('raster overzoom', () => {
             earth: {type: 'raster', tiles: ['https://example.com/{z}/{x}/{y}.jpeg'], maxzoom: 8}
           },
           layers: [{id: 'earth', type: 'raster', source: 'earth', maxzoom: 10}]
+        }
+      });
+    // The layer stays, hidden: it selects no tiles, and keeps its loaded tiles.
+    expect(layers.map(layer => [layer.constructor.layerName, layer.props.hidden])).toEqual([
+      ['RasterFadeTileLayer', true]
+    ]);
+  });
+
+  test('drops a raster layer whose visibility is none', () => {
+    expect(
+      getBasemapLayers({
+        zoom: 4,
+        styleDefinition: {
+          version: 8,
+          sources: {earth: {type: 'raster', tiles: ['https://example.com/{z}/{x}/{y}.jpeg']}},
+          layers: [{id: 'earth', type: 'raster', source: 'earth', layout: {visibility: 'none'}}]
         }
       })
     ).toEqual([]);

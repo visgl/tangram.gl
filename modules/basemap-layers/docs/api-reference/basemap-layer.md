@@ -14,14 +14,14 @@ Copyright (c) vis.gl contributors
 
 Recommended example:
 
-- [BasemapLayer MapView](/examples/layers/basemap-layer-map-view) for validating the standard 2D `MapView` render path
+- [BasemapLayer MapView](/examples/basemap-layers/map-view) for validating the standard 2D `MapView` render path
 
 ## Installation
 
 The package has eight peer dependencies. Install them with it:
 
 ```sh
-yarn add @tangram.gl/basemap-layers \
+yarn add @tangram.gl/basemap-layers@10.0.0-alpha.3 \
   @deck.gl/core@10.0.0-alpha.3 @deck.gl/layers@10.0.0-alpha.3 \
   @deck.gl/geo-layers@10.0.0-alpha.3 @deck.gl/extensions@10.0.0-alpha.3 \
   @deck.gl-community/layers@10.0.0-alpha.4 \
@@ -105,6 +105,10 @@ filters, zoom ranges, the order of the layers or other values that load nothing 
 style applies in the same update, without a load, and the next frame draws it. A change of a
 source, the sprite or the glyphs loads the style as above. Give a new style object for each
 change: the same object again does nothing, also when it was changed in place.
+
+A paint value that changes this way goes to its new value over the style's `transition`, as in
+MapLibre GL JS: 300 ms with no delay by default, or the `duration` and `delay` of the property's
+`<property>-transition`. A style that loads draws its values at once.
 
 On WebGL, the line dash atlas holds up to 4,096 distinct patterns per loaded module, with up to 32 dashes per pattern. When the atlas is full, the layer logs a warning once and new patterns draw as one dash and one gap per period. Each keeps the total dash and gap lengths. Patterns longer than 32 dashes and all WebGPU patterns use the same merged rendering.
 
@@ -267,7 +271,7 @@ Type: `string | ((fontStack: string[]) => string | Partial<LabelFont> | null) | 
 
 Draws labels with the browser's fonts instead of the style's `glyphs`. By default, labels are
 drawn with the style's glyphs, and a style without `glyphs` maps each symbol layer's `text-font`
-to a CSS font (see [Label fonts](/docs/modules/basemap-layers#label-fonts)). Defaults to `null`.
+to a CSS font (see [Label fonts](https://vis.gl/tangram.gl/docs/basemap-layers#label-fonts)). Defaults to `null`.
 
 - A string replaces the CSS family list for every label. The weight and style still come from
   `text-font`. `'Monaco, monospace'` restores the font used before `text-font` was read.
@@ -418,7 +422,7 @@ Draws the style's symbol layers (labels and icons). Defaults to `true`. It appli
 
 Type: `boolean`
 
-Draws the atmosphere around the globe in globe mode. Defaults to `false`. The atmosphere layers are placeholders that draw nothing yet.
+Draws the style's [`sky`](https://maplibre.org/maplibre-style-spec/sky/) as MapLibre GL JS draws it. Defaults to `false`, so that the output of existing apps does not change. On a pitched map, the sky and the horizon are drawn above the horizon line. On a globe, the sky is drawn around the globe when the camera is near the ground, and the atmosphere is drawn over and around the globe when the camera is far from it. A style without `sky` draws no sky, as in MapLibre GL JS. To draw the default sky and atmosphere, add `sky: {}` to the style and set `atmosphere` to `true`.
 
 ### `globe` (deprecated)
 
@@ -533,7 +537,8 @@ not draw an attribution control. Defaults to `null`.
 
 `BasemapLayer.isLoaded`, and thus deck.gl's `Deck.isLoaded`, is `false` while the style resolves,
 while its sprites load, and while the tiles of the current viewport load, as `TileLayer.isLoaded`.
-A style, a sprite or a tile that failed to load counts as loaded.
+It is also `false` while a paint transition runs, as MapLibre GL JS's `loaded()`. A style, a
+sprite or a tile that failed to load counts as loaded.
 
 ## Draping on terrain (experimental)
 
@@ -786,7 +791,7 @@ Deprecated: use `getBasemapLayers({...options, mode: 'globe'})`. It logs a depre
   <img src="https://img.shields.io/badge/stability-experimental-orange.svg?style=flat-square" alt="experimental" />
 </p>
 
-Returns the globe overlay layers that should render after the base globe content: the atmosphere, when `globe.config.atmosphere` is set. `options` and `globe` are optional.
+Returns an empty list. `getBasemapLayers` draws the atmosphere of the style's `sky` with the other layers. `options` and `globe` are optional.
 
 ### `pickTerrainSurface(viewport, pixel, surface, commonToSurface)`
 
@@ -794,7 +799,7 @@ Queries a caller-owned displayed terrain surface. See [Terrain queries](#terrain
 
 ### `getLabelFont(fontStack)`
 
-Returns the CSS font (`fontFamily`, `fontWeight` and `fontStyle`) that a `text-font` stack maps to, when the style has no `glyphs` (see [Label fonts](/docs/modules/basemap-layers#label-fonts)).
+Returns the CSS font (`fontFamily`, `fontWeight` and `fontStyle`) that a `text-font` stack maps to, when the style has no `glyphs` (see [Label fonts](https://vis.gl/tangram.gl/docs/basemap-layers#label-fonts)).
 
 ### `GlyphStore`
 
@@ -876,4 +881,4 @@ new Deck({
 });
 ```
 
-For a flat-map reference implementation that avoids globe-specific behavior, see the [BasemapLayer MapView example](/examples/layers/basemap-layer-map-view).
+For a flat-map reference implementation that avoids globe-specific behavior, see the [BasemapLayer MapView example](/examples/basemap-layers/map-view).

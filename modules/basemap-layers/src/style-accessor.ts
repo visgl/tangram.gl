@@ -121,17 +121,50 @@ export type StyleAccessor<T> = {
   /** A constant when no property depends on feature data, otherwise a per-feature function. */
   value: T | ((feature: StyleFeature) => T);
   /**
-   * Set to the evaluation zoom (`getZoomBucket`) when a per-feature value also depends on zoom.
-   * A value that reads feature state takes a string instead, which also changes with the states,
-   * and so does a value that reads the global state, which changes with the state.
+   * Set for a per-feature value, and undefined for a constant. `getStyleAccessor` gives a string
+   * of the evaluation zoom (`getZoomBucket`) when the value also depends on zoom, of the feature
+   * states when it reads them, of the global state when it reads it, and of the style values of
+   * its properties: it changes at a zoom step, with the states, with the global state, and when a
+   * style change gives new values to the same features.
    */
   updateTrigger?: number | string;
 };
 
+/** The JSON text of the style value of each compiled style property, as an update trigger names it. */
+const compiledPropertyKeys = new WeakMap<CompiledStyleProperty, string>();
+
+/**
+ * A key of the style values of `propertyNames` in `styleLayer`, which changes when one of the
+ * values changes. A style change by diff or a paint transition can give new paint values to the
+ * same features: deck.gl then calculates the per-feature values again only for a new update
+ * trigger, not for a new accessor function.
+ */
+function getPropertiesKey(
+  styleLayer: StyleLayerLike,
+  propertyNames: string[],
+  properties: (CompiledStyleProperty | null)[]
+): string {
+  return properties
+    .map((property, index) => {
+      if (!property) {
+        return '';
+      }
+      let key = compiledPropertyKeys.get(property);
+      if (key === undefined) {
+        const name = propertyNames[index];
+        key = JSON.stringify(styleLayer.paint?.[name] ?? styleLayer.layout?.[name]) ?? '';
+        compiledPropertyKeys.set(property, key);
+      }
+      return key;
+    })
+    .join('|');
+}
+
 /**
  * Builds a deck.gl accessor from style properties, evaluated at the stepped zoom
  * (`getZoomBucket`). Feature-independent values become constants. Data-driven values become
- * per-feature functions, with an update trigger when they also depend on zoom. With
+ * per-feature functions, with an update trigger that changes at each zoom step when they also
+ * depend on zoom, and when their style values change (see `StyleAccessor.updateTrigger`). With
  * `featureState`, `["feature-state", ...]` reads each feature's state from it, and the update
  * trigger of a value that reads it changes with the states: only that attribute is computed
  * again, and the geometry is kept. The update trigger of a value that reads `["global-state", ...]`
@@ -161,6 +194,9 @@ export function getStyleAccessor<T>(
 
   const isZoomDependent = properties.some(property => property?.isZoomDependent);
   const state = properties.some(property => property?.isStateDependent) ? featureState : undefined;
+  const trigger = state
+    ? `${isZoomDependent ? zoomBucket : ''}:state-${state.token}`
+    : isZoomDependent ? zoomBucket : undefined;
   return {
     value: (feature: StyleFeature) => {
       const featureValues = state?.get(feature);
@@ -170,14 +206,14 @@ export function getStyleAccessor<T>(
         )
       );
     },
-    updateTrigger: withGlobalStateTrigger(
-      state
-        ? `${isZoomDependent ? zoomBucket : ''}:state-${state.token}`
-        : isZoomDependent ? zoomBucket : undefined,
-      properties.some(property => property?.isGlobalStateDependent)
-        ? getBoundGlobalStateId(styleLayer)
-        : 0
-    )
+    updateTrigger: `${
+      withGlobalStateTrigger(
+        trigger,
+        properties.some(property => property?.isGlobalStateDependent)
+          ? getBoundGlobalStateId(styleLayer)
+          : 0
+      ) ?? ''
+    }|${getPropertiesKey(styleLayer, propertyNames, properties)}`
   };
 }
 
