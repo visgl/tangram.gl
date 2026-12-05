@@ -46,6 +46,7 @@ import {
   getVectorTileLoader,
   isDrawnStyleLayer,
   isVectorTileSource,
+  reportTileError,
   VECTOR_TILE_ZOOM_OFFSET,
   type StyleLayerPropsMap,
   type StyleLayerSubLayerProps,
@@ -61,6 +62,7 @@ import {
 import {MapStyleLoader, type MapStyleLoaderOptions} from './map-style-loader';
 import {BasemapStyleSchema, ResolvedBasemapStyleSchema} from './map-style-schema';
 import {getDemUnpackVector} from './hillshade-layer';
+import {addTerrainExtension, getStyleTerrain, TerrainTileLayer} from './terrain-layer';
 import {getTileLoadOptions} from './pmtiles-source';
 import {getStyleZoomKey} from './style-accessor';
 import {PaintTransitions} from './style-transition';
@@ -1389,17 +1391,50 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       )
     });
     this.setInsertedLayers(insertLayers);
+    const terrainLayer = this.getTerrainLayer(resolvedStyle);
     const {extensions} = this.props;
-    if (extensions.length === 0) {
+    if (extensions.length === 0 && !terrainLayer) {
       return this.addTileCallbacks(layers);
     }
     // The inserted layers are the app's: they do not take the extensions of the basemap, and stay
     // the same objects, which picking finds (see `getPickingInfo`).
-    return this.addTileCallbacks(
-      layers.map(layer =>
-        this.state.insertedLayers.has(layer) ? layer : this.addExtensions(layer)
-      )
-    );
+    const basemapLayers = layers.map(layer => {
+      if (this.state.insertedLayers.has(layer)) return layer;
+      const extended = extensions.length ? this.addExtensions(layer) : layer;
+      return terrainLayer ? addTerrainExtension(extended) : extended;
+    });
+    // The surface is drawn first, as MapLibre GL JS draws the terrain under its layers.
+    return this.addTileCallbacks(terrainLayer ? [terrainLayer, ...basemapLayers] : basemapLayers);
+  }
+
+  /**
+   * The surface of the style's `terrain`, or null when the style has none. A projected view draws
+   * the basemap flat: deck.gl's terrain draws on Web Mercator and globe views only.
+   */
+  private getTerrainLayer(style: ResolvedBasemapStyle): Layer | null {
+    const terrain = isProjectedViewport(this.context.viewport) ? null : getStyleTerrain(style);
+    const tileset = terrain && this.state.tilesets.get(terrain.source);
+    if (!terrain || !tileset) {
+      return null;
+    }
+    const {source, sourceId, exaggeration} = terrain;
+    return new TerrainTileLayer({
+      // Not `${id}-${layerId}`, as the style layers: a style layer can have the id `terrain`.
+      id: `${this.props.id}:terrain`,
+      data: tileset,
+      ...getTilePyramidProps(source),
+      tileSize: source.tileSize || 512,
+      exaggeration,
+      sourceBounds: getSourceTileBounds(source),
+      onTileError: (error: unknown, tile: any) => {
+        reportTileError(error => this.reportError(error), error, tile, {
+          source,
+          sourceId,
+          message: 'DEM tile failed to load',
+          details: {sourceId}
+        });
+      }
+    });
   }
 
   /**
@@ -1469,6 +1504,20 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     const {sourceLayer} = params;
     if (sourceLayer && this.state.insertedLayers.has(sourceLayer)) {
       info.layer = sourceLayer;
+      // The inserted layers are not on the terrain.
+      return info;
+    }
+    // On the terrain, the picked point is on the surface, where the draped feature shows.
+    const terrainLayer = this.getSubLayers().find(layer => layer instanceof TerrainTileLayer);
+    if (terrainLayer && info.viewport && info.coordinate) {
+      const {viewport, x, y} = info;
+      const coordinate = (terrainLayer as TerrainTileLayer).unprojectOnSurface(viewport, [
+        x - viewport.x,
+        y - viewport.y
+      ]);
+      if (coordinate) {
+        info.coordinate = coordinate;
+      }
     }
     return info;
   }
