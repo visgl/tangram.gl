@@ -3,7 +3,12 @@
 // Copyright (c) vis.gl contributors
 
 import type {FeatureStateLookup} from './feature-state';
-import {type CompiledStyleProperty, getCompiledStyleProperty, type StyleFeature} from './style-expression';
+import {
+  type CompiledStyleProperty,
+  getBoundGlobalStateId,
+  getCompiledStyleProperty,
+  type StyleFeature
+} from './style-expression';
 
 type StyleLayerLike = {
   paint?: Record<string, unknown>;
@@ -118,8 +123,9 @@ export type StyleAccessor<T> = {
   /**
    * Set for a per-feature value, and undefined for a constant. `getStyleAccessor` gives a string
    * of the evaluation zoom (`getZoomBucket`) when the value also depends on zoom, of the feature
-   * states when it reads them, and of the style values of its properties: it changes at a zoom
-   * step, with the states, and when a style change gives new values to the same features.
+   * states when it reads them, of the global state when it reads it, and of the style values of
+   * its properties: it changes at a zoom step, with the states, with the global state, and when a
+   * style change gives new values to the same features.
    */
   updateTrigger?: number | string;
 };
@@ -161,7 +167,8 @@ function getPropertiesKey(
  * depend on zoom, and when their style values change (see `StyleAccessor.updateTrigger`). With
  * `featureState`, `["feature-state", ...]` reads each feature's state from it, and the update
  * trigger of a value that reads it changes with the states: only that attribute is computed
- * again, and the geometry is kept.
+ * again, and the geometry is kept. The update trigger of a value that reads `["global-state", ...]`
+ * changes with the state bound to the style layer (see `bindStyleGlobalState`).
  *
  * With `exactZoom`, the accessor evaluates the properties at the supplied zoom. With `stepZoom`,
  * discrete zoom-dependent properties are sampled at that zoom instead.
@@ -199,8 +206,26 @@ export function getStyleAccessor<T>(
         )
       );
     },
-    updateTrigger: `${trigger ?? ''}|${getPropertiesKey(styleLayer, propertyNames, properties)}`
+    updateTrigger: `${
+      withGlobalStateTrigger(
+        trigger,
+        properties.some(property => property?.isGlobalStateDependent)
+          ? getBoundGlobalStateId(styleLayer)
+          : 0
+      ) ?? ''
+    }|${getPropertiesKey(styleLayer, propertyNames, properties)}`
   };
+}
+
+/**
+ * An update trigger with the global state that the accessor reads: `["global-state", ...]` keeps
+ * its expression while the state changes, and the feature data can stay the same array.
+ */
+function withGlobalStateTrigger(
+  trigger: number | string | undefined,
+  globalStateId: number
+): number | string | undefined {
+  return globalStateId ? `${trigger ?? ''}:global-${globalStateId}` : trigger;
 }
 
 /** Converts a style color (alpha 0-1 or 0-255) and opacity into a deck.gl RGBA color. */
