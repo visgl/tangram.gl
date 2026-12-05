@@ -46,5 +46,4 @@ See [TangramLayer](./tangram-layer.md) for property and lifecycle limits.
 - `@tangram.gl/tangram-layers/experimental/webxr` provides room placement, shared
   controls, per-eye frames and surface interaction. See [WebXR presentation](./webxr-presentation.md).
 
-These opt-in entries do not enter the normal layer bundle. All workspace
-packages are currently private and unpublished.
+These opt-in entries do not enter the normal layer bundle. The module packages are published to npm as alpha releases, under the `beta` tag.

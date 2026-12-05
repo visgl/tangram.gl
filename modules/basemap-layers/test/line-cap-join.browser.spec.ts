@@ -8,17 +8,27 @@
 
 import {Deck, OrthographicView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
-import {afterEach, describe, expect, test} from 'vitest';
+import {afterEach, describe, expect, test, vi} from 'vitest';
 import {getBasemapLayers} from '../src/index';
+import {createStableFrameWait} from './stable-frame';
 
 const SIZE = 128;
 
+// A busy browser can draw about one frame a second: give the waits below time.
+vi.setConfig({testTimeout: 60_000});
+
 let deck: Deck<any> | null = null;
 let parent: HTMLDivElement | null = null;
+const stableFrames = createStableFrameWait({
+  getDeck: () => deck,
+  width: SIZE,
+  background: '#ffffff'
+});
 
 afterEach(() => {
   deck?.finalize();
   deck = null;
+  stableFrames.cancel();
   parent?.remove();
   parent = null;
 });
@@ -62,58 +72,24 @@ function feature(type: string, coordinates: unknown, properties: Record<string, 
   };
 }
 
-/**
- * Renders layers on a white canvas and returns the first frame drawn after they load. The deck
- * draws every frame itself (`_animate`), after it has updated its layers, so a frame comes after
- * the last layer loads, and a pending layer update does not count as loaded.
- */
+/** Renders layers on a white canvas and returns the first frame drawn after they load. */
 function render(layers: unknown[], view: unknown, viewState: Record<string, unknown>) {
   parent = document.createElement('div');
   document.body.append(parent);
-  return new Promise<ImageData>((resolve, reject) => {
-    const timeout = window.setTimeout(() => reject(new Error('Timed out rendering')), 10_000);
-    let done = false;
-    deck = new Deck({
-      parent,
-      width: SIZE,
-      height: SIZE,
-      useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
-      views: view as any,
-      initialViewState: viewState as any,
-      layers: layers as any,
-      _animate: true,
-      onAfterRender: () => {
-        if (done) {
-          return;
-        }
-        const layerManager = (deck as any)?.layerManager;
-        const loaded = layerManager?.getLayers() || [];
-        if (
-          layerManager?.needsUpdate() ||
-          !loaded.length ||
-          loaded.some((layer: any) => !layer.isLoaded)
-        ) {
-          return;
-        }
-        // Read the frame back in the render callback, before the drawing buffer is cleared.
-        const copy = document.createElement('canvas');
-        copy.width = SIZE;
-        copy.height = SIZE;
-        const context = copy.getContext('2d')!;
-        context.fillStyle = '#ffffff';
-        context.fillRect(0, 0, SIZE, SIZE);
-        context.drawImage(deck!.getCanvas()!, 0, 0);
-        done = true;
-        window.clearTimeout(timeout);
-        resolve(context.getImageData(0, 0, SIZE, SIZE));
-      },
-      onError: error => {
-        window.clearTimeout(timeout);
-        reject(error);
-      }
-    });
+  const frame = stableFrames.waitForStableFrame({frames: 1, timeout: 30_000});
+  deck = new Deck({
+    parent,
+    width: SIZE,
+    height: SIZE,
+    useDevicePixels: false,
+    deviceProps: {adapters: [webgl2Adapter]},
+    views: view as any,
+    initialViewState: viewState as any,
+    layers: layers as any,
+    ...stableFrames.deckProps,
+    onError: stableFrames.fail
   });
+  return frame;
 }
 
 function renderFlat(layers: unknown[]) {

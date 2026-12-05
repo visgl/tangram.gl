@@ -7,9 +7,17 @@
 // Copyright (c) vis.gl contributors
 
 import {LayerExtension, project} from '@deck.gl/core';
-import type {Layer} from '@deck.gl/core';
-import {FillStyleExtension} from '@deck.gl/extensions';
+import type {DefaultProps, Layer, LayerContext, UpdateParameters} from '@deck.gl/core';
+import {FillStyleExtension, type FillStyleExtensionProps} from '@deck.gl/extensions';
 import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
+import {
+  DEFAULT_PATTERN_FADE_DURATION,
+  type PatternFadeClock,
+  defaultPatternFadeClock,
+  getPatternCrossfade,
+  getPatternZoomHistory
+} from './pattern-crossfade';
+import {getStyleZoom} from './projected-viewport';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
 /** Whether a layer's device runs the GLSL injections of these extensions. */
@@ -165,6 +173,63 @@ export class FillTranslateExtension extends LayerExtension {
 }
 
 /**
+ * After `fillTranslateModule` (both `order: -1`, in that order, before the label placement and
+ * globe horizon tests hide a quad): on a globe, applies deck.gl's billboard depth adjustment at the
+ * translated anchor of a billboarded symbol, and hides it there when the globe occludes it.
+ */
+const symbolTranslateGlobeModule = createShaderInjectionPlugin({
+  name: 'symbolTranslateGlobe',
+  dependencies: [project],
+  vs: /* glsl */ `\
+layout(std140) uniform symbolTranslateGlobeUniforms {
+  float billboard;
+} symbolTranslateGlobe;
+`,
+  uniformTypes: {billboard: 'f32'},
+  inject: {
+    'vs:DECKGL_FILTER_GL_POSITION': {
+      order: -1,
+      injection: /* glsl */ `
+  if (fillTranslate.offset != vec2(0.0) && symbolTranslateGlobe.billboard > 0.5) {
+    vec4 symbolTranslate_moved = fillTranslate_getPosition(geometry.position);
+    if (project_globe_is_occluded(symbolTranslate_moved.xyz)) {
+      position = vec4(0.0, 0.0, 2.0, 1.0);
+    } else {
+      position = project_globe_billboard_clipspace(position, symbolTranslate_moved.xyz);
+    }
+  }
+`
+    }
+  }
+});
+
+/**
+ * `text-translate` and `icon-translate` with their anchors for the label sublayers (`IconLayer`,
+ * and through `TextLayer` its character and background layers): the offset of
+ * `FillTranslateExtension`, which moves a symbol's anchor on the ground, turned with the map or
+ * with the viewport, as MapLibre GL JS moves it in tile units. Billboards keep their pixel offsets
+ * on screen around the moved anchor. WebGL only: deck.gl's WGSL icon shader calls the position
+ * hook after the pixel offset is added, so on WebGPU the extension adds no shader code.
+ */
+export class SymbolTranslateExtension extends FillTranslateExtension {
+  static extensionName = 'SymbolTranslateExtension';
+
+  getShaders(this: Layer) {
+    return {plugins: isGLSLDevice(this) ? [fillTranslateModule, symbolTranslateGlobeModule] : []};
+  }
+
+  draw(this: Layer<FillTranslateExtensionProps & {billboard?: boolean}>) {
+    if (!isGLSLDevice(this)) {
+      return;
+    }
+    FillTranslateExtension.prototype.draw.call(this);
+    this.setShaderModuleProps({
+      symbolTranslateGlobe: {billboard: this.props.billboard === false ? 0 : 1}
+    });
+  }
+}
+
+/**
  * On a globe, places the pattern by the vertex's Web Mercator position instead of `FillStyleExtension`'s
  * common position, whose x and y lie in the globe's equatorial plane: the pattern then keeps its
  * size and shape across the globe, and stays continuous across tiles, as on a map. Runs after
@@ -221,16 +286,162 @@ function fixPatternPluginWGSL(plugin: ShaderPlugin): ShaderPlugin {
   return fixed;
 }
 
+const FILL_FADE_UNIFORMS = /* glsl */ `\
+layout(std140) uniform fillFadeUniforms {
+  bool enabled;
+  bool zoomIn;
+  float fromScale;
+  float t;
+} fillFade;
+`;
+
+/**
+ * The cross-fade of an image pattern between integer zooms (see `pattern-crossfade.ts`), after
+ * MapLibre GL JS's `fill_pattern` shaders: the "from" image is sampled next to the "to" image that
+ * `FillStyleExtension` samples, and the two are mixed, premultiplied, by `fillFade.t`. The "from"
+ * image is placed as the "to" image is, at its own size times `fillFade.fromScale`. It runs after
+ * the globe placement (`order: 3`), and mixes before later fragment injections (`order: 0.5`).
+ */
+const fillFadeModule: ShaderPlugin = {
+  name: 'fillFade',
+  module: {
+    name: 'fillFade',
+    dependencies: [project],
+    vs: /* glsl */ `\
+${FILL_FADE_UNIFORMS}
+in vec4 fillPatternFadeInFrames;
+in vec4 fillPatternFadeOutFrames;
+in vec4 fillPatternFadeTransforms;
+out vec2 fillFade_uv;
+out vec4 fillFade_bounds;
+`,
+    fs: /* glsl */ `\
+${FILL_FADE_UNIFORMS}
+in vec2 fillFade_uv;
+in vec4 fillFade_bounds;
+`,
+    uniformTypes: {enabled: 'i32', zoomIn: 'i32', fromScale: 'f32', t: 'f32'}
+  },
+  injections: [
+    {
+      stage: 'vertex',
+      target: 'DECKGL_FILTER_GL_POSITION',
+      order: 3,
+      glsl: /* glsl */ `
+  if (fillFade.enabled && fill.patternEnabled && !fill.procedural) {
+    vec4 fillFade_frame = fillFade.zoomIn ? fillPatternFadeInFrames : fillPatternFadeOutFrames;
+    // The "from" image's size relative to the "to" image's scale, and its row offset.
+    vec2 fillFade_transform = fillFade.zoomIn
+      ? fillPatternFadeTransforms.xz
+      : fillPatternFadeTransforms.yw;
+    vec2 fillFade_toFrame = fill.patternUnitScale * fillPatternScales * fillPatternFrames.zw;
+    vec2 fillFade_fromFrame = fill.patternUnitScale * fillPatternScales * fillFade_transform.x *
+      fillFade.fromScale * fillFade_frame.zw;
+    // The "to" image's coordinates, in repeats of the "from" image.
+    fillFade_uv = (fill_uv - fillPatternOffsets) * (fillFade_toFrame / fillFade_fromFrame);
+    if (project.projectionMode != PROJECTION_MODE_GLOBE) {
+      // On a map, FillStyleExtension drops multiples of the "to" image's size from the origin:
+      // restore the part of them that is not a multiple of the "from" image's size.
+      vec2 fillFade_dropped = fill.uvCoordinateOrigin - mod(fill.uvCoordinateOrigin, fillFade_toFrame);
+      vec2 fillFade_shift = mod(fillFade_dropped, fillFade_fromFrame) / fillFade_fromFrame;
+      fillFade_shift.y *= fill.flipY ? 1.0 : -1.0;
+      fillFade_uv += fillFade_shift;
+    }
+    fillFade_uv.y += fillFade_transform.y;
+    fillFade_bounds = fillFade_frame / vec4(fill.patternTextureSize, fill.patternTextureSize);
+  }
+`
+    },
+    {
+      stage: 'fragment',
+      target: 'DECKGL_FILTER_COLOR',
+      order: -2,
+      glsl: /* glsl */ `
+  vec4 fillFade_baseColor = color;
+`
+    },
+    {
+      // After FillStyleExtension's pattern (order 0), before the extrusion light (order 1).
+      stage: 'fragment',
+      target: 'DECKGL_FILTER_COLOR',
+      order: 0.5,
+      glsl: /* glsl */ `
+  if (fillFade.enabled && fill.patternEnabled && !fill.procedural && fillFade.t < 1.0) {
+    vec2 fillFade_texCoords = fillFade_bounds.xy + fillFade_bounds.zw * fract(fillFade_uv);
+    vec4 fillFade_grad = fillFade_bounds.zwzw * vec4(dFdx(fillFade_uv), dFdy(fillFade_uv));
+    vec4 fillFade_from = textureGrad(
+      fill_patternTexture, fillFade_texCoords, fillFade_grad.xy, fillFade_grad.zw
+    );
+    // Mixed premultiplied, as MapLibre GL JS mixes its premultiplied images.
+    float fillFade_fromAlpha = fillFade_baseColor.a * fillFade_from.a;
+    float fillFade_alpha = mix(fillFade_fromAlpha, color.a, fillFade.t);
+    vec3 fillFade_rgb = mix(fillFade_from.rgb * fillFade_fromAlpha, color.rgb * color.a, fillFade.t);
+    color = vec4(fillFade_alpha > 0.0 ? fillFade_rgb / fillFade_alpha : color.rgb, fillFade_alpha);
+  }
+`
+    }
+  ]
+};
+
+/** The props of `FillPatternExtension`'s cross-fade, besides `FillStyleExtension`'s. */
+export type FillPatternFadeProps<DataT = any> = {
+  /** The image a view that zoomed in fades from; none turns the cross-fade off. */
+  getFillPatternFadeIn?: string | ((object: DataT) => string) | null;
+  /** The image a view that zoomed out fades from. */
+  getFillPatternFadeOut?: string | ((object: DataT) => string) | null;
+  /**
+   * `[zoomIn, zoomOut, zoomInOffset, zoomOutOffset]`: each "from" image's size relative to the
+   * pattern scale of `getFillPatternScale`, and its vertical offset, in its own repeats.
+   */
+  getFillPatternFadeTransform?:
+    | readonly [number, number, number, number]
+    | ((object: DataT) => readonly [number, number, number, number]);
+  /** The fade duration in milliseconds, as MapLibre GL JS's `fadeDuration`. 0 fades at once. */
+  fillPatternFadeDuration?: number;
+  /** The clock the fade is measured on. Default: `performance.now`. */
+  fillPatternFadeClock?: PatternFadeClock;
+};
+
+/** The options of `FillPatternExtension`. */
+export type FillPatternExtensionOptions = {
+  /**
+   * Whether to cross-fade the pattern between integer zooms (default `true`). It takes three
+   * attributes, which an extrusion's walls have no room for: WebGL 2 guarantees 16.
+   */
+  crossfade?: boolean;
+};
+
 /**
  * `FillStyleExtension` with image patterns, on WebGL and WebGPU. On a globe, the pattern is placed
  * by the vertex's Web Mercator position: by `globePatternModule` on WebGL, and by deck.gl's own
- * WGSL on WebGPU.
+ * WGSL on WebGPU. On WebGL, the pattern cross-fades between integer zooms with the "from" images
+ * of `getFillPatternFadeIn` and `getFillPatternFadeOut`, as in MapLibre GL JS (see
+ * `pattern-crossfade.ts`); on WebGPU, it switches at integer zooms.
  */
 export class FillPatternExtension extends FillStyleExtension {
   static extensionName = 'FillPatternExtension';
+  static defaultProps: DefaultProps<FillStyleExtensionProps & FillPatternFadeProps> = {
+    ...FillStyleExtension.defaultProps,
+    getFillPatternFadeIn: {type: 'accessor', value: null},
+    getFillPatternFadeOut: {type: 'accessor', value: null},
+    getFillPatternFadeTransform: {type: 'accessor', value: [1, 1, 0, 0]},
+    fillPatternFadeDuration: DEFAULT_PATTERN_FADE_DURATION,
+    fillPatternFadeClock: {type: 'function', value: defaultPatternFadeClock}
+  };
 
-  constructor() {
+  /** Whether the pattern cross-fades between integer zooms. */
+  readonly crossfade: boolean;
+
+  constructor({crossfade = true}: FillPatternExtensionOptions = {}) {
     super({pattern: true});
+    this.crossfade = crossfade;
+    // Compared by `equals`, so that layers with and without the cross-fade differ.
+    (this.opts as FillPatternExtensionOptions).crossfade = crossfade;
+  }
+
+  /** Whether the cross-fade draws on a layer: on WebGL, when the extension is enabled. */
+  private hasCrossfade(layer: Layer): boolean {
+    return this.crossfade && isGLSLDevice(layer) && this.isEnabled(layer as any);
   }
 
   getShaders(this: Layer, extension: this): any {
@@ -239,9 +450,83 @@ export class FillPatternExtension extends FillStyleExtension {
       shaders && {
         ...shaders,
         plugins: isGLSLDevice(this)
-          ? [...(shaders.plugins ?? []), globePatternModule]
+          ? [
+              ...(shaders.plugins ?? []),
+              globePatternModule,
+              ...(extension.crossfade ? [fillFadeModule] : [])
+            ]
           : (shaders.plugins ?? []).map(fixPatternPluginWGSL)
       }
     );
+  }
+
+  initializeState(this: Layer, context: LayerContext, extension: this): void {
+    super.initializeState.call(this as any, context, extension);
+    if (!extension.hasCrossfade(this)) {
+      return;
+    }
+    const getPatternFrame = extension.getPatternFrame.bind(this as any);
+    this.getAttributeManager()!.add({
+      fillPatternFadeInFrames: {
+        size: 4,
+        stepMode: 'dynamic',
+        accessor: 'getFillPatternFadeIn',
+        transform: getPatternFrame
+      },
+      fillPatternFadeOutFrames: {
+        size: 4,
+        stepMode: 'dynamic',
+        accessor: 'getFillPatternFadeOut',
+        transform: getPatternFrame
+      },
+      fillPatternFadeTransforms: {
+        size: 4,
+        stepMode: 'dynamic',
+        accessor: 'getFillPatternFadeTransform',
+        defaultValue: [1, 1, 0, 0]
+      }
+    });
+  }
+
+  updateState(this: Layer, params: UpdateParameters<Layer>, extension: this): void {
+    super.updateState.call(this as any, params, extension);
+    const {props, oldProps} = params as any;
+    if (
+      extension.hasCrossfade(this) &&
+      props.fillPatternMapping &&
+      props.fillPatternMapping !== oldProps.fillPatternMapping
+    ) {
+      this.getAttributeManager()!.invalidate('getFillPatternFadeIn');
+      this.getAttributeManager()!.invalidate('getFillPatternFadeOut');
+    }
+  }
+
+  /**
+   * The size that the origin is reduced by. The cross-fade's "from" images are twice or half the
+   * "to" image's size, so with it the size is doubled: a multiple of both.
+   */
+  getCommonFrame(props: any): [number, number] | null {
+    const frame = super.getCommonFrame(props);
+    return frame && this.crossfade ? [frame[0] * 2, frame[1] * 2] : frame;
+  }
+
+  draw(this: Layer<FillPatternFadeProps>, params: any, extension: this): void {
+    super.draw.call(this as any, params, extension);
+    if (!extension.hasCrossfade(this)) {
+      return;
+    }
+    const {viewport} = this.context;
+    const zoom = getStyleZoom(viewport);
+    const now = (this.props.fillPatternFadeClock || defaultPatternFadeClock)();
+    const history = getPatternZoomHistory(this.context, viewport.id);
+    history.update(zoom, now);
+    const fade = getPatternCrossfade(zoom, history, now, this.props.fillPatternFadeDuration);
+    const enabled = Boolean(this.props.getFillPatternFadeIn);
+    this.setShaderModuleProps({
+      fillFade: {enabled, zoomIn: fade.zoomIn, fromScale: fade.fromScale, t: fade.t}
+    } as any);
+    if (enabled && fade.timeFactor < 1) {
+      this.setNeedsRedraw();
+    }
   }
 }

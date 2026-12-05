@@ -70,8 +70,8 @@ describe('BasemapLayer labels and atmosphere props', () => {
   });
 
   test('atmosphere sets the atmosphere toggle of the basemap helpers', () => {
-    // The atmosphere layers themselves are placeholders that draw nothing yet.
     expect(basemap({atmosphere: true}).getStyleConfig().config.atmosphere).toBe(true);
+    expect(basemap({atmosphere: false}).getStyleConfig().config.atmosphere).toBe(false);
     expect(basemap().getStyleConfig().config.atmosphere).toBe(false);
   });
 

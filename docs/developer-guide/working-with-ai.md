@@ -7,8 +7,7 @@ Copyright (c) vis.gl contributors
 # Working with AI agents
 
 Start with the checked-out version and a result you can observe in a browser.
-tangram.gl is experimental; both module packages are private workspaces, not
-npm releases. Current website documentation may be newer than your checkout.
+tangram.gl is experimental. The module packages are published to npm as alpha releases, under the `beta` tag. Current website documentation may be newer than your checkout.
 
 ## Fetch focused documentation
 
@@ -17,6 +16,7 @@ current documentation with absolute links to rendered Markdown pages. Fetch
 only the pages relevant to the task, for example:
 
 - [Getting started](https://vis.gl/tangram.gl/docs/get-started/getting-started.md)
+- [BasemapLayer](https://vis.gl/tangram.gl/docs/basemap-layers/api-reference/basemap-layer.md)
 - [TangramLayer](https://vis.gl/tangram.gl/docs/api-reference/tangram-layer.md)
 - [Renderer](https://vis.gl/tangram.gl/docs/api-reference/renderer.md)
 - [HostFrame](https://vis.gl/tangram.gl/docs/api-reference/host-frame.md)

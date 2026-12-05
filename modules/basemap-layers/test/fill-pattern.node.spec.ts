@@ -7,10 +7,11 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {describe, expect, test} from 'vitest';
+import {afterEach, describe, expect, test, vi} from 'vitest';
 import {
   MAX_PATTERN_ATLAS_SIZE,
   bleedIntoTransparentPixels,
+  getCachedPatternAtlasCount,
   getFeaturesWithoutPattern,
   getFillPatternGroups,
   getFillPatternProps,
@@ -148,9 +149,9 @@ describe('fill-pattern', () => {
   test('a data-driven pattern splits the features by sprite and drops missing images', () => {
     const features = [
       polygon({pattern: 'wetland'}),
-      polygon({pattern: 'base:hatched'}),
-      polygon({pattern: 'missing'}),
       polygon({pattern: 'sand'}),
+      polygon({pattern: 'missing'}),
+      polygon({pattern: 'base:hatched'}),
       polygon({pattern: 'base:striped'})
     ];
     const layers = renderFills({'fill-pattern': ['get', 'pattern']}, features);
@@ -159,14 +160,14 @@ describe('fill-pattern', () => {
       'test-tile-"fill"-pattern-1'
     ]);
     const [defaultLayer, baseLayer] = layers;
-    expect(defaultLayer.props.data).toEqual([features[0], features[3]]);
+    expect(defaultLayer.props.data).toEqual([features[0], features[1]]);
     expect(defaultLayer.props.fillPatternMapping).toBe(DEFAULT_SPRITE.mapping);
     expect(
       defaultLayer.props.data.map((f: unknown) => evaluate(defaultLayer.props.getFillPattern, f))
     ).toEqual(['wetland', 'sand']);
     // The default sprite's images share a pixel ratio, so the scale is a constant.
     expect(defaultLayer.props.getFillPatternScale).toBe(2 ** -12 / 2);
-    expect(baseLayer.props.data).toEqual([features[1], features[4]]);
+    expect(baseLayer.props.data).toEqual([features[3], features[4]]);
     expect(baseLayer.props.fillPatternAtlas).toBe(BASE_SPRITE.image);
     expect(baseLayer.props.data.map((f: unknown) => evaluate(baseLayer.props.getFillPattern, f))).toEqual([
       'hatched',
@@ -176,6 +177,64 @@ describe('fill-pattern', () => {
     expect(baseLayer.props.data.map((f: unknown) => evaluate(baseLayer.props.getFillPatternScale, f))).toEqual(
       [2 ** -12, 2 ** -12 / 2]
     );
+  });
+
+  test('interleaved sprites draw a sublayer per run, in tile order', () => {
+    const features = [
+      polygon({pattern: 'wetland'}),
+      polygon({pattern: 'base:hatched'}),
+      polygon({pattern: 'sand'}),
+      polygon({pattern: 'base:striped'})
+    ];
+    const layers = renderFills({'fill-pattern': ['get', 'pattern']}, features);
+    expect(layers.map(layer => layer.id)).toEqual([
+      'test-tile-"fill"-pattern-0',
+      'test-tile-"fill"-pattern-1',
+      'test-tile-"fill"-pattern-0-1',
+      'test-tile-"fill"-pattern-1-1'
+    ]);
+    expect(layers.map(layer => layer.props.data)).toEqual(features.map(feature => [feature]));
+    expect(layers.map(layer => layer.props.fillPatternAtlas)).toEqual([
+      DEFAULT_SPRITE.image,
+      BASE_SPRITE.image,
+      DEFAULT_SPRITE.image,
+      BASE_SPRITE.image
+    ]);
+  });
+
+  test('interleaved sprites draw all fills, then all outlines in tile order', () => {
+    // MapLibre GL JS draws all of a fill layer's fills, then all of its outlines: a later fill
+    // never covers an earlier outline.
+    const features = [
+      polygon({pattern: 'wetland', outline: '#ff0000'}),
+      polygon({pattern: 'base:hatched', outline: '#00ff00'}),
+      polygon({pattern: 'sand', outline: '#0000ff'})
+    ];
+    const layers = renderFills(
+      {'fill-pattern': ['get', 'pattern'], 'fill-outline-color': ['get', 'outline']},
+      features
+    );
+    expect(layers.map(layer => layer.id)).toEqual([
+      'test-tile-"fill"-pattern-0',
+      'test-tile-"fill"-pattern-1',
+      'test-tile-"fill"-pattern-0-1',
+      'test-tile-"fill"-outline'
+    ]);
+    const fills = layers.slice(0, 3);
+    expect(fills.map(layer => [layer.props.filled, layer.props.stroked])).toEqual([
+      [true, false],
+      [true, false],
+      [true, false]
+    ]);
+    const outline = layers[3];
+    expect(outline.props.filled).toBe(false);
+    expect(outline.props.stroked).toBe(true);
+    expect(outline.props.data).toBe(features);
+    expect(features.map(feature => evaluate(outline.props.getLineColor, feature))).toEqual([
+      [255, 0, 0, 255],
+      [0, 255, 0, 255],
+      [0, 0, 255, 255]
+    ]);
   });
 
   test('one sprite keeps the sublayer id and the tile features', () => {
@@ -272,10 +331,8 @@ describe('fill-translate', () => {
 
   test('a fill without fill-translate has no extension', () => {
     const [layer] = renderFills({'fill-color': '#000000'});
-    // Only the extension of its antialiasing outline.
-    expect(
-      (layer.props.extensions || []).map((extension: any) => extension.constructor.name)
-    ).toEqual(['FillOutlineExtension']);
+    // Its antialiasing outline is a sublayer of its own, not an extension.
+    expect(layer.props.extensions || []).toEqual([]);
     expect(layer.props.fillTranslate).toBeUndefined();
   });
 
@@ -469,14 +526,15 @@ describe('fill-pattern in the style draw order', () => {
     expect(landuse.map(layer => layer.id)).toEqual([
       'test-tiles-a-"landuse"-pattern-0',
       'test-tiles-a-"landuse"-pattern-1',
-      'test-tiles-a-"landuse"-missing-pattern',
+      'test-tiles-a-"landuse"-outline',
       'test-tiles-b-"landuse"-pattern-0',
       'test-tiles-b-"landuse"-pattern-1',
-      'test-tiles-b-"landuse"-missing-pattern'
+      'test-tiles-b-"landuse"-outline'
     ]);
-    const outlines = landuse.filter(layer => layer.id.endsWith('-missing-pattern'));
+    const outlines = landuse.filter(layer => layer.id.endsWith('-outline'));
     for (const layer of outlines) {
-      expect(layer.props.data).toEqual([missing]);
+      // The outlines of all features, after all fills, the missing image's included.
+      expect(layer.props.data).toEqual([content[2], content[3], missing]);
       expect(layer.props.styleLayerIndex).toBe(2);
       expect(layer.props.parameters).toMatchObject({depthCompare: 'less-equal', depthWriteEnabled: false});
       // No fill, only the outline.
@@ -502,8 +560,9 @@ describe('missing pattern images', () => {
     const paint = {'fill-pattern': ['get', 'pattern'], 'fill-outline-color': '#ff0000'};
     const [patterned, outline] = renderFills(paint, features);
     expect(patterned.props.data).toEqual([features[0]]);
-    expect(outline.id).toBe('test-tile-"fill"-missing-pattern');
-    expect(outline.props.data).toEqual([features[1]]);
+    expect(patterned.props.stroked).toBe(false);
+    expect(outline.id).toBe('test-tile-"fill"-outline');
+    expect(outline.props.data).toEqual(features);
     expect(outline.props.getFillColor).toEqual([0, 0, 0, 0]);
     expect(outline.props.getLineColor).toEqual([255, 0, 0, 255]);
     // The features without an image are reused while the groups are.
@@ -523,13 +582,24 @@ describe('missing pattern images', () => {
 });
 
 describe('pattern atlases', () => {
-  test('a single image is cached per sprite; several images are kept by their group', () => {
+  test('up to three images are cached per sprite; more images are kept by their group', () => {
     expect(getPatternAtlas(DEFAULT_SPRITE, ['wetland'])).toBe(
       getPatternAtlas(DEFAULT_SPRITE, ['wetland'])
     );
-    // Sets of images vary from tile to tile, so they are not cached beyond their group.
-    expect(getPatternAtlas(DEFAULT_SPRITE, ['sand', 'wetland'])).not.toBe(
+    // A pattern and the two images it cross-fades from.
+    expect(getPatternAtlas(DEFAULT_SPRITE, ['sand', 'wetland'])).toBe(
       getPatternAtlas(DEFAULT_SPRITE, ['sand', 'wetland'])
+    );
+    expect(getPatternAtlas(DEFAULT_SPRITE, ['sand', 'wetland'])).not.toBe(
+      getPatternAtlas(DEFAULT_SPRITE, ['wetland'])
+    );
+    // Larger sets of images vary from tile to tile, so they are not cached beyond their group.
+    const sprite: SpriteAtlas = {
+      ...DEFAULT_SPRITE,
+      mapping: {a: entry(), b: entry(), c: entry(), d: entry()}
+    };
+    expect(getPatternAtlas(sprite, ['a', 'b', 'c', 'd'])).not.toBe(
+      getPatternAtlas(sprite, ['a', 'b', 'c', 'd'])
     );
     const group = getFillPatternGroups(
       [polygon({pattern: 'wetland'}), polygon({pattern: 'sand'})],
@@ -543,6 +613,109 @@ describe('pattern atlases', () => {
     // A new zoom step regenerates the tile's layers from the same group and atlas.
     getFillPatternProps(group, 13);
     expect(group.patternAtlas).toBe(atlas);
+  });
+
+  test('per-feature sets of images are kept by their tile, not by the sprite', () => {
+    const names = Array.from({length: 12}, (_, index) => `image-${index}`);
+    const sprite: SpriteAtlas = {
+      id: 'default',
+      image: {name: 'many images'} as any,
+      mapping: Object.fromEntries(names.map(name => [name, entry()]))
+    };
+    const paint = {'fill-pattern': ['get', 'pattern']};
+    // 200 tiles, each with its own data-driven set of two or three images, as a pan loads them.
+    const tileAtlases = Array.from({length: 200}, (_, tile) => {
+      const count = 2 + (tile % 2);
+      const features = Array.from({length: count}, (_, index) =>
+        polygon({pattern: names[(tile * 7 + index * (1 + (tile % 5))) % names.length]})
+      );
+      const [group] = getFillPatternGroups(features, {paint}, 12, [sprite]);
+      expect(group.names.length).toBeGreaterThanOrEqual(2);
+      getFillPatternProps(group, 12);
+      return group.patternAtlas;
+    });
+    expect(tileAtlases.every(Boolean)).toBe(true);
+    // Unloaded tiles take their atlases with them: the sprite keeps none of these sets.
+    expect(getCachedPatternAtlasCount(sprite)).toBe(0);
+    // Two tiles with the same set of images do not share an atlas that outlives them.
+    const tileFeatures = () => [polygon({pattern: names[0]}), polygon({pattern: names[1]})];
+    const [first] = getFillPatternGroups(tileFeatures(), {paint}, 12, [sprite]);
+    const [second] = getFillPatternGroups(tileFeatures(), {paint}, 12, [sprite]);
+    getFillPatternProps(first, 12);
+    getFillPatternProps(second, 12);
+    expect(first.patternAtlas).not.toBe(second.patternAtlas);
+    expect(getCachedPatternAtlasCount(sprite)).toBe(0);
+  });
+
+  test('a pattern that does not depend on feature data shares its atlas across tiles', () => {
+    const sprite: SpriteAtlas = {
+      id: 'default',
+      image: {name: 'zoom images'} as any,
+      mapping: {a: entry(), b: entry(), c: entry()}
+    };
+    // At zoom 12, the "to" image b and the zoom 13 image c; the zoom 11 image a is drawn as b, as
+    // MapLibre GL JS draws it (see `getFillPatternGroups`). From zoom 13, c alone.
+    const paint = {'fill-pattern': ['step', ['zoom'], 'a', 12, 'b', 13, 'c']};
+    const atlasesAt = (zoom: number) =>
+      Array.from({length: 50}, () => {
+        const [group] = getFillPatternGroups([polygon()], {paint}, zoom, [sprite]);
+        getFillPatternProps(group, zoom);
+        return group.patternAtlas;
+      });
+    const atZoom12 = atlasesAt(12.5);
+    expect(atZoom12.every(atlas => atlas === atZoom12[0])).toBe(true);
+    expect(getCachedPatternAtlasCount(sprite)).toBe(1);
+    const atZoom13 = atlasesAt(13.5);
+    expect(atZoom13[0]).not.toBe(atZoom12[0]);
+    expect(getCachedPatternAtlasCount(sprite)).toBe(2);
+    // The same image at a zoom step far from the stops: the same atlas.
+    expect(atlasesAt(16)[0]).toBe(atZoom13[0]);
+    expect(getCachedPatternAtlasCount(sprite)).toBe(2);
+  });
+
+  describe('with a canvas', () => {
+    /** The options of each `getContext` call, and the size of each `getImageData` read. */
+    const contextOptions: unknown[] = [];
+    const reads: number[][] = [];
+
+    /** A 2D canvas that records how it is asked for its context and read. */
+    class RecordingCanvas {
+      constructor(
+        readonly width: number,
+        readonly height: number
+      ) {}
+
+      getContext(type: string, options?: unknown) {
+        contextOptions.push(options);
+        return type === '2d'
+          ? {
+              drawImage: () => {},
+              getImageData: (_x: number, _y: number, width: number, height: number) => {
+                reads.push([width, height]);
+                return {width, height, data: new Uint8ClampedArray(width * height * 4)};
+              }
+            }
+          : null;
+      }
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      contextOptions.length = 0;
+      reads.length = 0;
+    });
+
+    test('reads the atlas back from a canvas that is kept in memory, not on the GPU', () => {
+      vi.stubGlobal('OffscreenCanvas', RecordingCanvas);
+      // A set of images that no other test makes, so that no cache answers.
+      const atlas = getPatternAtlas(BASE_SPRITE, ['hatched', 'striped']);
+      // Two images of 16 by 16 pixels in one row, each with a 1 pixel border.
+      expect(reads).toEqual([[36, 18]]);
+      expect(atlas.image).toMatchObject({width: 36, height: 18});
+      // A GPU canvas gives its pixels back only after the GPU has drawn all earlier work, the
+      // map's frames included: on a busy GPU that blocks the main thread for the whole queue.
+      expect(contextOptions).toEqual([{willReadFrequently: true}]);
+    });
   });
 
   test('packs images into rows within the texture size limit', () => {

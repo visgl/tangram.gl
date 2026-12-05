@@ -87,7 +87,8 @@ describe('getGlobeTopLayers', () => {
     expect(getGlobeTopLayers()).toEqual([]);
     expect(getGlobeTopLayers({})).toEqual([]);
     expect(getGlobeTopLayers({globe: {}})).toEqual([]);
-    expect(getGlobeTopLayers({globe: {config: {atmosphere: true}}})).toHaveLength(1);
+    // `getBasemapLayers` draws the atmosphere of the style's `sky`.
+    expect(getGlobeTopLayers({globe: {config: {atmosphere: true}}})).toEqual([]);
   });
 });
 
