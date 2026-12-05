@@ -286,6 +286,28 @@ describe('TerrainTileLayer.unprojectOnSurface', () => {
     }
   });
 
+  test('meets only the meshes that the picked view draws', () => {
+    // A coarse tile at 300 m that the view draws, and a cached finer tile at 1000 m inside it that
+    // the view no longer draws, as after a zoom out.
+    const coarse = demTileAt(300, 400, 10, demOf(8, () => 300));
+    const fine = demTileAt(600, 800, 11, demOf(8, () => 1000));
+    const {west, east, north, south} = fine.bbox;
+    const viewport = new WebMercatorViewport({
+      id: 'main',
+      width: 256,
+      height: 256,
+      longitude: (west + east) / 2,
+      latitude: (north + south) / 2,
+      zoom: 10
+    });
+    const layer = terrainLayerWith([coarse, fine]);
+    (layer as any).state.tilesetViews = new Map([
+      ['main', {isTileVisible: (tile: {id: string}) => tile.id === coarse.id}]
+    ]);
+    const point = layer.unprojectOnSurface(viewport, [128, 128])!;
+    expect(point[2]).toBeCloseTo(300, 3);
+  });
+
   test('reads the tileset once for all tiles, and meshes them as they are drawn', () => {
     // A 4 x 4 block of loaded tiles at 300 m.
     const tiles: ReturnType<typeof demTileAt>[] = [];

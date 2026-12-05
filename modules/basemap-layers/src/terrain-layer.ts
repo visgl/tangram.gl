@@ -446,8 +446,10 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     // The meshes that show: the ray meets them, not the DEM pixels. One lookup of the loaded tiles
     // serves all of them: a pick reads the tileset a fixed number of times, not once per tile.
     const loaded = this.getLoadedDemTiles();
+    // Only the meshes that the picked view draws: a cached tile of another zoom has other heights.
+    const view = this.state.tilesetViews?.get(viewport.id || 'default');
     const tiles = ((this.state.tileset?.tiles || []) as DemTileHeader[])
-      .filter(tile => tile.content)
+      .filter(tile => tile.content && (!view || view.isTileVisible(tile as any)))
       .sort((a, b) => b.index.z - a.index.z)
       .map(tile => ({tile, mesh: this.getTileMesh(tile, tile.content as DemTile, loaded)}));
     let top = 1;
