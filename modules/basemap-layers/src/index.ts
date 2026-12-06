@@ -34,6 +34,7 @@ export type {
   FeatureState,
   FeatureStates
 } from './feature-state';
+export type {BasemapGlobalState} from './global-state';
 export {
   createDemTileset,
   getBasemapLayers,

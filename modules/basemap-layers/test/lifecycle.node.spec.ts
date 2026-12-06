@@ -329,4 +329,28 @@ describe('BasemapLayer onAttributionChange', () => {
     await settle();
     expect(onAttributionChange.mock.calls).toEqual([[[]]]);
   });
+
+  test('reads a visibility that reads the global state, as the layers are drawn', async () => {
+    const onAttributionChange = vi.fn();
+    const style = {
+      ...styleWith({roads: {type: 'vector', tiles: TILES, attribution: '© Roads'}}, [
+        {
+          id: 'roads',
+          type: 'line',
+          source: 'roads',
+          'source-layer': 'roads',
+          layout: {visibility: ['global-state', 'roads']}
+        }
+      ]),
+      state: {roads: {default: 'none'}}
+    };
+    const props = {id: 'basemap', style, fetch: neverFetch, onAttributionChange};
+    const layerManager = mount(new BasemapLayer(props as any));
+    await settle();
+    // The hidden layer draws no source: the attributions stay empty.
+    expect(onAttributionChange.mock.calls).toEqual([]);
+    layerManager.setLayers([new BasemapLayer({...props, globalState: {roads: 'visible'}} as any)]);
+    await settle();
+    expect(onAttributionChange.mock.calls).toEqual([[['© Roads']]]);
+  });
 });

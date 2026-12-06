@@ -34,6 +34,8 @@ export type CompiledStyleProperty = {
   isFeatureDependent: boolean;
   /** True when the value depends on the feature's state (`["feature-state", ...]`). */
   isStateDependent: boolean;
+  /** True when the value reads the global state (`["global-state", ...]`). */
+  isGlobalStateDependent: boolean;
   /** Interpolation of the outer zoom curve, or null for discrete or zoom-independent values. */
   zoomInterpolation: InterpolationType | null;
   /**
@@ -80,6 +82,11 @@ const compiledPropertyCache = new WeakMap<object, Map<string, CompiledPropertyEn
 /** Compiled filters per filter array, with the array's contents when it was compiled. */
 const compiledFilterCache = new WeakMap<object, {snapshot: string; compiled: StyleFilter}>();
 const warnedValues = new Set<string>();
+/** The global state that `["global-state", ...]` reads, per style layer or filter array. */
+const boundGlobalStates = new WeakMap<object, Readonly<Record<string, unknown>>>();
+/** A number per bound global state object, which changes with each new state (see `bindStyleGlobalState`). */
+const boundGlobalStateIds = new WeakMap<object, number>();
+let lastGlobalStateId = 0;
 
 type StyleFilter = (globalProperties: Record<string, unknown>, feature: StyleFeature) => boolean;
 
@@ -90,6 +97,29 @@ function warnInvalidValue(propertyName: string, value: unknown, error: unknown):
     warnedValues.add(key);
     log.warn(`Ignoring invalid style value for ${propertyName}: ${String(error)}`)();
   }
+}
+
+/**
+ * Gives `globalState` to the expressions of a style layer object or of a filter array: the compiled
+ * properties of the layer (see `getCompiledStyleProperty`) and the compiled filter (see
+ * `compileStyleFilter`) read `["global-state", key]` from it. Bind a new object for each new state:
+ * the compiled expressions are cached per object.
+ */
+export function bindStyleGlobalState(
+  target: object,
+  globalState: Readonly<Record<string, unknown>>
+): void {
+  boundGlobalStates.set(target, globalState);
+  boundGlobalStateIds.set(target, ++lastGlobalStateId);
+}
+
+/**
+ * A number that changes each time a global state is bound to `target` (see
+ * `bindStyleGlobalState`), or 0 without one. Accessors that read `["global-state", ...]` take it
+ * in their update triggers: the expression stays the same while the state it reads changes.
+ */
+export function getBoundGlobalStateId(target: object | null | undefined): number {
+  return (target && boundGlobalStateIds.get(target)) || 0;
 }
 
 /** Returns whether a style property is a `layout` or a `paint` property. */
@@ -186,7 +216,8 @@ function toPlainValue(value: any): unknown {
  */
 export function compileStylePropertyValue(
   propertyName: string,
-  value: unknown
+  value: unknown,
+  globalState?: Readonly<Record<string, unknown>>
 ): CompiledStyleProperty | null {
   const reference = getStylePropertyReference(propertyName);
   let compiled: any;
@@ -203,7 +234,11 @@ export function compileStylePropertyValue(
     if (Array.isArray(value) && !takesArray && !expression.isExpression(value)) {
       throw new Error(`Unknown expression "${String(value[0])}"`);
     }
-    compiled = expression.normalizePropertyExpression(value as any, reference as any);
+    compiled = expression.normalizePropertyExpression(
+      value as any,
+      reference as any,
+      globalState as Record<string, unknown> | undefined
+    );
   } catch (error) {
     warnInvalidValue(propertyName, value, error);
     return null;
@@ -221,6 +256,7 @@ export function compileStylePropertyValue(
     isZoomDependent: kind === 'camera' || kind === 'composite',
     isFeatureDependent: kind === 'source' || kind === 'composite',
     isStateDependent: Boolean(compiled.isStateDependent),
+    isGlobalStateDependent: Boolean(compiled.globalStateRefs?.size),
     zoomInterpolation,
     evaluate: (zoom, feature, availableImages, featureState) =>
       toPlainValue(
@@ -257,7 +293,8 @@ export function getZoomInterpolationFactor(
  * Returns a compiled `paint` or `layout` property of a style layer, or `null` when the layer
  * does not set it. Compilation is cached per style layer object and property; the cached entry is
  * reused only while the layer still holds the same value, so editing a property in place
- * recompiles it.
+ * recompiles it. `["global-state", ...]` reads the state bound to the layer object (see
+ * `bindStyleGlobalState`), or `null` without one.
  */
 export function getCompiledStyleProperty(
   styleLayer: StyleLayerLike,
@@ -276,7 +313,10 @@ export function getCompiledStyleProperty(
     entry = {
       propertyType,
       value,
-      compiled: value === undefined ? null : compileStylePropertyValue(propertyName, value)
+      compiled:
+        value === undefined
+          ? null
+          : compileStylePropertyValue(propertyName, value, boundGlobalStates.get(styleLayer))
     };
     layerCache.set(propertyName, entry);
   }
@@ -327,6 +367,7 @@ export function getColorRampStops(
  * Compiles a style-spec filter into a feature predicate, cached per filter array. The cached
  * predicate is reused only while the array's contents are unchanged, so a filter edited in place
  * is recompiled. A filter the style spec rejects logs a warning once and matches no features.
+ * `["global-state", ...]` reads the state bound to the filter array (see `bindStyleGlobalState`).
  */
 export function compileStyleFilter(filter: unknown): StyleFilter {
   const isCacheable = Boolean(filter) && typeof filter === 'object';
@@ -338,7 +379,8 @@ export function compileStyleFilter(filter: unknown): StyleFilter {
 
   let compiled: StyleFilter;
   try {
-    const filterFn = featureFilter(filter as any).filter;
+    const globalState = isCacheable ? boundGlobalStates.get(filter as object) : undefined;
+    const filterFn = featureFilter(filter as any, globalState as Record<string, unknown>).filter;
     compiled = (globalProperties, feature) =>
       filterFn(globalProperties as any, toEvaluationFeature(feature) as any);
   } catch (error) {
