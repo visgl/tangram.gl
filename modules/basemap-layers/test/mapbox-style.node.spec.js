@@ -418,6 +418,9 @@ describe('getBasemapLayers', () => {
   test('keeps expected vector style misses behind probe logging', () => {
     const infoSpy = vi.spyOn(log, 'info');
     const probeSpy = vi.spyOn(log, 'probe');
+    // The basemap compares the log level before it calls `log.probe` (see runtime-log.node.spec).
+    const level = log.getLevel();
+    log.setLevel(1);
 
     try {
       const layers = getBasemapLayers({
@@ -463,6 +466,7 @@ describe('getBasemapLayers', () => {
         expect.objectContaining({sourceId: 'carto', layerId: 'water'})
       );
     } finally {
+      log.setLevel(level);
       infoSpy.mockRestore();
       probeSpy.mockRestore();
     }

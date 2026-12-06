@@ -208,4 +208,76 @@ describe('hidden tiles', () => {
     expect(renderSubLayers.calls).toBe(0);
     expect(layersOf(tile)).toEqual([]);
   });
+
+  /**
+   * Updates the layer for a viewport of `projectionMode`, with `SharedMVTLayer`'s own update, which
+   * drops every tile's sublayers when the projection mode changes. The tileset update below it does
+   * nothing here.
+   */
+  function updateForProjectionMode(layer: any, projectionMode: number) {
+    layer.context = {viewport: {zoom: 12, projectionMode}};
+    const sharedMVTLayer = Object.getPrototypeOf(Object.getPrototypeOf(layer));
+    const tileLayer = Object.getPrototypeOf(sharedMVTLayer);
+    const updateState = vi.spyOn(tileLayer, 'updateState').mockImplementation(() => {});
+    try {
+      layer.updateState({props: layer.props, oldProps: layer.props, changeFlags: {}});
+    } finally {
+      updateState.mockRestore();
+    }
+  }
+
+  // deck.gl's `PROJECTION_MODE`: WEB_MERCATOR, WEB_MERCATOR_AUTO_OFFSET, CUSTOM_GEOSPATIAL.
+  const WEB_MERCATOR = 1;
+  const WEB_MERCATOR_AUTO_OFFSET = 4;
+  const CUSTOM_GEOSPATIAL = 3;
+
+  test('a zoom across zoom 12 in a map view keeps every tile sublayer', () => {
+    const shown = createTile(0, true);
+    const hidden = createTile(1, true);
+    const {layer, renderSubLayers, renderAfterUpdate, layersOf} = createTileLayer([shown, hidden]);
+    updateForProjectionMode(layer, WEB_MERCATOR);
+    renderAfterUpdate();
+    hidden.isVisible = false;
+    layer.renderLayers();
+    const shownLayers = layersOf(shown);
+    const hiddenLayers = layersOf(hidden);
+    expect(shownLayers).toHaveLength(1);
+    expect(hiddenLayers).toHaveLength(1);
+
+    // In, across zoom 12, out again, and in again: deck.gl's map viewport changes its projection
+    // mode each time.
+    for (const projectionMode of [WEB_MERCATOR_AUTO_OFFSET, WEB_MERCATOR, WEB_MERCATOR_AUTO_OFFSET]) {
+      renderSubLayers.mockClear();
+      updateForProjectionMode(layer, projectionMode);
+      const drawn = layer.renderLayers();
+      // No tile is regenerated, and both tiles keep their sublayer instances in the layer tree:
+      // deck.gl neither finalizes nor initializes a sublayer.
+      expect(renderSubLayers.calls).toBe(0);
+      expect(layersOf(shown)[0]).toBe(shownLayers[0]);
+      expect(layersOf(hidden)[0]).toBe(hiddenLayers[0]);
+      expect(drawn).toContain(shownLayers[0]);
+      expect(drawn).toContain(hiddenLayers[0]);
+    }
+
+    // A style zoom step after the crossing still keeps the hidden tile's sublayers.
+    renderSubLayers.mockClear();
+    const drawn = renderAfterUpdate();
+    expect(renderSubLayers.calls).toBe(1);
+    expect(layersOf(hidden)[0]).toBe(hiddenLayers[0]);
+    expect(drawn).toContain(hiddenLayers[0]);
+  });
+
+  test('a switch between a map view and a projected view drops the kept sublayers', () => {
+    const tile = createTile(0, true);
+    const {layer, renderSubLayers, renderAfterUpdate, layersOf} = createTileLayer([tile]);
+    updateForProjectionMode(layer, WEB_MERCATOR_AUTO_OFFSET);
+    renderAfterUpdate();
+    tile.isVisible = false;
+    updateForProjectionMode(layer, CUSTOM_GEOSPATIAL);
+    renderSubLayers.mockClear();
+    layer.renderLayers();
+    // The projected view draws the tile from longitude/latitude: the map's sublayers are not kept.
+    expect(renderSubLayers.calls).toBe(0);
+    expect(layersOf(tile)).toEqual([]);
+  });
 });
