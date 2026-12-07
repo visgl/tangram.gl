@@ -1,0 +1,169 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+/* eslint-disable import/no-extraneous-dependencies */
+import {VectorTile} from '@mapbox/vector-tile';
+import mlcontour from 'maplibre-contour';
+import Pbf from 'pbf';
+import {afterEach, describe, expect, test, vi} from 'vitest';
+import {
+  DEFAULT_MVT_FETCH,
+  getBasemapLayerFetch,
+  isBasemapProtocolUrl,
+  registerBasemapProtocol,
+  unregisterBasemapProtocol
+} from '../src/basemap-protocol';
+
+const DEM_URL = 'dem://{z}/{x}/{y}';
+const TILE = '10/500/300';
+
+/** A loader that returns the tile bytes, so the test decodes the MVT itself. */
+const RAW_LOADER = {
+  name: 'Raw tile bytes',
+  id: 'raw',
+  module: 'test',
+  version: '0',
+  extensions: ['pbf'],
+  mimeTypes: ['application/x-protobuf'],
+  binary: true,
+  tests: [() => true],
+  options: {},
+  parse: async (arrayBuffer: ArrayBuffer) => arrayBuffer
+};
+
+/** A layer stub for the layer fetch, as in basemap-protocol.node.spec.ts, with RAW_LOADER. */
+const LAYER_STUB = {props: {loaders: [RAW_LOADER]}, getLoadOptions: () => null} as any;
+
+type DemSourceInstance = InstanceType<typeof mlcontour.DemSource>;
+
+const sources: DemSourceInstance[] = [];
+
+afterEach(() => {
+  for (const demSource of sources.splice(0)) {
+    unregisterBasemapProtocol(demSource.contourProtocolId);
+    unregisterBasemapProtocol(demSource.sharedDemProtocolId);
+  }
+});
+
+/**
+ * Creates a maplibre-contour DEM source on the main thread, with a synthetic DEM in place of
+ * fetched and decoded image tiles, and connects it to BasemapLayer's protocol registry.
+ */
+function makeDemSource(options: {
+  id: string;
+  elevation: (column: number) => number;
+  getTile?: (url: string, abortController: AbortController) => Promise<{data: Blob}>;
+  addProtocol?: (scheme: string, handler: any) => void;
+}): DemSourceInstance {
+  const demSource = new mlcontour.DemSource({
+    url: DEM_URL,
+    encoding: 'terrarium',
+    maxzoom: 12,
+    worker: false,
+    id: options.id
+  });
+  demSource.manager = new mlcontour.LocalDemManager({
+    demUrlPattern: DEM_URL,
+    cacheSize: 16,
+    encoding: 'terrarium',
+    maxzoom: 12,
+    timeoutMs: 10000,
+    getTile: options.getTile ?? (async () => ({data: new Blob([])})),
+    decodeImage: async () => {
+      const data = new Float32Array(256 * 256);
+      for (let row = 0; row < 256; row++) {
+        for (let column = 0; column < 256; column++) {
+          data[row * 256 + column] = options.elevation(column);
+        }
+      }
+      return {width: 256, height: 256, data};
+    }
+  });
+  demSource.setupMaplibre({addProtocol: options.addProtocol ?? (registerBasemapProtocol as any)});
+  sources.push(demSource);
+  return demSource;
+}
+
+/** Returns the contour tile URL of `TILE`, with 100 m minor and 500 m major lines. */
+function getContourUrl(demSource: DemSourceInstance): string {
+  return demSource
+    .contourProtocolUrl({
+      thresholds: {10: [100, 500]},
+      elevationKey: 'ele',
+      levelKey: 'level',
+      contourLayer: 'contours'
+    })
+    .replace('{z}/{x}/{y}', TILE);
+}
+
+/** Loads a URL with the layer fetch that BasemapLayer gives its vector tile layers. */
+function loadVectorTile(url: string, signal?: AbortSignal): Promise<unknown> {
+  const layerFetch = getBasemapLayerFetch(DEFAULT_MVT_FETCH, 'arrayBuffer');
+  return layerFetch(url, {propName: 'data', layer: LAYER_STUB, signal}) as Promise<unknown>;
+}
+
+/** Decodes the `contours` layer features of MVT bytes. */
+function getContourFeatures(bytes: unknown): Record<string, unknown>[] {
+  const buffer = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : (bytes as Uint8Array);
+  const layer = new VectorTile(new Pbf(buffer)).layers.contours;
+  const features: Record<string, unknown>[] = [];
+  for (let index = 0; index < (layer?.length ?? 0); index++) {
+    features.push(layer.feature(index).properties);
+  }
+  return features;
+}
+
+describe('maplibre-contour through registerBasemapProtocol', () => {
+  test('maplibre-contour registers its schemes through registerBasemapProtocol', () => {
+    const demSource = makeDemSource({id: 'contour-schemes', elevation: column => column * 10});
+    expect(isBasemapProtocolUrl(getContourUrl(demSource))).toBe(true);
+    expect(isBasemapProtocolUrl(demSource.sharedDemProtocolUrl)).toBe(true);
+  });
+
+  test('a contour tile loads through the layer fetch with ele and level', async () => {
+    const demSource = makeDemSource({id: 'contour-slope', elevation: column => column * 10});
+    const features = getContourFeatures(await loadVectorTile(getContourUrl(demSource)));
+    expect(features.length).toBeGreaterThan(0);
+    for (const properties of features) {
+      const elevation = properties.ele as number;
+      expect(typeof elevation).toBe('number');
+      expect(elevation % 100).toBe(0);
+      expect(properties.level).toBe(elevation % 500 === 0 ? 1 : 0);
+    }
+  });
+
+  test('a flat DEM gives a contour tile without lines', async () => {
+    const demSource = makeDemSource({id: 'contour-flat', elevation: () => 0});
+    const bytes = await loadVectorTile(getContourUrl(demSource));
+    expect(bytes === null || bytes === undefined ? [] : getContourFeatures(bytes)).toEqual([]);
+  });
+
+  test('aborting a contour tile aborts the maplibre-contour request', async () => {
+    const controllers: AbortController[] = [];
+    const demSource = makeDemSource({
+      id: 'contour-abort',
+      elevation: column => column * 10,
+      getTile: (_, abortController) => {
+        controllers.push(abortController);
+        return new Promise(() => {});
+      }
+    });
+    const tile = new AbortController();
+    const request = loadVectorTile(getContourUrl(demSource), tile.signal);
+    await vi.waitFor(() => expect(controllers.length).toBeGreaterThan(0));
+    tile.abort();
+    await expect(request).rejects.toMatchObject({name: 'AbortError'});
+    await vi.waitFor(() => expect(controllers.every(controller => controller.signal.aborted)).toBe(true));
+  });
+
+  test('two DEM sources register different schemes', async () => {
+    const first = makeDemSource({id: 'contour-a', elevation: column => column * 10});
+    const second = makeDemSource({id: 'contour-b', elevation: column => 1000 + column * 5});
+    expect(first.contourProtocolId).not.toBe(second.contourProtocolId);
+    for (const demSource of [first, second]) {
+      const features = getContourFeatures(await loadVectorTile(getContourUrl(demSource)));
+      expect(features.length).toBeGreaterThan(0);
+    }
+  });
+});
