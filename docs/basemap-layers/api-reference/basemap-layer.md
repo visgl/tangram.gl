@@ -731,7 +731,7 @@ new BasemapLayer({
 
 Each contour line has the properties `ele` (its elevation, in the units of the DEM times `multiplier`) and `level` (the index of the highest threshold that the elevation is a multiple of, so `1` for the major lines above). Contours are continuous across tile edges. When deck.gl no longer needs a tile, maplibre-contour's request is aborted.
 
-maplibre-contour fetches and decodes the DEM tiles itself, by default in its own web worker. They are not shared with the `hillshade` and `color-relief` layers of a `raster-dem` source in the same style, so a style with both loads each DEM tile twice. The `loadOptions` (`fetch` and `fetchOptions`) and the `transformRequest` of `BasemapLayer` do not apply to these requests. To add headers or a token to them, use the URL that you give to `DemSource`.
+maplibre-contour fetches and decodes the DEM tiles itself, by default in its own web worker. They are not shared with the `hillshade` and `color-relief` layers of a `raster-dem` source in the same style, so a style with both loads each DEM tile twice. The `loadOptions` (`fetch` and `fetchOptions`) and the `transformRequest` of `BasemapLayer` do not apply to these requests. To send a token, put it in the query string of the URL that you give to `DemSource`, if the DEM server accepts it there. A URL cannot set HTTP headers. For a header such as `Authorization`, use a proxy that adds the header, or set `worker: false` and give `demSource.manager` a `LocalDemManager` whose `getTile` sends the headers.
 
 ## Runtime Helpers
 

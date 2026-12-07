@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
+import {MVTLoader} from '@loaders.gl/tiles/mvt';
 import {VectorTile} from '@mapbox/vector-tile';
 import mlcontour from 'maplibre-contour';
 import Pbf from 'pbf';
@@ -175,9 +176,37 @@ describe('maplibre-contour through registerBasemapProtocol', () => {
     const first = makeDemSource({elevation: column => column * 10});
     const second = makeDemSource({elevation: column => 1000 + column * 5});
     expect(first.contourProtocolId).not.toBe(second.contourProtocolId);
+    // The first DEM rises from 0 m and the second from 1000 m, so a swapped scheme changes the lowest line.
+    const lowest = [];
     for (const demSource of [first, second]) {
       const features = getContourFeatures(await loadVectorTile(getContourUrl(demSource)));
       expect(features.length).toBeGreaterThan(0);
+      lowest.push(Math.min(...features.map(properties => properties.ele as number)));
     }
+    expect(lowest).toEqual([100, 1100]);
+  });
+
+  test('MVTLoader decodes a contour tile into lines with ele and level', async () => {
+    const demSource = makeDemSource({id: 'contour-mvt', elevation: column => column * 10});
+    const layerFetch = getBasemapLayerFetch(DEFAULT_MVT_FETCH, 'arrayBuffer');
+    // The load options that MVTLayer gives its fetch.
+    const layer = {
+      props: {loaders: [MVTLoader]},
+      getLoadOptions: () => ({core: {mimeType: 'application/x-protobuf', worker: false}})
+    } as any;
+    // MVTLoader returns a GeoArrow table: one row per line, with ele, level and a geometry column.
+    const table = (await layerFetch(getContourUrl(demSource), {propName: 'data', layer})) as {
+      numRows: number;
+      getChild: (name: string) => {toArray: () => ArrayLike<unknown>} | null;
+    };
+    expect(table.numRows).toBeGreaterThan(0);
+    const elevations = Array.from(table.getChild('ele')?.toArray() ?? []) as number[];
+    const levels = Array.from(table.getChild('level')?.toArray() ?? []) as number[];
+    expect(elevations).toHaveLength(table.numRows);
+    for (const [index, elevation] of elevations.entries()) {
+      expect(elevation % 100).toBe(0);
+      expect(levels[index]).toBe(elevation % 500 === 0 ? 1 : 0);
+    }
+    expect(table.getChild('geometry')).not.toBeNull();
   });
 });
