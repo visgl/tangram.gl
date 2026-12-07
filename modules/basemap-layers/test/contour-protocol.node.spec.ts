@@ -52,7 +52,7 @@ afterEach(() => {
  * fetched and decoded image tiles, and connects it to BasemapLayer's protocol registry.
  */
 function makeDemSource(options: {
-  id: string;
+  id?: string;
   elevation: (column: number) => number;
   getTile?: (url: string, abortController: AbortController) => Promise<{data: Blob}>;
   addProtocol?: (scheme: string, handler: unknown) => void;
@@ -147,7 +147,9 @@ describe('maplibre-contour through registerBasemapProtocol', () => {
   test('a flat DEM gives a contour tile without lines', async () => {
     const demSource = makeDemSource({id: 'contour-flat', elevation: () => 0});
     const bytes = await loadVectorTile(getContourUrl(demSource));
-    expect(bytes === null || bytes === undefined ? [] : getContourFeatures(bytes)).toEqual([]);
+    // maplibre-contour returns an MVT without line features, which loads as a tile with no data.
+    expect(bytes).toBeInstanceOf(ArrayBuffer);
+    expect(getContourFeatures(bytes)).toEqual([]);
   });
 
   test('aborting a contour tile aborts the maplibre-contour request', async () => {
@@ -169,8 +171,9 @@ describe('maplibre-contour through registerBasemapProtocol', () => {
   });
 
   test('two DEM sources register different schemes', async () => {
-    const first = makeDemSource({id: 'contour-a', elevation: column => column * 10});
-    const second = makeDemSource({id: 'contour-b', elevation: column => 1000 + column * 5});
+    // Without an id, as on most pages, maplibre-contour gives each source its own prefix.
+    const first = makeDemSource({elevation: column => column * 10});
+    const second = makeDemSource({elevation: column => 1000 + column * 5});
     expect(first.contourProtocolId).not.toBe(second.contourProtocolId);
     for (const demSource of [first, second]) {
       const features = getContourFeatures(await loadVectorTile(getContourUrl(demSource)));
