@@ -669,10 +669,11 @@ Removes the handler of `scheme`. Requests of its URLs then fail.
 
 ### Contour lines
 
-[maplibre-contour](https://github.com/onthegomap/maplibre-contour) (BSD-3-Clause) makes contour lines from a `raster-dem` tile set as vector tiles, through MapLibre GL JS's `addProtocol`. Give it `registerBasemapProtocol` in place of MapLibre, and style `line` and `symbol` layers draw the contours:
+[maplibre-contour](https://github.com/onthegomap/maplibre-contour) (BSD-3-Clause) makes contour lines from a `raster-dem` tile set as vector tiles, through MapLibre GL JS's `addProtocol`. Give it `registerBasemapProtocol` in place of MapLibre, and style `line` and `symbol` layers draw the contours. maplibre-contour types its handlers with MapLibre's request parameters, which are narrower than `BasemapRequestParameters`, so cast the handler:
 
 ```ts
 import {BasemapLayer, registerBasemapProtocol} from '@tangram.gl/basemap-layers';
+import type {BasemapProtocolHandler} from '@tangram.gl/basemap-layers';
 import mlcontour from 'maplibre-contour';
 
 const demSource = new mlcontour.DemSource({
@@ -680,7 +681,10 @@ const demSource = new mlcontour.DemSource({
   encoding: 'terrarium',
   maxzoom: 13
 });
-demSource.setupMaplibre({addProtocol: registerBasemapProtocol});
+demSource.setupMaplibre({
+  addProtocol: (scheme, handler) =>
+    registerBasemapProtocol(scheme, handler as unknown as BasemapProtocolHandler)
+});
 
 new BasemapLayer({
   style: {

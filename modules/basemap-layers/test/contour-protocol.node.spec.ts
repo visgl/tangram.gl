@@ -14,6 +14,7 @@ import {
   registerBasemapProtocol,
   unregisterBasemapProtocol
 } from '../src/basemap-protocol';
+import type {BasemapProtocolHandler} from '../src/basemap-protocol';
 
 const DEM_URL = 'dem://{z}/{x}/{y}';
 const TILE = '10/500/300';
@@ -54,7 +55,7 @@ function makeDemSource(options: {
   id: string;
   elevation: (column: number) => number;
   getTile?: (url: string, abortController: AbortController) => Promise<{data: Blob}>;
-  addProtocol?: (scheme: string, handler: any) => void;
+  addProtocol?: (scheme: string, handler: unknown) => void;
 }): DemSourceInstance {
   const demSource = new mlcontour.DemSource({
     url: DEM_URL,
@@ -80,7 +81,13 @@ function makeDemSource(options: {
       return {width: 256, height: 256, data};
     }
   });
-  demSource.setupMaplibre({addProtocol: options.addProtocol ?? (registerBasemapProtocol as any)});
+  // The setup of the docs: maplibre-contour types its handlers for MapLibre GL JS.
+  demSource.setupMaplibre({
+    addProtocol:
+      options.addProtocol ??
+      ((scheme, handler) =>
+        registerBasemapProtocol(scheme, handler as unknown as BasemapProtocolHandler))
+  });
   sources.push(demSource);
   return demSource;
 }
@@ -106,7 +113,11 @@ function loadVectorTile(url: string, signal?: AbortSignal): Promise<unknown> {
 /** Decodes the `contours` layer features of MVT bytes. */
 function getContourFeatures(bytes: unknown): Record<string, unknown>[] {
   const buffer = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : (bytes as Uint8Array);
-  const layer = new VectorTile(new Pbf(buffer)).layers.contours;
+  const layers = new VectorTile(new Pbf(buffer)).layers as Record<
+    string,
+    {length: number; feature: (index: number) => {properties: Record<string, unknown>}}
+  >;
+  const layer = layers.contours;
   const features: Record<string, unknown>[] = [];
   for (let index = 0; index < (layer?.length ?? 0); index++) {
     features.push(layer.feature(index).properties);
