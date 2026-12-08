@@ -338,3 +338,42 @@ describe('extrusionLighting at runtime', () => {
     expect(hasLightingExtension(extrusion)).toBe(false);
   });
 });
+
+describe('extrusionLighting: sky, atmosphere and globe background layers', () => {
+  const STYLE = {
+    version: 8,
+    sources: SOURCES,
+    sky: {},
+    layers: [{id: 'bg', type: 'background', paint: {'background-color': '#ffffff'}}]
+  };
+  const EXTRA = /-root-sky$|-root-atmosphere$|-background-fallback$|-background-north-pole$/;
+
+  function extraLayers(mode: 'map' | 'globe', extrusionLighting?: 'style' | 'deck'): any[] {
+    return getBasemapLayers({
+      idPrefix: 'test',
+      mode,
+      zoom: 3,
+      styleDefinition: STYLE,
+      globe: {config: {atmosphere: true}},
+      extrusionLighting
+    } as any)
+      .flat(Infinity)
+      .filter((layer: any) => EXTRA.test(String(layer.id)));
+  }
+
+  test("do not cast deck.gl shadows in 'deck' mode", () => {
+    for (const mode of ['map', 'globe'] as const) {
+      const layers = extraLayers(mode, 'deck');
+      expect(layers.length).toBeGreaterThan(0);
+      for (const layer of layers) {
+        expect([layer.id, layer.props.shadowEnabled]).toEqual([layer.id, false]);
+      }
+    }
+  });
+
+  test("keep their props in 'style' mode", () => {
+    for (const layer of extraLayers('globe', 'style')) {
+      expect(layer.props.shadowEnabled).not.toBe(false);
+    }
+  });
+});

@@ -1344,7 +1344,6 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     });
   }
 
-  /** Renders the sublayers generated from the resolved style definition. */
   /**
    * In deck.gl's shadow pass, skips the style runs that do not cast shadows (see
    * `extrusionLighting`), with all of their sublayers.
@@ -1353,6 +1352,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     return !skipsShadowCaster(context) && super.filterSubLayer(context);
   }
 
+  /** Renders the sublayers generated from the resolved style definition. */
   renderLayers() {
     const {resolvedStyle: baseStyle} = this.state;
     const {viewport} = this.context;

@@ -2940,7 +2940,12 @@ export function getBasemapLayers({
     config.atmosphere && !projected && !firstPerson
       ? getSkyProps(styleDefinition, styleLayers, zoom)
       : null;
-  layers.push(...getGlobePreLayers({idPrefix, mode, config, styleLayers, zoom, sky}));
+  // With deck.gl lights, only extrusions cast deck.gl shadows (see `ExtrusionLighting`).
+  const castsNoShadow = (layer: Layer) =>
+    extrusionLighting === 'deck' ? withStyleLayerProps(layer, {shadowEnabled: false}) : layer;
+  layers.push(
+    ...getGlobePreLayers({idPrefix, mode, config, styleLayers, zoom, sky}).map(castsNoShadow)
+  );
 
   if (config.basemap) {
     layers.push(
@@ -2975,7 +2980,9 @@ export function getBasemapLayers({
     layers.push(...insertions.map(insertion => insertion.layers));
   }
 
-  layers.push(...getGlobePostLayers({idPrefix, mode, config, styleLayers, zoom, sky}));
+  layers.push(
+    ...getGlobePostLayers({idPrefix, mode, config, styleLayers, zoom, sky}).map(castsNoShadow)
+  );
   layers.push(topLayers);
 
   return (layers.flat(Infinity) as unknown[]).filter(layer => Boolean(layer)) as any[];
