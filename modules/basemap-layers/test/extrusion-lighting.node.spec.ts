@@ -15,6 +15,8 @@ import {
 } from '../src/fill-extrusion-lighting-extension.ts';
 import {getBasemapLayers} from '../src/index.ts';
 import {BasemapLayer} from '../src/basemap-layer.ts';
+import {MVTLabelLayer} from '../src/mvt-label-layer.ts';
+import {LabelTextLayer} from '../src/label-text-layer.ts';
 import {WebMercatorViewport} from '@deck.gl/core';
 
 const SOURCES = {
@@ -411,5 +413,30 @@ describe('extrusionLighting: labels', () => {
 
   test("labels keep their props in 'style' mode", () => {
     expect(renderLabels('style').props.shadowEnabled).not.toBe(false);
+  });
+});
+
+describe('extrusionLighting: label sublayers', () => {
+  // deck.gl keeps the parent links of a composite's reused sublayers until the composite updates,
+  // so the label layers hand `shadowEnabled: false` down to the layers that draw.
+  test('MVTLabelLayer hands shadowEnabled: false to its sublayers', () => {
+    const layer = new MVTLabelLayer({id: 'labels', shadowEnabled: false} as any).clone({
+      extensions: []
+    });
+    expect(layer.getSubLayerProps({id: 'text'}).shadowEnabled).toBe(false);
+  });
+
+  test('LabelTextLayer hands shadowEnabled: false to its sublayers', () => {
+    const layer = new LabelTextLayer({id: 'text', shadowEnabled: false} as any).clone({
+      extensions: []
+    });
+    expect(layer.getSubLayerProps({id: 'background'}).shadowEnabled).toBe(false);
+  });
+
+  test('label layers set no shadowEnabled when it is not false', () => {
+    const labels = new MVTLabelLayer({id: 'labels'} as any).clone({extensions: []});
+    const text = new LabelTextLayer({id: 'text'} as any).clone({extensions: []});
+    expect('shadowEnabled' in labels.getSubLayerProps({id: 'text'})).toBe(false);
+    expect('shadowEnabled' in text.getSubLayerProps({id: 'background'})).toBe(false);
   });
 });
