@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {forwardShadowProps} from './shadow-props';
+import {skipsShadowCaster} from './shadow-props';
 import type {GlyphStore} from './glyph-store';
 import {SharedMVTLayer, SharedTile2DLayer, SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
 import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
@@ -1964,6 +1964,9 @@ class StyledMVTLayer extends SharedMVTLayer {
    */
   filterSubLayer(context: any): boolean {
     const {layer} = context;
+    if (skipsShadowCaster(context)) {
+      return false;
+    }
     if (layer.props.tile) {
       if (isProjectedViewport(context.viewport)) {
         // `SharedTile2DLayer` culls tiles outside the longitude/latitude box of the screen
@@ -2140,9 +2143,10 @@ class StyledMVTLayer extends SharedMVTLayer {
     }
   }
 
-  /** Forwards `extrusionLighting` to the label and heatmap sublayers (see `forwardShadowProps`). */
+  /** With deck.gl lights, the labels and heatmaps do not cast deck.gl shadows. */
   getSubLayerProps(sublayerProps?: any): any {
-    return forwardShadowProps(this.props as any, super.getSubLayerProps(sublayerProps));
+    const props = super.getSubLayerProps(sublayerProps);
+    return (this.props as any).extrusionLighting === 'deck' ? {...props, shadowEnabled: false} : props;
   }
 
   static layerName = 'StyledMVTLayer';
@@ -2163,18 +2167,13 @@ const getFillPolygon = (feature: any) => getFillRings(feature.geometry.coordinat
  * `drawsLineStrings: false` leaves out line strings, which a fill without an outline would draw
  * zero pixels wide. Every sublayer left out would otherwise be updated and drawn at every frame.
  */
-export class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
+class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   drawsLineStrings?: boolean;
   /** Whether to check the paint at draw and pick time before rendering retained geometry. */
   deferredZoomPaint?: boolean;
 }> {
   static layerName = 'StyledGeoJsonLayer';
   static defaultProps = {...GeoJsonLayer.defaultProps, drawsLineStrings: true};
-
-  /** Forwards `shadowEnabled: false` to the drawn sublayers (see `forwardShadowProps`). */
-  getSubLayerProps(sublayerProps?: any): any {
-    return forwardShadowProps(this.props as any, super.getSubLayerProps(sublayerProps));
-  }
 
   /**
    * `TileLayer` clones each tile sublayer to add the tile's own props. A sublayer kept from the
@@ -5214,7 +5213,11 @@ function getStyleLayers({
     }
     layers.push(
       withStyleLayerProps(
-        createRunLayer(run),
+        // With deck.gl lights, only extrusions cast deck.gl shadows (see `ExtrusionLighting`).
+        withStyleLayerProps(
+          createRunLayer(run),
+          run.type !== 'vector' && extrusionLighting === 'deck' ? {shadowEnabled: false} : undefined
+        ),
         run.type === 'vector' ? undefined : styleLayerProps?.get(run.styleLayers[0])
       )
     );

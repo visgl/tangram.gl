@@ -3,20 +3,13 @@
 // Copyright (c) vis.gl contributors
 
 /**
- * Adds the shadow props of a composite layer to the props of one of its sublayers. deck.gl's
- * `getSubLayerProps` does not forward `shadowEnabled`, and the shadow pass reads it on each drawn
- * layer, so a composite with `shadowEnabled: false` would otherwise still cast. `extrusionLighting`
- * reaches the tile sublayers the same way (see `getSubLayerBaseProps`).
+ * Whether a composite layer skips the sublayer that `context` draws, in deck.gl's shadow pass.
+ * deck.gl reads `shadowEnabled` only on the layers that draw, and does not forward it to
+ * sublayers, so a composite sublayer with `shadowEnabled: false` would still cast through its own
+ * sublayers. `filterSubLayer` runs for every parent of a drawn layer, with its direct child as
+ * `context.layer`, so a parent that skips that child skips all of the child's sublayers.
  */
-export function forwardShadowProps<T extends Record<string, any>>(
-  layerProps: {shadowEnabled?: boolean; extrusionLighting?: string},
-  subLayerProps: T
-): T {
-  if (layerProps.shadowEnabled === false) {
-    (subLayerProps as Record<string, any>).shadowEnabled = false;
-  }
-  if (layerProps.extrusionLighting === 'deck') {
-    (subLayerProps as Record<string, any>).extrusionLighting = 'deck';
-  }
-  return subLayerProps;
+export function skipsShadowCaster(context: {renderPass?: string; layer: {props: object}}): boolean {
+  const {shadowEnabled} = context.layer.props as {shadowEnabled?: boolean};
+  return context.renderPass === 'shadow' && shadowEnabled === false;
 }

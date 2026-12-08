@@ -14,7 +14,8 @@ import {
   getFillExtrusionLightDirection
 } from '../src/fill-extrusion-lighting-extension.ts';
 import {getBasemapLayers} from '../src/index.ts';
-import {StyledGeoJsonLayer} from '../src/globe-layers.ts';
+import {BasemapLayer} from '../src/basemap-layer.ts';
+import {WebMercatorViewport} from '@deck.gl/core';
 
 const SOURCES = {
   tiles: {
@@ -219,10 +220,121 @@ describe("extrusionLighting: 'deck'", () => {
     expect(fill.props.shadowEnabled).toBe(true);
   });
 
-  test('StyledGeoJsonLayer forwards shadowEnabled: false to its sublayers', () => {
-    const off = new StyledGeoJsonLayer({id: 'off', data: [], shadowEnabled: false} as any);
-    expect(off.getSubLayerProps({id: 'fill'}).shadowEnabled).toBe(false);
-    const on = new StyledGeoJsonLayer({id: 'on', data: []} as any);
-    expect(on.getSubLayerProps({id: 'fill'}).shadowEnabled).not.toBe(false);
+  test('the tile layer skips a non-casting sublayer, with its sublayers, in the shadow pass', () => {
+    const fill = renderFill({extrusionLighting: 'deck'});
+    const extrusion = renderExtrusion({}, 15.6, {extrusionLighting: 'deck'});
+    const vectorLayer: any = getBasemapLayers({
+      idPrefix: 'test',
+      mode: 'map',
+      zoom: 15.6,
+      styleDefinition: {
+        version: 8,
+        sources: SOURCES,
+        layers: [{id: 'land-fill', type: 'fill', source: 'tiles', 'source-layer': 'land'}]
+      },
+      extrusionLighting: 'deck'
+    } as any).find(layer => layer.id === 'test-tiles');
+    const filter = (layer: any, renderPass: string) =>
+      vectorLayer.filterSubLayer({layer, renderPass, viewport: null});
+    expect(filter(fill, 'shadow')).toBe(false);
+    expect(filter(fill, 'draw')).toBe(true);
+    expect(filter(extrusion, 'shadow')).toBe(true);
+  });
+});
+
+describe('extrusionLighting on BasemapLayer and non-vector runs', () => {
+  const BACKGROUND = {id: 'bg', type: 'background', paint: {'background-color': '#ffffff'}};
+
+  function renderBackground(extrusionLighting?: 'style' | 'deck'): any {
+    const layers = getBasemapLayers({
+      idPrefix: 'test',
+      mode: 'map',
+      zoom: 15,
+      styleDefinition: {version: 8, sources: SOURCES, layers: [BACKGROUND]},
+      extrusionLighting
+    } as any);
+    return layers.find(layer => String(layer.id).includes('bg'));
+  }
+
+  test('a background does not cast deck.gl shadows in deck mode', () => {
+    expect(renderBackground('deck').props.shadowEnabled).toBe(false);
+    expect(renderBackground('style').props.shadowEnabled).not.toBe(false);
+  });
+
+  /** A basemap with `props` whose style is resolved, set up as deck.gl sets up a layer. */
+  function basemap(props: Record<string, unknown> = {}): any {
+    const style: any = {
+      version: 8,
+      sources: SOURCES,
+      layers: [{id: 'building-3d', type: 'fill-extrusion', source: 'tiles', 'source-layer': 'land'}]
+    };
+    const layer: any = new BasemapLayer({id: 'basemap', style, ...props} as any);
+    layer.context = {
+      layerManager: {},
+      viewport: new WebMercatorViewport({width: 256, height: 256, zoom: 15})
+    };
+    layer.initializeState();
+    layer.setState = (partial: Record<string, unknown>) => Object.assign(layer.state, partial);
+    layer.state.resolvedStyle = style;
+    layer.state.spriteAtlases = [];
+    return layer;
+  }
+
+  test('skips non-casting style runs, with their sublayers, in the shadow pass', () => {
+    const layer = basemap({extrusionLighting: 'deck'});
+    const background = renderBackground('deck');
+    const filter = (renderPass: string, child: any) =>
+      layer.filterSubLayer({layer: child, renderPass, viewport: null});
+    expect(filter('shadow', background)).toBe(false);
+    expect(filter('draw', background)).toBe(true);
+    expect(filter('shadow', renderBackground('style'))).toBe(true);
+  });
+
+  test("defaults to 'style' and passes 'deck' to the vector tile layers", () => {
+    expect(BasemapLayer.defaultProps.extrusionLighting).toBe('style');
+    const vector = (layer: any) =>
+      layer.renderLayers().flat(Infinity).find((sublayer: any) => sublayer.id === 'basemap-tiles');
+    expect(vector(basemap({extrusionLighting: 'deck'})).props.extrusionLighting).toBe('deck');
+    expect(vector(basemap()).props.extrusionLighting).toBeUndefined();
+  });
+});
+
+describe('extrusionLighting at runtime', () => {
+  test('a tile kept from the last render gets new sublayers when the mode changes', () => {
+    const style = {
+      version: 8,
+      sources: SOURCES,
+      layers: [
+        {id: 'land-fill', type: 'fill', source: 'tiles', 'source-layer': 'land'},
+        {id: 'building-3d', type: 'fill-extrusion', source: 'tiles', 'source-layer': 'land'}
+      ]
+    };
+    const render = (extrusionLighting: 'style' | 'deck', previous?: Map<string, any>) => {
+      const layers = getBasemapLayers({
+        idPrefix: 'test',
+        mode: 'map',
+        zoom: 15.6,
+        styleDefinition: style,
+        extrusionLighting
+      } as any);
+      const vectorLayer: any = layers.find(layer => layer.id === 'test-tiles');
+      return vectorLayer.props
+        .renderSubLayers({
+          ...vectorLayer.props,
+          id: 'test-tiles-tile',
+          data: [BUILDING],
+          tile: {index: {x: 0, y: 0, z: 15}},
+          previousTileLayers: previous
+        })
+        .flat()
+        .filter(Boolean);
+    };
+    const before: any[] = render('style');
+    const previous = new Map(before.map(layer => [layer.id, layer]));
+    const after: any[] = render('deck', previous);
+    expect(after.map(layer => layer.id)).toEqual(before.map(layer => layer.id));
+    const [fill, extrusion] = after;
+    expect(fill.props.shadowEnabled).toBe(false);
+    expect(hasLightingExtension(extrusion)).toBe(false);
   });
 });
