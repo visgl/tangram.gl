@@ -14,6 +14,7 @@ import {
   getFillExtrusionLightDirection
 } from '../src/fill-extrusion-lighting-extension.ts';
 import {getBasemapLayers} from '../src/index.ts';
+import {StyledGeoJsonLayer} from '../src/globe-layers.ts';
 
 const SOURCES = {
   tiles: {
@@ -42,7 +43,8 @@ const BUILDING = {
 /** Renders a style's one fill-extrusion layer for one tile. */
 function renderExtrusion(
   style: {light?: unknown; paint?: Record<string, unknown>} = {},
-  zoom = 15.6
+  zoom = 15.6,
+  options: Record<string, unknown> = {}
 ): any {
   const styleDefinition = {
     version: 8,
@@ -58,9 +60,10 @@ function renderExtrusion(
       }
     ]
   };
-  const layers = getBasemapLayers({idPrefix: 'test', mode: 'map', zoom, styleDefinition} as any);
+  const layers = getBasemapLayers({idPrefix: 'test', mode: 'map', zoom, styleDefinition, ...options} as any);
   const vectorLayer: any = layers.find(layer => layer.id === 'test-tiles');
   const [sublayer] = vectorLayer.props.renderSubLayers({
+    ...vectorLayer.props,
     id: 'test-tiles-tile',
     data: [BUILDING],
     tile: {index: {x: 0, y: 0, z: Math.floor(zoom)}}
@@ -156,5 +159,70 @@ describe('FillExtrusionLightingExtension', () => {
       'DECKGL_FILTER_GL_POSITION',
       'DECKGL_FILTER_COLOR'
     ]);
+  });
+});
+
+/** Renders a style's one fill layer for one tile, with `options` for `getBasemapLayers`. */
+function renderFill(options: Record<string, unknown> = {}, ownProps?: object): any {
+  const fill = {id: 'land-fill', type: 'fill', source: 'tiles', 'source-layer': 'land'};
+  const styleDefinition = {version: 8, sources: SOURCES, layers: [fill]};
+  const layers = getBasemapLayers({
+    idPrefix: 'test',
+    mode: 'map',
+    zoom: 15.6,
+    styleDefinition,
+    ...(ownProps ? {styleLayerProps: new Map([[fill, ownProps]])} : {}),
+    ...options
+  } as any);
+  const vectorLayer: any = layers.find(layer => layer.id === 'test-tiles');
+  const [sublayer] = vectorLayer.props
+    .renderSubLayers({
+      ...vectorLayer.props,
+      id: 'test-tiles-tile',
+      data: [BUILDING],
+      tile: {index: {x: 0, y: 0, z: 15}}
+    })
+    .flat()
+    .filter(Boolean);
+  return sublayer;
+}
+
+const hasLightingExtension = (layer: any) =>
+  layer.props.extensions.some((extension: unknown) => extension instanceof FillExtrusionLightingExtension);
+
+describe("extrusionLighting: 'deck'", () => {
+  test('extrusions use deck.gl lights and cast shadows', () => {
+    const sublayer = renderExtrusion({}, 15.6, {extrusionLighting: 'deck'});
+    expect(hasLightingExtension(sublayer)).toBe(false);
+    expect(sublayer.props.shadowEnabled).not.toBe(false);
+  });
+
+  test('flat sublayers do not cast shadows', () => {
+    expect(renderFill({extrusionLighting: 'deck'}).props.shadowEnabled).toBe(false);
+  });
+
+  test("'style' mode keeps the style light, and sets no shadowEnabled", () => {
+    const sublayer = renderExtrusion({}, 15.6, {extrusionLighting: 'style'});
+    expect(hasLightingExtension(sublayer)).toBe(true);
+    expect(sublayer.props.shadowEnabled).not.toBe(false);
+    expect(renderFill().props.shadowEnabled).not.toBe(false);
+  });
+
+  test('globe mode gives the same props', () => {
+    const options = {extrusionLighting: 'deck', mode: 'globe'};
+    expect(hasLightingExtension(renderExtrusion({}, 15.6, options))).toBe(false);
+    expect(renderFill(options).props.shadowEnabled).toBe(false);
+  });
+
+  test('a shadowEnabled from getStyleLayerProps wins on a flat layer', () => {
+    const fill = renderFill({extrusionLighting: 'deck'}, {shadowEnabled: true});
+    expect(fill.props.shadowEnabled).toBe(true);
+  });
+
+  test('StyledGeoJsonLayer forwards shadowEnabled: false to its sublayers', () => {
+    const off = new StyledGeoJsonLayer({id: 'off', data: [], shadowEnabled: false} as any);
+    expect(off.getSubLayerProps({id: 'fill'}).shadowEnabled).toBe(false);
+    const on = new StyledGeoJsonLayer({id: 'on', data: []} as any);
+    expect(on.getSubLayerProps({id: 'fill'}).shadowEnabled).not.toBe(false);
   });
 });

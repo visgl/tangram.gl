@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {forwardShadowProps} from './shadow-props';
 import type {GlyphStore} from './glyph-store';
 import {SharedMVTLayer, SharedTile2DLayer, SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
 import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
@@ -165,6 +166,12 @@ type BasemapLayerConfig = {
   labels: boolean;
 };
 
+/**
+ * Which lights shade `fill-extrusion` layers: `'style'` the style's `light`, as MapLibre GL JS does;
+ * `'deck'` the deck.gl lights of a `LightingEffect`, and then only extrusions cast deck.gl shadows.
+ */
+export type ExtrusionLighting = 'style' | 'deck';
+
 type BasemapLayerGroup = {
   idPrefix?: string;
   mode?: BasemapMode;
@@ -197,6 +204,8 @@ type BasemapLayerGroup = {
   featureState?: BasemapFeatureState | null;
   /** Makes the features of vector and GeoJSON sources pickable (see `BasemapPickedFeature`). */
   pickable?: LayerProps['pickable'];
+  /** Which lights shade the extrusions (see `BasemapLayerProps.extrusionLighting`). */
+  extrusionLighting?: ExtrusionLighting;
   /** Externally owned source caches; BasemapLayer supplies and finalizes these. */
   tilesets?: Map<BasemapSource, SharedTileset2D>;
   /**
@@ -966,6 +975,8 @@ function getSubLayerBaseProps(props: any) {
     highlightColor,
     parameters,
     wrapLongitude,
+    // With deck.gl lights, only extrusions cast deck.gl shadows (see `ExtrusionLighting`).
+    ...(props.extrusionLighting === 'deck' ? {shadowEnabled: false} : {}),
     ...getExtensionProps(props)
   };
 }
@@ -2129,6 +2140,11 @@ class StyledMVTLayer extends SharedMVTLayer {
     }
   }
 
+  /** Forwards `extrusionLighting` to the label and heatmap sublayers (see `forwardShadowProps`). */
+  getSubLayerProps(sublayerProps?: any): any {
+    return forwardShadowProps(this.props as any, super.getSubLayerProps(sublayerProps));
+  }
+
   static layerName = 'StyledMVTLayer';
   static defaultProps = {
     ...SharedMVTLayer.defaultProps,
@@ -2147,13 +2163,18 @@ const getFillPolygon = (feature: any) => getFillRings(feature.geometry.coordinat
  * `drawsLineStrings: false` leaves out line strings, which a fill without an outline would draw
  * zero pixels wide. Every sublayer left out would otherwise be updated and drawn at every frame.
  */
-class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
+export class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   drawsLineStrings?: boolean;
   /** Whether to check the paint at draw and pick time before rendering retained geometry. */
   deferredZoomPaint?: boolean;
 }> {
   static layerName = 'StyledGeoJsonLayer';
   static defaultProps = {...GeoJsonLayer.defaultProps, drawsLineStrings: true};
+
+  /** Forwards `shadowEnabled: false` to the drawn sublayers (see `forwardShadowProps`). */
+  getSubLayerProps(sublayerProps?: any): any {
+    return forwardShadowProps(this.props as any, super.getSubLayerProps(sublayerProps));
+  }
 
   /**
    * `TileLayer` clones each tile sublayer to add the tile's own props. A sublayer kept from the
@@ -2533,7 +2554,8 @@ function createVectorLayerGroup({
   styleLayerProps,
   onError,
   featureState,
-  pickable
+  pickable,
+  extrusionLighting
 }: {
   idPrefix: string;
   id: string;
@@ -2567,6 +2589,8 @@ function createVectorLayerGroup({
   featureState?: BasemapFeatureState | null;
   /** Makes the features pickable (see `BasemapPickedFeature`). */
   pickable?: LayerProps['pickable'];
+  /** Which lights shade the extrusions; tile sublayers read it in `getSubLayerBaseProps`. */
+  extrusionLighting?: ExtrusionLighting;
 }) {
   const filterSnapshots = new FilterSnapshots();
   // The feature states each style layer's paint reads, by style layer index.
@@ -2579,6 +2603,8 @@ function createVectorLayerGroup({
     data: tileset || getSourceTileTemplates(source),
     ...{sourceTilesetOwner},
     ...(pickable ? {pickable} : {}),
+    // The tile sublayers read it from the tile layer's props (see `getSubLayerBaseProps`).
+    ...(extrusionLighting === 'deck' ? {extrusionLighting} : {}),
     // Name the source of picked features (see `getPickingInfo`).
     styleSourceId: sourceId,
     styleSource: source,
@@ -2890,6 +2916,7 @@ export function getBasemapLayers({
   labelPlacement,
   featureState,
   pickable,
+  extrusionLighting,
   tilesets,
   projected,
   firstPerson,
@@ -2936,6 +2963,7 @@ export function getBasemapLayers({
         labelPlacement,
         featureState,
         pickable,
+        extrusionLighting,
         tilesets,
         projected,
         firstPerson,
@@ -4593,6 +4621,10 @@ function createExtrusionSubLayer(
 
   const id = getStyleSubLayerId(props.id, styleLayer.id);
   const mirrored = isMirroringMatrix(props.modelMatrix);
+  const deckLighting = props.extrusionLighting === 'deck';
+  // A pattern's colors come from the style light's shading (see `FILL_EXTRUSION_PATTERN`), so a
+  // patterned extrusion keeps the style light, also with deck.gl lights.
+  const styleLighting = !deckLighting || Boolean(pattern);
   let parameters = EXTRUSION_PARAMETERS;
   if (pattern) {
     parameters = depthOnly
@@ -4641,11 +4673,13 @@ function createExtrusionSubLayer(
     getPointRadius: 0,
     pointRadiusMinPixels: 0,
     parameters,
+    // With deck.gl lights, the drawn extrusions cast deck.gl shadows; the depth pass does not.
+    ...(deckLighting ? {shadowEnabled: !depthOnly} : {}),
     extensions: [
       ...(baseProps.extensions || []),
       // The pattern before the light, which shades it in the fragment stage on WebGPU.
       ...(pattern ? [EXTRUSION_FILL_PATTERN_EXTENSION] : []),
-      FILL_EXTRUSION_LIGHTING_EXTENSION,
+      ...(styleLighting ? [FILL_EXTRUSION_LIGHTING_EXTENSION] : []),
       ...(pattern ? [FILL_EXTRUSION_PATTERN_EXTENSION] : []),
       ...(translates ? [FILL_TRANSLATE_EXTENSION] : [])
     ],
@@ -4656,8 +4690,12 @@ function createExtrusionSubLayer(
         }
       : {}),
     ...(translates ? getTranslateProps(styleLayer, zoom, 'fill-extrusion') : {}),
-    fillExtrusionLight: light,
-    fillExtrusionVerticalGradient: paint['fill-extrusion-vertical-gradient'] ?? true
+    ...(styleLighting
+      ? {
+          fillExtrusionLight: light,
+          fillExtrusionVerticalGradient: paint['fill-extrusion-vertical-gradient'] ?? true
+        }
+      : {})
   });
 }
 
@@ -4979,6 +5017,7 @@ function getStyleLayers({
   labelPlacement,
   featureState,
   pickable,
+  extrusionLighting,
   tilesets,
   projected,
   firstPerson,
@@ -4988,6 +5027,7 @@ function getStyleLayers({
 }: {
   featureState?: BasemapFeatureState | null;
   pickable?: LayerProps['pickable'];
+  extrusionLighting?: ExtrusionLighting;
   projected?: boolean;
   firstPerson?: boolean;
   projectedMaxStretch?: number;
@@ -5159,7 +5199,8 @@ function getStyleLayers({
       styleLayerProps,
       onError,
       featureState,
-      pickable
+      pickable,
+      extrusionLighting
     });
   };
 

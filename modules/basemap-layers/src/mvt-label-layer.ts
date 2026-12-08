@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {forwardShadowProps} from './shadow-props';
 import {CompositeLayer} from '@deck.gl/core';
 import {isGlobeViewport} from './is-globe-viewport';
 import {
@@ -1170,6 +1171,11 @@ function forRows<T>(
 export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   /** Deck.gl layer name. */
   static layerName = 'MVTLabelLayer';
+
+  /** Forwards `shadowEnabled: false` to the text and icon sublayers (see `forwardShadowProps`). */
+  getSubLayerProps(sublayerProps?: any): any {
+    return forwardShadowProps(this.props as any, super.getSubLayerProps(sublayerProps));
+  }
 
   /** Default props for {@link MVTLabelLayer}. */
   static defaultProps: DefaultProps<MVTLabelLayerProps> = {
