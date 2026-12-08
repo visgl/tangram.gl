@@ -975,8 +975,11 @@ function getSubLayerBaseProps(props: any) {
     highlightColor,
     parameters,
     wrapLongitude,
-    // With deck.gl lights, only extrusions cast deck.gl shadows (see `ExtrusionLighting`).
-    ...(props.extrusionLighting === 'deck' ? {shadowEnabled: false} : {}),
+    // With deck.gl lights, only extrusions cast deck.gl shadows (see `ExtrusionLighting`). Label
+    // and heatmap props come from `StyledMVTLayer.getSubLayerProps`, with `shadowEnabled` only.
+    ...(props.extrusionLighting === 'deck' || props.shadowEnabled === false
+      ? {shadowEnabled: false}
+      : {}),
     ...getExtensionProps(props)
   };
 }

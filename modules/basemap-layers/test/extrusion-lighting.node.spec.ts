@@ -377,3 +377,39 @@ describe('extrusionLighting: sky, atmosphere and globe background layers', () =>
     }
   });
 });
+
+describe('extrusionLighting: labels', () => {
+  function renderLabels(extrusionLighting?: 'style' | 'deck'): any {
+    const place = {id: 'place', type: 'symbol', source: 'tiles', 'source-layer': 'place', layout: {}};
+    const vectorLayer: any = getBasemapLayers({
+      idPrefix: 'test',
+      mode: 'map',
+      zoom: 8,
+      styleDefinition: {version: 8, sources: SOURCES, layers: [place]},
+      extrusionLighting
+    } as any).find(layer => layer.id === 'test-tiles');
+    // `extensions` is set as deck.gl sets it on a mounted layer.
+    const mounted = vectorLayer.clone({extensions: []});
+    const feature = {
+      type: 'Feature',
+      properties: {layerName: 'place', name: 'A'},
+      geometry: {type: 'Point', coordinates: [0.5, 0.5]}
+    };
+    const [labels] = vectorLayer.props.renderLabelLayers(
+      new Map([[0, [{index: {x: 0, y: 0, z: 8}, features: [feature]}]]]),
+      (id: string) => mounted.getSubLayerProps({id}),
+      new Set()
+    );
+    return labels;
+  }
+
+  test("labels do not cast deck.gl shadows in 'deck' mode", () => {
+    const labels = renderLabels('deck');
+    expect(labels.constructor.layerName).toBe('MVTLabelLayer');
+    expect(labels.props.shadowEnabled).toBe(false);
+  });
+
+  test("labels keep their props in 'style' mode", () => {
+    expect(renderLabels('style').props.shadowEnabled).not.toBe(false);
+  });
+});
