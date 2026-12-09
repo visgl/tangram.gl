@@ -7,7 +7,8 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {describe, expect, test} from 'vitest';
+import {describe, expect, test, vi} from 'vitest';
+import {testLayerAsync} from '@deck.gl/test-utils/vitest';
 import {
   DEFAULT_FILL_EXTRUSION_LIGHT,
   FillExtrusionLightingExtension,
@@ -338,6 +339,102 @@ describe('extrusionLighting at runtime', () => {
     const [fill, extrusion] = after;
     expect(fill.props.shadowEnabled).toBe(false);
     expect(hasLightingExtension(extrusion)).toBe(false);
+  });
+});
+
+describe('extrusionLighting on a mounted BasemapLayer', () => {
+  test("a loaded tile's sublayers follow a change from 'style' to 'deck' and back", async () => {
+    // A GeoJSON source, so that the tiles are cut locally and load without a network.
+    const style = {
+      version: 8,
+      sources: {
+        geo: {
+          type: 'geojson',
+          data: {
+            type: 'FeatureCollection',
+            features: [
+              {
+                type: 'Feature',
+                geometry: {
+                  type: 'Polygon',
+                  coordinates: [
+                    [
+                      [-0.001, -0.001],
+                      [0.001, -0.001],
+                      [0.001, 0.001],
+                      [-0.001, 0.001],
+                      [-0.001, -0.001]
+                    ]
+                  ]
+                },
+                properties: {}
+              }
+            ]
+          }
+        }
+      },
+      layers: [
+        {id: 'land-fill', type: 'fill', source: 'geo'},
+        {id: 'building-3d', type: 'fill-extrusion', source: 'geo'}
+      ]
+    };
+    const viewport = new WebMercatorViewport({
+      width: 100,
+      height: 100,
+      longitude: 0,
+      latitude: 0,
+      zoom: 15.6
+    });
+    // The sublayers of the loaded tiles for one style layer (`renderSubLayers` output).
+    const tileLayers = (layer: any, styleLayerId: string) =>
+      layer.context.layerManager
+        .getLayers()
+        .filter((sublayer: any) => sublayer.id.endsWith(JSON.stringify(styleLayerId)));
+    const checks: string[] = [];
+    const expectMode = (layer: any, mode: 'style' | 'deck') => {
+      const fills = tileLayers(layer, 'land-fill');
+      const extrusions = tileLayers(layer, 'building-3d');
+      expect(fills.length, `${mode} fills`).toBeGreaterThan(0);
+      expect(extrusions.length, `${mode} extrusions`).toBeGreaterThan(0);
+      for (const fill of fills) {
+        expect(fill.props.shadowEnabled, `${mode} ${fill.id}`).toBe(mode === 'deck' ? false : undefined);
+      }
+      for (const extrusion of extrusions) {
+        expect(hasLightingExtension(extrusion), `${mode} ${extrusion.id}`).toBe(mode === 'style');
+      }
+      checks.push(mode);
+    };
+    await testLayerAsync({
+      Layer: BasemapLayer,
+      createSpy: (obj: any, method: string) => vi.spyOn(obj, method),
+      resetSpy: spy => {
+        if ('mockClear' in spy && typeof spy.mockClear === 'function') spy.mockClear();
+      },
+      onError: error => {
+        throw error;
+      },
+      testCases: [
+        {
+          title: "'style'",
+          props: {id: 'basemap', style, extrusionLighting: 'style'},
+          viewport,
+          onAfterUpdate: ({layer}) => {
+            if (layer.isLoaded) expectMode(layer, 'style');
+          }
+        },
+        {
+          title: "'deck'",
+          updateProps: {extrusionLighting: 'deck'},
+          onAfterUpdate: ({layer}) => expectMode(layer, 'deck')
+        },
+        {
+          title: "back to 'style'",
+          updateProps: {extrusionLighting: 'style'},
+          onAfterUpdate: ({layer}) => expectMode(layer, 'style')
+        }
+      ]
+    });
+    expect(checks).toEqual(['style', 'deck', 'style']);
   });
 });
 
