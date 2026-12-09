@@ -280,6 +280,74 @@ describe('LabelTextLayer in the browser', () => {
     expect(ink).toEqual([0, 0]);
   });
 
+  test('at a new zoom step, places again only the glyphs of the labels the placement shows', async () => {
+    // Two labels along lines: the placement shows the first and hides the second.
+    const placed: string[] = [];
+    const visibility = {values: new Uint8Array(8), placements: 1};
+    visibility.values[0] = 255;
+    const labelPlacement = {getVisibility: () => visibility};
+    const layer = new LabelTextLayer({
+      id: 'text',
+      ...PROPS,
+      data: [
+        {position: [0, 0], text: 'Shown', slot: 0},
+        {position: [0, 20], text: 'Hidden', slot: 1}
+      ],
+      getPlacementSlot: (d: any) => d.slot,
+      getLineGlyphs: (d: any) => {
+        placed.push(d.text);
+        return new Float32Array(Array.from(d.text as string).length * 4);
+      },
+      getLineGlyphKey: (viewport: any) => String(viewport.zoom),
+      _subLayerProps: {characters: {labelPlacement}}
+    } as any);
+    parent = document.createElement('div');
+    document.body.append(parent);
+    await new Promise<void>((resolve, reject) => {
+      deck = new Deck({
+        parent: parent!,
+        width: WIDTH,
+        height: HEIGHT,
+        useDevicePixels: false,
+        deviceProps: {adapters: [webgl2Adapter]},
+        views: new OrthographicView({id: 'text-test'}),
+        viewState: {target: [0, 0, 0], zoom: 0},
+        layers: [layer],
+        onAfterRender: () => {
+          const layers = (deck as any)?.layerManager?.getLayers() || [];
+          if (layers.length && layers.every((l: any) => l.isLoaded)) {
+            resolve();
+          }
+        },
+        onError: reject
+      });
+    });
+    const drawn = (props: Record<string, unknown> = {}) =>
+      new Promise<void>(resolve => {
+        deck!.setProps({...props, onAfterRender: () => resolve()});
+        deck!.redraw('line glyphs');
+      });
+    // The rows' first glyphs are placed for every row, shown or not.
+    expect(placed).toContain('Hidden');
+
+    // Another zoom step: the shown label's glyphs alone are placed again.
+    placed.length = 0;
+    await drawn({viewState: {target: [0, 0, 0], zoom: 0.5}});
+    expect(placed).toEqual(['Shown']);
+
+    // The same step, no new placement: nothing is placed again.
+    placed.length = 0;
+    await drawn();
+    expect(placed).toEqual([]);
+
+    // A new placement shows the second label: its glyphs are placed at the step it is drawn at.
+    visibility.values[4] = 255;
+    visibility.placements = 2;
+    placed.length = 0;
+    await drawn();
+    expect(placed).toEqual(['Shown', 'Hidden']);
+  });
+
   test('a label whose glyphs are placed along a line is picked by its glyphs, not its box', async () => {
     // The glyphs right of the anchor, 8 pixels apart, off the left half of the straight label's box.
     const props = {
