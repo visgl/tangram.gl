@@ -34,11 +34,14 @@ import type {ShaderInjection, ShaderPlugin} from '@luma.gl/shaders';
 import {describe, expect, test} from 'vitest';
 import {CircleBlurExtension, createCircleSubLayer} from '../src/circle-layer';
 import {FillExtrusionLightingExtension} from '../src/fill-extrusion-lighting-extension';
+import {FillExtrusionPatternExtension} from '../src/fill-extrusion-pattern-extension';
+import {FillOutlineLayer} from '../src/fill-outline-layer';
 import {FillPatternExtension, FillTranslateExtension} from '../src/fill-style-extensions';
 import {GlobeHorizonExtension} from '../src/globe-horizon-extension';
 import {LabelCharactersLayer} from '../src/label-text-layer';
 import {LineBlurExtension} from '../src/line-blur-extension';
 import {RasterColorExtension} from '../src/raster-color-extension';
+import {SdfIconExtension} from '../src/sdf-icon-extension';
 import {TextHaloBlurExtension} from '../src/text-halo-blur-extension';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 
@@ -390,6 +393,27 @@ describe('shader injection targets in the installed deck.gl', () => {
     });
   });
 
+  test('SdfIconExtension: the icon alpha statement of IconLayer', () => {
+    const extension = new SdfIconExtension();
+    const shaders = getModelShaders(IconLayer, {extensions: [extension]}, extension);
+    expectInjectionsApplied({
+      extensionName: 'SdfIconExtension',
+      layerName: 'IconLayer',
+      injections: shaders.injections,
+      shaders: shaders[0]
+    });
+    const [base] = getModelShaders(IconLayer, {});
+    expectNames('SdfIconExtension', 'IconLayer', base, {
+      vs: ['project.devicePixelRatio'],
+      fs: ['texColor', 'vColor', 'layer.opacity', 'color', 'a', 'icon.alphaCutoff']
+    });
+    // The alpha is replaced before the cutoff discards the fragment.
+    const {fs} = shaders[0];
+    expect(fs.indexOf('sdfIcon_alpha * layer.opacity')).toBeLessThan(
+      fs.indexOf('a < icon.alphaCutoff')
+    );
+  });
+
   for (const Layer of [MultiIconLayer, TextBackgroundLayer, IconLayer] as any[]) {
     test(`GlobeHorizonExtension: DECKGL_FILTER_GL_POSITION of ${Layer.layerName}`, () => {
       const extension = new GlobeHorizonExtension();
@@ -506,6 +530,27 @@ describe('shader injection targets in the installed deck.gl', () => {
     }
   );
 
+  test.each([false, true])(
+    'ZoomPaintExtension: the size, color and main hooks of FillOutlineLayer (composite: %s)',
+    composite => {
+      const extension = new ZoomPaintExtension({composite, packedPath: false});
+      const props = {getPath: (datum: typeof POINT) => datum.path};
+      const shaderSets = getModelShaders(FillOutlineLayer, {...props, extensions: [extension]}, extension);
+      for (const shaders of shaderSets) {
+        expectInjectionsApplied({
+          extensionName: 'ZoomPaintExtension',
+          layerName: 'FillOutlineLayer',
+          injections: shaderSets.injections,
+          shaders
+        });
+      }
+      const [base] = getModelShaders(FillOutlineLayer, props);
+      expectNames('ZoomPaintExtension', 'FillOutlineLayer', base, {
+        vs: ['instanceStrokeWidths', 'path.widthScale', 'path.widthUnits', 'uniform pathUniforms']
+      });
+    }
+  );
+
   test('FillPatternExtension: DECKGL_FILTER_GL_POSITION of SolidPolygonLayer', () => {
     const extension = new FillPatternExtension();
     const props = {getPolygon: (d: any) => d.polygon};
@@ -596,7 +641,54 @@ describe('shader injection targets in the installed deck.gl', () => {
     });
   });
 
-  for (const Layer of [SolidPolygonLayer, PathLayer] as any[]) {
+  test('FillExtrusionPatternExtension: main, DECKGL_FILTER_GL_POSITION and DECKGL_FILTER_COLOR of extruded SolidPolygonLayer', () => {
+    const extension = new FillExtrusionPatternExtension();
+    const pattern = new FillPatternExtension();
+    const lighting = new FillExtrusionLightingExtension();
+    const props = {getPolygon: (d: any) => d.polygon, extruded: true, getElevation: 10};
+    const shaderSets = getModelShaders(
+      SolidPolygonLayer,
+      {...props, extensions: [pattern, lighting, extension]},
+      extension
+    );
+    const baseSets = getModelShaders(SolidPolygonLayer, {...props, extensions: [pattern, lighting]});
+    shaderSets.forEach((shaders, index) => {
+      expectInjectionsApplied({
+        extensionName: 'FillExtrusionPatternExtension',
+        layerName: 'SolidPolygonLayer',
+        injections: shaderSets.injections,
+        shaders
+      });
+      const walls = shaders.vs.includes('#define IS_SIDE_VERTEX');
+      expectNames('FillExtrusionPatternExtension', 'SolidPolygonLayer', baseSets[index], {
+        vs: [
+          ...(walls ? ['positions', 'vertexPositions', 'elevations', 'RING_WINDING_ORDER_CW'] : []),
+          'fill_uv',
+          'fillPatternScales',
+          'fillPatternFrames',
+          'fillPatternOffsets',
+          'fill.patternUnitScale',
+          'fill.patternEnabled'
+        ]
+      });
+      // The walls' pattern replaces the one FillStyleExtension and the globe placement set.
+      const position = getHookBody(shaders.vs, 'DECKGL_FILTER_GL_POSITION');
+      expect(position.indexOf('globePattern_')).toBeGreaterThanOrEqual(0);
+      expect(position.indexOf('globePattern_')).toBeLessThan(
+        position.indexOf('fillExtrusionPattern_distance')
+      );
+      // The light is kept before the pattern replaces the color, and multiplies it after.
+      const color = getHookBody(shaders.fs, 'DECKGL_FILTER_COLOR');
+      const patternAt = color.indexOf('fill_blendOverBackground');
+      expect(patternAt).toBeGreaterThan(0);
+      expect(color.indexOf('vec3 fillExtrusionPattern_light = color.rgb')).toBeLessThan(patternAt);
+      expect(color.indexOf('color.rgb *= fillExtrusionPattern_light')).toBeGreaterThan(patternAt);
+      // The light shades a white surface for the pattern.
+      expect(shaders.vs).toMatch(/#define\s+FILL_EXTRUSION_PATTERN\b/);
+    });
+  });
+
+  for (const Layer of [SolidPolygonLayer, PathLayer, FillOutlineLayer] as any[]) {
     test(`FillTranslateExtension: DECKGL_FILTER_GL_POSITION of ${Layer.layerName}`, () => {
       const extension = new FillTranslateExtension();
       const props = {
@@ -655,7 +747,6 @@ describe('shader injection targets in the installed deck.gl', () => {
       },
       features: [{geometry: {type: 'Point', coordinates: [0, 0]}, properties: {radius: 4}}],
       zoom: 15,
-      globe: false,
       parameters: {}
     })!;
     const [{vs, fs}] = getModelShaders(circle.constructor, {...circle.props, id: 'circle-shaders'});

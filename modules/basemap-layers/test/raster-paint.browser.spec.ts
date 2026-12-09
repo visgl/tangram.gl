@@ -8,20 +8,30 @@
 
 import {Deck, OrthographicView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
-import {afterEach, describe, expect, test} from 'vitest';
+import {afterEach, describe, expect, test, vi} from 'vitest';
 import {SolidPolygonLayer} from '@deck.gl/layers';
 import {getBasemapLayers} from '../src/index';
+import {createStableFrameWait} from './stable-frame';
 
 const SIZE = 128;
 /** The color of the test image. */
 const COLOR = [200, 80, 40];
 
+// A busy browser can draw about one frame a second: give the waits below time.
+vi.setConfig({testTimeout: 60_000});
+
 let deck: Deck<any> | null = null;
 let parent: HTMLDivElement | null = null;
+const stableFrames = createStableFrameWait({
+  getDeck: () => deck,
+  width: SIZE,
+  background: '#ffffff'
+});
 
 afterEach(() => {
   deck?.finalize();
   deck = null;
+  stableFrames.cancel();
   parent?.remove();
   parent = null;
 });
@@ -65,41 +75,23 @@ function rasterTile(paint: Record<string, unknown>, image: HTMLCanvasElement) {
 }
 
 /** Renders layers on a white canvas and returns the first frame drawn after they load. */
-function render(layers: unknown[]) {
+function render(layers: unknown[]): Promise<ImageData> {
   parent = document.createElement('div');
   document.body.append(parent);
-  return new Promise<ImageData>((resolve, reject) => {
-    const timeout = window.setTimeout(() => reject(new Error('Timed out rendering')), 10_000);
-    deck = new Deck({
-      parent,
-      width: SIZE,
-      height: SIZE,
-      useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
-      views: new OrthographicView({id: 'flat'}),
-      initialViewState: {target: [0, 0, 0], zoom: 0},
-      layers: layers as any,
-      onAfterRender: () => {
-        const loaded = (deck as any)?.layerManager?.getLayers() || [];
-        if (!loaded.length || loaded.some((layer: any) => !layer.isLoaded)) {
-          return;
-        }
-        const copy = document.createElement('canvas');
-        copy.width = SIZE;
-        copy.height = SIZE;
-        const context = copy.getContext('2d')!;
-        context.fillStyle = '#ffffff';
-        context.fillRect(0, 0, SIZE, SIZE);
-        context.drawImage(deck!.getCanvas()!, 0, 0);
-        window.clearTimeout(timeout);
-        resolve(context.getImageData(0, 0, SIZE, SIZE));
-      },
-      onError: error => {
-        window.clearTimeout(timeout);
-        reject(error);
-      }
-    });
+  const frame = stableFrames.waitForStableFrame({frames: 1, timeout: 30_000});
+  deck = new Deck({
+    parent,
+    width: SIZE,
+    height: SIZE,
+    useDevicePixels: false,
+    deviceProps: {adapters: [webgl2Adapter]},
+    views: new OrthographicView({id: 'flat'}),
+    initialViewState: {target: [0, 0, 0], zoom: 0},
+    layers: layers as any,
+    ...stableFrames.deckProps,
+    onError: stableFrames.fail
   });
+  return frame;
 }
 
 function pixel(image: ImageData, x: number, y: number): number[] {

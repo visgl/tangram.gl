@@ -31,7 +31,17 @@ const config = getVitestConfig({
         {find: '@maplibre-test/path-interpolator',
           replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/symbol/path_interpolator.ts', import.meta.url))},
         {find: '@maplibre-test/merge-lines',
-          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/symbol/merge_lines.ts', import.meta.url))}
+          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/symbol/merge_lines.ts', import.meta.url))},
+        // The cross-fade of `*-pattern` images: MapLibre's zoom history, evaluation and the
+        // pattern positions a fill draws with.
+        {find: '@maplibre-test/zoom-history',
+          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/style/zoom_history.ts', import.meta.url))},
+        {find: '@maplibre-test/evaluation-parameters',
+          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/style/evaluation_parameters.ts', import.meta.url))},
+        {find: '@maplibre-test/properties',
+          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/style/properties.ts', import.meta.url))},
+        {find: '@maplibre-test/pattern-positions',
+          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/render/update_pattern_positions_in_program.ts', import.meta.url))}
       ]
     },
     optimizeDeps: {include: [

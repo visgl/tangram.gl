@@ -29,8 +29,8 @@ alongside that older release is not a supported migration.
 ## From the legacy Tangram package
 
 The old root package published the renderer as `tangram`. In this integration
-line, the renderer and adapter are separate private workspaces, not npm releases.
-Build a clone before importing them:
+line, the renderer and adapter are separate packages. Both are alpha releases on npm,
+under the `beta` tag. To work from a clone, build it before importing them:
 
 ```sh
 yarn install --immutable

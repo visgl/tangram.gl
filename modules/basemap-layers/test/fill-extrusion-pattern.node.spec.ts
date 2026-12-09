@@ -1,0 +1,252 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+/* eslint-disable import/no-extraneous-dependencies */
+import {describe, expect, test} from 'vitest';
+import {FillExtrusionLightingExtension} from '../src/fill-extrusion-lighting-extension';
+import {
+  FILL_EXTRUSION_PATTERN_HEIGHT_SCALE,
+  FillExtrusionPatternExtension,
+  getWallDistances
+} from '../src/fill-extrusion-pattern-extension';
+import {FillPatternExtension} from '../src/fill-style-extensions';
+import {getBasemapLayers} from '../src/globe-layers';
+import type {SpriteAtlas, SpriteIconMappingEntry} from '../src/sprite';
+
+function entry(pixelRatio = 1): SpriteIconMappingEntry {
+  return {x: 0, y: 0, width: 16, height: 16, mask: false, pixelRatio};
+}
+
+const DEFAULT_SPRITE: SpriteAtlas = {
+  id: 'default',
+  image: {name: 'default image'} as any,
+  mapping: {bricks: entry(2), tiles: entry(1)}
+};
+const BASE_SPRITE: SpriteAtlas = {
+  id: 'base',
+  image: {name: 'base image'} as any,
+  mapping: {glass: entry(1)}
+};
+const SPRITES = [DEFAULT_SPRITE, BASE_SPRITE];
+
+function building(properties: Record<string, unknown> = {}) {
+  return {
+    type: 'Feature',
+    geometry: {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [0, 0],
+          [1, 0],
+          [1, 1],
+          [0, 0]
+        ]
+      ]
+    },
+    properties
+  };
+}
+
+/** Renders one fill-extrusion style layer for one tile and returns its sublayers. */
+function renderExtrusions(
+  paint: Record<string, unknown>,
+  features: unknown[] = [building()],
+  {zoom = 15, spriteAtlases = SPRITES}: {zoom?: number; spriteAtlases?: SpriteAtlas[] | null} = {}
+): any[] {
+  const vectorLayer: any = getBasemapLayers({
+    idPrefix: 'test',
+    mode: 'map',
+    zoom,
+    spriteAtlases,
+    styleDefinition: {
+      version: 8,
+      sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+      layers: [
+        {
+          id: 'building',
+          type: 'fill-extrusion',
+          source: 'tiles',
+          paint: {'fill-extrusion-height': 20, ...paint}
+        }
+      ]
+    } as any
+  }).find(layer => layer.id === 'test-tiles');
+  return [
+    vectorLayer.props.renderSubLayers({
+      id: 'test-tile',
+      data: features,
+      tile: {index: {x: 0, y: 0, z: Math.floor(zoom)}}
+    })
+  ]
+    .flat(2)
+    .filter(Boolean);
+}
+
+function extensionTypes(layer: any): unknown[] {
+  return layer.props.extensions.map((extension: object) => extension.constructor);
+}
+
+describe('fill-extrusion-pattern', () => {
+  test('draws the image from the sprite on the roofs and walls, shaded by the light', () => {
+    const [, layer] = renderExtrusions({
+      'fill-extrusion-pattern': 'bricks',
+      'fill-extrusion-color': '#ff0000',
+      'fill-extrusion-opacity': 0.5
+    });
+    // The pattern comes before the light, which shades it in the fragment stage on WebGPU.
+    expect(extensionTypes(layer)).toEqual([
+      FillPatternExtension,
+      FillExtrusionLightingExtension,
+      FillExtrusionPatternExtension
+    ]);
+    expect(layer.props.extruded).toBe(true);
+    expect(layer.props.fillPatternAtlas).toBe(DEFAULT_SPRITE.image);
+    expect(layer.props.fillPatternMapping).toBe(DEFAULT_SPRITE.mapping);
+    expect(layer.props.fillPatternMask).toBe(false);
+    expect(layer.props.fillPatternSizeUnits).toBe('common');
+    expect(layer.props.getFillPattern).toBe('bricks');
+    // The image replaces fill-extrusion-color; the opacity is the layer's, as for solid colors.
+    expect(layer.props.getFillColor).toEqual([255, 255, 255, 255]);
+    expect(layer.props.opacity).toBe(0.5);
+  });
+
+  test('the pattern is one CSS pixel per image pixel at the integer zoom', () => {
+    const [, layer] = renderExtrusions({'fill-extrusion-pattern': 'bricks'}, [building()], {
+      zoom: 15.6
+    });
+    expect(layer.props.getFillPatternScale).toBe(2 ** -15 / 2);
+  });
+
+  test('a missing image, or sprites still loading, draw nothing', () => {
+    expect(renderExtrusions({'fill-extrusion-pattern': 'missing'})).toEqual([]);
+    expect(
+      renderExtrusions({'fill-extrusion-pattern': 'bricks'}, [building()], {spriteAtlases: null})
+    ).toEqual([]);
+  });
+
+  test('a data-driven pattern draws one sublayer per sprite', () => {
+    const features = [
+      building({pattern: 'bricks'}),
+      building({pattern: 'base:glass'}),
+      building({pattern: 'missing'}),
+      building({pattern: 'tiles'})
+    ];
+    const layers = renderExtrusions({'fill-extrusion-pattern': ['get', 'pattern']}, features);
+    // First the depth of every sprite's buildings, then their colors.
+    expect(layers.map(layer => layer.id)).toEqual([
+      'test-tile-"building"-pattern-0-depth',
+      'test-tile-"building"-pattern-1-depth',
+      'test-tile-"building"-pattern-0',
+      'test-tile-"building"-pattern-1'
+    ]);
+    expect(layers[2].props.data).toEqual([features[0], features[3]]);
+    expect(layers[3].props.data).toEqual([features[1]]);
+  });
+
+  test('draws the depth of all patterned extrusions before their colors, as MapLibre does', () => {
+    const [depth, drawn] = renderExtrusions({'fill-extrusion-pattern': 'bricks'});
+    expect(depth.id).toBe(`${drawn.id}-depth`);
+    // Only depth, before the drawn sublayers of the style layer in every tile.
+    expect(depth.props.parameters.colorMask).toBe(0);
+    expect(depth.props.pickable).toBe(false);
+    expect(depth.props.styleLayerIndex).toBe((drawn.props.styleLayerIndex ?? 0) - 0.5);
+    expect(drawn.props.parameters.colorMask).toBeUndefined();
+    expect(drawn.props.parameters.depthCompare).toBe('less-equal');
+    // The same vertex shader, so that both passes compute the same depth.
+    expect(depth.props.extensions).toEqual(drawn.props.extensions);
+    expect(depth.props.data).toBe(drawn.props.data);
+  });
+
+  test('a patterned extrusion has an id of its own, also with one sprite', () => {
+    // deck.gl initializes an extension's attributes only on a new layer: a style that adds a
+    // pattern to an extrusion must not hand the pattern to the extrusion's earlier sublayer.
+    const [plain] = renderExtrusions({'fill-extrusion-color': '#ff0000'});
+    const patterned = renderExtrusions({'fill-extrusion-pattern': 'bricks'});
+    expect(patterned.length).toBeGreaterThan(0);
+    for (const layer of patterned) {
+      expect(layer.id).not.toBe(plain.id);
+    }
+    expect(patterned.map(layer => layer.id)).toContain('test-tile-"building"-pattern-0');
+  });
+
+  test('an extrusion without a pattern keeps its color and extensions', () => {
+    const [layer] = renderExtrusions({'fill-extrusion-color': '#ff0000'});
+    expect(extensionTypes(layer)).toEqual([FillExtrusionLightingExtension]);
+    expect(layer.props.getFillColor).toEqual([255, 0, 0, 255]);
+  });
+});
+
+describe('getWallDistances', () => {
+  const flat = (positions: ArrayLike<number>, index: number) => [
+    positions[index * 3],
+    positions[index * 3 + 1]
+  ];
+
+  test('measures each wall from the start of its ring', () => {
+    // A 3 by 4 rectangle, closed, then a second ring.
+    const positions = [0, 0, 0, 3, 0, 0, 3, 4, 0, 0, 4, 0, 0, 0, 0, 10, 10, 5, 11, 10, 5, 10, 10, 5];
+    const vertexValid = [1, 1, 1, 1, 0, 1, 1, 0];
+    expect([...getWallDistances(positions, vertexValid, flat)]).toEqual([
+      0, 3, 3, 7, 7, 10, 10, 14, 14, 14, 0, 1, 1, 2, 2, 2
+    ]);
+  });
+
+  test('measures a wall across the antimeridian the short way round', () => {
+    // On a globe, positions are measured in Web Mercator from their longitude, which jumps from
+    // 180 to -180: x from 512 to 0 common units.
+    const positions = [511.5, 0, 0, 0.5, 0, 0, 0.5, 1, 0, 511.5, 1, 0, 511.5, 0, 0];
+    expect([...getWallDistances(positions, [1, 1, 1, 1, 0], flat)]).toEqual([
+      0, 1, 1, 2, 2, 3, 3, 4, 4, 4
+    ]);
+  });
+
+  test('reads only the vertices in use of a pooled buffer', () => {
+    // deck.gl reuses typed arrays: past the vertices in use, a buffer holds older values.
+    const positions = [0, 0, 0, 3, 0, 0, 0, 0, 0, 1e9, 1e9, 0];
+    const vertexValid = [1, 1, 0, 1];
+    const project = (values: ArrayLike<number>, index: number) => {
+      if (values[index * 3] > 1e6) {
+        throw new Error('invalid latitude');
+      }
+      return flat(values, index);
+    };
+    expect([...getWallDistances(positions, vertexValid, project, 3)]).toEqual([0, 3, 3, 6, 6, 6]);
+  });
+
+  test('handles no positions', () => {
+    expect(getWallDistances([], [], flat)).toEqual(new Float32Array(0));
+  });
+});
+
+describe('FillExtrusionPatternExtension', () => {
+  const extension = new FillExtrusionPatternExtension();
+  const layerOn = (type: string, extruded = true): any => ({
+    context: {device: {type}},
+    state: {polygonTesselator: {}},
+    props: {extruded}
+  });
+
+  test('applies to extruded polygons only', () => {
+    expect(extension.isEnabled(layerOn('webgl'))).toBe(true);
+    expect(extension.isEnabled(layerOn('webgpu'))).toBe(true);
+    expect(extension.isEnabled(layerOn('webgl', false))).toBe(false);
+  });
+
+  test('adds GLSL on WebGL and WGSL on WebGPU, and the pattern shading of the light', () => {
+    const webgl = extension.getShaders.call(layerOn('webgl'), extension);
+    const webgpu = extension.getShaders.call(layerOn('webgpu'), extension);
+    expect(webgl.defines).toEqual({FILL_EXTRUSION_PATTERN: 1});
+    expect(webgpu.defines).toEqual({FILL_EXTRUSION_PATTERN: 1});
+    expect(webgl.plugins[0].module.vs).toContain('in vec2 fillExtrusionPatternDistances;');
+    expect(webgpu.plugins[0].vertexInputs).toEqual({fillExtrusionPatternDistances: 'vec2<f32>'});
+    const scale = FILL_EXTRUSION_PATTERN_HEIGHT_SCALE.toExponential();
+    for (const [plugin, language] of [
+      [webgl.plugins[0], 'glsl'],
+      [webgpu.plugins[0], 'wgsl']
+    ]) {
+      const source = plugin.injections.map((injection: any) => injection[language]).join('');
+      expect(source).toContain(`fillExtrusionPattern_height * ${scale}`);
+    }
+  });
+});

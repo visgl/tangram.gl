@@ -1,0 +1,249 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+/* eslint-disable import/no-extraneous-dependencies */
+// A fill's antialiasing outline (`fill-antialias`) is drawn as MapLibre GL JS draws it: each edge of
+// each ring on its own, as an aliased line, without the triangles of a stroke's joins and caps, and
+// in one draw without instancing.
+import {testLayer} from '@deck.gl/test-utils/vitest';
+import {PathLayer} from '@deck.gl/layers';
+import {NullDevice} from '@luma.gl/core/test-utils';
+import {describe, expect, test} from 'vitest';
+import {FillOutlineLayer} from '../src/fill-outline-layer';
+import {FillTranslateExtension} from '../src/fill-style-extensions';
+import {getBasemapLayers} from '../src/index.ts';
+
+const SOURCES = {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}};
+
+/** A closed ring of four edges, and a feature with a hole: eight edges in two rings. */
+const FEATURES = [
+  {
+    type: 'Feature',
+    geometry: {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [0, 0],
+          [1, 0],
+          [1, 1],
+          [0, 1],
+          [0, 0]
+        ]
+      ]
+    },
+    properties: {layerName: 'park', color: '#00ff00'}
+  },
+  {
+    type: 'Feature',
+    geometry: {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [2, 0],
+          [5, 0],
+          [5, 3],
+          [2, 3],
+          [2, 0]
+        ],
+        [
+          [3, 1],
+          [4, 1],
+          [4, 2],
+          [3, 2],
+          [3, 1]
+        ]
+      ]
+    },
+    properties: {layerName: 'park', color: '#0000ff'}
+  }
+];
+/** The edges of the rings of `FEATURES`. */
+const EDGE_COUNT = 12;
+
+/** Renders a fill style layer for one tile and returns its geometry layer. */
+function fillLayerFor(paint: Record<string, unknown>): any {
+  const vectorLayer: any = getBasemapLayers({
+    idPrefix: 'test',
+    mode: 'map',
+    zoom: 12,
+    styleDefinition: {
+      version: 8,
+      sources: SOURCES,
+      layers: [{id: 'park', type: 'fill', source: 'tiles', 'source-layer': 'park', paint}]
+    } as any
+  }).find(layer => layer.id === 'test-tiles');
+  const layers = [
+    vectorLayer.props.renderSubLayers({
+      id: 'test-tiles-tile',
+      data: FEATURES,
+      tile: {index: {x: 0, y: 0, z: 12}}
+    })
+  ].flat(3);
+  expect(layers).toHaveLength(1);
+  return layers[0];
+}
+
+const SUBLAYER_IDS = ['polygons-fill', 'polygons-stroke', 'linestrings'];
+
+type Drawn = {
+  /** The primitive sublayers, by the id GeoJsonLayer gives them. */
+  sublayers: Record<string, any>;
+};
+
+/** Initializes a fill's geometry layer on a WebGL test device and returns its sublayers. */
+function initialize(paint: Record<string, unknown>): Drawn {
+  const layer = fillLayerFor(paint);
+  const device = new NullDevice({_cachePipelines: false});
+  Object.defineProperty(device, 'type', {value: 'webgl'});
+  const drawn: Drawn = {sublayers: {}};
+  try {
+    testLayer({
+      Layer: layer.constructor,
+      device,
+      draw: false,
+      onError: error => {
+        throw error;
+      },
+      testCases: [
+        {
+          title: 'initializes the fill',
+          props: {
+            ...layer.props,
+            // A tile layer hands its sublayers its own extensions, by default none.
+            extensions: layer.props.extensions ?? [],
+            data: FEATURES,
+            coordinateOrigin: [0, 0, 0],
+            coordinateSystem: 'default',
+            opacity: 1,
+            visible: true
+          },
+          onAfterUpdate: ({subLayers}: {subLayers: any[]}) => {
+            for (const sublayer of subLayers) {
+              const id = SUBLAYER_IDS.find(suffix => sublayer.id.endsWith(suffix));
+              drawn.sublayers[id ?? sublayer.id] = sublayer;
+            }
+          }
+        }
+      ]
+    });
+  } finally {
+    device.destroy();
+  }
+  return drawn;
+}
+
+describe('FillOutlineLayer', () => {
+  test('draws each edge of each ring as two triangles, in one draw without instances', () => {
+    const {sublayers} = initialize({'fill-color': '#ff0000'});
+    const outline = sublayers['polygons-stroke'];
+    expect(outline).toBeInstanceOf(FillOutlineLayer);
+    const [model] = outline.getModels();
+    expect(model.topology).toBe('triangle-list');
+    expect(model.isInstanced).toBe(false);
+    const attributes = outline.getAttributeManager().getAttributes();
+    expect(attributes.indices.value).toHaveLength(6 * EDGE_COUNT);
+    expect(attributes.outlineStartPositions.value).toHaveLength(4 * 3 * EDGE_COUNT);
+    expect(outline.getNumInstances()).toBe(4 * EDGE_COUNT);
+    // Every attribute is read per vertex.
+    for (const layout of outline.getAttributeManager().getBufferLayouts({isInstanced: false})) {
+      expect(layout.stepMode, layout.name).toBe('vertex');
+    }
+    // The fill itself is unchanged.
+    expect(sublayers['polygons-fill'].constructor.layerName).toBe('SolidPolygonLayer');
+  });
+
+  test('gives each vertex the ends of its segment, in ring order', () => {
+    const {sublayers} = initialize({'fill-color': '#ff0000'});
+    const outline = sublayers['polygons-stroke'];
+    const attributes = outline.getAttributeManager().getAttributes();
+    const starts = attributes.outlineStartPositions.value;
+    const ends = attributes.outlineEndPositions.value;
+    // The edges of the first ring, from each vertex of the segment (4 per segment).
+    const edges = new Set<string>();
+    for (let vertex = 0; vertex < 4 * EDGE_COUNT; vertex++) {
+      const start = Array.from(starts.subarray(vertex * 3, vertex * 3 + 2));
+      const end = Array.from(ends.subarray(vertex * 3, vertex * 3 + 2));
+      edges.add(`${start.join(',')}>${end.join(',')}`);
+    }
+    expect(edges.size).toBe(EDGE_COUNT);
+    // The first ring's four edges join each corner to the next.
+    expect(starts[0] !== ends[0] || starts[1] !== ends[1]).toBe(true);
+    expect(Array.from(ends.subarray(0, 2))).toEqual(Array.from(starts.subarray(12, 14)));
+    // The four vertices of a segment carry the same ends.
+    expect(Array.from(starts.subarray(0, 3))).toEqual(Array.from(starts.subarray(9, 12)));
+    expect(Array.from(attributes.indices.value.subarray(0, 12))).toEqual([0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7]);
+  });
+
+  test('draws 6 indices of 4 vertices in one draw, where a PathLayer stroke draws 12 per instance', () => {
+    const {sublayers} = initialize({'fill-color': '#ff0000'});
+    const outline = sublayers['polygons-stroke'];
+    const device = new NullDevice({_cachePipelines: false});
+    Object.defineProperty(device, 'type', {value: 'webgl'});
+    let stroke = {instances: 0, verticesPerInstance: 0, isInstanced: false};
+    try {
+      testLayer({
+        Layer: PathLayer,
+        device,
+        draw: false,
+        onError: error => {
+          throw error;
+        },
+        testCases: [
+          {
+            title: 'strokes the same paths',
+            props: {id: 'stroke', data: outline.props.data, getPath: outline.props.getPath},
+            onAfterUpdate: ({layer}: {layer: any}) => {
+              const [model] = layer.getModels();
+              stroke = {
+                instances: layer.state.numInstances,
+                verticesPerInstance: model.vertexCount,
+                isInstanced: model.isInstanced
+              };
+            }
+          }
+        ]
+      });
+    } finally {
+      device.destroy();
+    }
+    // The stroke: an instance per tesselated position, the gaps between rings included.
+    expect(stroke.isInstanced).toBe(true);
+    expect(stroke.verticesPerInstance).toBe(12);
+    expect(stroke.instances).toBeGreaterThan(EDGE_COUNT);
+    expect(outline.getAttributeManager().getAttributes().indices.value.length).toBe(6 * EDGE_COUNT);
+  });
+
+  test('takes fill-outline-color per feature', () => {
+    const {sublayers} = initialize({
+      'fill-color': '#ff0000',
+      'fill-outline-color': ['get', 'color']
+    });
+    const outline = sublayers['polygons-stroke'];
+    expect(outline).toBeInstanceOf(FillOutlineLayer);
+    const colors = outline.getAttributeManager().getAttributes().instanceColors.value;
+    const colorOf = (vertex: number) => Array.from(colors.subarray(vertex * 4, vertex * 4 + 4)).join(',');
+    // The first feature's ring (4 edges), then the second feature's two rings (8 edges).
+    for (let vertex = 0; vertex < 4 * EDGE_COUNT; vertex++) {
+      expect(colorOf(vertex)).toBe(vertex < 16 ? '0,255,0,255' : '0,0,255,255');
+    }
+  });
+
+  test('moves with fill-translate', () => {
+    const {sublayers} = initialize({'fill-color': '#ff0000', 'fill-translate': [4, 2]});
+    const outline = sublayers['polygons-stroke'];
+    expect(outline).toBeInstanceOf(FillOutlineLayer);
+    expect(outline.props.extensions.some((ext: unknown) => ext instanceof FillTranslateExtension)).toBe(
+      true
+    );
+    expect(outline.props.fillTranslate).toEqual([4, 2]);
+    const [model] = outline.getModels();
+    expect(model.vs).toContain('fillTranslate_getPosition(geometry.position)');
+  });
+
+  test('is not drawn with fill-antialias false', () => {
+    const {sublayers} = initialize({'fill-color': '#ff0000', 'fill-antialias': false});
+    expect(sublayers['polygons-fill']).toBeDefined();
+    expect(sublayers['polygons-stroke']).toBeUndefined();
+  });
+});
