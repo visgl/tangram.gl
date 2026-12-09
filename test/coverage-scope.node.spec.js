@@ -115,7 +115,8 @@ describe('coverage scope guard', () => {
   test('includes shared map utilities in the authored inventory', () => {
     const sourceFiles = collectAuthoredSourceFiles('modules/map-utils/src');
     expect(sourceFiles.map(filePath => basename(filePath)).sort()).toEqual([
-      'arabic-shaping.ts', 'bidi.ts', 'canvas.ts', 'explicit.ts', 'screen-ray.ts', 'types.ts', 'viewport.ts'
+      'arabic-shaping.ts', 'bidi.ts', 'canvas.ts', 'explicit.ts', 'screen-ray.ts', 'types.ts', 'viewport.ts',
+      'web-mercator.ts'
     ]);
   });
 

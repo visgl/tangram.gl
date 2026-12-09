@@ -126,21 +126,19 @@ test('installed workspace dependencies cover the layer and optional WebXR source
   const xrPackage = JSON.parse(readFileSync(new URL('../examples/webxr/package.json', import.meta.url), 'utf8'));
   const layerPackage = JSON.parse(readFileSync(new URL('../modules/tangram-layers/package.json', import.meta.url), 'utf8'));
   const packageName = (name: string) => name.startsWith('@') ? name.split('/').slice(0, 2).join('/') : name.split('/')[0];
-  const sourceGraphs = [
-    {imports: packageImports, dependencies: deckPackage.dependencies},
-    {imports: webXRPackageImports, dependencies: {...layerPackage.dependencies, ...xrPackage.dependencies}}
-  ];
-  for (const {imports, dependencies} of sourceGraphs) {
+  function checkImports(imports: Set<string>, dependencies: Record<string, string>) {
     for (const name of imports) {
       const dependency = packageName(name);
       if (dependency === '@tangram.gl/map-utils') {
-        // The layer bundles this private workspace code.
+        // Both layer entries bundle the private workspace at build time.
         expect(layerPackage.devDependencies[dependency], name).toBe('workspace:*');
       } else {
         expect(dependencies[dependency], name).toBeDefined();
       }
     }
   }
+  checkImports(packageImports, deckPackage.dependencies);
+  checkImports(webXRPackageImports, {...layerPackage.dependencies, ...xrPackage.dependencies});
 });
 
 test.each(['deck', 'webxr', 'projected', 'terrain'])('%s standalone entry uses a built application, not an import map', name => {

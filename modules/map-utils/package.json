@@ -19,12 +19,17 @@
     "./viewport": {
       "types": "./dist/types/viewport.d.ts",
       "default": "./src/viewport.ts"
+    },
+    "./web-mercator": {
+      "types": "./dist/types/web-mercator.d.ts",
+      "default": "./src/web-mercator.ts"
     }
   },
   "scripts": {
-    "build:types": "node ../../scripts/build-package-types.mjs modules/map-utils screen-ray.ts text/canvas.ts text/explicit.ts viewport.ts"
+    "build:types": "node ../../scripts/build-package-types.mjs modules/map-utils screen-ray.ts text/canvas.ts text/explicit.ts viewport.ts web-mercator.ts"
   },
   "dependencies": {
+    "@math.gl/geospatial": "5.0.5",
     "bidi-js": "^1.1.0"
   },
   "peerDependencies": {
