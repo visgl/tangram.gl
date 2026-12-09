@@ -341,12 +341,19 @@ describe('LabelTextLayer in the browser', () => {
     await drawn();
     expect(placed).toEqual([]);
 
-    // A new placement shows the second label: its glyphs are placed at the step it is drawn at.
+    // A new placement shows the second label: its glyphs alone are placed, at the step it is drawn
+    // at. The first label's glyphs were placed at this step already.
     visibility.values[4] = 255;
     visibility.placements = 2;
     placed.length = 0;
     await drawn();
-    expect(placed).toEqual(['Shown', 'Hidden']);
+    expect(placed).toEqual(['Hidden']);
+
+    // Another placement that shows no label hidden at this step: nothing is placed again.
+    visibility.placements = 3;
+    placed.length = 0;
+    await drawn();
+    expect(placed).toEqual([]);
   });
 
   test('with a real placement, places the glyphs of a newly shown label in the frame that shows it', async () => {
