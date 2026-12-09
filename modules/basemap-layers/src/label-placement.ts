@@ -264,6 +264,8 @@ type ViewPlacement = {
   /** The slots the placement was made for (see `getSlotLayout`). */
   slotLayout: string;
   placedAt: number;
+  /** Counts the placements made, so that readers of `values` know when they changed. */
+  placements: number;
   /** The frame being drawn, and the viewports of it and of the frame before. */
   frame: number;
   frameViewport: Viewport | null;
@@ -385,6 +387,7 @@ export class LabelPlacement {
         revision: '',
         slotLayout: '',
         placedAt: Number.NEGATIVE_INFINITY,
+        placements: 0,
         frame: Number.NaN,
         frameViewport: null,
         lastViewport: null,
@@ -552,7 +555,18 @@ export class LabelPlacement {
     view.revision = revision;
     view.slotLayout = slotLayout;
     view.placedAt = now;
+    view.placements++;
     view.dirty = true;
+  }
+
+  /**
+   * The visibility of the last placement of the view `viewport` draws: four bytes per slot, text
+   * then icon (0 hidden), and the count of placements made, which changes when the values do. Null
+   * before the view's first placement.
+   */
+  getVisibility(viewport: Viewport): {values: Uint8Array; placements: number} | null {
+    const view = this.views.get(viewport.id);
+    return view?.placements ? {values: view.values, placements: view.placements} : null;
   }
 
   /**

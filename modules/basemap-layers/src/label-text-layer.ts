@@ -330,9 +330,11 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
     iconDefs?: WeakMap<object, CachedIconDefs>;
     /**
      * The view whose glyphs along lines the glyph attribute holds, and the `getLineGlyphKey` they
-     * were placed for (null when some rows were placed for another).
+     * were placed for (null when some rows were placed for another). `placements` is the label
+     * placement whose shown rows alone were placed (see `LabelPlacement.getVisibility`), or null when
+     * every row was.
      */
-    lineGlyphView?: {id: string; key: string | null};
+    lineGlyphView?: {id: string; key: string | null; placements: number | null};
     /** Glyphs along lines of the other views drawn, by view id, least recently drawn first. */
     lineGlyphViews?: Map<string, ViewLineGlyphs>;
     /** Counts the glyph attribute's updates, after which the other views' glyphs are placed again. */
@@ -446,9 +448,17 @@ ${HIDE_CHARACTER_BEFORE}`
       const held = this.state.lineGlyphView;
       let buffer: Buffer | null = null;
       if (!held || held.id === id) {
-        if (held?.key !== key) {
-          this.state.lineGlyphView = {id, key};
-          this.fillLineGlyphs(attribute, 0, Infinity);
+        // Only the rows the label placement shows are placed again: the others are not drawn, and
+        // are placed when a placement shows them. MapLibre GL JS also places only the shown labels
+        // along their lines at each frame.
+        const visibility = this.getLineGlyphVisibility();
+        if (
+          !held ||
+          held.key !== key ||
+          (held.placements !== null && held.placements !== visibility?.placements)
+        ) {
+          this.state.lineGlyphView = {id, key, placements: visibility?.placements ?? null};
+          this.fillLineGlyphs(attribute, 0, Infinity, undefined, visibility?.values);
           (attribute as any).updateSubBuffer({startOffset: 0, endOffset: attribute.value.length});
           LINE_GLYPH_ATTRIBUTE_STATS.refreshes++;
         }
@@ -462,6 +472,18 @@ ${HIDE_CHARACTER_BEFORE}`
       }
     }
     super.draw(params);
+  }
+
+  /**
+   * The text visibility of this layer's label placement in the current viewport, when its
+   * characters are hidden by it; null otherwise, and in picking passes.
+   */
+  getLineGlyphVisibility(): {values: Uint8Array; placements: number} | null {
+    const {labelPlacement, placementPart} = this.props as any;
+    if (!labelPlacement || placementPart || !this.context.viewport) {
+      return null;
+    }
+    return labelPlacement.getVisibility(this.context.viewport);
   }
 
   /**
@@ -540,24 +562,25 @@ ${HIDE_CHARACTER_BEFORE}`
     const held = this.state.lineGlyphView;
     // Rows left as they were hold the glyphs of the view and key the attribute held.
     const allRows = startRow <= 0 && !Number.isFinite(endRow);
-    this.state.lineGlyphView = {
-      id,
-      key: allRows || (held?.id === id && held.key === key) ? key : null
-    };
+    const kept = held?.id === id && held.key === key && held.placements === null;
+    this.state.lineGlyphView = {id, key: allRows || kept ? key : null, placements: null};
     this.fillLineGlyphs(attribute, startRow, endRow);
   }
 
   /**
    * Writes the `getLineGlyphs` values of rows `startRow` to `endRow` at the current viewport, into
-   * `output`, laid out as the attribute: by default, its value.
+   * `output`, laid out as the attribute: by default, its value. With `visibility`, a label
+   * placement's values, rows whose text it hides are left as they are.
    */
   fillLineGlyphs(
     attribute: Attribute,
     startRow: number,
     endRow: number,
-    output = attribute.value as Float32Array
+    output = attribute.value as Float32Array,
+    visibility?: Uint8Array
   ): void {
-    const {data, getIcon, getLineGlyphs} = this.props as any;
+    const {data, getIcon, getLineGlyphs, getPlacementSlot} = this.props as any;
+    const getSlot = visibility && typeof getPlacementSlot === 'function' ? getPlacementSlot : null;
     const {viewport} = this.context;
     const {iterable, objectInfo} = createIterable(data, startRow, endRow);
     for (const object of iterable) {
@@ -567,6 +590,12 @@ ${HIDE_CHARACTER_BEFORE}`
       const end = attribute.getVertexOffset(objectInfo.index + 1);
       if (end <= start || !getIcon(object, objectInfo)) {
         continue;
+      }
+      if (getSlot) {
+        const slot = getSlot(object, objectInfo);
+        if (slot >= 0 && !visibility![slot * 4]) {
+          continue;
+        }
       }
       const glyphs = getLineGlyphs(object, viewport) as Float32Array | null;
       if (glyphs && glyphs.length === end - start) {
