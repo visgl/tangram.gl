@@ -61,7 +61,7 @@
     "vitest": "^4.0.18"
   },
   "dependencies": {
-    "@loaders.gl/tiles": "5.0.3",
+    "@loaders.gl/tiles": "^5.0.3",
     "@mapbox/tiny-sdf": "^2.0.5",
     "@maplibre/geojson-vt": "^6.1.2",
     "@maplibre/maplibre-gl-style-spec": "^24.8.1",
@@ -80,7 +80,7 @@
     "@deck.gl/geo-layers": "10.0.0-alpha.3",
     "@deck.gl/layers": "10.0.0-alpha.3",
     "@deck.gl/mesh-layers": "10.0.0-alpha.3",
-    "@loaders.gl/core": "5.0.3",
+    "@loaders.gl/core": "^5.0.3",
     "@luma.gl/core": "10.0.0",
     "@luma.gl/engine": "10.0.0"
   }
