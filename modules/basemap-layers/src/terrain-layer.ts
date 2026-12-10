@@ -16,7 +16,7 @@ import {
 } from './hillshade-layer';
 import {basemapTilesetAdapter} from './projected-tileset';
 import {isTerrainTileInCullRect} from './terrain-culling';
-import {isProjectedViewport} from './projected-viewport';
+import {isProjectedViewport, lngLatToMercatorWorld, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import type {SourceTileBounds} from './source-tiles';
 import type {BasemapSource, ResolvedBasemapStyle} from './style-resolver';
 
@@ -468,9 +468,23 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
       const point = pointAt(z);
       return point && z - getSurfaceElevation(tiles, point[0], point[1]);
     };
+    let steps = 128;
+    const finestTile = tiles[0]?.tile;
+    if (finestTile && (!('pitch' in viewport) || viewport.pitch !== 0)) {
+      const topPoint = pointAt(top);
+      const bottomPoint = pointAt(bottom);
+      if (topPoint && bottomPoint) {
+        // The mesh grid is in Web Mercator. Step by at most about a cell of the finest tile
+        // so a pitched ray can meet a narrow ridge. Cap the work for rays near the horizon.
+        const [topX, topY] = lngLatToMercatorWorld(topPoint);
+        const [bottomX, bottomY] = lngLatToMercatorWorld(bottomPoint);
+        const distance = Math.hypot(bottomX - topX, bottomY - topY);
+        const cellSize = MERCATOR_WORLD_SIZE / (2 ** finestTile.index.z * MAX_MESH_SEGMENTS);
+        steps = Math.min(4096, Math.max(steps, Math.ceil(distance / cellSize)));
+      }
+    }
     // Walk down the ray from above the highest point to the first point under the surface, then
     // halve the step between them.
-    const steps = 128;
     let high = top;
     for (let step = 1; step <= steps; step++) {
       let low = top + ((bottom - top) * step) / steps;

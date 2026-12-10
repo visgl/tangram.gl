@@ -286,6 +286,28 @@ describe('TerrainTileLayer.unprojectOnSurface', () => {
     }
   });
 
+  test('meets a narrow ridge before the lower ground behind it', () => {
+    // The two high DEM columns make one high mesh column (64), with a slope on each side.
+    const tile = demTileAt(2 ** 17, 2 ** 17, 18, demOf(256, x => (x === 127 || x === 128 ? 200 : 5)));
+    const {west, east, north, south} = tile.bbox;
+    const cellWidth = (east - west) / 128;
+    // The ray looks east, through the two-cell ridge between samples of the 128-step walk.
+    const viewport = new WebMercatorViewport({
+      width: 512,
+      height: 512,
+      longitude: west + 100.5 * cellWidth,
+      latitude: (north + south) / 2,
+      zoom: 16,
+      pitch: 60,
+      bearing: 90
+    });
+    const layer = terrainLayerWith([tile]);
+    const [longitude, , elevation] = layer.unprojectOnSurface(viewport, [256, 256])!;
+    expect(elevation).toBeGreaterThan(25);
+    expect(longitude).toBeGreaterThan(west + 63 * cellWidth);
+    expect(longitude).toBeLessThan(west + 64 * cellWidth);
+  });
+
   test('meets only the meshes that the picked view draws', () => {
     // A coarse tile at 300 m that the view draws, and a cached finer tile at 1000 m inside it that
     // the view no longer draws, as after a zoom out.
