@@ -709,6 +709,72 @@ Notes:
 
 Removes the handler of `scheme`. Requests of its URLs then fail.
 
+### Contour lines
+
+[maplibre-contour](https://github.com/onthegomap/maplibre-contour) (BSD-3-Clause) makes contour lines from a `raster-dem` tile set as vector tiles, through MapLibre GL JS's `addProtocol`. Give it `registerBasemapProtocol` in place of MapLibre, and style `line` and `symbol` layers draw the contours. maplibre-contour types its handlers with MapLibre's request parameters, which are narrower than `BasemapRequestParameters`, so cast the handler:
+
+```ts
+import {BasemapLayer, registerBasemapProtocol} from '@tangram.gl/basemap-layers';
+import type {BasemapProtocolHandler} from '@tangram.gl/basemap-layers';
+import mlcontour from 'maplibre-contour';
+
+const demSource = new mlcontour.DemSource({
+  url: 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png',
+  encoding: 'terrarium',
+  maxzoom: 13
+});
+demSource.setupMaplibre({
+  addProtocol: (scheme, handler) =>
+    registerBasemapProtocol(scheme, handler as unknown as BasemapProtocolHandler)
+});
+
+new BasemapLayer({
+  style: {
+    version: 8,
+    glyphs: 'https://example.com/fonts/{fontstack}/{range}.pbf',
+    sources: {
+      contours: {
+        type: 'vector',
+        tiles: [
+          demSource.contourProtocolUrl({
+            thresholds: {11: [200, 1000], 12: [100, 500], 13: [50, 200]},
+            elevationKey: 'ele',
+            levelKey: 'level',
+            contourLayer: 'contours'
+          })
+        ],
+        maxzoom: 15
+      }
+    },
+    layers: [
+      {
+        id: 'contour-lines',
+        type: 'line',
+        source: 'contours',
+        'source-layer': 'contours',
+        paint: {'line-width': ['match', ['get', 'level'], 1, 1.2, 0.5]}
+      },
+      {
+        id: 'contour-labels',
+        type: 'symbol',
+        source: 'contours',
+        'source-layer': 'contours',
+        filter: ['>', ['get', 'level'], 0],
+        layout: {
+          'symbol-placement': 'line',
+          'text-field': ['concat', ['number-format', ['get', 'ele'], {}], ' m'],
+          'text-font': ['Noto Sans Bold']
+        }
+      }
+    ]
+  }
+});
+```
+
+Each contour line has the properties `ele` (its elevation, in the units of the DEM times `multiplier`) and `level` (the index of the highest threshold that the elevation is a multiple of, so `1` for the major lines above). Contours are continuous across tile edges. When deck.gl no longer needs a tile, maplibre-contour's request is aborted.
+
+maplibre-contour fetches and decodes the DEM tiles itself, by default in its own web worker. They are not shared with the `hillshade` and `color-relief` layers of a `raster-dem` source in the same style, so a style with both loads each DEM tile twice. The `loadOptions` (`fetch` and `fetchOptions`) and the `transformRequest` of `BasemapLayer` do not apply to these requests. To send a token, put it in the query string of the URL that you give to `DemSource`, if the DEM server accepts it there. A URL cannot set HTTP headers. For a header such as `Authorization`, use a proxy that adds the header, or set `worker: false` and give `demSource.manager` a `LocalDemManager` whose `getTile` sends the headers.
+
 ## Runtime Helpers
 
 ### `getProjectedTileIndices(viewport, options)`
