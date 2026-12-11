@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {skipsShadowCaster} from './shadow-props';
 import type {GlyphStore} from './glyph-store';
 import {SharedMVTLayer, SharedTile2DLayer, SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
 import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
@@ -10,7 +11,8 @@ import {getTileFeaturesInLngLat} from './projected-tile-data';
 import {getFillOutlineRows, getFillRings} from './fill-rings';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
-import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';
+import {getTerrainFilterContext} from './terrain-culling';
+import {getSourceTileBounds, getSourceTileTemplates, WORLD_TILE_EXTENT} from './source-tiles';
 import {
   type Color,
   type Layer,
@@ -165,6 +167,12 @@ type BasemapLayerConfig = {
   labels: boolean;
 };
 
+/**
+ * Which lights shade `fill-extrusion` layers: `'style'` the style's `light`, as MapLibre GL JS does;
+ * `'deck'` the deck.gl lights of a `LightingEffect`, and then only extrusions cast deck.gl shadows.
+ */
+export type ExtrusionLighting = 'style' | 'deck';
+
 type BasemapLayerGroup = {
   idPrefix?: string;
   mode?: BasemapMode;
@@ -197,6 +205,8 @@ type BasemapLayerGroup = {
   featureState?: BasemapFeatureState | null;
   /** Makes the features of vector and GeoJSON sources pickable (see `BasemapPickedFeature`). */
   pickable?: LayerProps['pickable'];
+  /** Which lights shade the extrusions (see `BasemapLayerProps.extrusionLighting`). */
+  extrusionLighting?: ExtrusionLighting;
   /** Externally owned source caches; BasemapLayer supplies and finalizes these. */
   tilesets?: Map<BasemapSource, SharedTileset2D>;
   /**
@@ -306,7 +316,7 @@ function logBasemapRuntimeError(message: string, error: unknown, details?: unkno
  * With `missingIsEmpty`, a tile that answers 404 is a tile without data, not a failure, as a vector
  * tile is in MapLibre GL JS.
  */
-function reportTileError(
+export function reportTileError(
   onError: BasemapLoadErrorHandler | null | undefined,
   error: unknown,
   tile: {index?: unknown} | undefined,
@@ -966,6 +976,11 @@ function getSubLayerBaseProps(props: any) {
     highlightColor,
     parameters,
     wrapLongitude,
+    // With deck.gl lights, only extrusions cast deck.gl shadows (see `ExtrusionLighting`). Label
+    // and heatmap props come from `StyledMVTLayer.getSubLayerProps`, with `shadowEnabled` only.
+    ...(props.extrusionLighting === 'deck' || props.shadowEnabled === false
+      ? {shadowEnabled: false}
+      : {}),
     ...getExtensionProps(props)
   };
 }
@@ -1150,9 +1165,6 @@ function getRasterColorAdjustments(paint: Record<string, any>): RasterColorAdjus
     hueRotate: getRasterPaintValue(paint, 'raster-hue-rotate')
   };
 }
-
-/** The bounds of the Web Mercator tile pyramid. */
-const WORLD_TILE_EXTENT = [-180, -85.051129, 180, 85.051129];
 
 /**
  * The `zoomOffset` of vector sources' tiles. MapLibre GL JS draws a vector source with the tiles
@@ -1953,6 +1965,9 @@ class StyledMVTLayer extends SharedMVTLayer {
    */
   filterSubLayer(context: any): boolean {
     const {layer} = context;
+    if (skipsShadowCaster(context)) {
+      return false;
+    }
     if (layer.props.tile) {
       if (isProjectedViewport(context.viewport)) {
         // `SharedTile2DLayer` culls tiles outside the longitude/latitude box of the screen
@@ -1961,7 +1976,7 @@ class StyledMVTLayer extends SharedMVTLayer {
         const view = this.state.tilesetViews?.get(context.viewport?.id || 'default');
         return Boolean(view?.isTileVisible(layer.props.tile));
       }
-      return super.filterSubLayer(context);
+      return super.filterSubLayer(getTerrainFilterContext(context));
     }
     const viewKey = labelLayerViews.get(layer);
     return viewKey === null || viewKey === undefined || viewKey === getViewKey(context.viewport);
@@ -2127,6 +2142,12 @@ class StyledMVTLayer extends SharedMVTLayer {
       if (!owner.consumers.size) owner.tileset.finalize();
       this.state.sourceTilesetOwner = undefined;
     }
+  }
+
+  /** With deck.gl lights, the labels and heatmaps do not cast deck.gl shadows. */
+  getSubLayerProps(sublayerProps?: any): any {
+    const props = super.getSubLayerProps(sublayerProps);
+    return (this.props as any).extrusionLighting === 'deck' ? {...props, shadowEnabled: false} : props;
   }
 
   static layerName = 'StyledMVTLayer';
@@ -2533,7 +2554,8 @@ function createVectorLayerGroup({
   styleLayerProps,
   onError,
   featureState,
-  pickable
+  pickable,
+  extrusionLighting
 }: {
   idPrefix: string;
   id: string;
@@ -2567,6 +2589,8 @@ function createVectorLayerGroup({
   featureState?: BasemapFeatureState | null;
   /** Makes the features pickable (see `BasemapPickedFeature`). */
   pickable?: LayerProps['pickable'];
+  /** Which lights shade the extrusions; tile sublayers read it in `getSubLayerBaseProps`. */
+  extrusionLighting?: ExtrusionLighting;
 }) {
   const filterSnapshots = new FilterSnapshots();
   // The feature states each style layer's paint reads, by style layer index.
@@ -2579,6 +2603,8 @@ function createVectorLayerGroup({
     data: tileset || getSourceTileTemplates(source),
     ...{sourceTilesetOwner},
     ...(pickable ? {pickable} : {}),
+    // The tile sublayers read it from the tile layer's props (see `getSubLayerBaseProps`).
+    ...(extrusionLighting === 'deck' ? {extrusionLighting} : {}),
     // Name the source of picked features (see `getPickingInfo`).
     styleSourceId: sourceId,
     styleSource: source,
@@ -2890,6 +2916,7 @@ export function getBasemapLayers({
   labelPlacement,
   featureState,
   pickable,
+  extrusionLighting,
   tilesets,
   projected,
   firstPerson,
@@ -2914,7 +2941,12 @@ export function getBasemapLayers({
     config.atmosphere && !projected && !firstPerson
       ? getSkyProps(styleDefinition, styleLayers, zoom)
       : null;
-  layers.push(...getGlobePreLayers({idPrefix, mode, config, styleLayers, zoom, sky}));
+  // With deck.gl lights, only extrusions cast deck.gl shadows (see `ExtrusionLighting`).
+  const castsNoShadow = (layer: Layer) =>
+    extrusionLighting === 'deck' ? withStyleLayerProps(layer, {shadowEnabled: false}) : layer;
+  layers.push(
+    ...getGlobePreLayers({idPrefix, mode, config, styleLayers, zoom, sky}).map(castsNoShadow)
+  );
 
   if (config.basemap) {
     layers.push(
@@ -2936,6 +2968,7 @@ export function getBasemapLayers({
         labelPlacement,
         featureState,
         pickable,
+        extrusionLighting,
         tilesets,
         projected,
         firstPerson,
@@ -2948,7 +2981,9 @@ export function getBasemapLayers({
     layers.push(...insertions.map(insertion => insertion.layers));
   }
 
-  layers.push(...getGlobePostLayers({idPrefix, mode, config, styleLayers, zoom, sky}));
+  layers.push(
+    ...getGlobePostLayers({idPrefix, mode, config, styleLayers, zoom, sky}).map(castsNoShadow)
+  );
   layers.push(topLayers);
 
   return (layers.flat(Infinity) as unknown[]).filter(layer => Boolean(layer)) as any[];
@@ -4593,6 +4628,10 @@ function createExtrusionSubLayer(
 
   const id = getStyleSubLayerId(props.id, styleLayer.id);
   const mirrored = isMirroringMatrix(props.modelMatrix);
+  const deckLighting = props.extrusionLighting === 'deck';
+  // A pattern's colors come from the style light's shading (see `FILL_EXTRUSION_PATTERN`), so a
+  // patterned extrusion keeps the style light, also with deck.gl lights.
+  const styleLighting = !deckLighting || Boolean(pattern);
   let parameters = EXTRUSION_PARAMETERS;
   if (pattern) {
     parameters = depthOnly
@@ -4641,11 +4680,13 @@ function createExtrusionSubLayer(
     getPointRadius: 0,
     pointRadiusMinPixels: 0,
     parameters,
+    // With deck.gl lights, the drawn extrusions cast deck.gl shadows; the depth pass does not.
+    ...(deckLighting ? {shadowEnabled: !depthOnly} : {}),
     extensions: [
       ...(baseProps.extensions || []),
       // The pattern before the light, which shades it in the fragment stage on WebGPU.
       ...(pattern ? [EXTRUSION_FILL_PATTERN_EXTENSION] : []),
-      FILL_EXTRUSION_LIGHTING_EXTENSION,
+      ...(styleLighting ? [FILL_EXTRUSION_LIGHTING_EXTENSION] : []),
       ...(pattern ? [FILL_EXTRUSION_PATTERN_EXTENSION] : []),
       ...(translates ? [FILL_TRANSLATE_EXTENSION] : [])
     ],
@@ -4656,8 +4697,12 @@ function createExtrusionSubLayer(
         }
       : {}),
     ...(translates ? getTranslateProps(styleLayer, zoom, 'fill-extrusion') : {}),
-    fillExtrusionLight: light,
-    fillExtrusionVerticalGradient: paint['fill-extrusion-vertical-gradient'] ?? true
+    ...(styleLighting
+      ? {
+          fillExtrusionLight: light,
+          fillExtrusionVerticalGradient: paint['fill-extrusion-vertical-gradient'] ?? true
+        }
+      : {})
   });
 }
 
@@ -4979,6 +5024,7 @@ function getStyleLayers({
   labelPlacement,
   featureState,
   pickable,
+  extrusionLighting,
   tilesets,
   projected,
   firstPerson,
@@ -4988,6 +5034,7 @@ function getStyleLayers({
 }: {
   featureState?: BasemapFeatureState | null;
   pickable?: LayerProps['pickable'];
+  extrusionLighting?: ExtrusionLighting;
   projected?: boolean;
   firstPerson?: boolean;
   projectedMaxStretch?: number;
@@ -5159,7 +5206,8 @@ function getStyleLayers({
       styleLayerProps,
       onError,
       featureState,
-      pickable
+      pickable,
+      extrusionLighting
     });
   };
 
@@ -5173,7 +5221,11 @@ function getStyleLayers({
     }
     layers.push(
       withStyleLayerProps(
-        createRunLayer(run),
+        // With deck.gl lights, only extrusions cast deck.gl shadows (see `ExtrusionLighting`).
+        withStyleLayerProps(
+          createRunLayer(run),
+          run.type !== 'vector' && extrusionLighting === 'deck' ? {shadowEnabled: false} : undefined
+        ),
         run.type === 'vector' ? undefined : styleLayerProps?.get(run.styleLayers[0])
       )
     );

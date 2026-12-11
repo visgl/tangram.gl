@@ -47,6 +47,7 @@ import {BasemapLayer} from '@tangram.gl/basemap-layers';
 - generates sublayers for the `background`, `fill`, `line`, `symbol`, `circle`, `fill-extrusion`, `raster` and `hillshade` style layers
 - supports flat map rendering, globe rendering, and rendering in a projected view (`_CustomProjectionView`)
 - reads `["feature-state", ...]` from its `featureState` prop, and names its picked features (see [Picking](#picking))
+- reads `["global-state", ...]` from the style's `state` and its `globalState` prop
 
 ## Terrain queries (experimental)
 
@@ -153,6 +154,47 @@ the tiles are not loaded again, and their polygons and lines are not tessellated
 are read in the paint of `fill`, `line`, `circle` and `fill-extrusion` layers. In `symbol` layers they
 are empty. A `fill-extrusion-height` or `fill-extrusion-base` that reads a state rebuilds the
 extrusions of the style layer when the state changes.
+
+### `globalState`
+
+Type: `BasemapGlobalState | null`
+
+Values of the global state, by name, which `["global-state", name]` reads in the paint, layout and
+filter expressions of the style. It is the state that MapLibre GL JS's
+`map.setGlobalStateProperty(name, value)` sets, as data. Each value replaces the `default` of the
+same entry in the style's `state`. A `null` or `undefined` value gives the default, as
+`setGlobalStateProperty(name, null)` does. A name that has no value and no default reads `null`.
+Defaults to `null`: every name reads the default of the style.
+
+```ts
+const style = {
+  version: 8,
+  state: {showParks: {default: true}},
+  sources: {openmaptiles: {type: 'vector', url: 'https://example.com/tiles.json'}},
+  layers: [
+    {
+      id: 'parks',
+      type: 'fill',
+      source: 'openmaptiles',
+      'source-layer': 'park',
+      layout: {visibility: ['case', ['global-state', 'showParks'], 'visible', 'none']},
+      paint: {'fill-color': '#80c080'}
+    }
+  ]
+};
+
+new BasemapLayer({id: 'basemap', style, globalState: {showParks: false}});
+```
+
+Pass a new object to change a value. The entries are compared one by one, so a new object with
+the same values changes nothing. Only the style layers that read a changed value update, as when a
+new style object changes only their paint, layout or filter. A filter applies again to the tiles
+that are loaded: no tile loads again. `querySourceFeatures` also reads the global state in its
+`filter`.
+
+A new `style` object with a different `state` changes the defaults. A value of `globalState`
+stays over its default. MapLibre GL JS instead sets each value of the new `state` back to its
+default.
 
 ### Picking
 
@@ -382,6 +424,27 @@ Type: `boolean`
 
 Draws the style's [`sky`](https://maplibre.org/maplibre-style-spec/sky/) as MapLibre GL JS draws it. Defaults to `false`, so that the output of existing apps does not change. On a pitched map, the sky and the horizon are drawn above the horizon line. On a globe, the sky is drawn around the globe when the camera is near the ground, and the atmosphere is drawn over and around the globe when the camera is far from it. A style without `sky` draws no sky, as in MapLibre GL JS. To draw the default sky and atmosphere, add `sky: {}` to the style and set `atmosphere` to `true`.
 
+### `extrusionLighting`
+
+Type: `'style' | 'deck'`
+
+Selects the lights that shade the style's `fill-extrusion` layers. Defaults to `'style'`.
+
+- `'style'`: the style's [`light`](https://maplibre.org/maplibre-style-spec/light/) shades the extrusions, as in MapLibre GL JS. deck.gl lights have no effect on them.
+- `'deck'`: the deck.gl lights of a `LightingEffect` shade the extrusions, as they shade the app's own layers. Only the extrusions cast deck.gl shadows (a `SunLight` or `DirectionalLight` with `_shadow`). All other basemap layers receive the shadows but do not cast them. An extrusion with `fill-extrusion-pattern` keeps the style's `light`, because that light shades the pattern.
+
+```ts
+const deck = new Deck({
+  effects: [
+    new LightingEffect({
+      ambient: new AmbientLight({intensity: 1}),
+      sun: new SunLight({timestamp: Date.now(), intensity: 1, _shadow: true})
+    })
+  ],
+  layers: [new BasemapLayer({id: 'basemap', style, extrusionLighting: 'deck'})]
+});
+```
+
 ### `globe` (deprecated)
 
 Type: `{config?: BasemapGlobeConfig} | null`
@@ -500,7 +563,24 @@ sprite or a tile that failed to load counts as loaded.
 
 ## Draping on terrain (experimental)
 
-`BasemapLayer` makes deck.gl layers, so deck.gl's `_TerrainExtension` can drape them on a `TerrainLayer`. The [Draped on terrain example](/examples/basemap-layers/draped-terrain) adds the extension to the layers in a subclass, and draws data layers in the same depth buffer as the basemap and the terrain.
+A style with a root [`terrain`](https://maplibre.org/maplibre-style-spec/terrain/) draws on a 3D surface, as in MapLibre GL JS. The surface is made from the tiles of the `raster-dem` source that `terrain.source` names, with the elevations multiplied by `terrain.exaggeration`. `BasemapLayer` adds deck.gl's `_TerrainExtension` to its sublayers: fills, lines, rasters, hillshades and color reliefs are drawn into a texture of the surface, and labels, icons, circles and extrusions move to the height of the surface. No prop is necessary. To draw the style flat, remove its `terrain`.
+
+```ts
+const style = {
+  version: 8,
+  sources: {
+    dem: {type: 'raster-dem', tiles: ['https://example.com/dem/{z}/{x}/{y}.png'], encoding: 'terrarium'},
+    // ...the basemap sources...
+  },
+  terrain: {source: 'dem', exaggeration: 1.5},
+  layers: [/* ... */]
+};
+new Deck({views: new MapView(), layers: [new BasemapLayer({id: 'basemap', style})]});
+```
+
+The terrain draws in `MapView` and `GlobeView`, on WebGL and WebGPU. A projected view draws the basemap flat. The layers of `insertLayers` do not get the extension: add it to them to put them on the terrain. The view state does not follow the terrain: its center is at the height that `position` gives, not on the surface as in MapLibre. Where no DEM tile covers the view (while the tiles load, below the source's `minzoom` and outside its `bounds`), the basemap draws flat at sea level, as in MapLibre. A picked `info.coordinate` is the point on the terrain surface, with the elevation in meters as its third value. A draped feature is picked at the pixel where it shows, also on a pitched view: deck.gl culls a tile for a pick by its box at elevation 0, and `BasemapLayer` uses the elevations of the terrain tiles instead. See [Style specification support](../developer-guide/style-specification-support.md#root-properties).
+
+To use a terrain that the style does not give, deck.gl's `_TerrainExtension` can drape the sublayers on a `TerrainLayer`. The [Draped on terrain example](/examples/basemap-layers/draped-terrain) adds the extension to the layers in a subclass, and draws data layers in the same depth buffer as the basemap and the terrain.
 ### `sourceData`
 
 Type: `Record<string, BasemapSourceData | null | undefined> | null`

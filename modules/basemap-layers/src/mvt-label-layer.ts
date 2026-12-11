@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {CompositeLayer} from '@deck.gl/core';
+import {withShadowEnabled} from './shadow-props';
 import {isGlobeViewport} from './is-globe-viewport';
 import {
   getProjectedPlaneAngle,
@@ -31,6 +32,7 @@ import {SharedTextureSet} from './shared-texture';
 import {isSameList} from './util';
 import {getZoomBucket, withOpacity} from './style-accessor';
 import {
+  getBoundGlobalStateId,
   getCompiledStyleProperty,
   getStylePropertyDefault,
   type CompiledStyleProperty
@@ -1434,8 +1436,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /**
    * Update trigger for accessors that read `propertyNames`: the properties' style values, plus the
-   * stepped zoom when any of them depends on zoom. A value edited in place, or a new zoom step for a
-   * zoom-dependent value, re-evaluates the accessor; other zoom changes do not.
+   * stepped zoom when any of them depends on zoom, and the global state bound to the style layer
+   * when any of them reads `["global-state", ...]` (see `bindStyleGlobalState`). A value edited in
+   * place, a new zoom step for a zoom-dependent value, or a new global state for a value that reads
+   * it, re-evaluates the accessor; other zoom changes do not.
    */
   getStyleUpdateTrigger(...propertyNames: string[]): string {
     const {styleLayer} = this.props;
@@ -1443,10 +1447,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       const value = styleLayer?.layout?.[name] ?? styleLayer?.paint?.[name];
       return value === undefined ? '' : JSON.stringify(value);
     });
-    const isZoomDependent = propertyNames.some(
-      name => this.getStyleProperty(name)?.isZoomDependent
-    );
-    return `${isZoomDependent ? getZoomBucket(this.props.zoom || 0) : ''}|${values.join('|')}`;
+    const properties = propertyNames.map(name => this.getStyleProperty(name));
+    const isZoomDependent = properties.some(property => property?.isZoomDependent);
+    const globalState = properties.some(property => property?.isGlobalStateDependent)
+      ? `global-${getBoundGlobalStateId(styleLayer)}|`
+      : '';
+    return `${globalState}${isZoomDependent ? getZoomBucket(this.props.zoom || 0) : ''}|${values.join('|')}`;
   }
 
   /** Update triggers for the icon accessors (see `getStyleUpdateTrigger`). */
@@ -4268,6 +4274,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const camera = viewport.cameraPosition;
     // The surface point is the globe's radius from its centre, the common space origin.
     return n[0] * camera[0] + n[1] * camera[1] + n[2] * camera[2] < length;
+  }
+
+  /** The sublayer props, with `shadowEnabled: false` when this layer has it (see `withShadowEnabled`). */
+  getSubLayerProps(sublayerProps?: any): any {
+    return withShadowEnabled(super.getSubLayerProps(sublayerProps), this);
   }
 
   renderLayers(): any {

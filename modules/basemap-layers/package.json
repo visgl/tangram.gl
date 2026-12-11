@@ -71,7 +71,7 @@
     "@turf/polygon-to-line": "^6.0.3",
     "bidi-js": "^1.1.0",
     "pmtiles": "^4.5.0",
-    "zod": "^4.0.0"
+    "zod": "^4.6.6"
   },
   "peerDependencies": {
     "@deck.gl-community/layers": "10.0.0-alpha.4",
@@ -79,6 +79,7 @@
     "@deck.gl/extensions": "10.0.0-alpha.4",
     "@deck.gl/geo-layers": "10.0.0-alpha.4",
     "@deck.gl/layers": "10.0.0-alpha.4",
+    "@deck.gl/mesh-layers": "10.0.0-alpha.4",
     "@loaders.gl/core": "^5.0.7",
     "@luma.gl/core": "10.0.4",
     "@luma.gl/engine": "10.0.4"

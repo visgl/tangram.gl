@@ -100,3 +100,6 @@ export function filterTileIndicesByBounds<IndexT extends SourceTileIndex>(
 ): IndexT[] {
   return bounds ? indices.filter(index => isTileInBounds(index, bounds)) : indices;
 }
+
+/** The bounds of the Web Mercator tile pyramid. */
+export const WORLD_TILE_EXTENT = [-180, -85.051129, 180, 85.051129];

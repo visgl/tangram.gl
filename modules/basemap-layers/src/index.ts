@@ -34,13 +34,14 @@ export type {
   FeatureState,
   FeatureStates
 } from './feature-state';
+export type {BasemapGlobalState} from './global-state';
 export {
   createDemTileset,
   getBasemapLayers,
   getGlobeBaseLayers,
   getGlobeTopLayers
 } from './globe-layers';
-export type {StyleLayerSubLayerProps} from './globe-layers';
+export type {ExtrusionLighting, StyleLayerSubLayerProps} from './globe-layers';
 export {getSpriteIconMapping, getSpriteSources, loadSpriteAtlases} from './sprite';
 export type {SpriteAtlas, SpriteIconMappingEntry, SpriteSource} from './sprite';
 export {getLabelFont} from './text-font';

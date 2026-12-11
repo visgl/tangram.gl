@@ -20,6 +20,7 @@ import {Buffer} from '@luma.gl/core';
 import type {Texture} from '@luma.gl/core';
 import {getLabelFontRenderer} from './label-font-renderer';
 import {SharedTextureSet} from './shared-texture';
+import {withShadowEnabled} from './shadow-props';
 
 /** `text-justify`: `auto` aligns the lines of a label by its text anchor, as `TextLayer` does. */
 export type LabelTextJustify = 'auto' | 'left' | 'center' | 'right';
@@ -753,7 +754,7 @@ export class LabelTextLayer<DataT = any, ExtraPropsT extends {} = {}> extends Te
    * placement slot (see `LabelPlacementExtension`).
    */
   getSubLayerProps(sublayerProps: any = {}): any {
-    const props = super.getSubLayerProps(sublayerProps);
+    const props = withShadowEnabled(super.getSubLayerProps(sublayerProps), this);
     if (sublayerProps.id === 'characters') {
       if (this.state.atlasTexture) {
         props.iconAtlas = this.state.atlasTexture;
