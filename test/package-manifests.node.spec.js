@@ -29,4 +29,23 @@ describe('workspace package manifests', () => {
     expect(layers.exports['.'].import).toBe('./dist/index.js');
     expect(layers.exports['./experimental/webxr'].import).toBe('./dist/experimental/webxr.js');
   });
+
+  it('accepts the loaders.gl patch versions that deck.gl installs', async () => {
+    // deck.gl asks for caret ranges of loaders.gl. An exact pin in a public package makes npm
+    // install two loaders.gl versions, and their modules then do not match.
+    for (const packageDirectory of [
+      'modules/tangram-renderer',
+      'modules/tangram-layers',
+      'modules/basemap-layers'
+    ]) {
+      const manifest = await readPackageManifest(packageDirectory);
+      for (const field of ['dependencies', 'peerDependencies']) {
+        for (const [name, range] of Object.entries(manifest[field] ?? {})) {
+          if (name.startsWith('@loaders.gl/')) {
+            expect(range, `${manifest.name} ${field} ${name}`).toMatch(/^\^/);
+          }
+        }
+      }
+    }
+  });
 });
