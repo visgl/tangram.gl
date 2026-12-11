@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {skipsShadowCaster} from './shadow-props';
 import {
   SharedMVTLayer,
   SharedTile2DLayer,
@@ -33,6 +34,7 @@ import {
   CompositeLayer,
   log,
   type DefaultProps,
+  type FilterContext,
   type GetPickingInfoParams,
   type Layer,
   type LayersList,
@@ -56,6 +58,7 @@ import {
   isVectorTileSource,
   reportTileError,
   VECTOR_TILE_ZOOM_OFFSET,
+  type ExtrusionLighting,
   type StyleLayerPropsMap,
   type StyleLayerSubLayerProps,
   withTransformRequest
@@ -229,6 +232,14 @@ export type BasemapLayerProps = {
    * sky; add `sky: {}` to the style to draw the default sky and atmosphere.
    */
   atmosphere?: boolean;
+  /**
+   * Which lights shade the style's `fill-extrusion` layers. `'style'` (default): the style's
+   * `light`, as MapLibre GL JS does. `'deck'`: the deck.gl lights of a `LightingEffect`, as the
+   * app's own layers. Then only the extrusions cast deck.gl shadows (`SunLight` or
+   * `DirectionalLight` with `_shadow`); all other basemap layers receive them but do not cast. A
+   * `fill-extrusion-pattern` keeps the style's `light`, which shades its pattern.
+   */
+  extrusionLighting?: ExtrusionLighting;
   /**
    * @deprecated Use the `labels` and `atmosphere` props, and deck.gl's `visible` prop in place of
    * `basemap: false`. A field set here overrides the flat prop of the same name.
@@ -500,6 +511,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     globalState: {type: 'object', value: null, compare: 1},
     labels: true,
     atmosphere: false,
+    extrusionLighting: 'style',
     globe: null,
     style: null,
     loadOptions: null,
@@ -1361,6 +1373,14 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     });
   }
 
+  /**
+   * In deck.gl's shadow pass, skips the style runs that do not cast shadows (see
+   * `extrusionLighting`), with all of their sublayers.
+   */
+  filterSubLayer(context: FilterContext): boolean {
+    return !skipsShadowCaster(context) && super.filterSubLayer(context);
+  }
+
   /** Renders the sublayers generated from the resolved style definition. */
   renderLayers() {
     const {resolvedStyle: baseStyle} = this.state;
@@ -1404,6 +1424,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       idPrefix: this.props.id,
       featureState: this.props.featureState,
       pickable: this.props.pickable,
+      extrusionLighting: this.props.extrusionLighting,
       mode: this.getDrawMode(viewport),
       globe: this.getStyleConfig(),
       styleDefinition: resolvedStyle,

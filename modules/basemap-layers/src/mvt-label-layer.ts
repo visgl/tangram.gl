@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {CompositeLayer} from '@deck.gl/core';
+import {withShadowEnabled} from './shadow-props';
 import {isGlobeViewport} from './is-globe-viewport';
 import {
   getProjectedPlaneAngle,
@@ -4273,6 +4274,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const camera = viewport.cameraPosition;
     // The surface point is the globe's radius from its centre, the common space origin.
     return n[0] * camera[0] + n[1] * camera[1] + n[2] * camera[2] < length;
+  }
+
+  /** The sublayer props, with `shadowEnabled: false` when this layer has it (see `withShadowEnabled`). */
+  getSubLayerProps(sublayerProps?: any): any {
+    return withShadowEnabled(super.getSubLayerProps(sublayerProps), this);
   }
 
   renderLayers(): any {

@@ -424,6 +424,27 @@ Type: `boolean`
 
 Draws the style's [`sky`](https://maplibre.org/maplibre-style-spec/sky/) as MapLibre GL JS draws it. Defaults to `false`, so that the output of existing apps does not change. On a pitched map, the sky and the horizon are drawn above the horizon line. On a globe, the sky is drawn around the globe when the camera is near the ground, and the atmosphere is drawn over and around the globe when the camera is far from it. A style without `sky` draws no sky, as in MapLibre GL JS. To draw the default sky and atmosphere, add `sky: {}` to the style and set `atmosphere` to `true`.
 
+### `extrusionLighting`
+
+Type: `'style' | 'deck'`
+
+Selects the lights that shade the style's `fill-extrusion` layers. Defaults to `'style'`.
+
+- `'style'`: the style's [`light`](https://maplibre.org/maplibre-style-spec/light/) shades the extrusions, as in MapLibre GL JS. deck.gl lights have no effect on them.
+- `'deck'`: the deck.gl lights of a `LightingEffect` shade the extrusions, as they shade the app's own layers. Only the extrusions cast deck.gl shadows (a `SunLight` or `DirectionalLight` with `_shadow`). All other basemap layers receive the shadows but do not cast them. An extrusion with `fill-extrusion-pattern` keeps the style's `light`, because that light shades the pattern.
+
+```ts
+const deck = new Deck({
+  effects: [
+    new LightingEffect({
+      ambient: new AmbientLight({intensity: 1}),
+      sun: new SunLight({timestamp: Date.now(), intensity: 1, _shadow: true})
+    })
+  ],
+  layers: [new BasemapLayer({id: 'basemap', style, extrusionLighting: 'deck'})]
+});
+```
+
 ### `globe` (deprecated)
 
 Type: `{config?: BasemapGlobeConfig} | null`
