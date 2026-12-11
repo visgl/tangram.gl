@@ -75,7 +75,7 @@ export default function Home() {
             <div className="col col--6">
               <h3>Two focused packages</h3>
               <ul>
-                <li>deck.gl basemaps with wicked styling</li>
+                <li>deck.gl basemaps drawn from MapLibre and Mapbox styles</li>
                 <li>a luma.gl powered basemap renderer</li>
               </ul>
             </div>
