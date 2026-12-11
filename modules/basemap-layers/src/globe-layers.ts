@@ -10,7 +10,8 @@ import {getTileFeaturesInLngLat} from './projected-tile-data';
 import {getFillOutlineRows, getFillRings} from './fill-rings';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
-import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';
+import {getTerrainFilterContext} from './terrain-culling';
+import {getSourceTileBounds, getSourceTileTemplates, WORLD_TILE_EXTENT} from './source-tiles';
 import {
   type Color,
   type Layer,
@@ -306,7 +307,7 @@ function logBasemapRuntimeError(message: string, error: unknown, details?: unkno
  * With `missingIsEmpty`, a tile that answers 404 is a tile without data, not a failure, as a vector
  * tile is in MapLibre GL JS.
  */
-function reportTileError(
+export function reportTileError(
   onError: BasemapLoadErrorHandler | null | undefined,
   error: unknown,
   tile: {index?: unknown} | undefined,
@@ -1151,9 +1152,6 @@ function getRasterColorAdjustments(paint: Record<string, any>): RasterColorAdjus
   };
 }
 
-/** The bounds of the Web Mercator tile pyramid. */
-const WORLD_TILE_EXTENT = [-180, -85.051129, 180, 85.051129];
-
 /**
  * The `zoomOffset` of vector sources' tiles. MapLibre GL JS draws a vector source with the tiles
  * at the floor of the zoom (and a raster source with those at the rounded zoom, as deck.gl's
@@ -1961,7 +1959,7 @@ class StyledMVTLayer extends SharedMVTLayer {
         const view = this.state.tilesetViews?.get(context.viewport?.id || 'default');
         return Boolean(view?.isTileVisible(layer.props.tile));
       }
-      return super.filterSubLayer(context);
+      return super.filterSubLayer(getTerrainFilterContext(context));
     }
     const viewKey = labelLayerViews.get(layer);
     return viewKey === null || viewKey === undefined || viewKey === getViewKey(context.viewport);
