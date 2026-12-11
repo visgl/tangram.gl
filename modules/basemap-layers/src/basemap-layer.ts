@@ -236,7 +236,7 @@ export type BasemapLayerProps = {
    * Which lights shade the style's `fill-extrusion` layers. `'style'` (default): the style's
    * `light`, as MapLibre GL JS does. `'deck'`: the deck.gl lights of a `LightingEffect`, as the
    * app's own layers. Then only the extrusions cast deck.gl shadows (`SunLight` or
-   * `DirectionalLight` with `_shadow`); all other basemap layers receive them but do not cast. A
+   * `DirectionalLight` with `castShadows`); all other basemap layers receive them but do not cast. A
    * `fill-extrusion-pattern` keeps the style's `light`, which shades its pattern.
    */
   extrusionLighting?: ExtrusionLighting;
