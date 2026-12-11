@@ -52,7 +52,9 @@ function isHidden(layer: any, viewport: any): boolean {
     props: layer.props,
     context: {viewport},
     state: {tileset: {tiles: [tile]}},
-    getSubLayerPropsByTile: () => null
+    getSubLayerPropsByTile: () => null,
+    // No new-tile pacing: every loaded tile renders.
+    _getDeferredTiles: () => null
   } as any) as unknown[];
   return rendered.length === 0;
 }
