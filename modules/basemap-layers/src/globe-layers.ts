@@ -11,7 +11,7 @@ import {getFillOutlineRows, getFillRings} from './fill-rings';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getTerrainFilterContext} from './terrain-culling';
-import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';
+import {getSourceTileBounds, getSourceTileTemplates, WORLD_TILE_EXTENT} from './source-tiles';
 import {
   type Color,
   type Layer,
@@ -1151,9 +1151,6 @@ function getRasterColorAdjustments(paint: Record<string, any>): RasterColorAdjus
     hueRotate: getRasterPaintValue(paint, 'raster-hue-rotate')
   };
 }
-
-/** The bounds of the Web Mercator tile pyramid. */
-const WORLD_TILE_EXTENT = [-180, -85.051129, 180, 85.051129];
 
 /**
  * The `zoomOffset` of vector sources' tiles. MapLibre GL JS draws a vector source with the tiles

@@ -3,12 +3,17 @@
 // Copyright (c) vis.gl contributors
 
 import {afterEach, describe, expect, test} from 'vitest';
-import {WebMercatorViewport, _CustomProjectionViewport as CustomProjectionViewport} from '@deck.gl/core';
+import {
+  WebMercatorViewport,
+  _CustomProjectionViewport as CustomProjectionViewport,
+  _GlobeViewport as GlobeViewport
+} from '@deck.gl/core';
 import {projectionEngine} from '@math.gl/geospatial/projection';
 import {SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
 import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {BasemapLayer} from '../src/basemap-layer';
 import type {DemTile} from '../src/hillshade-layer';
+import {basemapTilesetAdapter} from '../src/projected-tileset';
 import {createTerrainMesh, getStyleTerrain, TerrainTileLayer} from '../src/terrain-layer';
 
 const DEM_SOURCE = {
@@ -423,6 +428,18 @@ describe('BasemapLayer terrain', () => {
       );
       expect(terrainExtensions).toEqual([extension]);
     }
+  });
+
+  test('the flat surface keeps the zoom-0 tiles below zoom 0', () => {
+    const {layers} = renderBasemap(getStyle({source: 'dem'}));
+    const surface = layers[0] as TerrainTileLayer;
+    // The fallback surface under the DEM tiles, as `renderLayers` adds it while tiles load.
+    const flat = (surface as any).renderFlatSurface();
+    const globe = new GlobeViewport({longitude: 0, latitude: 80, zoom: -3, width: 512, height: 512});
+    const {tileSize, minZoom, maxZoom, extent} = flat.props;
+    const indices = basemapTilesetAdapter.getTileIndices({viewState: globe, tileSize, minZoom, maxZoom, extent});
+    expect(indices.length).toBeGreaterThan(0);
+    expect(indices.every(index => index.z === 0)).toBe(true);
   });
 
   test('draws flat without terrain', () => {

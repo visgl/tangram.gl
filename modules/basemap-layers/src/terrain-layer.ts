@@ -17,7 +17,7 @@ import {
 import {basemapTilesetAdapter} from './projected-tileset';
 import {isTerrainTileInCullRect} from './terrain-culling';
 import {isProjectedViewport, lngLatToMercatorWorld, MERCATOR_WORLD_SIZE} from './projected-viewport';
-import type {SourceTileBounds} from './source-tiles';
+import {type SourceTileBounds, WORLD_TILE_EXTENT} from './source-tiles';
 import type {BasemapSource, ResolvedBasemapStyle} from './style-resolver';
 
 /**
@@ -432,7 +432,11 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     return new FlatSurfaceTileLayer({
       id: this.getFlatSurfaceId(),
       tileSize: this.props.tileSize,
-      maxZoom: this.props.maxZoom
+      maxZoom: this.props.maxZoom,
+      // A world extent keeps the zoom-0 tiles when the view zooms out below zoom 0, for example a
+      // whole globe. Without it, no tile is selected there and the draped basemap has no surface.
+      minZoom: 0,
+      extent: WORLD_TILE_EXTENT
     });
   }
 
