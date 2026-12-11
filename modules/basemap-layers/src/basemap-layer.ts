@@ -15,6 +15,7 @@ import {pickTerrainSurface, type TerrainSurface, type TerrainSurfaceHit} from '.
 import {isGlobeViewport} from './is-globe-viewport';
 import {ZoomLoadGate} from './zoom-load-gate';
 import {getStyleZoom, isProjectedViewport} from './projected-viewport';
+import {getFillProjection} from './fill-projection';
 import {isGeographicFirstPersonViewport} from './projected-background-layer';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';
@@ -45,6 +46,8 @@ import {getBasemapTileFetch, type BasemapTransformRequest} from './basemap-reque
 import {
   createDemTileset,
   getBasemapLayers,
+  getFillSourceLayers,
+  getPathSourceLayers,
   getInsertionError,
   getSourceLoadOptions,
   getStyleDefinitionZoomLimits,
@@ -427,6 +430,10 @@ type BasemapLayerState = {
    * `getStyleSourceLayers`), for a raster-dem source its encoding.
    */
   tilesetSourceLayers: Map<BasemapSource, string>;
+  /** The source layers that the fill layers of each vector source draw (see `getFillSourceLayers`). */
+  fillSourceLayers: Map<BasemapSource, Set<string> | null>;
+  /** The source layers whose paths line layers and fill outlines draw (see `getPathSourceLayers`). */
+  pathSourceLayers: Map<BasemapSource, Set<string> | null>;
   /** Loading configuration used to construct the current source caches. */
   tileLoadOptions: unknown;
   /** The `projectedMaxStretch` the current source caches select tiles with. */
@@ -547,6 +554,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       zoomKey: null,
       tilesets: new Map(),
       tilesetSourceLayers: new Map(),
+      fillSourceLayers: new Map(),
+      pathSourceLayers: new Map(),
       tileLoadOptions: null,
       tileMaxStretch: null,
       tileFetch: null,
@@ -1208,6 +1217,12 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         this.state.tilesetSourceLayers.delete(source);
       }
     }
+    this.state.fillSourceLayers = new Map(
+      [...sources].map(source => [source, getFillSourceLayers(style.layers || [], style, source)])
+    );
+    this.state.pathSourceLayers = new Map(
+      [...sources].map(source => [source, getPathSourceLayers(style.layers || [], style, source)])
+    );
     this.state.tileLoadOptions = this.props.loadOptions;
     this.state.tileFetch = this.props.fetch;
     this.state.tileTransformRequest = transformRequest;
@@ -1225,7 +1240,21 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         });
         loader.context = this.context;
         const gate = this.state.zoomLoadGate;
-        const loadTile = getVectorTileLoader(source, loader, geoJson);
+        const loadTile = getVectorTileLoader(source, loader, geoJson, {
+          // Read when each tile has loaded: a tile loaded in a map view or a projected view draws
+          // the worker's triangles, and one loaded on a globe does not need them.
+          target: () => {
+            const layer = (this.getCurrentLayer() ?? this) as BasemapLayer;
+            const viewport = layer.context?.viewport;
+            if (isProjectedViewport(viewport)) {
+              const projection = getFillProjection(viewport);
+              return projection && {projection};
+            }
+            return layer.getDrawMode(viewport) === 'map' ? {projection: null} : null;
+          },
+          sourceLayers: () => this.state.fillSourceLayers.get(source) ?? null,
+          pathSourceLayers: () => this.state.pathSourceLayers.get(source) ?? null
+        });
         const tileset: SharedTileset2D = new SharedTileset2D({
           ...loader._getTilesetOptions(),
           adapter: getZoomGatedAdapter(
