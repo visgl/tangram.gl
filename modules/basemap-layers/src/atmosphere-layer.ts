@@ -7,7 +7,7 @@ import {Geometry, Model} from '@luma.gl/engine';
 import {Matrix4} from '@math.gl/core/matrix';
 import type {ShaderModule} from '@luma.gl/shaders';
 import type {FillExtrusionLight} from './fill-extrusion-lighting-extension';
-import {isGlobeViewport} from './is-globe-viewport';
+import {isGlobeViewport} from '@tangram.gl/map-utils/viewport';
 import {getStyleZoom} from './projected-viewport';
 import {getZoomPaintZoom} from './style-accessor';
 import {evaluateStyleSky, type EvaluatedStyleSky} from './style-expression';
