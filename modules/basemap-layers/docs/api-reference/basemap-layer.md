@@ -47,6 +47,7 @@ import {BasemapLayer} from '@tangram.gl/basemap-layers';
 - generates sublayers for the `background`, `fill`, `line`, `symbol`, `circle`, `fill-extrusion`, `raster` and `hillshade` style layers
 - supports flat map rendering, globe rendering, and rendering in a projected view (`_CustomProjectionView`)
 - reads `["feature-state", ...]` from its `featureState` prop, and names its picked features (see [Picking](#picking))
+- reads `["global-state", ...]` from the style's `state` and its `globalState` prop
 
 ## Terrain queries (experimental)
 
@@ -153,6 +154,47 @@ the tiles are not loaded again, and their polygons and lines are not tessellated
 are read in the paint of `fill`, `line`, `circle` and `fill-extrusion` layers. In `symbol` layers they
 are empty. A `fill-extrusion-height` or `fill-extrusion-base` that reads a state rebuilds the
 extrusions of the style layer when the state changes.
+
+### `globalState`
+
+Type: `BasemapGlobalState | null`
+
+Values of the global state, by name, which `["global-state", name]` reads in the paint, layout and
+filter expressions of the style. It is the state that MapLibre GL JS's
+`map.setGlobalStateProperty(name, value)` sets, as data. Each value replaces the `default` of the
+same entry in the style's `state`. A `null` or `undefined` value gives the default, as
+`setGlobalStateProperty(name, null)` does. A name that has no value and no default reads `null`.
+Defaults to `null`: every name reads the default of the style.
+
+```ts
+const style = {
+  version: 8,
+  state: {showParks: {default: true}},
+  sources: {openmaptiles: {type: 'vector', url: 'https://example.com/tiles.json'}},
+  layers: [
+    {
+      id: 'parks',
+      type: 'fill',
+      source: 'openmaptiles',
+      'source-layer': 'park',
+      layout: {visibility: ['case', ['global-state', 'showParks'], 'visible', 'none']},
+      paint: {'fill-color': '#80c080'}
+    }
+  ]
+};
+
+new BasemapLayer({id: 'basemap', style, globalState: {showParks: false}});
+```
+
+Pass a new object to change a value. The entries are compared one by one, so a new object with
+the same values changes nothing. Only the style layers that read a changed value update, as when a
+new style object changes only their paint, layout or filter. A filter applies again to the tiles
+that are loaded: no tile loads again. `querySourceFeatures` also reads the global state in its
+`filter`.
+
+A new `style` object with a different `state` changes the defaults. A value of `globalState`
+stays over its default. MapLibre GL JS instead sets each value of the new `state` back to its
+default.
 
 ### Picking
 
