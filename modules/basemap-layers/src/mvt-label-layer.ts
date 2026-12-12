@@ -3630,14 +3630,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * `text-translate` or `icon-translate` and its anchor at the stepped zoom, as
-   * `SymbolTranslateExtension` takes them, or `null` when the style layer does not set the offset
-   * or the labels draw on WebGPU, where the extension adds no shader code. As in MapLibre GL JS,
-   * the offset cannot depend on feature data.
+   * The style offset and anchor for the text or icon at the stepped zoom. The
+   * offset is independent of feature data. A missing offset returns `null`.
    */
   getSymbolTranslate(part: 'text' | 'icon'): Required<FillTranslateExtensionProps> | null {
     const translate = this.getStyleProperty(`${part}-translate`);
-    if (!translate || this.context?.device?.type === 'webgpu') {
+    if (!translate) {
       return null;
     }
     const zoom = getZoomBucket(this.props.zoom || 0);
