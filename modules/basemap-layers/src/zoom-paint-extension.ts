@@ -5,6 +5,7 @@
 import {LayerExtension} from '@deck.gl/core';
 import type {Accessor, AttributeManager, Layer, LayerContext, UpdateParameters} from '@deck.gl/core';
 import type {Device, Texture} from '@luma.gl/core';
+import type {ShaderPlugin} from '@luma.gl/shaders';
 import {getStyleZoom} from './projected-viewport';
 import {getZoomBucket, getZoomPaintZoom} from './style-accessor';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
@@ -255,6 +256,50 @@ function createPaintPlugin(path: boolean, composite = false, packed = false) {
   });
 }
 
+/** WebGPU paint for flat polygons, their outlines and paths with layer-constant paint. */
+function createPaintPluginWGSL(path: boolean): ShaderPlugin {
+  const colorRow = path ? ZOOM_PAINT_LINE_COLOR_ROW : ZOOM_PAINT_FILL_COLOR_ROW;
+  return {
+    name: 'zoomPaint',
+    module: {
+      name: 'zoomPaint',
+      source: /* wgsl */ `
+@group(0) @binding(auto) var zoomPaintTexture: texture_2d<f32>;
+`,
+      bindingLayout: [{name: 'zoomPaintTexture', group: 0, sampleType: 'unfilterable-float'}]
+    },
+    vertexInputs: {instanceStyleParts: 'f32'},
+    interStageVariables: {zoomPaintAlpha: {type: 'f32', interpolation: 'flat'}},
+    injections: [
+      ...(path ? [{
+        stage: 'vertex' as const,
+        target: 'DECKGL_FILTER_SIZE',
+        order: -1,
+        wgsl: `*size *= textureLoad(zoomPaintTexture, vec2<i32>(i32(instanceStyleParts + 0.5), ${ZOOM_PAINT_WIDTH_ROW}), 0).r;`
+      }] : []),
+      {
+        stage: 'vertex',
+        target: path ? 'DECKGL_FILTER_PATH_COLOR_VERTEX' : 'DECKGL_FILTER_COLOR',
+        wgsl: /* wgsl */ `
+  let paint = textureLoad(zoomPaintTexture, vec2<i32>(i32(instanceStyleParts + 0.5), ${colorRow}), 0);
+  zoomPaintAlpha = paint.a;
+  if (paint.a >= 0.0) {
+    *color = vec4<f32>(paint.rgb, paint.a * layer.opacity);
+  }
+`
+      },
+      {
+        stage: 'fragment',
+        target: 'DECKGL_FILTER_COLOR',
+        wgsl: 'if (zoomPaintAlpha == 0.0) { discard; }'
+      }
+    ]
+  };
+}
+
+const PATH_PLUGIN_WGSL = createPaintPluginWGSL(true);
+const POLYGON_PLUGIN_WGSL = createPaintPluginWGSL(false);
+
 /** `PathLayer`: widths and line colors. */
 const PATH_PLUGIN = createPaintPlugin(true);
 /** The path variant that also blends upper endpoint widths and colors. */
@@ -291,7 +336,7 @@ const boundTextures = new WeakMap<object, Texture>();
  * changes only with the data.
  *
  * The width factor applies after `widthMinPixels` and `widthMaxPixels`, which must not clamp.
- * The owner of a `ZoomPaint` destroys its texture. WebGL only.
+ * The owner of a `ZoomPaint` destroys its texture. WebGPU uses the layer-constant variants.
  */
 export class ZoomPaintExtension extends LayerExtension<{composite: boolean; packedPath: boolean}> {
   static extensionName = 'ZoomPaintExtension';
@@ -321,6 +366,9 @@ export class ZoomPaintExtension extends LayerExtension<{composite: boolean; pack
       return null;
     }
     const {composite, packedPath} = extension.opts;
+    if (this.context?.device?.type === 'webgpu') {
+      return {plugins: [type === 'path' ? PATH_PLUGIN_WGSL : POLYGON_PLUGIN_WGSL]};
+    }
     const pathPlugin = packedPath ? PACKED_PATH_PLUGIN : COMPOSITE_PATH_PLUGIN;
     const compositePlugin = type === 'path' ? pathPlugin : COMPOSITE_POLYGON_PLUGIN;
     const basePlugin = type === 'path' ? PATH_PLUGIN : POLYGON_PLUGIN;
