@@ -345,6 +345,7 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   varyings.vPixel = ownPixels + offsetPixels;
   varyings.vEnds = vec4<f32>(startPixels, endPixels);
   varyings.vColor = vec4<f32>(attributes.instanceColors.rgb, attributes.instanceColors.a * layer.opacity);
+  DECKGL_FILTER_PATH_COLOR_VERTEX(&varyings.vColor, vec2<f32>(0.0), 0.0);
   varyings.pickingColor = geometry.pickingColor;
 
   if (size.x <= 0.0 || majorLength == 0.0 || !isVisible) {
