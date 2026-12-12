@@ -3635,7 +3635,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * or the labels draw on WebGPU, where the extension adds no shader code. As in MapLibre GL JS,
    * the offset cannot depend on feature data.
    */
-  getSymbolTranslate(part: 'text' | 'icon'): Required<FillTranslateExtensionProps> | null {
+  getSymbolTranslate(part: 'text' | 'icon'): Required<Omit<FillTranslateExtensionProps, 'fillTranslateAtZoom'>> | null {
     const translate = this.getStyleProperty(`${part}-translate`);
     if (!translate || this.context?.device?.type === 'webgpu') {
       return null;

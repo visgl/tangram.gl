@@ -21,7 +21,7 @@ import type {FeatureStateLookup} from './feature-state';
 import {getStyleZoom} from './projected-viewport';
 import {
   type PaintProperty,
-  STYLE_ZOOM_STEP,
+  ATTRIBUTE_ZOOM_SPAN,
   compileZoomPaintProperty,
   getStyleAccessor,
   getZoomBucket,
@@ -224,7 +224,7 @@ function getCircleZoomPaint(
   }
 
   const bucket = getZoomBucket(zoom);
-  const upper = bucket + STYLE_ZOOM_STEP;
+  const upper = bucket + ATTRIBUTE_ZOOM_SPAN;
   /** Converts an evaluated color to normalized RGBA, or selects the attributes. */
   const normalize = (color?: number[]) => color?.map(channel => channel / 255) ?? [0, 0, 0, -1];
   /** Only composite values need another attribute sample. */
@@ -246,7 +246,13 @@ function getCircleZoomPaint(
           fillColor: normalize(atZoom(fill, paintZoom)),
           lineColor: normalize(atZoom(line, paintZoom)),
           blend: properties.map(property =>
-            getZoomInterpolationFactor(property.interpolation, paintZoom, bucket, upper)
+            getZoomInterpolationFactor(
+              property.interpolation,
+              paintZoom,
+              bucket,
+              upper,
+              property.zoomStops
+            )
           )
         }
       };

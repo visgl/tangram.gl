@@ -103,7 +103,8 @@ import {
 } from './raster-color-extension';
 import {filterFeatures, parseProperties} from './map-style';
 import {
-  STYLE_ZOOM_STEP,
+  ATTRIBUTE_ZOOM_SPAN,
+  TILE_ZOOM_SPIKE,
   type PaintProperty,
   type StyleAccessor,
   compileZoomPaintProperty,
@@ -681,6 +682,34 @@ function isStyleLayerVisibleAtZoom(styleLayer: BasemapStyleLayer, zoom: number):
   return (minzoom === undefined || zoom >= minzoom) && (maxzoom === undefined || zoom < maxzoom);
 }
 
+/**
+ * SPIKE: whether a tile at a zoom builds a style layer, as MapLibre's worker decides: from the
+ * integer part of `minzoom`. The tile layer hides it by the exact view zoom when it draws.
+ */
+function isStyleLayerBuiltAtTileZoom(styleLayer: BasemapStyleLayer, tileZoom: number): boolean {
+  if (styleLayer.layout?.visibility === 'none') {
+    return false;
+  }
+  const {minzoom, maxzoom} = styleLayer;
+  return (
+    (minzoom === undefined || tileZoom >= Math.floor(minzoom)) &&
+    (maxzoom === undefined || tileZoom < maxzoom)
+  );
+}
+
+/** SPIKE: the zoom a tile's sublayers are evaluated at: its own, or the view's past maxzoom. */
+function getTileEvaluationZoom(
+  tile: {index?: {z: number}} | undefined,
+  viewZoom: number,
+  sourceMaxZoom: number
+): number {
+  const z = tile?.index?.z;
+  if (z === undefined) {
+    return viewZoom;
+  }
+  return z >= sourceMaxZoom ? Math.max(z, Math.floor(viewZoom)) : z;
+}
+
 function getTileFeatures(data: unknown): any[] {
   if (Array.isArray(data)) {
     return data;
@@ -826,10 +855,28 @@ function evaluateZoomPaint(
     lineColors.push(lineColor.evaluate(zoom));
     fillColors.push(fillColor.evaluate(zoom));
     const offset = getZoomPaintOffset(ZOOM_PAINT_INTERPOLATION_ROW, part);
-    const next = bucket + STYLE_ZOOM_STEP;
-    values[offset] = getZoomInterpolationFactor(width?.interpolation ?? null, zoom, bucket, next);
-    values[offset + 1] = getZoomInterpolationFactor(lineColor.interpolation, zoom, bucket, next);
-    values[offset + 2] = getZoomInterpolationFactor(fillColor.interpolation, zoom, bucket, next);
+    const next = bucket + ATTRIBUTE_ZOOM_SPAN;
+    values[offset] = getZoomInterpolationFactor(
+      width?.interpolation ?? null,
+      zoom,
+      bucket,
+      next,
+      width?.zoomStops
+    );
+    values[offset + 1] = getZoomInterpolationFactor(
+      lineColor.interpolation,
+      zoom,
+      bucket,
+      next,
+      lineColor.zoomStops
+    );
+    values[offset + 2] = getZoomInterpolationFactor(
+      fillColor.interpolation,
+      zoom,
+      bucket,
+      next,
+      fillColor.zoomStops
+    );
   });
   setZoomPaintColors(values, ZOOM_PAINT_LINE_COLOR_ROW, lineColors);
   setZoomPaintColors(values, ZOOM_PAINT_FILL_COLOR_ROW, fillColors);
@@ -2005,6 +2052,14 @@ class StyledMVTLayer extends SharedMVTLayer {
       return false;
     }
     if (layer.props.tile) {
+      // SPIKE: a sublayer built at the tile zoom draws only while the view zoom is within the
+      // limits of its style layers (a batch holds style layers with the same limits).
+      const gateLayers = (this.props as any).tileZoomStyleLayers as BasemapStyleLayer[] | undefined;
+      const index = layer.props[STYLE_LAYER_INDEX];
+      const gateLayer = gateLayers && index !== undefined ? gateLayers[Math.ceil(index)] : undefined;
+      if (gateLayer && !isStyleLayerVisibleAtZoom(gateLayer, getStyleZoom(context.viewport))) {
+        return false;
+      }
       if (isProjectedViewport(context.viewport)) {
         // `SharedTile2DLayer` culls tiles outside the longitude/latitude box of the screen
         // corners. In a projected view a corner can lie outside the projection, and the tile
@@ -2191,7 +2246,9 @@ class StyledMVTLayer extends SharedMVTLayer {
     ...SharedMVTLayer.defaultProps,
     // A new function at each update, as `renderSubLayers`: compared, it would regenerate every tile.
     renderLabelLayers: {type: 'function', optional: true, value: null, compare: false},
-    renderHeatmapLayers: {type: 'function', optional: true, value: null, compare: false}
+    renderHeatmapLayers: {type: 'function', optional: true, value: null, compare: false},
+    // SPIKE: a new array at each update: compare its style layers, not the array.
+    tileZoomStyleLayers: {type: 'array', optional: true, value: null, compare: 1}
   } as any;
 }
 
@@ -2629,6 +2686,9 @@ function createVectorLayerGroup({
   extrusionLighting?: ExtrusionLighting;
 }) {
   const filterSnapshots = new FilterSnapshots();
+  // SPIKE: `renderSubLayers` evaluates at the tile zoom; these name the view and source zooms.
+  const viewZoom = zoom;
+  const sourceMaxZoom = getTilePyramidProps(source).maxZoom;
   // The feature states each style layer's paint reads, by style layer index.
   const featureStates = styleLayers.map(styleLayer =>
     getFeatureStateLookup(featureState, sourceId, source, styleLayer)
@@ -2644,6 +2704,8 @@ function createVectorLayerGroup({
     // Name the source of picked features (see `getPickingInfo`).
     styleSourceId: sourceId,
     styleSource: source,
+    // SPIKE: the style layers by index, so `filterSubLayer` can hide them by the view zoom.
+    ...(TILE_ZOOM_SPIKE ? {tileZoomStyleLayers: styleLayers} : {}),
     // The tile pyramid's range; style layers are gated by their own range in renderSubLayers.
     ...getTilePyramidProps(source),
     // The style layers whose paint `ZoomPaintExtension` draws (see `ZoomPaintContext.setStyle`).
@@ -2682,7 +2744,9 @@ function createVectorLayerGroup({
     // style by identity.
     updateTriggers: {
       renderSubLayers: [
-        getStyleZoomKey(zoom, getStyleZoomLimits(styleLayers)),
+        TILE_ZOOM_SPIKE
+          ? `overzoom:${Math.max(sourceMaxZoom, Math.floor(zoom))}`
+          : getStyleZoomKey(zoom, getStyleZoomLimits(styleLayers)),
         // Changes when an extrusion in another run crosses its zoom limits.
         depthTestedFrom,
         styleDefinition,
@@ -2750,6 +2814,9 @@ function createVectorLayerGroup({
         zoomPaintContext?: ZoomPaintContext | null;
       };
       const features = getTileFeatures(props.data);
+      // SPIKE: evaluate at the tile zoom (the overscaled zoom past the source's maxzoom), as
+      // MapLibre builds a tile's buckets, so a view-zoom change does not build the tile again.
+      const zoom = TILE_ZOOM_SPIKE ? getTileEvaluationZoom(props.tile, viewZoom, sourceMaxZoom) : viewZoom;
       const layers: any[] = [];
       // Where the tile layer collects them, a tile's labels are drawn with the other tiles'.
       const labelFeatures = (props as any)[TILE_LABEL_FEATURES] as Map<number, any[]> | undefined;
@@ -2786,7 +2853,11 @@ function createVectorLayerGroup({
       };
 
       styleLayers.forEach((styleLayer, styleLayerIndex) => {
-        if (!isStyleLayerVisibleAtZoom(styleLayer, zoom)) {
+        if (
+          TILE_ZOOM_SPIKE
+            ? !isStyleLayerBuiltAtTileZoom(styleLayer, zoom)
+            : !isStyleLayerVisibleAtZoom(styleLayer, zoom)
+        ) {
           return;
         }
 
@@ -3468,14 +3539,62 @@ function getTranslateProps(
   styleLayer: BasemapStyleLayer,
   zoom: number,
   prefix: 'fill' | 'line' | 'circle' | 'fill-extrusion'
-): {fillTranslate: [number, number]; fillTranslateAnchor: FillTranslateAnchor} {
+): {
+  fillTranslate: [number, number];
+  fillTranslateAnchor: FillTranslateAnchor;
+  fillTranslateAtZoom?: (zoom: number) => [number, number];
+} {
   const paint = getPaint(styleLayer, zoom);
   const translate = `${prefix}-translate`;
   const anchor = `${prefix}-translate-anchor`;
+  const atZoom = getTranslateAtZoom(styleLayer, translate);
   return {
     fillTranslate: paint[translate] ?? getStylePropertyDefault(translate),
-    fillTranslateAnchor: paint[anchor] ?? getStylePropertyDefault(anchor)
+    fillTranslateAnchor: paint[anchor] ?? getStylePropertyDefault(anchor),
+    ...(atZoom ? {fillTranslateAtZoom: atZoom} : {})
   };
+}
+
+/** The latest view-zoom evaluator of a zoom-dependent translate, per style layer and property. */
+const translateAtZoomCache = new WeakMap<
+  BasemapStyleLayer,
+  Map<string, {input: unknown; evaluate: (zoom: number) => [number, number]}>
+>();
+
+/**
+ * Evaluates a zoom-dependent `*-translate` at the zoom of the viewport being drawn (see
+ * `FillTranslateExtension`), or null when it does not depend on zoom. The style spec does not let
+ * it depend on feature data. The function is the same while the property is, so a sublayer that
+ * is reused keeps its props.
+ */
+function getTranslateAtZoom(
+  styleLayer: BasemapStyleLayer,
+  name: string
+): ((zoom: number) => [number, number]) | null {
+  const input = styleLayer.paint?.[name];
+  const property = input === undefined ? null : getCompiledStyleProperty(styleLayer, name);
+  if (!property?.isZoomDependent) {
+    return null;
+  }
+  let byName = translateAtZoomCache.get(styleLayer);
+  if (!byName) {
+    byName = new Map();
+    translateAtZoomCache.set(styleLayer, byName);
+  }
+  const cached = byName.get(name);
+  if (cached && cached.input === input) {
+    return cached.evaluate;
+  }
+  let last: {zoom: number; value: [number, number]} | null = null;
+  const evaluate = (zoom: number): [number, number] => {
+    if (last?.zoom !== zoom) {
+      const value = property.evaluate(zoom) as [number, number] | undefined;
+      last = {zoom, value: value ?? [0, 0]};
+    }
+    return last.value;
+  };
+  byName.set(name, {input, evaluate});
+  return evaluate;
 }
 
 /**
@@ -3664,7 +3783,7 @@ function getNextGeometryPaint(
       const {value} = getStyleAccessor(
         styleLayer,
         property.names,
-        bucket + STYLE_ZOOM_STEP,
+        bucket + ATTRIBUTE_ZOOM_SPAN,
         property.combine,
         featureState,
         {exactZoom: true, stepZoom: bucket}
@@ -3923,7 +4042,7 @@ function keepGeometryPaint(style: GeometryStyle, mode: BasemapMode): void {
   const paintAt = (step: number) =>
     getGeometryPaint(style.styleLayer, mode, step, undefined, style.featureState);
   const bucket = getZoomBucket(style.zoom);
-  const next = paintAt(bucket + STYLE_ZOOM_STEP);
+  const next = paintAt(bucket + ATTRIBUTE_ZOOM_SPAN);
   const fill = testFill && !isTransparent(next.fillColor);
   let line =
     testLine &&
@@ -3931,7 +4050,7 @@ function keepGeometryPaint(style: GeometryStyle, mode: BasemapMode): void {
     (!isTransparent(style.lineColor) || !isTransparent(next.lineColor));
   if (!line && style.isLine && style.lineWidth.value === 0) {
     // The previous width keeps the batch stable. Only the current and next paint affect visibility.
-    const previous = paintAt(bucket - STYLE_ZOOM_STEP);
+    const previous = paintAt(bucket - ATTRIBUTE_ZOOM_SPAN);
     line = previous.lineWidth.value !== 0 && !isTransparent(previous.lineColor);
   }
   if (fill || line) {
@@ -3950,6 +4069,15 @@ function keepGeometryPaint(style: GeometryStyle, mode: BasemapMode): void {
  * offset, a gap or a blur, and fills with a pattern or a translation, draw alone.
  */
 function getBatchKey(style: GeometryStyle): string | null {
+  const key = getBaseBatchKey(style);
+  // SPIKE: a batch holds style layers with the same zoom limits, so the tile layer can hide it
+  // by the view zoom (see `StyledMVTLayer.filterSubLayer`).
+  return key !== null && TILE_ZOOM_SPIKE
+    ? `${key}|${style.styleLayer.minzoom}|${style.styleLayer.maxzoom}`
+    : key;
+}
+
+function getBaseBatchKey(style: GeometryStyle): string | null {
   if (style.isFill) {
     return style.drawsLines || style.deferredPaint?.line || style.hasFillStyle ? null : 'fill';
   }
