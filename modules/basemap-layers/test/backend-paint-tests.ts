@@ -381,8 +381,8 @@ export function defineBackendPaintTests(options: BackendPaintTestOptions): void 
 
   const center = (image: ImageData) => pixel(image, SIZE / 2, SIZE / 2);
 
-  describe(`${deviceType}: line width within a style zoom step`, () => {
-    test('draws the backend-specific width at the endpoints and within the step', async () => {
+  describe(`${deviceType}: paint within a style zoom step`, () => {
+    test('interpolates line width between the endpoints', async () => {
       const style = {
         version: 8 as const,
         sources: {tiles: {type: 'vector' as const, tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
@@ -428,14 +428,37 @@ export function defineBackendPaintTests(options: BackendPaintTestOptions): void 
       const end = await widthAt(15.25);
       expect(Math.abs(start - 4)).toBeLessThan(1);
       expect(Math.abs(end - 14)).toBeLessThan(1);
-      if (deviceType === 'webgl') {
-        expect(inside).toBeGreaterThan(start);
-        expect(inside).toBeLessThan(end);
-        expect(Math.abs(inside - 8)).toBeLessThan(1);
-      } else {
-        // WebGPU keeps the stepped paint path.
-        expect(inside).toBe(start);
-      }
+      expect(Math.abs(inside - 8)).toBeLessThan(1);
+    });
+
+    test('interpolates fill color and opacity at the viewport zoom', async () => {
+      const layer = new BasemapLayer({
+        id: 'paint',
+        mode: 'map',
+        style: {
+          version: 8,
+          sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+          layers: [
+            {id: 'white', type: 'background', paint: {'background-color': '#ffffff'}},
+            {id: 'area', type: 'fill', source: 'tiles', 'source-layer': 'areas', paint: {
+              'fill-color': ['interpolate', ['linear'], ['zoom'], 15, '#ff0000', 16, '#0000ff'],
+              'fill-opacity': ['interpolate', ['linear'], ['zoom'], 15, 0.2, 16, 1],
+              'fill-antialias': false
+            }}
+          ]
+        },
+        fetch: async () => [{
+          type: 'Feature', properties: {layerName: 'areas'}, geometry: {
+            type: 'Polygon', coordinates: [[[0, 0], [0, 1], [1, 1], [1, 0], [0, 0]]]
+          }
+        }]
+      });
+      const image = await render([layer], {
+        view: new MapView({id: 'map'}),
+        viewState: {longitude: 0.005, latitude: -0.005, zoom: 15.2}
+      });
+      // At zoom 15.2, RGB (204, 0, 51) at opacity 0.36 blends with white.
+      expectColor(center(image), [237, 163, 182], 3);
     });
   });
 
