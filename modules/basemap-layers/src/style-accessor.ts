@@ -22,6 +22,19 @@ type StyleLayerLike = {
 export const STYLE_ZOOM_STEP = 0.25;
 
 /**
+ * SPIKE (local only): build tile sublayers at the tile zoom, as MapLibre builds buckets. Turn it
+ * on with `?tilezoom` in the page URL.
+ */
+export const TILE_ZOOM_SPIKE =
+  typeof location !== 'undefined' && /[?&]tilezoom(?:[=&]|$)/.test(location.search);
+
+/**
+ * The zoom span between the two attribute samples of composite paint. With `TILE_ZOOM_SPIKE`,
+ * the attributes hold the values at the tile zoom and the next integer zoom.
+ */
+export const ATTRIBUTE_ZOOM_SPAN = TILE_ZOOM_SPIKE ? 1 : STYLE_ZOOM_STEP;
+
+/**
  * Zoom at which stepped paint and layout values are evaluated: the zoom rounded down to a
  * `STYLE_ZOOM_STEP`.
  *
@@ -35,6 +48,10 @@ export function getZoomBucket(zoom: number): number {
 
 /** Uses the viewport zoom while it is within the style step of the generated sublayer. */
 export function getZoomPaintZoom(viewportZoom: number, generationZoom?: number): number {
+  // SPIKE: the blend factor clamps to the attribute interval, so the view zoom is always used.
+  if (TILE_ZOOM_SPIKE) {
+    return viewportZoom;
+  }
   return generationZoom === undefined || getZoomBucket(viewportZoom) === getZoomBucket(generationZoom)
     ? viewportZoom
     : generationZoom;
@@ -76,6 +93,8 @@ type ZoomPaintProperty<T> = {
   isFeatureDependent: boolean;
   /** The curve used to blend the lower and upper per-feature samples. */
   interpolation: CompiledStyleProperty['zoomInterpolation'];
+  /** The zoom stops of that curve, or null when the inputs do not share one curve. */
+  zoomStops: readonly number[] | null;
 };
 
 /**
@@ -112,7 +131,11 @@ export function compileZoomPaintProperty<T>(
     evaluate,
     isZoomDependent: zoomProperties.length > 0,
     isFeatureDependent: perFeature,
-    interpolation: perFeature ? (matchesCurve ? curve : {name: 'linear'}) : null
+    interpolation: perFeature ? (matchesCurve ? curve : {name: 'linear'}) : null,
+    zoomStops:
+      perFeature && matchesCurve && interpolated.length === 1
+        ? interpolated[0]?.zoomStops ?? null
+        : null
   };
 }
 

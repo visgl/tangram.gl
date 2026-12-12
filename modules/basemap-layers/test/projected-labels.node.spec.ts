@@ -33,11 +33,11 @@ const point = (name: string, coordinates: number[]) => ({
   geometry: {type: 'Point', coordinates}
 });
 
-function createLayer(viewport: unknown) {
+function createLayer(viewport: unknown, zoom = 4) {
   const layer = new MVTLabelLayer({
     id: 'labels',
     config: {labels: true},
-    zoom: 4,
+    zoom,
     styleLayer: {layout: {'text-field': '{name}'}}
   });
   layer.context = {viewport} as never;
@@ -72,6 +72,18 @@ describe('labels in a projected view', () => {
     // keeps its labels.
     const other = {projectionMode: 1, projectPosition: () => [0, 0, 0], unprojectPosition: () => [0, 0, 0]};
     expect(getNames(createLayer(other).getLabelData(features as never, true))).toHaveLength(5);
+  });
+
+  test('only a polygon changes the anchor precision of point labels at integer zoom', () => {
+    const viewport = createUtmViewport();
+    const before = createLayer(viewport, 15);
+    const after = createLayer(viewport, 16);
+    const points = [point('Munich', [11.576, 48.137])];
+    expect(before.getAnchorKey(true, points)).toBe(after.getAnchorKey(true, points));
+    const mixed = [...points, {
+      properties: {}, geometry: {type: 'Polygon', coordinates: [[[0, 0], [1, 0], [0, 1], [0, 0]]]}
+    }];
+    expect(before.getAnchorKey(true, mixed)).not.toBe(after.getAnchorKey(true, mixed));
   });
 
   test('the rows of a tile depend on the projection of the view', () => {

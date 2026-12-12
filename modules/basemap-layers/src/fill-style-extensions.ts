@@ -122,6 +122,11 @@ export type FillTranslateExtensionProps = {
   fillTranslate?: [number, number];
   /** `fill-translate-anchor`: `'map'` turns the offset with the map, `'viewport'` keeps it on screen. */
   fillTranslateAnchor?: FillTranslateAnchor;
+  /**
+   * Evaluates a zoom-dependent `fill-translate` at the zoom of the viewport being drawn, as
+   * MapLibre GL JS sets it as a uniform. It replaces `fillTranslate` where it is set.
+   */
+  fillTranslateAtZoom?: ((zoom: number) => [number, number]) | null;
 };
 
 /**
@@ -154,7 +159,8 @@ export class FillTranslateExtension extends LayerExtension {
   static extensionName = 'FillTranslateExtension';
   static defaultProps = {
     fillTranslate: {type: 'array', value: [0, 0], compare: true},
-    fillTranslateAnchor: 'map'
+    fillTranslateAnchor: 'map',
+    fillTranslateAtZoom: {type: 'function', value: null, compare: false}
   };
 
   getShaders(this: Layer) {
@@ -162,7 +168,9 @@ export class FillTranslateExtension extends LayerExtension {
   }
 
   draw(this: Layer<FillTranslateExtensionProps>) {
-    const {fillTranslate = [0, 0], fillTranslateAnchor = 'map'} = this.props;
+    const {fillTranslateAnchor = 'map', fillTranslateAtZoom} = this.props;
+    const fillTranslate =
+      fillTranslateAtZoom?.(getStyleZoom(this.context.viewport)) ?? this.props.fillTranslate ?? [0, 0];
     const bearing = (this.context.viewport as {bearing?: number}).bearing || 0;
     this.setShaderModuleProps({
       fillTranslate: {

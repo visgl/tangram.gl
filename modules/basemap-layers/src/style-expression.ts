@@ -38,6 +38,8 @@ export type CompiledStyleProperty = {
   isGlobalStateDependent: boolean;
   /** Interpolation of the outer zoom curve, or null for discrete or zoom-independent values. */
   zoomInterpolation: InterpolationType | null;
+  /** The zooms of the stops of the outer zoom curve, or null without a zoom curve. */
+  zoomStops: readonly number[] | null;
   /**
    * Evaluates the property. Colors are returned as `[r, g, b, a]`, with `a` in 0-1.
    * `availableImages` lists the loaded sprite image names, which `["image", ...]` checks.
@@ -258,6 +260,7 @@ export function compileStylePropertyValue(
     isStateDependent: Boolean(compiled.isStateDependent),
     isGlobalStateDependent: Boolean(compiled.globalStateRefs?.size),
     zoomInterpolation,
+    zoomStops: Array.isArray(compiled.zoomStops) ? compiled.zoomStops : null,
     evaluate: (zoom, feature, availableImages, featureState) =>
       toPlainValue(
         compiled.evaluate(
@@ -273,12 +276,20 @@ export function compileStylePropertyValue(
   };
 }
 
-/** The clamped blend between two attribute zooms. A discrete zoom curve holds its lower value. */
+/**
+ * The clamped blend between two attribute zooms. A discrete zoom curve holds its lower value.
+ *
+ * With the curve's `stops`, when both attribute zooms lie in one segment of the curve, the factor
+ * is the position of `zoom` between them on that segment's easing. That is exact for every
+ * interpolation type: the eased position of a cubic-bezier curve over a part of a segment is not
+ * the same curve over that part.
+ */
 export function getZoomInterpolationFactor(
   interpolation: InterpolationType | null,
   zoom: number,
   lower: number,
-  upper: number
+  upper: number,
+  stops?: readonly number[] | null
 ): number {
   if (!interpolation || zoom <= lower) {
     return 0;
@@ -286,7 +297,30 @@ export function getZoomInterpolationFactor(
   if (zoom >= upper) {
     return 1;
   }
+  const segment = stops ? getStopSegment(stops, lower, upper) : null;
+  if (segment) {
+    const [start, end] = segment;
+    const eased = (z: number) => Interpolate.interpolationFactor(interpolation, z, start, end);
+    const range = eased(upper) - eased(lower);
+    if (range > 0) {
+      return Math.max(0, Math.min(1, (eased(zoom) - eased(lower)) / range));
+    }
+  }
   return Math.max(0, Math.min(1, Interpolate.interpolationFactor(interpolation, zoom, lower, upper)));
+}
+
+/** The stops of the curve segment that holds both `lower` and `upper`, or null. */
+function getStopSegment(
+  stops: readonly number[],
+  lower: number,
+  upper: number
+): [number, number] | null {
+  for (let index = 0; index < stops.length - 1; index++) {
+    if (lower >= stops[index] && upper <= stops[index + 1]) {
+      return [stops[index], stops[index + 1]];
+    }
+  }
+  return null;
 }
 
 /**

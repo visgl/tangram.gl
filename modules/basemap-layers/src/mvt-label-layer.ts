@@ -2774,12 +2774,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * zoom. Labels along lines also depend on the placement scale and on the style values that size
    * and space them.
    */
-  getAnchorKey(geographic: boolean): string {
+  getAnchorKey(geographic: boolean, features?: FeatureLike[]): string {
     const placement = this.getSymbolPlacement();
     return JSON.stringify([
       placement,
       geographic,
-      geographic && placement === 'point' ? Math.floor(this.props.zoom || 0) : null,
+      // Only polygon anchors use a zoom-dependent search precision. Point and line
+      // features with point placement keep the same anchors across integer zooms.
+      geographic && placement === 'point' && (!features || features.some(feature =>
+        feature.geometry.type === 'Polygon' || feature.geometry.type === 'MultiPolygon'
+      )) ? Math.floor(this.props.zoom || 0) : null,
       // The rows a projected view keeps depend on its projection (see `getLabelData`).
       isProjectedViewport(this.context?.viewport) ? this.context.viewport.crs?.signature : null,
       this.getTileBounds(geographic),
@@ -3419,7 +3423,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       const tileKey = getTileKey(x, y, z);
       this.placingTile = tile;
       try {
-        const anchorKey = this.getAnchorKey(geographic);
+        const anchorKey = this.getAnchorKey(geographic, tile.features);
         const glyphKey = this.getGlyphKey();
         const cached = previous.get(tileKey);
         if (
@@ -3635,7 +3639,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * or the labels draw on WebGPU, where the extension adds no shader code. As in MapLibre GL JS,
    * the offset cannot depend on feature data.
    */
-  getSymbolTranslate(part: 'text' | 'icon'): Required<FillTranslateExtensionProps> | null {
+  getSymbolTranslate(part: 'text' | 'icon'): Required<Omit<FillTranslateExtensionProps, 'fillTranslateAtZoom'>> | null {
     const translate = this.getStyleProperty(`${part}-translate`);
     if (!translate || this.context?.device?.type === 'webgpu') {
       return null;
