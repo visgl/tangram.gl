@@ -1441,6 +1441,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       labelPlacement: this.getLabelPlacement(),
       tilesets: this.state.tilesets,
       projected: isProjectedViewport(viewport),
+      webgpu: this.context.device?.type === 'webgpu',
       firstPerson: isGeographicFirstPersonViewport(viewport),
       projectedMaxStretch: this.props.projectedMaxStretch,
       styleLayerProps: getDrawnStyleLayerProps(

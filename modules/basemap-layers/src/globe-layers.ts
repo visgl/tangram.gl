@@ -223,6 +223,11 @@ type BasemapLayerGroup = {
    */
   projectedMaxStretch?: number;
   /**
+   * SPIKE: whether the layers draw on WebGPU. With `?tilezoom`, WebGPU tiles have no zoom paint
+   * texture, so their sublayers are built again at each style zoom step (see `usesTileZoom`).
+   */
+  webgpu?: boolean;
+  /**
    * Extra deck.gl props for the sublayers of some style layers, by style layer (see
    * `BasemapLayerProps.getStyleLayerProps` and `getStyleLayerPropsMap`). Compared by identity:
    * the tiles regenerate when it changes.
@@ -793,6 +798,45 @@ const GEOMETRY_PAINT_PROPERTIES = [
   'line-opacity',
   'line-width'
 ];
+
+/** Fill and line paint that `ZoomPaintExtension` draws at the view zoom, or that is evaluated at draw time. */
+const VIEW_ZOOM_GEOMETRY_PAINT = new Set([
+  ...GEOMETRY_PAINT_PROPERTIES,
+  'fill-translate',
+  'fill-translate-anchor',
+  'line-translate',
+  'line-translate-anchor'
+]);
+
+/**
+ * SPIKE: whether a group's sublayers can be built at the tile zoom, and not again at each style
+ * zoom step. That needs all zoom-dependent fill and line paint to follow the view zoom when it is
+ * drawn: from the zoom paint texture, which WebGPU does not have, or at draw time. Paint kept in
+ * attributes (offset, blurred, gradient and patterned lines, patterned or translated fills, and
+ * other fill and line paint) would stay at the tile zoom value up to the next integer zoom.
+ */
+function usesTileZoom(styleLayers: BasemapStyleLayer[], webgpu: boolean): boolean {
+  return !styleLayers.some(styleLayer => {
+    if (styleLayer.type !== 'fill' && styleLayer.type !== 'line') {
+      return false;
+    }
+    const zoomDependent = Object.keys(styleLayer.paint || {}).filter(
+      name => getCompiledStyleProperty(styleLayer, name)?.isZoomDependent
+    );
+    if (zoomDependent.length === 0) {
+      return false;
+    }
+    const paint = styleLayer.paint || {};
+    const inAttributes =
+      webgpu ||
+      (styleLayer.type === 'line'
+        ? ['line-offset', 'line-blur', 'line-gradient', 'line-pattern'].some(name => paint[name] !== undefined)
+        : paint['fill-pattern'] !== undefined || paint['fill-translate'] !== undefined);
+    return inAttributes
+      ? zoomDependent.some(name => !name.endsWith('-translate'))
+      : zoomDependent.some(name => !VIEW_ZOOM_GEOMETRY_PAINT.has(name));
+  });
+}
 
 /**
  * Writes style layers' colors for `ZoomPaintExtension`, in 0-1, with an alpha of -1 where they are
@@ -2651,7 +2695,8 @@ function createVectorLayerGroup({
   onError,
   featureState,
   pickable,
-  extrusionLighting
+  extrusionLighting,
+  webgpu = false
 }: {
   idPrefix: string;
   id: string;
@@ -2687,8 +2732,13 @@ function createVectorLayerGroup({
   pickable?: LayerProps['pickable'];
   /** Which lights shade the extrusions; tile sublayers read it in `getSubLayerBaseProps`. */
   extrusionLighting?: ExtrusionLighting;
+  /** Whether the layers draw on WebGPU (see `usesTileZoom`). */
+  webgpu?: boolean;
 }) {
   const filterSnapshots = new FilterSnapshots();
+  // SPIKE: whether this group builds its tile sublayers at the tile zoom. A group with paint
+  // that does not follow the view zoom between builds keeps the style zoom steps.
+  const tileZoom = TILE_ZOOM_SPIKE && usesTileZoom(styleLayers, webgpu);
   // SPIKE: `renderSubLayers` evaluates at the tile zoom; these name the view and source zooms.
   const viewZoom = zoom;
   const sourceMaxZoom = getTilePyramidProps(source).maxZoom;
@@ -2747,7 +2797,7 @@ function createVectorLayerGroup({
     // style by identity.
     updateTriggers: {
       renderSubLayers: [
-        TILE_ZOOM_SPIKE
+        tileZoom
           ? `overzoom:${Math.max(sourceMaxZoom, Math.floor(zoom))}`
           : getStyleZoomKey(zoom, getStyleZoomLimits(styleLayers)),
         // Changes when an extrusion in another run crosses its zoom limits.
@@ -2819,7 +2869,7 @@ function createVectorLayerGroup({
       const features = getTileFeatures(props.data);
       // SPIKE: evaluate at the tile zoom (the overscaled zoom past the source's maxzoom), as
       // MapLibre builds a tile's buckets, so a view-zoom change does not build the tile again.
-      const zoom = TILE_ZOOM_SPIKE ? getTileEvaluationZoom(props.tile, viewZoom, sourceMaxZoom) : viewZoom;
+      const zoom = tileZoom ? getTileEvaluationZoom(props.tile, viewZoom, sourceMaxZoom) : viewZoom;
       const layers: any[] = [];
       // Where the tile layer collects them, a tile's labels are drawn with the other tiles'.
       const labelFeatures = (props as any)[TILE_LABEL_FEATURES] as Map<number, any[]> | undefined;
@@ -2857,7 +2907,7 @@ function createVectorLayerGroup({
 
       styleLayers.forEach((styleLayer, styleLayerIndex) => {
         if (
-          TILE_ZOOM_SPIKE
+          tileZoom
             ? !isStyleLayerBuiltAtTileZoom(styleLayer, zoom)
             : !isStyleLayerVisibleAtZoom(styleLayer, zoom)
         ) {
@@ -3032,6 +3082,7 @@ export function getBasemapLayers({
   firstPerson,
   projectedMaxStretch,
   styleLayerProps,
+  webgpu,
   insertLayers
 }: BasemapLayerGroup) {
   const config = getConfig(globe);
@@ -3084,6 +3135,7 @@ export function getBasemapLayers({
         firstPerson,
         projectedMaxStretch,
         styleLayerProps,
+        webgpu,
         insertions
       })
     );
@@ -5197,6 +5249,7 @@ function getStyleLayers({
   firstPerson,
   projectedMaxStretch,
   styleLayerProps,
+  webgpu,
   insertions = []
 }: {
   featureState?: BasemapFeatureState | null;
@@ -5206,6 +5259,7 @@ function getStyleLayers({
   firstPerson?: boolean;
   projectedMaxStretch?: number;
   styleLayerProps?: StyleLayerPropsMap | null;
+  webgpu?: boolean;
   /** deck.gl layers to draw between the runs, sorted by index (see `getStyleInsertions`). */
   insertions?: StyleInsertion[];
   idPrefix: string;
@@ -5374,7 +5428,8 @@ function getStyleLayers({
       onError,
       featureState,
       pickable,
-      extrusionLighting
+      extrusionLighting,
+      webgpu
     });
   };
 
