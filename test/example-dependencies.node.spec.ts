@@ -41,14 +41,14 @@ const lumaVersion = rendererPackage.dependencies['@luma.gl/core'].replace(/^\^/,
 test.each(globSync(['package.json', 'modules/*/package.json', 'examples/**/package.json', 'website/package.json'], {
   cwd: new URL('../', import.meta.url),
   exclude: ['**/node_modules/**']
-}))('%s pins the matching deck.gl alpha.3 dependency stack', filename => {
+}))('%s pins the matching deck.gl alpha.4 dependency stack', filename => {
   const manifest = JSON.parse(readFileSync(new URL(`../${filename}`, import.meta.url), 'utf8'));
   const versions = {
-    '@deck.gl/': '10.0.0-alpha.3',
+    '@deck.gl/': '10.0.0-alpha.4',
     '@deck.gl-community/': '10.0.0-alpha.4',
-    '@luma.gl/': '10.0.0',
-    '@loaders.gl/': '5.0.3',
-    '@math.gl/': '5.0.5'
+    '@luma.gl/': '10.0.4',
+    '@loaders.gl/': '5.0.7',
+    '@math.gl/': '5.0.6'
   };
   for (const section of ['dependencies', 'devDependencies', 'peerDependencies']) {
     for (const [name, version] of Object.entries(manifest[section] || {})) {

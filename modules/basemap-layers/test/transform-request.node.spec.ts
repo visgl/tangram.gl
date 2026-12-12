@@ -230,7 +230,8 @@ describe('transformRequest', () => {
     const tileLayer = {
       context: {resourceManager: {contains: () => false}},
       props: {loaders: [], _dataLoadOptions: 'auto'},
-      getLoadOptions: () => null
+      getLoadOptions: () => null,
+      _getLoadersForProp: () => []
     };
     await Promise.resolve(
       raster.props.fetch(rasterUrl, {propName: 'data', layer: tileLayer, loadOptions})

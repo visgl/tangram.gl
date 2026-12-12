@@ -17,7 +17,9 @@ import {LabelTextLayer} from '../src/label-text-layer';
 const SETTINGS = {
   sdf: true,
   fontSize: 64,
-  buffer: 18,
+  // deck.gl raises a custom renderer's buffer to ceil(radius * (1 - cutoff)), 19 here
+  // (deck.gl#10780). The atlas checks below draw with this buffer, so it must not be smaller.
+  buffer: 19,
   radius: 24,
   cutoff: 0.24,
   smoothing: 0.1,
