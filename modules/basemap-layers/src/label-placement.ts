@@ -9,6 +9,7 @@
 import {LayerExtension} from '@deck.gl/core';
 import type {Layer, Viewport} from '@deck.gl/core';
 import type {Device, Texture} from '@luma.gl/core';
+import type {ShaderPlugin} from '@luma.gl/shaders';
 import {GridIndex, type OverlapMode} from './grid-index';
 
 /**
@@ -669,6 +670,46 @@ in float instancePlacementSlots;
 `
 };
 
+const placementPluginWGSL: ShaderPlugin = {
+  name: placementModule.name,
+  module: {
+    name: placementModule.name,
+    source: /* wgsl */ `
+struct LabelPlacementUniforms {
+  part: f32,
+};
+@group(1) @binding(auto) var<uniform> labelPlacement: LabelPlacementUniforms;
+@group(1) @binding(auto) var labelPlacementTexture: texture_2d<f32>;
+`,
+    uniformTypes: placementModule.uniformTypes
+  },
+  vertexInputs: {instancePlacementSlots: 'f32'},
+  injections: {
+    'wgsl:vs:DECKGL_FILTER_GL_POSITION': /* wgsl */ `
+  if (instancePlacementSlots >= 0.0 && labelPlacement.part >= 0.0) {
+    let slot = i32(instancePlacementSlots + 0.5);
+    let coords = vec2<i32>(slot % ${TEXTURE_WIDTH}, slot / ${TEXTURE_WIDTH});
+    let parts = textureLoad(labelPlacementTexture, coords, 0).rg;
+    if (select(parts.r, parts.g, labelPlacement.part >= 0.5) < 0.5) {
+      *position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    }
+  }
+`
+  }
+};
+
+// A WebGPU bind group requires the texture even if placement is off.
+const unplacedTextures = new WeakMap<object, Texture>();
+
+function getUnplacedTexture(device: Device, state: object): Texture {
+  let texture = unplacedTextures.get(state);
+  if (!texture) {
+    texture = device.createTexture({width: 1, height: 1, format: 'rgba8unorm'});
+    unplacedTextures.set(state, texture);
+  }
+  return texture;
+}
+
 /** The texture last handed to each model's shaders. */
 const boundTextures = new WeakMap<object, Texture>();
 
@@ -677,7 +718,7 @@ const boundTextures = new WeakMap<object, Texture>();
  * each object's slot is an attribute (`getPlacementSlot`), and the vertex shader reads its
  * visibility from the placement's texture for the viewport being drawn. Added to a composite layer
  * such as `TextLayer`, it reaches the character and background sublayers, so a hidden label is
- * neither drawn nor picked. WebGL only.
+ * neither drawn nor picked.
  */
 export class LabelPlacementExtension extends LayerExtension {
   static extensionName = 'LabelPlacementExtension';
@@ -688,12 +729,15 @@ export class LabelPlacementExtension extends LayerExtension {
   };
 
   isEnabled(layer: Layer): boolean {
-    return layer.context.device.type !== 'webgpu' && layer.getAttributeManager() !== null;
+    return layer.getAttributeManager() !== null;
   }
 
   getShaders(this: Layer<LabelPlacementExtensionProps>, extension: this): any {
     if (!extension.isEnabled(this)) {
       return null;
+    }
+    if (this.context.device.type === 'webgpu') {
+      return {plugins: [placementPluginWGSL]};
     }
     return {modules: [placementModule], inject: PLACEMENT_INJECTION};
   }
@@ -716,26 +760,40 @@ export class LabelPlacementExtension extends LayerExtension {
     if (!extension.isEnabled(this)) {
       return;
     }
-    this.setShaderModuleProps({labelPlacement: {part: this.props.placementPart || 0}} as any);
+    // On WebGPU a negative part disables the lookup while the fallback texture is bound.
+    const part = this.context.device.type === 'webgpu' && !this.props.labelPlacement
+      ? -1
+      : this.props.placementPart ?? 0;
+    this.setShaderModuleProps({labelPlacement: {part}});
   }
 
   draw(this: Layer<LabelPlacementExtensionProps>, params: any, extension: this) {
     const {labelPlacement} = this.props;
     const {device, viewport} = this.context;
-    if (!labelPlacement || !viewport || !extension.isEnabled(this)) {
+    if ((!labelPlacement && device.type !== 'webgpu') || !viewport || !extension.isEnabled(this)) {
       return;
     }
     const isPicking = Boolean(params?.shaderModuleProps?.picking?.isActive);
     const now = performance.now();
     // The timeline's time is set once per frame by deck.gl's animation loop.
     const frame = this.context.timeline?.getTime();
-    const texture = labelPlacement.prepare(device, viewport, isPicking, now, frame ?? now);
+    const texture = labelPlacement
+      ? labelPlacement.prepare(device, viewport, isPicking, now, frame ?? now)
+      : getUnplacedTexture(device, this.state);
     const models = this.getModels();
     if (models.some(model => boundTextures.get(model) !== texture)) {
       this.setShaderModuleProps({labelPlacement: {labelPlacementTexture: texture}} as any);
       for (const model of models) {
         boundTextures.set(model, texture);
       }
+    }
+  }
+
+  finalizeState(this: Layer<LabelPlacementExtensionProps>) {
+    const texture = unplacedTextures.get(this.state);
+    if (texture) {
+      texture.destroy();
+      unplacedTextures.delete(this.state);
     }
   }
 }
