@@ -30,7 +30,8 @@ All notable changes to the Tangram layers packages are documented here.
   read from a CPU canvas, raster tiles across a zoom-range edge, and fill
   polygons with more than 500 rings (triangulate at most 500, as MapLibre GL
   JS does).
-- Place glyphs along lines again only for labels that show.
+- Place glyphs along lines again only for labels that show, and keep tile
+  sublayers across zoom 12.
 - Accept loaders.gl patch releases in the peer and dependency ranges.
 
 ## 10.0.0-alpha.3
