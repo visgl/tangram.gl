@@ -2053,15 +2053,16 @@ class StyledMVTLayer extends SharedMVTLayer {
     if (skipsShadowCaster(context)) {
       return false;
     }
+    // SPIKE: a sublayer built at the tile zoom draws only while the view zoom is within the
+    // limits of its style layers (a batch holds style layers with the same limits). This applies
+    // to tile sublayers and to the label and heatmap layers that draw several tiles.
+    const gateLayers = (this.props as any).tileZoomStyleLayers as BasemapStyleLayer[] | undefined;
+    const index = layer.props[STYLE_LAYER_INDEX];
+    const gateLayer = gateLayers && index !== undefined ? gateLayers[Math.ceil(index)] : undefined;
+    if (gateLayer && !isStyleLayerVisibleAtZoom(gateLayer, getStyleZoom(context.viewport))) {
+      return false;
+    }
     if (layer.props.tile) {
-      // SPIKE: a sublayer built at the tile zoom draws only while the view zoom is within the
-      // limits of its style layers (a batch holds style layers with the same limits).
-      const gateLayers = (this.props as any).tileZoomStyleLayers as BasemapStyleLayer[] | undefined;
-      const index = layer.props[STYLE_LAYER_INDEX];
-      const gateLayer = gateLayers && index !== undefined ? gateLayers[Math.ceil(index)] : undefined;
-      if (gateLayer && !isStyleLayerVisibleAtZoom(gateLayer, getStyleZoom(context.viewport))) {
-        return false;
-      }
       if (isProjectedViewport(context.viewport)) {
         // `SharedTile2DLayer` culls tiles outside the longitude/latitude box of the screen
         // corners. In a projected view a corner can lie outside the projection, and the tile

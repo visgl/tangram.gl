@@ -425,4 +425,55 @@ describe('label layers of tile layers sharing tiles', () => {
     const again = run.renderLayers().filter((layer: any) => layer.props.tiles);
     again.forEach((layer: any, index: number) => expect(layer).toBe(labelLayers[index]));
   });
+
+  test('with tile-zoom sublayers, label layers draw only within the zoom limits of their style layer', () => {
+    const style: any = {
+      version: 8,
+      sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+      layers: [
+        {
+          id: 'places',
+          type: 'symbol',
+          source: 'tiles',
+          'source-layer': 'place',
+          minzoom: 1.5,
+          maxzoom: 1.8,
+          layout: {'text-field': '{name}'}
+        }
+      ]
+    };
+    const tile = {
+      id: '0-0-1',
+      index: {x: 0, y: 0, z: 1},
+      isLoaded: true,
+      content: [
+        {
+          type: 'Feature',
+          geometry: {type: 'Point', coordinates: [0.5, 0.5]},
+          properties: {layerName: 'place', name: 'a'}
+        }
+      ]
+    };
+    const [run]: any[] = getBasemapLayers({
+      idPrefix: 'test',
+      mode: 'map',
+      zoom: 1.6,
+      styleDefinition: style
+    }).filter((layer: any) => layer.id.startsWith('test-tiles'));
+    run.context = {viewport: {zoom: 1.6}};
+    run.internalState = {};
+    run.state = {
+      tileLayers: new Map(),
+      tilesetViews: new Map([['default', {isTileVisible: () => true}]]),
+      tileset: {tiles: [tile]}
+    };
+    const [labels] = run.renderLayers().filter((layer: any) => layer.props.tiles);
+    expect(labels).toBeTruthy();
+    // The switch gives the tile layer the style layers, which its sublayers are gated by.
+    const gated = run.clone({tileZoomStyleLayers: style.layers});
+    const drawsAt = (zoom: number) => gated.filterSubLayer({layer: labels, viewport: {id: 'default', zoom}});
+    expect(drawsAt(1.2), 'below minzoom').toBe(false);
+    expect(drawsAt(1.6), 'within the limits').toBe(true);
+    expect(drawsAt(1.9), 'at or above maxzoom').toBe(false);
+  });
 });
