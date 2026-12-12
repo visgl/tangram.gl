@@ -127,14 +127,18 @@ describe('text-translate and icon-translate', () => {
     expect(text.props.fillTranslateAnchor).toBe('viewport');
   });
 
-  test('are left out on WebGPU, whose label shaders the extension does not reach', () => {
-    const layer = symbolLayer({'text-translate': [20, 10], 'icon-translate': [20, 10]});
+  test('moves collision boxes and installs the translate extension on WebGPU', () => {
+    const paint = {'text-translate': [20, 10], 'icon-translate': [9, -4]};
+    const viewport = mapViewport(45, 45);
+    const layer = symbolLayer(paint, 8, viewport);
     layer.context.device = {type: 'webgpu'};
     for (const sublayer of layer.renderLayers()) {
-      expect(sublayer.props.extensions).not.toContainEqual(expect.any(SymbolTranslateExtension));
+      expect(sublayer.props.extensions).toContainEqual(expect.any(SymbolTranslateExtension));
     }
-    const viewport = mapViewport(0);
-    expect(placedCentres(layer, viewport)).toEqual(placedCentres(symbolLayer({}), viewport));
+    const moved = placedCentres(layer, viewport);
+    expect(moved).toEqual(placedCentres(symbolLayer(paint, 8, viewport), viewport));
+    expect(moved.text).not.toEqual(placedCentres(symbolLayer({}, 8, viewport), viewport).text);
+    expect(moved.icon).not.toEqual(placedCentres(symbolLayer({}, 8, viewport), viewport).icon);
   });
 
   describe.each([0, 45])('collide where they are drawn, at pitch %i', pitch => {
