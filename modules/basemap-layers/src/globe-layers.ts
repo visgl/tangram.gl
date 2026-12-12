@@ -14,6 +14,7 @@ import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getTerrainFilterContext} from './terrain-culling';
 import {getSourceTileBounds, getSourceTileTemplates, WORLD_TILE_EXTENT} from './source-tiles';
 import {
+  type _ConstructorOf,
   type Color,
   type Layer,
   type LayerExtension,
@@ -23,7 +24,7 @@ import {
   log
 } from '@deck.gl/core';
 import {PathStyleExtension} from '@deck.gl/extensions';
-import {GeoJsonLayer, PolygonLayer, SolidPolygonLayer} from '@deck.gl/layers';
+import {GeoJsonLayer, PathLayer, PolygonLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import {Matrix4} from '@math.gl/core/matrix';
 import {ProjectedBackgroundLayer} from './projected-background-layer';
 import {ProjectedBitmapLayer} from './projected-bitmap-layer';
@@ -69,6 +70,7 @@ import {
   FillTranslateExtension,
   type FillTranslateAnchor
 } from './fill-style-extensions';
+import {DrapedPathLayer, DrapedPolygonLayer} from './draped-geometry';
 import {FillOutlineLayer} from './fill-outline-layer';
 import {LineBlurExtension, getBlurredLineWidth} from './line-blur-extension';
 import {LineDashExtension, getDashPattern, getDashPatternRow} from './line-dash-extension';
@@ -2211,6 +2213,18 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
 }> {
   static layerName = 'StyledGeoJsonLayer';
   static defaultProps = {...GeoJsonLayer.defaultProps, drawsLineStrings: true};
+
+  protected getSubLayerClass<T extends Layer>(id: string, defaultClass: _ConstructorOf<T>): _ConstructorOf<T>;
+  protected getSubLayerClass(id: string, defaultClass: _ConstructorOf<Layer>) {
+    const type = super.getSubLayerClass(id, defaultClass);
+    if (type === PathLayer) {
+      return DrapedPathLayer;
+    }
+    if (type === SolidPolygonLayer) {
+      return DrapedPolygonLayer;
+    }
+    return type;
+  }
 
   /**
    * `TileLayer` clones each tile sublayer to add the tile's own props. A sublayer kept from the
