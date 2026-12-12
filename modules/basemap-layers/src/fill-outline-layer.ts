@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {Attribute, AttributeManager, UpdateParameters} from '@deck.gl/core';
+import type {Attribute, AttributeManager, Layer, UpdateParameters} from '@deck.gl/core';
 import {PathLayer} from '@deck.gl/layers';
+import {skipsDrapedGeometry} from './draped-geometry';
 import {Model} from '@luma.gl/engine';
 
 // Each segment of a path is drawn on its own as an aliased line, one device pixel across, as
@@ -551,7 +552,10 @@ export class FillOutlineLayer extends PathLayer<any> {
       : (this.getAttributeManager()?.getBounds(['outlineStartPositions']) ?? null);
   }
 
-  draw(options: {uniforms: any}) {
+  draw(options: Parameters<Layer['draw']>[0]) {
+    if (skipsDrapedGeometry(this, options)) {
+      return;
+    }
     this.state.model?.setVertexCount(this.state.outline?.indices.length ?? 0);
     super.draw(options);
   }
