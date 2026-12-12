@@ -203,25 +203,58 @@ layout(std140) uniform symbolTranslateGlobeUniforms {
   }
 });
 
+/** The WGSL position hook receives the full glyph or icon vertex, including its quad offset. */
+const symbolTranslatePluginWGSL: ShaderPlugin = {
+  name: 'symbolTranslateGlobe',
+  module: {
+    name: 'symbolTranslateGlobe',
+    dependencies: [fillTranslateModuleWGSL],
+    source: /* wgsl */ `struct SymbolTranslateGlobeUniforms {billboard: f32};
+@group(0) @binding(auto) var<uniform> symbolTranslateGlobe: SymbolTranslateGlobeUniforms;`,
+    uniformTypes: {billboard: 'f32'}
+  },
+  injections: [{
+    stage: 'vertex',
+    target: 'DECKGL_FILTER_GL_POSITION',
+    order: -1,
+    wgsl: /* wgsl */ `
+  if (any(fillTranslate.offset != vec2<f32>(0.0)) && (*position).w != 0.0) {
+    let anchor = geometry.position;
+    let moved = fillTranslate_getPosition(anchor);
+    var oldClip = project_common_position_to_clipspace(anchor);
+    var newClip = project_common_position_to_clipspace(moved);
+    if (symbolTranslateGlobe.billboard > 0.5) {
+      oldClip = project_globe_billboard_clipspace(oldClip, anchor.xyz);
+      newClip = project_globe_billboard_clipspace(newClip, moved.xyz);
+    }
+    // Keep the offset of each corner and preserve the hidden vertices of clipped glyphs.
+    if (symbolTranslateGlobe.billboard > 0.5 &&
+        (project_globe_is_occluded(anchor.xyz) || project_globe_is_occluded(moved.xyz))) {
+      *position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    } else {
+      *position += newClip - oldClip;
+    }
+  }
+`
+  }]
+};
+
 /**
  * `text-translate` and `icon-translate` with their anchors for the label sublayers (`IconLayer`,
  * and through `TextLayer` its character and background layers): the offset of
  * `FillTranslateExtension`, which moves a symbol's anchor on the ground, turned with the map or
  * with the viewport, as MapLibre GL JS moves it in tile units. Billboards keep their pixel offsets
- * on screen around the moved anchor. WebGL only: deck.gl's WGSL icon shader calls the position
- * hook after the pixel offset is added, so on WebGPU the extension adds no shader code.
+ * on screen around the moved anchor. The WGSL position hook moves the completed quad by the
+ * difference between its old and new anchors in clip space.
  */
 export class SymbolTranslateExtension extends FillTranslateExtension {
   static extensionName = 'SymbolTranslateExtension';
 
   getShaders(this: Layer) {
-    return {plugins: isGLSLDevice(this) ? [fillTranslateModule, symbolTranslateGlobeModule] : []};
+    return {plugins: isGLSLDevice(this) ? [fillTranslateModule, symbolTranslateGlobeModule] : [symbolTranslatePluginWGSL]};
   }
 
   draw(this: Layer<FillTranslateExtensionProps & {billboard?: boolean}>) {
-    if (!isGLSLDevice(this)) {
-      return;
-    }
     FillTranslateExtension.prototype.draw.call(this);
     this.setShaderModuleProps({
       symbolTranslateGlobe: {billboard: this.props.billboard === false ? 0 : 1}
