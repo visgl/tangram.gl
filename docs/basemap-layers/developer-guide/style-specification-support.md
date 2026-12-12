@@ -232,7 +232,7 @@ to draw it. The prop defaults to `false`. A style without `sky` draws no sky, as
   shows when the camera is far from the globe. The sun of the atmosphere is opposite the `light`
   position, as in MapLibre.
 - `fog-color`, `fog-ground-blend` and `horizon-fog-blend` draw nothing. MapLibre applies fog only
-  to terrain, which is not supported.
+  to terrain. `BasemapLayer` draws the style's [`terrain`](#root-properties), but without fog.
 - A change of the sky applies at once. It does not fade.
 - The sky is not drawn in projected and first-person views.
 
