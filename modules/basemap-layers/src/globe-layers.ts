@@ -286,6 +286,8 @@ function withStyleLayerProps<T>(layers: T, props: StyleLayerSubLayerProps | unde
   const ownProps = layer.props as {extensions?: LayerExtension[]; updateTriggers?: object};
   return layer.clone({
     ...rest,
+    // A translation from the props replaces the style's, also where the style's follows the zoom.
+    ...('fillTranslate' in rest && !('fillTranslateAtZoom' in rest) ? {fillTranslateAtZoom: null} : {}),
     ...(extensions?.length ? {extensions: [...(ownProps.extensions || []), ...extensions]} : {}),
     ...(updateTriggers ? {updateTriggers: {...ownProps.updateTriggers, ...updateTriggers}} : {})
   }) as unknown as T;

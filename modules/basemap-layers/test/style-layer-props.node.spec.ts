@@ -62,13 +62,13 @@ const FEATURES = [
 const mask = new MaskExtension();
 
 /** The layers of `STYLE`, and the sublayers of one tile, with `getProps` for the style layers. */
-function render(getProps: ((styleLayer: any) => any) | null) {
-  const styleLayerProps = getStyleLayerPropsMap(STYLE, getProps);
+function render(getProps: ((styleLayer: any) => any) | null, style: any = STYLE) {
+  const styleLayerProps = getStyleLayerPropsMap(style, getProps);
   const layers: any[] = getBasemapLayers({
     idPrefix: 'test',
     mode: 'map',
     zoom: 8,
-    styleDefinition: STYLE,
+    styleDefinition: style,
     styleLayerProps
   });
   const vector = layers.find(layer => layer.id === 'test-tiles');
@@ -142,6 +142,32 @@ describe('per-style-layer sublayer props', () => {
     // `id` and `data` stay the sublayer's own.
     expect(road.id).toBe(plainRoad.id);
     expect(road.props.data).toBe(plainRoad.props.data);
+  });
+
+  test('a translation from the props replaces a zoom-dependent style translation', () => {
+    const style = {
+      ...STYLE,
+      layers: STYLE.layers.map((styleLayer: any) =>
+        styleLayer.id === 'land'
+          ? {
+              ...styleLayer,
+              paint: {
+                ...FILL_PAINT,
+                'fill-translate': ['interpolate', ['linear'], ['zoom'], 0, ['literal', [0, 0]], 20, ['literal', [10, 10]]]
+              }
+            }
+          : styleLayer
+      )
+    };
+    const own = render(null, style);
+    expect(typeof sublayersOf(own.sublayers, 'land')[0].props.fillTranslateAtZoom).toBe('function');
+    const {sublayers} = render(
+      styleLayer => (styleLayer.id === 'land' ? {fillTranslate: [7, 7]} : null),
+      style
+    );
+    const [land] = sublayersOf(sublayers, 'land');
+    expect(land.props.fillTranslate).toEqual([7, 7]);
+    expect(land.props.fillTranslateAtZoom, 'The style translation does not win').toBeNull();
   });
 
   test('labels take the props of their style layer', () => {
