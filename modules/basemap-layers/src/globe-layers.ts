@@ -462,11 +462,29 @@ const LINE_BLUR_PER_FEATURE_EXTENSION = new LineBlurExtension({perFeature: true}
 const LINE_GRADIENT_EXTENSION = new LineGradientExtension();
 const LINE_PATTERN_EXTENSION = new LinePatternExtension();
 const warnedGradientLayers = new Set<string>();
+/** The pinned flat polygon WGSL has a position hook but no vertex color hook. */
+class ZoomPaintPolygonLayer extends SolidPolygonLayer {
+  static layerName = 'ZoomPaintPolygonLayer';
+
+  getShaders(type: 'top' | 'side') {
+    const shaders = super.getShaders(type);
+    if (type === 'top') {
+      shaders.source = shaders.source.replace(
+        'outp.pickingColor = geometry.pickingColor;',
+        'DECKGL_FILTER_COLOR(&outp.vColor, geometry);\n  outp.pickingColor = geometry.pickingColor;'
+      );
+    }
+    return shaders;
+  }
+}
+
 /** The sublayers of a fill's outline: its polygons' rings and its line strings, drawn as lines. */
 const FILL_OUTLINE_SUBLAYER_PROPS = {
   'polygons-stroke': {type: FillOutlineLayer},
   linestrings: {type: FillOutlineLayer}
 };
+const ZOOM_PAINT_FILL_SUBLAYER_PROPS = {'polygons-fill': {type: ZoomPaintPolygonLayer}};
+const ZOOM_PAINT_OUTLINED_FILL_SUBLAYER_PROPS = {...FILL_OUTLINE_SUBLAYER_PROPS, ...ZOOM_PAINT_FILL_SUBLAYER_PROPS};
 
 /** `fill-pattern` and `fill-translate`, shared by every fill that sets them. */
 const FILL_PATTERN_EXTENSION = new FillPatternExtension();
@@ -731,13 +749,12 @@ function getStyleSubLayerId(parentId: string, styleLayerId: string | string[]): 
 
 /**
  * The prop that hands a tile's `renderSubLayers` the `ZoomPaintContext` of its tile layer, or
- * null where fills and lines cannot take their paint from `ZoomPaintExtension`, which needs WebGL.
+ * null where fills and lines cannot take their paint from `ZoomPaintExtension`.
  */
 const ZOOM_PAINT_CONTEXT = 'zoomPaintContext';
 
 /**
- * The prop that tells a tile's `renderSubLayers` that its tile layer draws on WebGPU, where
- * zoom-dependent paint is not interpolated on the GPU.
+ * The prop that selects WebGPU paint support for a tile's sublayers.
  */
 const WEBGPU_DEVICE = 'webgpuDevice';
 
@@ -2080,7 +2097,7 @@ class StyledMVTLayer extends SharedMVTLayer {
     const previous = this.state.keptTileLayers?.get(props.tile.id);
     const styledProps = {
       ...props,
-      [ZOOM_PAINT_CONTEXT]: this.context.device?.type === 'webgpu' ? null : zoomPaintContext,
+      [ZOOM_PAINT_CONTEXT]: zoomPaintContext,
       [WEBGPU_DEVICE]: this.context.device?.type === 'webgpu',
       [PREVIOUS_TILE_LAYERS]: previous
         ? new Map(previous.map((layer: Layer) => [layer.id, layer]))
@@ -2748,6 +2765,7 @@ function createVectorLayerGroup({
         styleAutoHighlight?: boolean;
         highlightedFeatureId?: string | number | null;
         zoomPaintContext?: ZoomPaintContext | null;
+        webgpuDevice?: boolean;
       };
       const features = getTileFeatures(props.data);
       const layers: any[] = [];
@@ -2762,6 +2780,8 @@ function createVectorLayerGroup({
         (styleProps.highlightedFeatureId !== null && styleProps.highlightedFeatureId !== undefined);
       // Fills and lines take zoom-dependent paint from a texture (see `createGeometrySubLayer`).
       const zoomPaintContext = styleProps[ZOOM_PAINT_CONTEXT];
+      /** Whether WebGPU batches are split by support for paint from the zoom paint texture. */
+      const webgpuZoomPaint = Boolean(styleProps[WEBGPU_DEVICE] && zoomPaintContext);
       // Consecutive fills and lines that can share a sublayer (see `getBatchKey`), and the index
       // of the first, which places the batch among all tiles' sublayers (`sortTileSubLayers`).
       let batch: GeometryStyle[] = [];
@@ -2774,7 +2794,11 @@ function createVectorLayerGroup({
           layers.push(
             withStyleLayerProps(
               createGeometrySubLayer({
-                props: {...props, [STYLE_LAYER_INDEX]: batchIndex},
+                props: {
+                  ...props,
+                  [STYLE_LAYER_INDEX]: batchIndex,
+                  [ZOOM_PAINT_CONTEXT]: styleProps[WEBGPU_DEVICE] && ownProps ? null : zoomPaintContext
+                },
                 styles: batch,
                 mode
               }),
@@ -2838,7 +2862,8 @@ function createVectorLayerGroup({
           // from `ZoomPaintExtension`, is batched as at a step that gives it a width: its sublayer
           // and batch stay the same across the step, and are not made again (see
           // `createGeometrySubLayer`, which hides a sublayer that draws nothing).
-          if (zoomPaintContext && takesZoomPaint(style)) {
+          if (zoomPaintContext && !(styleProps[WEBGPU_DEVICE] && styleLayerProps?.has(styleLayer)) &&
+            takesZoomPaint(style, styleProps[WEBGPU_DEVICE])) {
             keepGeometryPaint(style, mode);
           }
           if (style.drawsFill || style.drawsLines || style.deferredPaint) {
@@ -2852,8 +2877,8 @@ function createVectorLayerGroup({
             const key =
               mode === 'globe' || highlights || styleLayerProps?.has(styleLayer)
                 ? null
-                : getBatchKey(style);
-            if (!canBatch(batch, style, key)) {
+                : getBatchKey(style, webgpuZoomPaint);
+            if (!canBatch(batch, style, key, webgpuZoomPaint)) {
               flush();
               batchIndex = styleLayerIndex;
             }
@@ -3891,7 +3916,14 @@ function getLineGradient(
 }
 
 /** Whether a geometry style can use paint from the texture. */
-function takesZoomPaint(style: GeometryStyle): boolean {
+function takesZoomPaint(style: GeometryStyle, webgpu = false): boolean {
+  // The WGSL shaders read one paint texel per style. Keep composite attributes, dashes
+  // and translated lines on their existing path.
+  if (webgpu && (style.dashArray || style.hasLineTranslate ||
+    typeof style.lineWidth.value === 'function' || typeof style.lineColor.value === 'function' ||
+    typeof style.fillColor.value === 'function')) {
+    return false;
+  }
   const paint = style.styleLayer.paint;
   return !(
     style.lineOffset ||
@@ -3949,7 +3981,15 @@ function keepGeometryPaint(style: GeometryStyle, mode: BasemapMode): void {
  * lines share a sublayer: the solid ones draw with a dash array without gaps. Lines with an
  * offset, a gap or a blur, and fills with a pattern or a translation, draw alone.
  */
-function getBatchKey(style: GeometryStyle): string | null {
+function getBatchKey(style: GeometryStyle, webgpuZoomPaint = false): string | null {
+  const key = getBatchShapeKey(style);
+  // On WebGPU a batch takes paint from the texture only when all of its styles can (see
+  // `createGeometrySubLayer`). Keep the styles that cannot out of batches with those that can,
+  // so that one of them does not stop the others from following the zoom.
+  return key !== null && webgpuZoomPaint && !takesZoomPaint(style, true) ? `${key}-attributes` : key;
+}
+
+function getBatchShapeKey(style: GeometryStyle): string | null {
   if (style.isFill) {
     return style.drawsLines || style.deferredPaint?.line || style.hasFillStyle ? null : 'fill';
   }
@@ -4003,8 +4043,13 @@ function getGeometryKinds(features: any[]): {polygons: boolean; lines: boolean} 
  * MapLibre draws the style layers in turn. The exception is a line sublayer, which draws polygon
  * outlines before line strings: a style layer's polygons cannot follow an earlier one's lines.
  */
-function canBatch(batch: GeometryStyle[], style: GeometryStyle, key: string | null): boolean {
-  if (batch.length === 0 || key === null || getBatchKey(batch[0]) !== key) {
+function canBatch(
+  batch: GeometryStyle[],
+  style: GeometryStyle,
+  key: string | null,
+  webgpuZoomPaint = false
+): boolean {
+  if (batch.length === 0 || key === null || getBatchKey(batch[0], webgpuZoomPaint) !== key) {
     return false;
   }
   return !(
@@ -4111,7 +4156,12 @@ function createGeometrySubLayer({
   // as do blurred, gradient and patterned lines and patterned or translated fills.
   const zoomPaintContext = props[ZOOM_PAINT_CONTEXT] as ZoomPaintContext | null | undefined;
   const useZoomPaint = Boolean(
-    zoomPaintContext && allStyles.length <= MAX_ZOOM_PAINT_PARTS && takesZoomPaint(allStyles[0])
+    zoomPaintContext && allStyles.length <= MAX_ZOOM_PAINT_PARTS &&
+    (props[WEBGPU_DEVICE]
+      ? allStyles.every(style => takesZoomPaint(style, true)) && allStyles.some(({styleLayer}) =>
+          GEOMETRY_PAINT_PROPERTIES.some(name => styleLayer.paint?.[name] !== undefined &&
+            getCompiledStyleProperty(styleLayer, name)?.isZoomDependent))
+      : takesZoomPaint(allStyles[0]))
   );
   if (useZoomPaint) {
     allStyles.forEach(style => keepGeometryPaint(style, mode));
@@ -4270,6 +4320,9 @@ function createGeometrySubLayer({
   // as a line primitive by `FillOutlineLayer`.
   const fadesLines = drawsLines && !isFill;
   const drawsOutline = drawsLines && isFill;
+  const subLayerTypes = zoomPaint && isFill && props[WEBGPU_DEVICE]
+    ? (drawsOutline ? ZOOM_PAINT_OUTLINED_FILL_SUBLAYER_PROPS : ZOOM_PAINT_FILL_SUBLAYER_PROPS)
+    : (drawsOutline ? FILL_OUTLINE_SUBLAYER_PROPS : undefined);
   // `line-translate` takes the extension of `fill-translate`, which moves any vertex.
   const translatesLine = !isFill && hasLineTranslate;
   // Offset joins keep PathLayer's cut. The default miter limit is reachable, so sharp turns
@@ -4327,7 +4380,7 @@ function createGeometrySubLayer({
     getLineColor: lineColor.value as any,
     getLineWidth: lineWidth.value as any,
     ...(geometryExtensions ? {extensions: geometryExtensions} : {}),
-    ...(drawsOutline ? {_subLayerProps: FILL_OUTLINE_SUBLAYER_PROPS} : {}),
+    ...(subLayerTypes ? {_subLayerProps: subLayerTypes} : {}),
     ...(zoomPaint
       ? {
           zoomPaint,
