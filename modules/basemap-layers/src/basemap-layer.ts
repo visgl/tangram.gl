@@ -1223,7 +1223,9 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
               const projection = getFillProjection(viewport);
               return projection && {projection};
             }
-            return layer.getDrawMode(viewport) === 'map' ? {projection: null} : null;
+            return layer.getDrawMode(viewport) === 'map' && !isGeographicFirstPersonViewport(viewport)
+              ? {projection: null}
+              : null;
           },
           sourceLayers: () => this.state.fillSourceLayers.get(source) ?? null,
           pathSourceLayers: () => this.state.pathSourceLayers.get(source) ?? null

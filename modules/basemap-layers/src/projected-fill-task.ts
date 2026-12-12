@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {projectedFillWorkerTarget} from './projected-fill-worker-target';
 import type {Task} from '@math.gl/tasks';
 import {projectionEngine} from '@math.gl/geospatial/projection';
 import {
@@ -44,12 +45,7 @@ function getConverter(signature: string): Promise<FillConverter> {
  * projection code. Keeps the converters it resolves.
  */
 export const ProjectedFillTask = {
-  id: 'tangram-projected-fill-triangles',
-  worker: {
-    create: () =>
-      new Worker(new URL('./projected-fill-task-worker.js', import.meta.url), {type: 'module'}),
-    capabilities: {atomic: true, streaming: false}
-  },
+  ...projectedFillWorkerTarget,
   process: async (input: ProjectedFillInput): Promise<FillTaskResult> => {
     try {
       const converter = input.projection ? await getConverter(input.projection.crs) : undefined;

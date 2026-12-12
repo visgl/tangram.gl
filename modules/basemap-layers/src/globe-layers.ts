@@ -4920,7 +4920,13 @@ export function getVectorTileLoader(
           : features;
       // A projected view also converts the tile's lines and rings in the worker.
       const pathSourceLayers = projection && fills.pathSourceLayers ? fills.pathSourceLayers() : undefined;
-      await triangulateTileFills(fillFeatures, fills.sourceLayers(), projection, pathSourceLayers);
+      await triangulateTileFills(
+        fillFeatures,
+        fills.sourceLayers(),
+        projection,
+        pathSourceLayers,
+        tile.signal
+      );
     }
     return features;
   };
@@ -5339,7 +5345,7 @@ function getStyleLayers({
             {clipToMercatorRange: mode === 'globe' || Boolean(projected)},
             {
               // These layers do not know the projection of a projected view.
-              target: () => (mode === 'map' && !projected ? {projection: null} : null),
+              target: () => (mode === 'map' && !projected && !firstPerson ? {projection: null} : null),
               sourceLayers: () => fillSourceLayers
             }
           )

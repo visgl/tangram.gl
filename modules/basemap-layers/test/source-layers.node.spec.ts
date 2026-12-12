@@ -4,6 +4,8 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {SharedMVTLayer} from '@deck.gl-community/layers/geo-layers';
+import {FirstPersonViewport, WebMercatorViewport} from '@deck.gl/core';
+import * as fillWorker from '../src/fill-worker';
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import {getBasemapLayers, getRunSourceLayers, getStyleLayerRuns} from '../src/globe-layers';
@@ -142,6 +144,33 @@ describe('basemap source tilesets', () => {
     layer.updateSourceTilesets(style);
     return state.tilesets.get(SOURCES.tiles);
   }
+
+  test('only map tiles use tile-local worker triangles', async () => {
+    const camera = {width: 400, height: 300, longitude: 11, latitude: 48};
+    const layer: any = new BasemapLayer({id: 'basemap', style});
+    layer.state = getEmptyState();
+    layer.context = {viewport: new FirstPersonViewport(camera)};
+    layer.updateSourceTilesets(style);
+    const tile = {index: {x: 0, y: 0, z: 1}};
+    const tileset = layer.state.tilesets.get(SOURCES.tiles);
+    vi.spyOn(SharedMVTLayer.prototype, 'getTileData').mockResolvedValue([]);
+    const worker = vi.spyOn(fillWorker, 'triangulateTileFills').mockResolvedValue(undefined);
+    await tileset.opts.getTileData(tile);
+    expect(worker).toHaveBeenCalledTimes(0);
+    layer.context.viewport = new WebMercatorViewport(camera);
+    await tileset.opts.getTileData(tile);
+    expect(worker).toHaveBeenCalledTimes(1);
+
+    for (const firstPerson of [true, false]) {
+      worker.mockClear();
+      const layers = getBasemapLayers({
+        idPrefix: 'test', mode: 'map', zoom: 10, firstPerson, styleDefinition: style
+      }) as any[];
+      const tiled = layers.find(item => item.constructor.layerName === 'StyledMVTLayer');
+      await tiled.props.data.opts.getTileData(tile);
+      expect(worker).toHaveBeenCalledTimes(firstPerson ? 0 : 1);
+    }
+  });
 
   test('decode the drawn source layers, and reload when they change', () => {
     const state = getEmptyState();

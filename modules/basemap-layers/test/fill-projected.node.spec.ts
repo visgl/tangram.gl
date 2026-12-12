@@ -12,7 +12,7 @@ import {SolidPolygonLayer} from '@deck.gl/layers';
 import {testLayer} from '@deck.gl/test-utils/vitest';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {Matrix4} from '@math.gl/core/matrix';
-import {projectionEngine} from '@math.gl/geospatial/projection';
+import {FullProjectionEngine, projectionEngine} from '@math.gl/geospatial/projection';
 import {beforeAll, describe, expect, test} from 'vitest';
 import {FillTask} from '../src/fill-task';
 import {getFillProjection} from '../src/fill-projection';
@@ -193,6 +193,29 @@ describe('getFillProjection', () => {
     });
   });
 
+  test('keeps a projection with engine-specific grids on the main thread', async () => {
+    const engine = new FullProjectionEngine({
+      datumGrids: {
+        local: {
+          subgridCount: 1,
+          shift: (x, y, inverse) => [x + (inverse ? -1e-5 : 1e-5), y]
+        }
+      }
+    });
+    const definition = UTM_32N.replace('+datum=WGS84', '+ellps=WGS84 +nadgrids=local');
+    const crs = await engine.getCRS(definition);
+    await expect(projectionEngine.getCRS(definition)).rejects.toThrow(/datum grid/i);
+    const viewport = new CustomProjectionViewport({
+      crs,
+      center: VIEWS[0].center,
+      zoom: VIEWS[0].zoom,
+      width: 800,
+      height: 600
+    } as any);
+    expect(Array.isArray(JSON.parse(crs.signature))).toBe(true);
+    expect(getFillProjection(viewport)).toBeNull();
+  });
+
   test('has no projection for a view that cuts or refines polygons', () => {
     const viewport = viewports.get(UTM_32N);
     expect(getFillProjection(null)).toBeNull();
@@ -286,6 +309,15 @@ function initializeProjectedFill(
   nextView?: (typeof VIEWS)[number]
 ): any {
   const viewport = viewports.get(view.crs);
+  const nextViewport = nextView
+    ? new CustomProjectionViewport({
+        crs: viewports.get(nextView.crs).crs,
+        center: view.center,
+        zoom: view.zoom,
+        width: 800,
+        height: 600
+      } as any)
+    : null;
   const vectorLayer: any = getBasemapLayers({
     idPrefix: 'test',
     mode: 'map',
@@ -348,16 +380,16 @@ function initializeProjectedFill(
           },
           onAfterUpdate
         },
-        ...(nextView
+        ...(nextViewport
           ? [
               {
-                title: 'changes the projection of the view',
-                viewport: viewports.get(nextView.crs),
+                title: 'changes only the projection of the view',
+                viewport: nextViewport,
                 // As deck.gl draws the layer in the new view: the projection has changed.
                 onBeforeUpdate: ({layer: current}: {layer: any}) => {
-                  current.activateViewport(viewports.get(nextView.crs));
+                  current.activateViewport(nextViewport);
+                  expect(current.needsUpdate()).toBe(true);
                 },
-                updateProps: {},
                 onAfterUpdate
               }
             ]

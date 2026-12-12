@@ -4,7 +4,8 @@
 
 import {TaskRunner, type InitializedTask} from '@math.gl/tasks';
 import {FillTask} from './fill-task';
-import {ProjectedFillTask, type ProjectedFillInput} from './projected-fill-task';
+import {projectedFillWorkerTarget} from './projected-fill-worker-target';
+import type {ProjectedFillInput} from './projected-fill-task';
 import {
   flattenFillPolygons,
   getTileFillPolygons,
@@ -44,14 +45,9 @@ export function setFillWorkerEnabled(enabled: boolean): void {
 }
 
 /** The task of a pool: tile-local fills, or the fills of projected views. */
-type FillWorkerTask = typeof FillTask | typeof ProjectedFillTask;
+type FillWorkerTask = typeof FillTask | typeof projectedFillWorkerTarget;
 
-/** One worker, with the operations sent to it in order. */
-type FillWorkerSlot = {
-  task: Promise<InitializedTask<FillWorkerTask>>;
-  queue: Promise<unknown>;
-  pending: number;
-};
+type FillWorkerSlot = Promise<InitializedTask<FillWorkerTask> | null>;
 
 /**
  * A pool of workers that triangulate the fills of vector tiles with one task. If one cannot start
@@ -62,18 +58,37 @@ class FillWorker {
   failed = false;
   private readonly count = getFillWorkerCount();
   private readonly runner = new TaskRunner({maxConcurrency: this.count});
-  private readonly slots: FillWorkerSlot[];
+  private readonly idle: FillWorkerSlot[];
+  private readonly waiting = new Set<(slot: FillWorkerSlot) => void>();
 
   constructor(task: FillWorkerTask) {
-    this.slots = Array.from({length: this.count}, () => ({
-      task: this.runner.initializeTask(task, {}, {execution: 'worker'}),
-      queue: Promise.resolve(),
-      pending: 0
-    }));
+    this.idle = Array.from({length: this.count}, () =>
+      this.runner.initializeTask(task, {}, {execution: 'worker'}).catch(() => {
+        this.fail();
+        return null;
+      })
+    );
+  }
+
+  private fail(): void {
+    if (!this.failed) {
+      this.failed = true;
+      void this.runner.terminate().catch(() => {});
+    }
+  }
+
+  private release(slot: FillWorkerSlot): void {
+    const [next] = this.waiting;
+    if (next) {
+      this.waiting.delete(next);
+      next(slot);
+    } else {
+      this.idle.push(slot);
+    }
   }
 
   /**
-   * Triangulates the polygons of a tile's fills in the worker with the fewest pending tiles, and
+   * Triangulates the polygons of a tile's fills in the next available worker, and
    * keeps their triangles for the fill sublayers (see `getFillPolygonData`). With a projection,
    * the polygons are longitude/latitude, and the worker converts them to the projection; it also
    * converts `paths`, and keeps their positions for the path sublayers (see
@@ -82,43 +97,64 @@ class FillWorker {
   triangulate(
     polygons: number[][][][],
     projection: FillProjection | null,
-    paths: number[][][] = []
+    paths: number[][][],
+    signal?: AbortSignal
   ): Promise<void> {
-    const slot = this.slots.reduce((a, b) => (b.pending < a.pending ? b : a));
-    slot.pending++;
-    const operation = slot.queue.then(async () => {
-      if (this.failed) return;
-      let result: FillTaskResult;
-      try {
-        const input: ProjectedFillInput = flattenFillPolygons(polygons);
-        if (projection) {
-          input.projection = projection;
-          if (paths.length > 0) {
-            input.paths = flattenPaths(paths);
-          }
-        }
-        const task = await slot.task;
-        result = await task.runTask(input, {
-          inputOwnership: 'transfer',
-          outputOwnership: 'transfer'
+    return new Promise((resolve, reject) => {
+      const start = (slot: FillWorkerSlot) => {
+        void this.process(slot, polygons, projection, paths, signal).then(resolve, reject).finally(() => {
+          signal?.removeEventListener('abort', cancel);
+          this.release(slot);
         });
-      } catch {
-        this.failed = true;
-        void this.runner.terminate().catch(() => {});
-        return;
+      };
+      const cancel = () => {
+        this.waiting.delete(start);
+        resolve();
+      };
+      signal?.addEventListener('abort', cancel, {once: true});
+      const slot = this.idle.shift();
+      if (slot) {
+        start(slot);
+      } else {
+        this.waiting.add(start);
       }
-      // A polygon the worker could not triangulate is drawn as before.
-      if ('triangles' in result) {
-        setFillTriangles(polygons, result.triangles);
-        if (result.paths) {
-          setProjectedPaths(paths, result.paths);
+    });
+  }
+
+  private async process(
+    slot: FillWorkerSlot,
+    polygons: number[][][][],
+    projection: FillProjection | null,
+    paths: number[][][],
+    signal?: AbortSignal
+  ): Promise<void> {
+    const task = await slot;
+    if (!task || this.failed || signal?.aborted) return;
+    let result: FillTaskResult;
+    try {
+      const input: ProjectedFillInput = flattenFillPolygons(polygons);
+      if (projection) {
+        input.projection = projection;
+        if (paths.length > 0) {
+          input.paths = flattenPaths(paths);
         }
       }
-    });
-    slot.queue = operation.finally(() => {
-      slot.pending--;
-    });
-    return operation;
+      // An abort during a task would invalidate this retained worker. Let that task finish
+      // and discard its output. A tile still waiting for a worker can leave the queue at once.
+      result = await task.runTask(input, {
+        inputOwnership: 'transfer',
+        outputOwnership: 'transfer'
+      });
+    } catch {
+      this.fail();
+      return;
+    }
+    if (!signal?.aborted && 'triangles' in result) {
+      setFillTriangles(polygons, result.triangles);
+      if (result.paths) {
+        setProjectedPaths(paths, result.paths);
+      }
+    }
   }
 }
 
@@ -161,12 +197,13 @@ export async function triangulateTileFills(
   features: unknown,
   sourceLayers: ReadonlySet<string> | null,
   projection: FillProjection | null = null,
-  pathSourceLayers?: ReadonlySet<string> | null
+  pathSourceLayers?: ReadonlySet<string> | null,
+  signal?: AbortSignal
 ): Promise<void> {
-  if (!Array.isArray(features)) {
+  if (signal?.aborted || !Array.isArray(features)) {
     return;
   }
-  const worker = getFillWorker(projection ? ProjectedFillTask : FillTask);
+  const worker = getFillWorker(projection ? projectedFillWorkerTarget : FillTask);
   if (!worker) {
     return;
   }
@@ -174,6 +211,6 @@ export async function triangulateTileFills(
   const paths =
     projection && pathSourceLayers !== undefined ? getTilePaths(features, pathSourceLayers) : [];
   if (polygons.length > 0 || paths.length > 0) {
-    await worker.triangulate(polygons, projection, paths);
+    await worker.triangulate(polygons, projection, paths, signal);
   }
 }

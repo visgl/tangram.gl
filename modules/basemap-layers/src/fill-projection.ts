@@ -25,5 +25,10 @@ export function getFillProjection(viewport: unknown): FillProjection | null {
   if (typeof crs?.signature !== 'string' || cutsOrRefines || !unitsPerWorldUnit) {
     return null;
   }
+  // math.gl uses a JSON tuple for engine-specific CRS metadata. The worker needs a CRS
+  // definition that its own engine can resolve without the main thread's grids or registrations.
+  if (crs.signature.startsWith('[')) {
+    return null;
+  }
   return {crs: crs.signature, unitsPerWorldUnit: Array.from(unitsPerWorldUnit)};
 }

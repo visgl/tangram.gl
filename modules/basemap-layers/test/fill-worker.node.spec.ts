@@ -48,7 +48,12 @@ type FakeWorker = {url: string; options: unknown; inputs: FillPolygons[]};
  * Loads the fill worker client afresh, with workers that run their task, or fail: all of them, or
  * those whose URL matches `failing`.
  */
-async function loadWithFakeWorker(mode: 'run' | 'fail', cores = 4, failing?: RegExp) {
+async function loadWithFakeWorker(
+  mode: 'run' | 'fail' | 'fail-start',
+  cores = 4,
+  failing?: RegExp,
+  waitForResult?: () => Promise<void>
+) {
   vi.resetModules();
   const workers: FakeWorker[] = [];
   vi.stubGlobal('navigator', {hardwareConcurrency: cores});
@@ -65,16 +70,19 @@ async function loadWithFakeWorker(mode: 'run' | 'fail', cores = 4, failing?: Reg
     TaskRunner: class {
       async initializeTask(task: {
         worker: {create: () => unknown};
-        process: (input: FillPolygons) => unknown;
+        process?: (input: FillPolygons) => unknown;
       }) {
         task.worker.create();
+        if (mode === 'fail-start') throw new Error('worker initialization failed');
         const worker = workers[workers.length - 1];
         return {
           runTask: async (input: FillPolygons, controls: unknown) => {
             expect(controls).toEqual({inputOwnership: 'transfer', outputOwnership: 'transfer'});
             if (mode === 'fail' || failing?.test(worker.url)) throw new Error('worker failed');
             worker.inputs.push(input);
-            return task.process(structuredClone(input));
+            await waitForResult?.();
+            const process = task.process ?? (await import('../src/projected-fill-task')).ProjectedFillTask.process;
+            return process(structuredClone(input));
           }
         };
       }
@@ -215,6 +223,17 @@ describe('triangulateTileFills', () => {
     expect(workers.map(worker => worker.inputs.length)).toEqual([1, 1]);
   });
 
+  test('settles all tiles when several worker initializers reject', async () => {
+    const {client, triangles, workers, getTerminated} = await loadWithFakeWorker('fail-start');
+    const features = Array.from({length: 5}, (_, i) => squareFeature('wood', i / 10));
+    await Promise.all(features.map(feature => client.triangulateTileFills([feature], null)));
+    await client.triangulateTileFills(features, null);
+    expect(workers).toHaveLength(2);
+    expect(workers.flatMap(worker => worker.inputs)).toHaveLength(0);
+    expect(getTerminated()).toBe(1);
+    expect(triangles.getFillPolygonData(getRows(features))).toBeNull();
+  });
+
   test('leaves the fills to the main thread when the worker fails', async () => {
     const {client, triangles, getTerminated} = await loadWithFakeWorker('fail');
     const wood = squareFeature('wood', 0);
@@ -302,6 +321,50 @@ describe('getVectorTileLoader', () => {
     const inputs = workers.flatMap(worker => worker.inputs) as any[];
     expect(inputs.map(input => Boolean(input.paths))).toEqual([false, true]);
   });
+
+  test.each([null, UTM_PROJECTION])(
+    'removes cancelled tiles from the queue and discards active results with projection %j',
+    async projection => {
+      let release!: () => void;
+      const result = new Promise<void>(resolve => { release = resolve; });
+      const waitForResult = vi.fn(() => result);
+      const {layers, triangles, workers, getTerminated} = await loadWithFakeWorker(
+        'run', 4, undefined, waitForResult
+      );
+      const {getTileFeaturesInLngLat} = await import('../src/projected-tile-data');
+      const index = {x: 135, y: 72, z: 8};
+      const features = Array.from({length: 4}, (_, i) => [squareFeature('wood', i / 10)]);
+      const loadTile = (i: number, signal?: AbortSignal) => layers.getVectorTileLoader(
+        source,
+        {getTileData: async () => features[i]} as any,
+        undefined,
+        {target: () => ({projection}), sourceLayers: () => null}
+      )({index, signal} as any);
+
+      const active = new AbortController();
+      const queued = new AbortController();
+      const requests = [loadTile(0, active.signal), loadTile(1), loadTile(2, queued.signal), loadTile(3)];
+      try {
+        await vi.waitFor(() => expect(waitForResult).toHaveBeenCalledTimes(2));
+        const cancelled = vi.fn();
+        void Promise.all([requests[0], requests[2]]).then(cancelled);
+        queued.abort();
+        active.abort();
+        await vi.waitFor(() => expect(cancelled).toHaveBeenCalledOnce());
+        expect(waitForResult).toHaveBeenCalledTimes(2);
+      } finally {
+        release();
+      }
+      await Promise.all(requests);
+      expect(workers.flatMap(worker => worker.inputs)).toHaveLength(3);
+      expect(getTerminated()).toBe(0);
+      const cached = features.map(tile => triangles.getFillPolygonData(
+        getRows(projection ? getTileFeaturesInLngLat(tile, index) : tile),
+        projection?.crs
+      ));
+      expect(cached.map(Boolean)).toEqual([false, true, false, true]);
+    }
+  );
 
   test('leaves a tile loaded in another view, or cancelled, to the main thread', async () => {
     const {triangles, layers, workers} = await loadWithFakeWorker('run');

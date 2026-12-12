@@ -248,6 +248,15 @@ function initializeProjectedPaths(
   nextView?: (typeof VIEWS)[number]
 ): Record<string, {props: any; tesselation: ReturnType<typeof getTesselation>}>[] {
   const viewport = viewports.get(view.crs);
+  const nextViewport = nextView
+    ? new CustomProjectionViewport({
+        crs: viewports.get(nextView.crs).crs,
+        center: view.center,
+        zoom: view.zoom,
+        width: 800,
+        height: 600
+      } as any)
+    : null;
   const vectorLayer: any = getBasemapLayers({
     idPrefix: 'test',
     mode: 'map',
@@ -299,15 +308,15 @@ function initializeProjectedPaths(
           },
           onAfterUpdate
         },
-        ...(nextView
+        ...(nextViewport
           ? [
               {
-                title: 'changes the projection of the view',
-                viewport: viewports.get(nextView.crs),
+                title: 'changes only the projection of the view',
+                viewport: nextViewport,
                 onBeforeUpdate: ({layer: current}: {layer: any}) => {
-                  current.activateViewport(viewports.get(nextView.crs));
+                  current.activateViewport(nextViewport);
+                  expect(current.needsUpdate()).toBe(true);
                 },
-                updateProps: {},
                 onAfterUpdate
               }
             ]
