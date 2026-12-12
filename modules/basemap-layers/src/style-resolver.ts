@@ -41,6 +41,11 @@ export type BasemapSource = {
   maxzoom?: number;
   /** Tile size in pixels. */
   tileSize?: number;
+  /**
+   * The tile format of a `vector` source: `mvt` (the default) or `mlt` (MapLibre Tile). For a
+   * `raster-dem` source, the elevation encoding.
+   */
+  encoding?: string;
   /** Additional source properties are preserved verbatim. */
   [key: string]: unknown;
 };

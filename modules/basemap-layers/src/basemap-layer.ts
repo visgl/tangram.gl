@@ -67,6 +67,7 @@ import {
   type StyleLayerSubLayerProps,
   withTransformRequest
 } from './globe-layers';
+import {getVectorTileLoaders} from './vector-tile-format';
 import {
   acquireSharedLabelPlacement,
   DEFAULT_PLACEMENT_INTERVAL,
@@ -1204,7 +1205,9 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     // changes the layers the loader decodes reloads the source's tiles.
     const sourceLayers = getStyleSourceLayers(style, this.getStyleConfig());
     const getDecodedLayers = (source: BasemapSource) =>
-      (getSourceLoadOptions(this.props.loadOptions, sourceLayers.get(source)) as any)?.mvt?.layers;
+      ((options: any) => options?.mvt?.layers ?? options?.mlt?.layers)(
+        getSourceLoadOptions(this.props.loadOptions, sourceLayers.get(source), source)
+      );
     // Projected views and globes show latitudes past the edges of Web Mercator tiles: GeoJSON is
     // cut at them there, and tiled again when the view changes from one to the other.
     const geoJson = {
@@ -1252,9 +1255,14 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
           id: `${this.id}-loader`,
           data: getSourceTileTemplates(source)!,
           fetch: getBasemapTileFetch(this.props.fetch, 'arrayBuffer', transformRequest),
+          ...getVectorTileLoaders(source),
           loadOptions: getTileLoadOptions(
             source,
-            getSourceLoadOptions(withTransformRequest(this.props.loadOptions, transformRequest), sourceLayers.get(source))
+            getSourceLoadOptions(
+              withTransformRequest(this.props.loadOptions, transformRequest),
+              sourceLayers.get(source),
+              source
+            )
           )
         });
         loader.context = this.context;
