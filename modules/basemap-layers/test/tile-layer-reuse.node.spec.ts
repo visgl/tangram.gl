@@ -205,3 +205,31 @@ describe('isSameProps', () => {
     expect(isSameProps({onHover: () => 1}, {onHover: () => 1})).toBe(false);
   });
 });
+
+describe('batches on WebGPU', () => {
+  const ROAD = STYLE_LAYERS[1];
+  const DRIVEN = {
+    id: 'driven',
+    type: 'line',
+    source: 'tiles',
+    'source-layer': 'road',
+    paint: {'line-width': 2, 'line-color': ['get', 'color']}
+  };
+  const DASHED = {
+    id: 'dashed',
+    type: 'line',
+    source: 'tiles',
+    'source-layer': 'road',
+    paint: {'line-width': 2, 'line-dasharray': [2, 2]}
+  };
+
+  test.each([
+    ['a feature-driven color', DRIVEN],
+    ['a dash array', DASHED]
+  ])('keep a line with %s out of the batch of a line that follows the zoom', (_, other) => {
+    const {layers} = renderAt(8.3, undefined, [ROAD, other], undefined, 'webgpu');
+    const road = [...layers.values()].find(layer => layer.id.includes('"road"'));
+    expect(road.id, 'The road draws without the other line').not.toContain(`"${other.id}"`);
+    expect(road.props.zoomPaint, 'The road takes its width from the zoom paint texture').toBeTruthy();
+  });
+});

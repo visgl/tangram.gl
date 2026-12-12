@@ -2780,6 +2780,8 @@ function createVectorLayerGroup({
         (styleProps.highlightedFeatureId !== null && styleProps.highlightedFeatureId !== undefined);
       // Fills and lines take zoom-dependent paint from a texture (see `createGeometrySubLayer`).
       const zoomPaintContext = styleProps[ZOOM_PAINT_CONTEXT];
+      /** Whether WebGPU batches are split by support for paint from the zoom paint texture. */
+      const webgpuZoomPaint = Boolean(styleProps[WEBGPU_DEVICE] && zoomPaintContext);
       // Consecutive fills and lines that can share a sublayer (see `getBatchKey`), and the index
       // of the first, which places the batch among all tiles' sublayers (`sortTileSubLayers`).
       let batch: GeometryStyle[] = [];
@@ -2875,8 +2877,8 @@ function createVectorLayerGroup({
             const key =
               mode === 'globe' || highlights || styleLayerProps?.has(styleLayer)
                 ? null
-                : getBatchKey(style);
-            if (!canBatch(batch, style, key)) {
+                : getBatchKey(style, webgpuZoomPaint);
+            if (!canBatch(batch, style, key, webgpuZoomPaint)) {
               flush();
               batchIndex = styleLayerIndex;
             }
@@ -3979,7 +3981,15 @@ function keepGeometryPaint(style: GeometryStyle, mode: BasemapMode): void {
  * lines share a sublayer: the solid ones draw with a dash array without gaps. Lines with an
  * offset, a gap or a blur, and fills with a pattern or a translation, draw alone.
  */
-function getBatchKey(style: GeometryStyle): string | null {
+function getBatchKey(style: GeometryStyle, webgpuZoomPaint = false): string | null {
+  const key = getBatchShapeKey(style);
+  // On WebGPU a batch takes paint from the texture only when all of its styles can (see
+  // `createGeometrySubLayer`). Keep the styles that cannot out of batches with those that can,
+  // so that one of them does not stop the others from following the zoom.
+  return key !== null && webgpuZoomPaint && !takesZoomPaint(style, true) ? `${key}-attributes` : key;
+}
+
+function getBatchShapeKey(style: GeometryStyle): string | null {
   if (style.isFill) {
     return style.drawsLines || style.deferredPaint?.line || style.hasFillStyle ? null : 'fill';
   }
@@ -4033,8 +4043,13 @@ function getGeometryKinds(features: any[]): {polygons: boolean; lines: boolean} 
  * MapLibre draws the style layers in turn. The exception is a line sublayer, which draws polygon
  * outlines before line strings: a style layer's polygons cannot follow an earlier one's lines.
  */
-function canBatch(batch: GeometryStyle[], style: GeometryStyle, key: string | null): boolean {
-  if (batch.length === 0 || key === null || getBatchKey(batch[0]) !== key) {
+function canBatch(
+  batch: GeometryStyle[],
+  style: GeometryStyle,
+  key: string | null,
+  webgpuZoomPaint = false
+): boolean {
+  if (batch.length === 0 || key === null || getBatchKey(batch[0], webgpuZoomPaint) !== key) {
     return false;
   }
   return !(
