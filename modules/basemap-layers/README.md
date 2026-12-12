@@ -20,12 +20,12 @@ helpers are exported from `@tangram.gl/basemap-layers/map-style`.
 Install the eight peer dependencies alongside this package:
 
 ```sh
-npm install @tangram.gl/basemap-layers@10.0.0-alpha.3 \
-  @deck.gl/core@10.0.0-alpha.3 @deck.gl/layers@10.0.0-alpha.3 \
-  @deck.gl/geo-layers@10.0.0-alpha.3 @deck.gl/extensions@10.0.0-alpha.3 \
-  @deck.gl-community/layers@10.0.0-alpha.4 \
-  @luma.gl/core@10.0.0 @luma.gl/engine@10.0.0 \
-  @loaders.gl/core@5.0.3
+npm install @tangram.gl/basemap-layers@10.0.0-alpha.4 \
+  @deck.gl/core@10.0.0-alpha.4 @deck.gl/layers@10.0.0-alpha.4 \
+  @deck.gl/geo-layers@10.0.0-alpha.4 @deck.gl/extensions@10.0.0-alpha.4 \
+  @deck.gl/mesh-layers@10.0.0-alpha.4 @deck.gl-community/layers@10.0.0-alpha.4 \
+  @luma.gl/core@10.0.4 @luma.gl/engine@10.0.4 \
+  @loaders.gl/core@5.0.7
 ```
 
 Strict dependency resolvers such as Yarn Plug'n'Play need each peer explicitly.

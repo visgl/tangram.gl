@@ -25,12 +25,12 @@ Recommended example:
 The package has eight peer dependencies. Install them with it:
 
 ```sh
-yarn add @tangram.gl/basemap-layers@10.0.0-alpha.3 \
-  @deck.gl/core@10.0.0-alpha.3 @deck.gl/layers@10.0.0-alpha.3 \
-  @deck.gl/geo-layers@10.0.0-alpha.3 @deck.gl/extensions@10.0.0-alpha.3 \
-  @deck.gl-community/layers@10.0.0-alpha.4 \
-  @luma.gl/core@10.0.0 @luma.gl/engine@10.0.0 \
-  @loaders.gl/core@5.0.3
+yarn add @tangram.gl/basemap-layers@10.0.0-alpha.4 \
+  @deck.gl/core@10.0.0-alpha.4 @deck.gl/layers@10.0.0-alpha.4 \
+  @deck.gl/geo-layers@10.0.0-alpha.4 @deck.gl/extensions@10.0.0-alpha.4 \
+  @deck.gl/mesh-layers@10.0.0-alpha.4 @deck.gl-community/layers@10.0.0-alpha.4 \
+  @luma.gl/core@10.0.4 @luma.gl/engine@10.0.4 \
+  @loaders.gl/core@5.0.7
 ```
 
 ## Main Export
