@@ -303,7 +303,15 @@ export type StyleLayerRun = {
   styleLayers: BasemapStyleLayer[];
 };
 
+/**
+ * Logs a diagnostic event at log level 1. The basemap calls this in the frame path, for each tile
+ * and style layer. probe.gl's `log.probe` reads `performance.memory`, which is slow in Chrome,
+ * before it compares the log level, so the level is compared here first.
+ */
 function logBasemapRuntimeEvent(message: string, details?: unknown): void {
+  if (log.getLevel() < 1) {
+    return;
+  }
   log.probe(1, `[BasemapLayer] ${message}`, details ?? '')();
 }
 
@@ -1610,6 +1618,22 @@ function getPickedStyleLayerId(
   return ids?.[parts ? parts[index] : 0];
 }
 
+/** deck.gl's `PROJECTION_MODE.WEB_MERCATOR`. */
+const PROJECTION_MODE_WEB_MERCATOR = 1;
+/** deck.gl's `PROJECTION_MODE.WEB_MERCATOR_AUTO_OFFSET`, which a map view uses from zoom 12. */
+const PROJECTION_MODE_WEB_MERCATOR_AUTO_OFFSET = 4;
+
+/**
+ * The kind of tile geometry that a deck.gl projection mode draws. The two Web Mercator modes
+ * draw the same tile-local geometry; any other mode is its own kind.
+ */
+function getTileGeometryMode(projectionMode: number | undefined): number | 'web-mercator' | undefined {
+  return projectionMode === PROJECTION_MODE_WEB_MERCATOR ||
+    projectionMode === PROJECTION_MODE_WEB_MERCATOR_AUTO_OFFSET
+    ? 'web-mercator'
+    : projectionMode;
+}
+
 class StyledMVTLayer extends SharedMVTLayer {
   declare state: SharedMVTLayer['state'] & {
     sourceTilesetOwner?: SourceTilesetOwner;
@@ -1666,12 +1690,24 @@ class StyledMVTLayer extends SharedMVTLayer {
       this.state.sourceTilesetOwner = owner;
     }
     const {geographic, projectionMode, tileset} = this.state;
+    // deck.gl's `WebMercatorViewport` changes its projection mode between `WEB_MERCATOR` and
+    // `WEB_MERCATOR_AUTO_OFFSET` at zoom 12. The tile geometry is the same in both: only the
+    // shader's offset origin changes. `SharedMVTLayer` regenerates every tile's sublayers when the
+    // mode changes, so it sees the new mode as the current one, and keeps them.
+    const nextProjectionMode = (this.context.viewport as {projectionMode?: number} | undefined)
+      ?.projectionMode;
+    if (
+      getTileGeometryMode(projectionMode) === 'web-mercator' &&
+      getTileGeometryMode(nextProjectionMode) === 'web-mercator'
+    ) {
+      this.state.projectionMode = nextProjectionMode;
+    }
     super.updateState(params);
     // A new tileset, or a switch between a map, a globe and a projected view, makes every kept
     // sublayer obsolete.
     if (
       this.state.geographic !== geographic ||
-      this.state.projectionMode !== projectionMode ||
+      getTileGeometryMode(this.state.projectionMode) !== getTileGeometryMode(projectionMode) ||
       this.state.tileset !== tileset
     ) {
       this.state.keptTileLayers?.clear();
