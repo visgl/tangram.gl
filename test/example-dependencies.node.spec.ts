@@ -54,7 +54,10 @@ test.each(globSync(['package.json', 'modules/*/package.json', 'examples/**/packa
     for (const [name, version] of Object.entries(manifest[section] || {})) {
       for (const [scope, expected] of Object.entries(versions)) {
         if (!name.startsWith(scope)) continue;
-        expect(version, `${filename}: ${section}.${name}`).toBe(expected);
+        // Published packages accept loaders.gl patch releases, as deck.gl does.
+        const publicLoadersRange =
+          scope === '@loaders.gl/' && filename.startsWith('modules/') && section !== 'devDependencies';
+        expect(version, `${filename}: ${section}.${name}`).toBe(publicLoadersRange ? `^${expected}` : expected);
       }
     }
   }

@@ -21,5 +21,8 @@ around the pole shows the style background.
 The view center stays in the area of use of each coordinate reference system,
 and each projection has a lowest zoom. math.gl draws only the area of use of an
 EPSG code, such as the 6 degrees of UTM zone 32N: outside it, the view is blank.
+The south polar view draws far north of its area of use (south of 60 degrees
+south), so its center can go up to the equator: a zoom at any point that it
+draws keeps that point under the pointer.
 
 No API key is required. Tiles and styles come from OpenFreeMap and need network access.
