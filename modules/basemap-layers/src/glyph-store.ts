@@ -69,6 +69,14 @@ type StackEntry = {
  */
 let lastStoreId = 0;
 
+// A range load or stack eviction can change advances even when the stack count is unchanged.
+const metricVersions = new WeakMap<GlyphStore, object>();
+
+/** Identifies the current glyph metrics without retaining the store or its bitmaps. */
+export function getGlyphMetricVersion(store: GlyphStore): object | undefined {
+  return metricVersions.get(store);
+}
+
 export class GlyphStore {
   /**
    * Names this store among others, as of a style loaded again: a new store for the same URL holds
@@ -140,6 +148,7 @@ export class GlyphStore {
         if (!request) {
           request = this.loadRange(fontStack, range).then(glyphs => {
             stack.ranges.set(range, glyphs);
+            metricVersions.set(this, {});
             stack.requests.delete(range);
           });
           stack.requests.set(range, request);
@@ -305,6 +314,7 @@ export class GlyphStore {
       }
       if (fontStack !== keep && !this.isRetained(fontStack)) {
         this.stacks.delete(fontStack);
+        metricVersions.set(this, {});
       }
     }
   }
