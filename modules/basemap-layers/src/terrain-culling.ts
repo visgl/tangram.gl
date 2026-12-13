@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import type {FilterContext, Viewport} from '@deck.gl/core';
-import {isGlobeViewport} from './is-globe-viewport';
+import {isGlobeViewport} from '@tangram.gl/map-utils/viewport';
 
 /** A screen rectangle in pixels, as deck.gl's `cullRect`. */
 type CullRect = {x: number; y: number; width: number; height: number};

@@ -6,7 +6,7 @@ import {LayerExtension} from '@deck.gl/core';
 import type {Layer} from '@deck.gl/core';
 import type {ShaderInjection, ShaderPlugin} from '@luma.gl/shaders';
 import type {FillPatternGroup} from './fill-pattern';
-import {isGlobeViewport} from './is-globe-viewport';
+import {isGlobeViewport} from '@tangram.gl/map-utils/viewport';
 import type {StyleFeature} from './style-expression';
 
 /**

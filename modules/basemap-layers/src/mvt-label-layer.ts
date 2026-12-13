@@ -3,8 +3,8 @@
 // Copyright (c) vis.gl contributors
 
 import {CompositeLayer} from '@deck.gl/core';
+import {isGlobeViewport} from '@tangram.gl/map-utils/viewport';
 import {withShadowEnabled} from './shadow-props';
-import {isGlobeViewport} from './is-globe-viewport';
 import {
   getProjectedPlaneAngle,
   isGeographicViewport,
