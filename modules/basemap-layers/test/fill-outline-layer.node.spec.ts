@@ -7,9 +7,10 @@
 // each ring on its own, as an aliased line, without the triangles of a stroke's joins and caps, and
 // in one draw without instancing.
 import {testLayer} from '@deck.gl/test-utils/vitest';
-import {PathLayer} from '@deck.gl/layers';
+import {PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {describe, expect, test} from 'vitest';
+import {DrapedPathLayer, DrapedPolygonLayer} from '../src/draped-geometry';
 import {FillOutlineLayer} from '../src/fill-outline-layer';
 import {FillTranslateExtension} from '../src/fill-style-extensions';
 import {getBasemapLayers} from '../src/index.ts';
@@ -134,6 +135,15 @@ function initialize(paint: Record<string, unknown>): Drawn {
 }
 
 describe('FillOutlineLayer', () => {
+  test('selects vector primitives and preserves a supplied sublayer class', () => {
+    const geometry = fillLayerFor({'fill-antialias': false});
+    expect(geometry.getSubLayerClass('polygons-fill', SolidPolygonLayer)).toBe(DrapedPolygonLayer);
+    expect(geometry.getSubLayerClass('linestrings', PathLayer)).toBe(DrapedPathLayer);
+    class CustomLineLayer extends PathLayer {}
+    const custom = geometry.clone({_subLayerProps: {linestrings: {type: CustomLineLayer}}});
+    expect(custom.getSubLayerClass('linestrings', PathLayer)).toBe(CustomLineLayer);
+  });
+
   test('draws each edge of each ring as two triangles, in one draw without instances', () => {
     const {sublayers} = initialize({'fill-color': '#ff0000'});
     const outline = sublayers['polygons-stroke'];
@@ -149,8 +159,7 @@ describe('FillOutlineLayer', () => {
     for (const layout of outline.getAttributeManager().getBufferLayouts({isInstanced: false})) {
       expect(layout.stepMode, layout.name).toBe('vertex');
     }
-    // The fill itself is unchanged.
-    expect(sublayers['polygons-fill'].constructor.layerName).toBe('SolidPolygonLayer');
+    expect(sublayers['polygons-fill']).toBeInstanceOf(SolidPolygonLayer);
   });
 
   test('gives each vertex the ends of its segment, in ring order', () => {

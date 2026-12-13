@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {
+  bindStyleGlobalState,
   getCompiledStyleProperty,
   getStylePropertyDefault,
   getStylePropertyReference
@@ -37,7 +38,40 @@ type PaintTransitionStep = {
   end: number;
   /** The holder of `value` that its compiled form is cached on (see `getCompiledStyleProperty`). */
   holder: {paint: Record<string, unknown>};
+  /** A copy of `holder` with a global state bound to it, and the key of that state. */
+  bound?: {key: string; holder: {paint: Record<string, unknown>}};
 };
+
+/** The global state that `["global-state", ...]` reads, or undefined without one. */
+type GlobalState = Readonly<Record<string, unknown>> | undefined;
+
+/**
+ * A key of a global state that keeps all its values apart: JSON writes `NaN`, `Infinity` and
+ * `-Infinity` as `null`, so a non-finite number is written as a string of its own.
+ */
+function getGlobalStateKey(globalState: Readonly<Record<string, unknown>>): string {
+  return JSON.stringify(globalState, (_key, value) =>
+    typeof value === 'number' && !Number.isFinite(value) ? `number:${value}` : value
+  );
+}
+
+/**
+ * The holder to evaluate a step on: with a global state, a copy of the step's holder that reads it
+ * (see `bindStyleGlobalState`). The copy is made again only when the state changes, so that its
+ * compiled value stays in the cache while the state is the same.
+ */
+function getStepHolder(step: PaintTransitionStep, globalState: GlobalState): {paint: Record<string, unknown>} {
+  if (!globalState) {
+    return step.holder;
+  }
+  const key = getGlobalStateKey(globalState);
+  if (step.bound?.key !== key) {
+    const holder = {paint: step.holder.paint};
+    bindStyleGlobalState(holder, globalState);
+    step.bound = {key, holder};
+  }
+  return step.bound.holder;
+}
 
 /** A value that a step shows: the paint value to draw, and its layer-wide evaluation, if it has one. */
 type PaintSample = {
@@ -102,11 +136,16 @@ function isTransitionable(propertyName: string): boolean {
 }
 
 /** The value of a step at `zoom`, or undefined when it is per feature or not valid. */
-function evaluateStepValue(step: PaintTransitionStep, propertyName: string, zoom: number): unknown {
+function evaluateStepValue(
+  step: PaintTransitionStep,
+  propertyName: string,
+  zoom: number,
+  globalState: GlobalState
+): unknown {
   if (step.value === undefined) {
     return getStylePropertyDefault(propertyName);
   }
-  const property = getCompiledStyleProperty(step.holder, propertyName);
+  const property = getCompiledStyleProperty(getStepHolder(step, globalState), propertyName);
   if (!property || property.isFeatureDependent) {
     return undefined;
   }
@@ -114,10 +153,14 @@ function evaluateStepValue(step: PaintTransitionStep, propertyName: string, zoom
 }
 
 /** Whether the value of a step is per feature: a change to it is not interpolated. */
-function isFeatureDependentStep(step: PaintTransitionStep, propertyName: string): boolean {
+function isFeatureDependentStep(
+  step: PaintTransitionStep,
+  propertyName: string,
+  globalState: GlobalState
+): boolean {
   return (
     step.value !== undefined &&
-    Boolean(getCompiledStyleProperty(step.holder, propertyName)?.isFeatureDependent)
+    Boolean(getCompiledStyleProperty(getStepHolder(step, globalState), propertyName)?.isFeatureDependent)
   );
 }
 
@@ -178,19 +221,20 @@ function sampleStep(
   step: PaintTransitionStep,
   propertyName: string,
   zoom: number,
-  now: number
+  now: number,
+  globalState: GlobalState
 ): PaintSample {
-  if (step.prior && (now >= step.end || isFeatureDependentStep(step, propertyName))) {
+  if (step.prior && (now >= step.end || isFeatureDependentStep(step, propertyName, globalState))) {
     step.prior = null;
   }
   if (!step.prior) {
-    return {input: step.value, evaluated: evaluateStepValue(step, propertyName, zoom)};
+    return {input: step.value, evaluated: evaluateStepValue(step, propertyName, zoom, globalState)};
   }
-  const prior = sampleStep(step.prior, propertyName, zoom, now);
+  const prior = sampleStep(step.prior, propertyName, zoom, now, globalState);
   if (now < step.begin) {
     return prior;
   }
-  const to = evaluateStepValue(step, propertyName, zoom);
+  const to = evaluateStepValue(step, propertyName, zoom, globalState);
   const t = easeTransition((now - step.begin) / (step.end - step.begin));
   const evaluated = interpolatePaintValue(propertyName, prior.evaluated, to, t);
   return evaluated === undefined
@@ -289,9 +333,15 @@ export class PaintTransitions {
   /**
    * The style to draw at `now` and `zoom`: `style`, with each layer that has a transition replaced
    * by its copy with the paint values of the moment. Without transitions, it is `style`. A
-   * transition that is complete is removed.
+   * transition that is complete is removed. A value that reads `["global-state", ...]` is
+   * evaluated with `globalState`.
    */
-  apply(style: ResolvedBasemapStyle, zoom: number, now: number): ResolvedBasemapStyle {
+  apply(
+    style: ResolvedBasemapStyle,
+    zoom: number,
+    now: number,
+    globalState?: Readonly<Record<string, unknown>>
+  ): ResolvedBasemapStyle {
     let changed = false;
     // A transition of a layer that is not in the style, or that is not the same layer object,
     // stops: the style changed without a diff, and its values draw at once.
@@ -315,7 +365,7 @@ export class PaintTransitions {
       if (running) {
         const paint: Record<string, unknown> = {...layer.paint};
         for (const [name, step] of running.properties) {
-          const {input} = sampleStep(step, name, zoom, now);
+          const {input} = sampleStep(step, name, zoom, now, globalState);
           if (input === undefined) {
             delete paint[name];
           } else {

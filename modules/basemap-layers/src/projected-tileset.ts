@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {sharedTile2DDeckAdapter} from '@deck.gl-community/layers/geo-layers';
-import type {Viewport} from '@deck.gl/core';
+import type {FilterContext, Viewport} from '@deck.gl/core';
 import {TileLayer, Tileset2D} from '@deck.gl/geo-layers';
 import {
   DEFAULT_MAX_STRETCH,
@@ -11,6 +11,7 @@ import {
   getProjectedTileZoom
 } from './projected-tile-selection';
 import {isProjectedViewport} from './projected-viewport';
+import {getTerrainFilterContext} from './terrain-culling';
 import {type SourceTileBounds, filterTileIndicesByBounds} from './source-tiles';
 
 type DeckAdapter = typeof sharedTile2DDeckAdapter;
@@ -187,5 +188,9 @@ export class ProjectedTileLayer<DataT = any, ExtraPropsT extends {} = {}> extend
       tileBounds: this.props.tileBounds,
       hidden: this.props.hidden
     };
+  }
+
+  filterSubLayer(context: FilterContext): boolean {
+    return super.filterSubLayer(getTerrainFilterContext(context));
   }
 }

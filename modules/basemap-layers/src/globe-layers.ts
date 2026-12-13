@@ -2,16 +2,23 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {skipsShadowCaster} from './shadow-props';
 import type {GlyphStore} from './glyph-store';
 import {SharedMVTLayer, SharedTile2DLayer, SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
 import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport} from './projected-viewport';
 import {getTileFeaturesInLngLat} from './projected-tile-data';
 import {getFillOutlineRows, getFillRings} from './fill-rings';
+import {getFillPolygonData, type FillProjection} from './fill-triangles';
+import {getPathPositionData} from './path-positions';
+import {getFillProjection} from './fill-projection';
+import {triangulateTileFills} from './fill-worker';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
-import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';
+import {getTerrainFilterContext} from './terrain-culling';
+import {getSourceTileBounds, getSourceTileTemplates, WORLD_TILE_EXTENT} from './source-tiles';
 import {
+  type _ConstructorOf,
   type Color,
   type Layer,
   type LayerExtension,
@@ -21,7 +28,7 @@ import {
   log
 } from '@deck.gl/core';
 import {PathStyleExtension} from '@deck.gl/extensions';
-import {GeoJsonLayer, PolygonLayer, SolidPolygonLayer} from '@deck.gl/layers';
+import {GeoJsonLayer, PathLayer, PolygonLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import {Matrix4} from '@math.gl/core/matrix';
 import {ProjectedBackgroundLayer} from './projected-background-layer';
 import {ProjectedBitmapLayer} from './projected-bitmap-layer';
@@ -67,6 +74,7 @@ import {
   FillTranslateExtension,
   type FillTranslateAnchor
 } from './fill-style-extensions';
+import {DrapedPathLayer, DrapedPolygonLayer} from './draped-geometry';
 import {FillOutlineLayer} from './fill-outline-layer';
 import {LineBlurExtension, getBlurredLineWidth} from './line-blur-extension';
 import {LineDashExtension, getDashPattern, getDashPatternRow} from './line-dash-extension';
@@ -165,6 +173,12 @@ type BasemapLayerConfig = {
   labels: boolean;
 };
 
+/**
+ * Which lights shade `fill-extrusion` layers: `'style'` the style's `light`, as MapLibre GL JS does;
+ * `'deck'` the deck.gl lights of a `LightingEffect`, and then only extrusions cast deck.gl shadows.
+ */
+export type ExtrusionLighting = 'style' | 'deck';
+
 type BasemapLayerGroup = {
   idPrefix?: string;
   mode?: BasemapMode;
@@ -197,6 +211,8 @@ type BasemapLayerGroup = {
   featureState?: BasemapFeatureState | null;
   /** Makes the features of vector and GeoJSON sources pickable (see `BasemapPickedFeature`). */
   pickable?: LayerProps['pickable'];
+  /** Which lights shade the extrusions (see `BasemapLayerProps.extrusionLighting`). */
+  extrusionLighting?: ExtrusionLighting;
   /** Externally owned source caches; BasemapLayer supplies and finalizes these. */
   tilesets?: Map<BasemapSource, SharedTileset2D>;
   /**
@@ -293,7 +309,15 @@ export type StyleLayerRun = {
   styleLayers: BasemapStyleLayer[];
 };
 
+/**
+ * Logs a diagnostic event at log level 1. The basemap calls this in the frame path, for each tile
+ * and style layer. probe.gl's `log.probe` reads `performance.memory`, which is slow in Chrome,
+ * before it compares the log level, so the level is compared here first.
+ */
 function logBasemapRuntimeEvent(message: string, details?: unknown): void {
+  if (log.getLevel() < 1) {
+    return;
+  }
   log.probe(1, `[BasemapLayer] ${message}`, details ?? '')();
 }
 
@@ -306,7 +330,7 @@ function logBasemapRuntimeError(message: string, error: unknown, details?: unkno
  * With `missingIsEmpty`, a tile that answers 404 is a tile without data, not a failure, as a vector
  * tile is in MapLibre GL JS.
  */
-function reportTileError(
+export function reportTileError(
   onError: BasemapLoadErrorHandler | null | undefined,
   error: unknown,
   tile: {index?: unknown} | undefined,
@@ -444,11 +468,29 @@ const LINE_BLUR_PER_FEATURE_EXTENSION = new LineBlurExtension({perFeature: true}
 const LINE_GRADIENT_EXTENSION = new LineGradientExtension();
 const LINE_PATTERN_EXTENSION = new LinePatternExtension();
 const warnedGradientLayers = new Set<string>();
+/** The pinned flat polygon WGSL has a position hook but no vertex color hook. */
+class ZoomPaintPolygonLayer extends SolidPolygonLayer {
+  static layerName = 'ZoomPaintPolygonLayer';
+
+  getShaders(type: 'top' | 'side') {
+    const shaders = super.getShaders(type);
+    if (type === 'top') {
+      shaders.source = shaders.source.replace(
+        'outp.pickingColor = geometry.pickingColor;',
+        'DECKGL_FILTER_COLOR(&outp.vColor, geometry);\n  outp.pickingColor = geometry.pickingColor;'
+      );
+    }
+    return shaders;
+  }
+}
+
 /** The sublayers of a fill's outline: its polygons' rings and its line strings, drawn as lines. */
 const FILL_OUTLINE_SUBLAYER_PROPS = {
   'polygons-stroke': {type: FillOutlineLayer},
   linestrings: {type: FillOutlineLayer}
 };
+const ZOOM_PAINT_FILL_SUBLAYER_PROPS = {'polygons-fill': {type: ZoomPaintPolygonLayer}};
+const ZOOM_PAINT_OUTLINED_FILL_SUBLAYER_PROPS = {...FILL_OUTLINE_SUBLAYER_PROPS, ...ZOOM_PAINT_FILL_SUBLAYER_PROPS};
 
 /** `fill-pattern` and `fill-translate`, shared by every fill that sets them. */
 const FILL_PATTERN_EXTENSION = new FillPatternExtension();
@@ -713,13 +755,12 @@ function getStyleSubLayerId(parentId: string, styleLayerId: string | string[]): 
 
 /**
  * The prop that hands a tile's `renderSubLayers` the `ZoomPaintContext` of its tile layer, or
- * null where fills and lines cannot take their paint from `ZoomPaintExtension`, which needs WebGL.
+ * null where fills and lines cannot take their paint from `ZoomPaintExtension`.
  */
 const ZOOM_PAINT_CONTEXT = 'zoomPaintContext';
 
 /**
- * The prop that tells a tile's `renderSubLayers` that its tile layer draws on WebGPU, where
- * zoom-dependent paint is not interpolated on the GPU.
+ * The prop that selects WebGPU paint support for a tile's sublayers.
  */
 const WEBGPU_DEVICE = 'webgpuDevice';
 
@@ -966,6 +1007,11 @@ function getSubLayerBaseProps(props: any) {
     highlightColor,
     parameters,
     wrapLongitude,
+    // With deck.gl lights, only extrusions cast deck.gl shadows (see `ExtrusionLighting`). Label
+    // and heatmap props come from `StyledMVTLayer.getSubLayerProps`, with `shadowEnabled` only.
+    ...(props.extrusionLighting === 'deck' || props.shadowEnabled === false
+      ? {shadowEnabled: false}
+      : {}),
     ...getExtensionProps(props)
   };
 }
@@ -1150,9 +1196,6 @@ function getRasterColorAdjustments(paint: Record<string, any>): RasterColorAdjus
     hueRotate: getRasterPaintValue(paint, 'raster-hue-rotate')
   };
 }
-
-/** The bounds of the Web Mercator tile pyramid. */
-const WORLD_TILE_EXTENT = [-180, -85.051129, 180, 85.051129];
 
 /**
  * The `zoomOffset` of vector sources' tiles. MapLibre GL JS draws a vector source with the tiles
@@ -1598,6 +1641,22 @@ function getPickedStyleLayerId(
   return ids?.[parts ? parts[index] : 0];
 }
 
+/** deck.gl's `PROJECTION_MODE.WEB_MERCATOR`. */
+const PROJECTION_MODE_WEB_MERCATOR = 1;
+/** deck.gl's `PROJECTION_MODE.WEB_MERCATOR_AUTO_OFFSET`, which a map view uses from zoom 12. */
+const PROJECTION_MODE_WEB_MERCATOR_AUTO_OFFSET = 4;
+
+/**
+ * The kind of tile geometry that a deck.gl projection mode draws. The two Web Mercator modes
+ * draw the same tile-local geometry; any other mode is its own kind.
+ */
+function getTileGeometryMode(projectionMode: number | undefined): number | 'web-mercator' | undefined {
+  return projectionMode === PROJECTION_MODE_WEB_MERCATOR ||
+    projectionMode === PROJECTION_MODE_WEB_MERCATOR_AUTO_OFFSET
+    ? 'web-mercator'
+    : projectionMode;
+}
+
 class StyledMVTLayer extends SharedMVTLayer {
   declare state: SharedMVTLayer['state'] & {
     sourceTilesetOwner?: SourceTilesetOwner;
@@ -1654,12 +1713,24 @@ class StyledMVTLayer extends SharedMVTLayer {
       this.state.sourceTilesetOwner = owner;
     }
     const {geographic, projectionMode, tileset} = this.state;
+    // deck.gl's `WebMercatorViewport` changes its projection mode between `WEB_MERCATOR` and
+    // `WEB_MERCATOR_AUTO_OFFSET` at zoom 12. The tile geometry is the same in both: only the
+    // shader's offset origin changes. `SharedMVTLayer` regenerates every tile's sublayers when the
+    // mode changes, so it sees the new mode as the current one, and keeps them.
+    const nextProjectionMode = (this.context.viewport as {projectionMode?: number} | undefined)
+      ?.projectionMode;
+    if (
+      getTileGeometryMode(projectionMode) === 'web-mercator' &&
+      getTileGeometryMode(nextProjectionMode) === 'web-mercator'
+    ) {
+      this.state.projectionMode = nextProjectionMode;
+    }
     super.updateState(params);
     // A new tileset, or a switch between a map, a globe and a projected view, makes every kept
     // sublayer obsolete.
     if (
       this.state.geographic !== geographic ||
-      this.state.projectionMode !== projectionMode ||
+      getTileGeometryMode(this.state.projectionMode) !== getTileGeometryMode(projectionMode) ||
       this.state.tileset !== tileset
     ) {
       this.state.keptTileLayers?.clear();
@@ -1953,6 +2024,9 @@ class StyledMVTLayer extends SharedMVTLayer {
    */
   filterSubLayer(context: any): boolean {
     const {layer} = context;
+    if (skipsShadowCaster(context)) {
+      return false;
+    }
     if (layer.props.tile) {
       if (isProjectedViewport(context.viewport)) {
         // `SharedTile2DLayer` culls tiles outside the longitude/latitude box of the screen
@@ -1961,7 +2035,7 @@ class StyledMVTLayer extends SharedMVTLayer {
         const view = this.state.tilesetViews?.get(context.viewport?.id || 'default');
         return Boolean(view?.isTileVisible(layer.props.tile));
       }
-      return super.filterSubLayer(context);
+      return super.filterSubLayer(getTerrainFilterContext(context));
     }
     const viewKey = labelLayerViews.get(layer);
     return viewKey === null || viewKey === undefined || viewKey === getViewKey(context.viewport);
@@ -2029,7 +2103,7 @@ class StyledMVTLayer extends SharedMVTLayer {
     const previous = this.state.keptTileLayers?.get(props.tile.id);
     const styledProps = {
       ...props,
-      [ZOOM_PAINT_CONTEXT]: this.context.device?.type === 'webgpu' ? null : zoomPaintContext,
+      [ZOOM_PAINT_CONTEXT]: zoomPaintContext,
       [WEBGPU_DEVICE]: this.context.device?.type === 'webgpu',
       [PREVIOUS_TILE_LAYERS]: previous
         ? new Map(previous.map((layer: Layer) => [layer.id, layer]))
@@ -2129,6 +2203,12 @@ class StyledMVTLayer extends SharedMVTLayer {
     }
   }
 
+  /** With deck.gl lights, the labels and heatmaps do not cast deck.gl shadows. */
+  getSubLayerProps(sublayerProps?: any): any {
+    const props = super.getSubLayerProps(sublayerProps);
+    return (this.props as any).extrusionLighting === 'deck' ? {...props, shadowEnabled: false} : props;
+  }
+
   static layerName = 'StyledMVTLayer';
   static defaultProps = {
     ...SharedMVTLayer.defaultProps,
@@ -2140,6 +2220,30 @@ class StyledMVTLayer extends SharedMVTLayer {
 
 /** The polygon of a fill sublayer row: its rings, limited by `getFillRings`. */
 const getFillPolygon = (feature: any) => getFillRings(feature.geometry.coordinates);
+
+/**
+ * Draws a path sublayer (`lines` or `polygonsOutline` of `GeoJsonLayer`'s sublayer props) from the
+ * projected worker's positions in `projection`, in the view's projection, where it has them for
+ * every row (see `getPathPositionData`); else from the rows, which deck.gl converts on the CPU.
+ */
+function updatePathPositions(
+  paths: any,
+  rows: any[] | undefined,
+  projection: string | undefined
+): void {
+  const data = rows && projection ? getPathPositionData(rows, projection) : null;
+  if (data) {
+    paths.data = data;
+    paths.coordinateSystem = projection;
+  } else if (rows && paths.data !== rows) {
+    paths.data = rows;
+    delete paths.coordinateSystem;
+  } else {
+    return;
+  }
+  // The binary data replaces all rows.
+  delete paths._dataDiff;
+}
 
 /**
  * A `GeoJsonLayer` that creates only the sublayers its style layer type draws. Fill, line and
@@ -2154,6 +2258,18 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
 }> {
   static layerName = 'StyledGeoJsonLayer';
   static defaultProps = {...GeoJsonLayer.defaultProps, drawsLineStrings: true};
+
+  protected getSubLayerClass<T extends Layer>(id: string, defaultClass: _ConstructorOf<T>): _ConstructorOf<T>;
+  protected getSubLayerClass(id: string, defaultClass: _ConstructorOf<Layer>) {
+    const type = super.getSubLayerClass(id, defaultClass);
+    if (type === PathLayer) {
+      return DrapedPathLayer;
+    }
+    if (type === SolidPolygonLayer) {
+      return DrapedPolygonLayer;
+    }
+    return type;
+  }
 
   /**
    * `TileLayer` clones each tile sublayer to add the tile's own props. A sublayer kept from the
@@ -2194,23 +2310,116 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
    * A fill draws and outlines at most `MAX_FILL_RINGS` rings of each polygon (see
    * `getFillRings`). The features and the picked objects keep all rings, and a line layer
    * outlines all of them.
+   *
+   * A flat fill whose polygons a worker has triangulated (see `triangulateTileFills`) draws the
+   * worker's triangles, and deck.gl does not run earcut. In a projected view, the worker's
+   * positions are in the view's projection, and deck.gl does not convert them on the CPU. The
+   * same holds for the lines and outlines whose paths the projected worker has converted.
    */
   updateState(params: UpdateParameters<this>): void {
     super.updateState(params);
-    const {binary, layerProps} = this.state as {binary?: boolean; layerProps?: any};
-    if (!params.changeFlags.dataChanged || binary || !layerProps?.polygons) {
+    const state = this.state as {
+      binary?: boolean;
+      layerProps?: any;
+      fillRows?: any[];
+      fillProjection?: string | null;
+      pathRows?: {lines?: any[]; polygonsOutline?: any[]};
+      pathProjection?: string | null;
+    };
+    const {binary, layerProps} = state;
+    if (binary || !layerProps?.polygons) {
       return;
     }
-    layerProps.polygons.getPolygon = getFillPolygon;
-    const outline = layerProps.polygonsOutline;
-    if (this.props.filled && outline?.data) {
-      const data = getFillOutlineRows(outline.data, layerProps.polygons.data);
-      if (data !== outline.data) {
-        outline.data = data;
-        // The rows of a partial update no longer match the filtered rows: update all of them.
-        delete outline._dataDiff;
+    const dataChanged = Boolean(params.changeFlags.dataChanged);
+    if (dataChanged) {
+      layerProps.polygons.getPolygon = getFillPolygon;
+      const outline = layerProps.polygonsOutline;
+      if (this.props.filled && outline?.data) {
+        const data = getFillOutlineRows(outline.data, layerProps.polygons.data);
+        if (data !== outline.data) {
+          outline.data = data;
+          // The rows of a partial update no longer match the filtered rows: update all of them.
+          delete outline._dataDiff;
+        }
+      }
+      state.fillRows = layerProps.polygons.data;
+      state.pathRows = {lines: layerProps.lines?.data, polygonsOutline: outline?.data};
+    }
+    // A projected view of another projection draws the same rows from other positions.
+    const projection = this.getWorkerTrianglesProjection();
+    if (dataChanged || projection !== state.fillProjection) {
+      state.fillProjection = projection;
+      this.updateFillTriangles(layerProps.polygons, state.fillRows, projection);
+    }
+    const pathProjection = this.getWorkerPathsProjection();
+    if (dataChanged || pathProjection !== state.pathProjection) {
+      state.pathProjection = pathProjection;
+      for (const key of ['lines', 'polygonsOutline'] as const) {
+        if (layerProps[key]) {
+          updatePathPositions(layerProps[key], state.pathRows?.[key], pathProjection);
+        }
       }
     }
+  }
+
+  /** Draws the fill from the worker's triangles for `projection`, where it has them, else the rows. */
+  private updateFillTriangles(
+    polygons: any,
+    rows: any[] | undefined,
+    projection: string | null | undefined
+  ): void {
+    const data = rows && projection !== undefined ? getFillPolygonData(rows, projection) : null;
+    if (data) {
+      polygons.data = data;
+      polygons._normalize = false;
+      if (projection) {
+        polygons.coordinateSystem = projection;
+      } else {
+        delete polygons.coordinateSystem;
+      }
+    } else if (rows && polygons.data !== rows) {
+      polygons.data = rows;
+      delete polygons._normalize;
+      delete polygons.coordinateSystem;
+    } else {
+      return;
+    }
+    // The binary data replaces all rows.
+    delete polygons._dataDiff;
+  }
+
+  /**
+   * Where the fill can draw the worker's triangles: `null` for a flat fill of tile-local
+   * positions, which a map view draws without converting them on the CPU; the signature of the
+   * projection of a projected view, for a flat fill of longitude/latitude positions; else
+   * `undefined`. A globe, an extrusion and WebGPU draw the fill from deck.gl's triangles.
+   */
+  private getWorkerTrianglesProjection(): string | null | undefined {
+    const {filled, extruded, coordinateSystem} = this.props;
+    if (!filled || extruded || this.context.device?.type === 'webgpu') {
+      return undefined;
+    }
+    if (coordinateSystem === 'cartesian') {
+      return null;
+    }
+    if (coordinateSystem === 'lnglat') {
+      return getFillProjection(this.context.viewport)?.crs;
+    }
+    return undefined;
+  }
+
+  /**
+   * The signature of the projection of a projected view, in which the lines and outlines of
+   * longitude/latitude positions can draw the projected worker's positions; else `undefined`. A
+   * map view draws tile-local positions without a conversion on the CPU. A globe, an extrusion and
+   * WebGPU draw the paths from deck.gl's conversion.
+   */
+  private getWorkerPathsProjection(): string | undefined {
+    const {extruded, coordinateSystem} = this.props;
+    if (extruded || coordinateSystem !== 'lnglat' || this.context.device?.type === 'webgpu') {
+      return undefined;
+    }
+    return getFillProjection(this.context.viewport)?.crs;
   }
 
   protected shouldRenderSubLayer(subLayerId: string, data: any): boolean {
@@ -2533,7 +2742,8 @@ function createVectorLayerGroup({
   styleLayerProps,
   onError,
   featureState,
-  pickable
+  pickable,
+  extrusionLighting
 }: {
   idPrefix: string;
   id: string;
@@ -2567,6 +2777,8 @@ function createVectorLayerGroup({
   featureState?: BasemapFeatureState | null;
   /** Makes the features pickable (see `BasemapPickedFeature`). */
   pickable?: LayerProps['pickable'];
+  /** Which lights shade the extrusions; tile sublayers read it in `getSubLayerBaseProps`. */
+  extrusionLighting?: ExtrusionLighting;
 }) {
   const filterSnapshots = new FilterSnapshots();
   // The feature states each style layer's paint reads, by style layer index.
@@ -2579,6 +2791,8 @@ function createVectorLayerGroup({
     data: tileset || getSourceTileTemplates(source),
     ...{sourceTilesetOwner},
     ...(pickable ? {pickable} : {}),
+    // The tile sublayers read it from the tile layer's props (see `getSubLayerBaseProps`).
+    ...(extrusionLighting === 'deck' ? {extrusionLighting} : {}),
     // Name the source of picked features (see `getPickingInfo`).
     styleSourceId: sourceId,
     styleSource: source,
@@ -2686,6 +2900,7 @@ function createVectorLayerGroup({
         styleAutoHighlight?: boolean;
         highlightedFeatureId?: string | number | null;
         zoomPaintContext?: ZoomPaintContext | null;
+        webgpuDevice?: boolean;
       };
       const features = getTileFeatures(props.data);
       const layers: any[] = [];
@@ -2700,6 +2915,8 @@ function createVectorLayerGroup({
         (styleProps.highlightedFeatureId !== null && styleProps.highlightedFeatureId !== undefined);
       // Fills and lines take zoom-dependent paint from a texture (see `createGeometrySubLayer`).
       const zoomPaintContext = styleProps[ZOOM_PAINT_CONTEXT];
+      /** Whether WebGPU batches are split by support for paint from the zoom paint texture. */
+      const webgpuZoomPaint = Boolean(styleProps[WEBGPU_DEVICE] && zoomPaintContext);
       // Consecutive fills and lines that can share a sublayer (see `getBatchKey`), and the index
       // of the first, which places the batch among all tiles' sublayers (`sortTileSubLayers`).
       let batch: GeometryStyle[] = [];
@@ -2712,7 +2929,11 @@ function createVectorLayerGroup({
           layers.push(
             withStyleLayerProps(
               createGeometrySubLayer({
-                props: {...props, [STYLE_LAYER_INDEX]: batchIndex},
+                props: {
+                  ...props,
+                  [STYLE_LAYER_INDEX]: batchIndex,
+                  [ZOOM_PAINT_CONTEXT]: styleProps[WEBGPU_DEVICE] && ownProps ? null : zoomPaintContext
+                },
                 styles: batch,
                 mode
               }),
@@ -2776,7 +2997,8 @@ function createVectorLayerGroup({
           // from `ZoomPaintExtension`, is batched as at a step that gives it a width: its sublayer
           // and batch stay the same across the step, and are not made again (see
           // `createGeometrySubLayer`, which hides a sublayer that draws nothing).
-          if (zoomPaintContext && takesZoomPaint(style)) {
+          if (zoomPaintContext && !(styleProps[WEBGPU_DEVICE] && styleLayerProps?.has(styleLayer)) &&
+            takesZoomPaint(style, styleProps[WEBGPU_DEVICE])) {
             keepGeometryPaint(style, mode);
           }
           if (style.drawsFill || style.drawsLines || style.deferredPaint) {
@@ -2790,8 +3012,8 @@ function createVectorLayerGroup({
             const key =
               mode === 'globe' || highlights || styleLayerProps?.has(styleLayer)
                 ? null
-                : getBatchKey(style);
-            if (!canBatch(batch, style, key)) {
+                : getBatchKey(style, webgpuZoomPaint);
+            if (!canBatch(batch, style, key, webgpuZoomPaint)) {
               flush();
               batchIndex = styleLayerIndex;
             }
@@ -2890,6 +3112,7 @@ export function getBasemapLayers({
   labelPlacement,
   featureState,
   pickable,
+  extrusionLighting,
   tilesets,
   projected,
   firstPerson,
@@ -2914,7 +3137,12 @@ export function getBasemapLayers({
     config.atmosphere && !projected && !firstPerson
       ? getSkyProps(styleDefinition, styleLayers, zoom)
       : null;
-  layers.push(...getGlobePreLayers({idPrefix, mode, config, styleLayers, zoom, sky}));
+  // With deck.gl lights, only extrusions cast deck.gl shadows (see `ExtrusionLighting`).
+  const castsNoShadow = (layer: Layer) =>
+    extrusionLighting === 'deck' ? withStyleLayerProps(layer, {shadowEnabled: false}) : layer;
+  layers.push(
+    ...getGlobePreLayers({idPrefix, mode, config, styleLayers, zoom, sky}).map(castsNoShadow)
+  );
 
   if (config.basemap) {
     layers.push(
@@ -2936,6 +3164,7 @@ export function getBasemapLayers({
         labelPlacement,
         featureState,
         pickable,
+        extrusionLighting,
         tilesets,
         projected,
         firstPerson,
@@ -2948,7 +3177,9 @@ export function getBasemapLayers({
     layers.push(...insertions.map(insertion => insertion.layers));
   }
 
-  layers.push(...getGlobePostLayers({idPrefix, mode, config, styleLayers, zoom, sky}));
+  layers.push(
+    ...getGlobePostLayers({idPrefix, mode, config, styleLayers, zoom, sky}).map(castsNoShadow)
+  );
   layers.push(topLayers);
 
   return (layers.flat(Infinity) as unknown[]).filter(layer => Boolean(layer)) as any[];
@@ -3820,7 +4051,14 @@ function getLineGradient(
 }
 
 /** Whether a geometry style can use paint from the texture. */
-function takesZoomPaint(style: GeometryStyle): boolean {
+function takesZoomPaint(style: GeometryStyle, webgpu = false): boolean {
+  // The WGSL shaders read one paint texel per style. Keep composite attributes, dashes
+  // and translated lines on their existing path.
+  if (webgpu && (style.dashArray || style.hasLineTranslate ||
+    typeof style.lineWidth.value === 'function' || typeof style.lineColor.value === 'function' ||
+    typeof style.fillColor.value === 'function')) {
+    return false;
+  }
   const paint = style.styleLayer.paint;
   return !(
     style.lineOffset ||
@@ -3878,7 +4116,15 @@ function keepGeometryPaint(style: GeometryStyle, mode: BasemapMode): void {
  * lines share a sublayer: the solid ones draw with a dash array without gaps. Lines with an
  * offset, a gap or a blur, and fills with a pattern or a translation, draw alone.
  */
-function getBatchKey(style: GeometryStyle): string | null {
+function getBatchKey(style: GeometryStyle, webgpuZoomPaint = false): string | null {
+  const key = getBatchShapeKey(style);
+  // On WebGPU a batch takes paint from the texture only when all of its styles can (see
+  // `createGeometrySubLayer`). Keep the styles that cannot out of batches with those that can,
+  // so that one of them does not stop the others from following the zoom.
+  return key !== null && webgpuZoomPaint && !takesZoomPaint(style, true) ? `${key}-attributes` : key;
+}
+
+function getBatchShapeKey(style: GeometryStyle): string | null {
   if (style.isFill) {
     return style.drawsLines || style.deferredPaint?.line || style.hasFillStyle ? null : 'fill';
   }
@@ -3932,8 +4178,13 @@ function getGeometryKinds(features: any[]): {polygons: boolean; lines: boolean} 
  * MapLibre draws the style layers in turn. The exception is a line sublayer, which draws polygon
  * outlines before line strings: a style layer's polygons cannot follow an earlier one's lines.
  */
-function canBatch(batch: GeometryStyle[], style: GeometryStyle, key: string | null): boolean {
-  if (batch.length === 0 || key === null || getBatchKey(batch[0]) !== key) {
+function canBatch(
+  batch: GeometryStyle[],
+  style: GeometryStyle,
+  key: string | null,
+  webgpuZoomPaint = false
+): boolean {
+  if (batch.length === 0 || key === null || getBatchKey(batch[0], webgpuZoomPaint) !== key) {
     return false;
   }
   return !(
@@ -4040,7 +4291,12 @@ function createGeometrySubLayer({
   // as do blurred, gradient and patterned lines and patterned or translated fills.
   const zoomPaintContext = props[ZOOM_PAINT_CONTEXT] as ZoomPaintContext | null | undefined;
   const useZoomPaint = Boolean(
-    zoomPaintContext && allStyles.length <= MAX_ZOOM_PAINT_PARTS && takesZoomPaint(allStyles[0])
+    zoomPaintContext && allStyles.length <= MAX_ZOOM_PAINT_PARTS &&
+    (props[WEBGPU_DEVICE]
+      ? allStyles.every(style => takesZoomPaint(style, true)) && allStyles.some(({styleLayer}) =>
+          GEOMETRY_PAINT_PROPERTIES.some(name => styleLayer.paint?.[name] !== undefined &&
+            getCompiledStyleProperty(styleLayer, name)?.isZoomDependent))
+      : takesZoomPaint(allStyles[0]))
   );
   if (useZoomPaint) {
     allStyles.forEach(style => keepGeometryPaint(style, mode));
@@ -4199,6 +4455,9 @@ function createGeometrySubLayer({
   // as a line primitive by `FillOutlineLayer`.
   const fadesLines = drawsLines && !isFill;
   const drawsOutline = drawsLines && isFill;
+  const subLayerTypes = zoomPaint && isFill && props[WEBGPU_DEVICE]
+    ? (drawsOutline ? ZOOM_PAINT_OUTLINED_FILL_SUBLAYER_PROPS : ZOOM_PAINT_FILL_SUBLAYER_PROPS)
+    : (drawsOutline ? FILL_OUTLINE_SUBLAYER_PROPS : undefined);
   // `line-translate` takes the extension of `fill-translate`, which moves any vertex.
   const translatesLine = !isFill && hasLineTranslate;
   // Offset joins keep PathLayer's cut. The default miter limit is reachable, so sharp turns
@@ -4256,7 +4515,7 @@ function createGeometrySubLayer({
     getLineColor: lineColor.value as any,
     getLineWidth: lineWidth.value as any,
     ...(geometryExtensions ? {extensions: geometryExtensions} : {}),
-    ...(drawsOutline ? {_subLayerProps: FILL_OUTLINE_SUBLAYER_PROPS} : {}),
+    ...(subLayerTypes ? {_subLayerProps: subLayerTypes} : {}),
     ...(zoomPaint
       ? {
           zoomPaint,
@@ -4593,6 +4852,10 @@ function createExtrusionSubLayer(
 
   const id = getStyleSubLayerId(props.id, styleLayer.id);
   const mirrored = isMirroringMatrix(props.modelMatrix);
+  const deckLighting = props.extrusionLighting === 'deck';
+  // A pattern's colors come from the style light's shading (see `FILL_EXTRUSION_PATTERN`), so a
+  // patterned extrusion keeps the style light, also with deck.gl lights.
+  const styleLighting = !deckLighting || Boolean(pattern);
   let parameters = EXTRUSION_PARAMETERS;
   if (pattern) {
     parameters = depthOnly
@@ -4641,11 +4904,13 @@ function createExtrusionSubLayer(
     getPointRadius: 0,
     pointRadiusMinPixels: 0,
     parameters,
+    // With deck.gl lights, the drawn extrusions cast deck.gl shadows; the depth pass does not.
+    ...(deckLighting ? {shadowEnabled: !depthOnly} : {}),
     extensions: [
       ...(baseProps.extensions || []),
       // The pattern before the light, which shades it in the fragment stage on WebGPU.
       ...(pattern ? [EXTRUSION_FILL_PATTERN_EXTENSION] : []),
-      FILL_EXTRUSION_LIGHTING_EXTENSION,
+      ...(styleLighting ? [FILL_EXTRUSION_LIGHTING_EXTENSION] : []),
       ...(pattern ? [FILL_EXTRUSION_PATTERN_EXTENSION] : []),
       ...(translates ? [FILL_TRANSLATE_EXTENSION] : [])
     ],
@@ -4656,8 +4921,12 @@ function createExtrusionSubLayer(
         }
       : {}),
     ...(translates ? getTranslateProps(styleLayer, zoom, 'fill-extrusion') : {}),
-    fillExtrusionLight: light,
-    fillExtrusionVerticalGradient: paint['fill-extrusion-vertical-gradient'] ?? true
+    ...(styleLighting
+      ? {
+          fillExtrusionLight: light,
+          fillExtrusionVerticalGradient: paint['fill-extrusion-vertical-gradient'] ?? true
+        }
+      : {})
   });
 }
 
@@ -4776,11 +5045,96 @@ export function isVectorTileSource(source: BasemapSource | undefined): boolean {
 export function getVectorTileLoader(
   source: BasemapSource,
   loader: SharedMVTLayer,
-  geoJson?: GeoJsonTileOptions
+  geoJson?: GeoJsonTileOptions,
+  fills?: VectorTileFillOptions
 ): (tile: Parameters<SharedMVTLayer['getTileData']>[0]) => Promise<any> {
-  return source.type === 'geojson'
-    ? tile => getGeoJsonTileFeatures(source, tile.index, geoJson)
-    : tile => loader.getTileData(tile);
+  if (source.type === 'geojson') {
+    return tile => getGeoJsonTileFeatures(source, tile.index, geoJson);
+  }
+  if (!fills) {
+    return tile => loader.getTileData(tile);
+  }
+  return async tile => {
+    const features = await loader.getTileData(tile);
+    // In a map view and a projected view, the fills of the tile are triangulated in a worker
+    // before it is drawn.
+    const target = tile.signal?.aborted ? null : fills.target();
+    if (target) {
+      const {projection} = target;
+      // A projected view draws the densified longitude/latitude features of the tile.
+      const fillFeatures =
+        projection && Array.isArray(features) && tile.index
+          ? getTileFeaturesInLngLat(features, tile.index)
+          : features;
+      // A projected view also converts the tile's lines and rings in the worker.
+      const pathSourceLayers = projection && fills.pathSourceLayers ? fills.pathSourceLayers() : undefined;
+      await triangulateTileFills(
+        fillFeatures,
+        fills.sourceLayers(),
+        projection,
+        pathSourceLayers,
+        tile.signal
+      );
+    }
+    return features;
+  };
+}
+
+/**
+ * Whether a vector source's tiles have their fills triangulated in a worker (see
+ * `triangulateTileFills`), read when each tile has loaded.
+ */
+export type VectorTileFillOptions = {
+  /**
+   * Where the tiles are drawn, if a fill can draw the worker's triangles there: in a map view
+   * (no projection), or in a projected view (its projection). Null on a globe, which draws the
+   * fills from positions that deck.gl cuts and triangulates.
+   */
+  target: () => {projection: FillProjection | null} | null;
+  /** The source layers that fill layers draw, or null for all. */
+  sourceLayers: () => ReadonlySet<string> | null;
+  /**
+   * The source layers whose lines and rings line layers and fill outlines draw, or null for all
+   * (see `getPathSourceLayers`). In a projected view, the worker converts their positions too.
+   */
+  pathSourceLayers?: () => ReadonlySet<string> | null;
+};
+
+/**
+ * The source layers of `source` that its flat fills draw (`fill` layers), or null when such a
+ * layer names none. Their polygons are triangulated in a worker (see `VectorTileFillOptions`).
+ */
+export function getFillSourceLayers(
+  styleLayers: readonly BasemapStyleLayer[],
+  styleDefinition: ResolvedBasemapStyle,
+  source: BasemapSource,
+  types: readonly string[] = ['fill']
+): Set<string> | null {
+  const names = new Set<string>();
+  for (const layer of styleLayers) {
+    if (!types.includes(layer.type) || styleDefinition.sources?.[layer.source as string] !== source) {
+      continue;
+    }
+    const sourceLayer = layer['source-layer'];
+    if (typeof sourceLayer !== 'string') {
+      return null;
+    }
+    names.add(sourceLayer);
+  }
+  return names;
+}
+
+/**
+ * The source layers of `source` whose lines and rings path sublayers draw: those of its `line`
+ * layers, and of its `fill` layers, which draw outlines. Null when such a layer names none. In a
+ * projected view their positions are converted in a worker (see `VectorTileFillOptions`).
+ */
+export function getPathSourceLayers(
+  styleLayers: readonly BasemapStyleLayer[],
+  styleDefinition: ResolvedBasemapStyle,
+  source: BasemapSource
+): Set<string> | null {
+  return getFillSourceLayers(styleLayers, styleDefinition, source, ['line', 'fill']);
 }
 
 /**
@@ -4979,6 +5333,7 @@ function getStyleLayers({
   labelPlacement,
   featureState,
   pickable,
+  extrusionLighting,
   tilesets,
   projected,
   firstPerson,
@@ -4988,6 +5343,7 @@ function getStyleLayers({
 }: {
   featureState?: BasemapFeatureState | null;
   pickable?: LayerProps['pickable'];
+  extrusionLighting?: ExtrusionLighting;
   projected?: boolean;
   firstPerson?: boolean;
   projectedMaxStretch?: number;
@@ -5114,6 +5470,11 @@ function getStyleLayers({
       if (!owner) {
         // Tiles decode the source layers of all of the source's runs, at every zoom.
         sourceLayers ??= getRunSourceLayers(allRuns);
+        const fillSourceLayers = getFillSourceLayers(
+          allRuns.flatMap(other => other.styleLayers),
+          styleDefinition,
+          run.source!
+        );
         const loader = new SharedMVTLayer({
           data: getSourceTileTemplates(run.source!)!,
           fetch: getBasemapTileFetch(DEFAULT_MVT_FETCH, 'arrayBuffer', transformRequest),
@@ -5128,9 +5489,16 @@ function getStyleLayers({
           ...getTilePyramidProps(run.source!),
           tileSize: run.source!.tileSize || 512,
           zoomOffset: VECTOR_TILE_ZOOM_OFFSET,
-          getTileData: getVectorTileLoader(run.source!, loader, {
-            clipToMercatorRange: mode === 'globe' || Boolean(projected)
-          })
+          getTileData: getVectorTileLoader(
+            run.source!,
+            loader,
+            {clipToMercatorRange: mode === 'globe' || Boolean(projected)},
+            {
+              // These layers do not know the projection of a projected view.
+              target: () => (mode === 'map' && !projected && !firstPerson ? {projection: null} : null),
+              sourceLayers: () => fillSourceLayers
+            }
+          )
         });
         owner = {tileset: ownedTileset, consumers: new Set()};
         ownedTilesets.set(run.source!, owner);
@@ -5159,7 +5527,8 @@ function getStyleLayers({
       styleLayerProps,
       onError,
       featureState,
-      pickable
+      pickable,
+      extrusionLighting
     });
   };
 
@@ -5173,7 +5542,11 @@ function getStyleLayers({
     }
     layers.push(
       withStyleLayerProps(
-        createRunLayer(run),
+        // With deck.gl lights, only extrusions cast deck.gl shadows (see `ExtrusionLighting`).
+        withStyleLayerProps(
+          createRunLayer(run),
+          run.type !== 'vector' && extrusionLighting === 'deck' ? {shadowEnabled: false} : undefined
+        ),
         run.type === 'vector' ? undefined : styleLayerProps?.get(run.styleLayers[0])
       )
     );
