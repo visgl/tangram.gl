@@ -405,6 +405,63 @@ describe('icon size, color and offset', () => {
     ]);
   });
 
+  test('SDF icons take icon-halo-color, icon-halo-width and icon-halo-blur per feature', () => {
+    const layout = {'icon-image': 'star-15', 'icon-size': ['get', 'size']};
+    const paint = {
+      'icon-halo-color': ['get', 'halo'],
+      'icon-halo-width': ['get', 'width'],
+      'icon-halo-blur': 1.5,
+      'icon-opacity': 0.5
+    };
+    const layer = iconLayer(layout, paint);
+    const haloed = feature({size: 2, halo: '#00ff00', width: 3});
+    expect(layer.getSdfIcon(haloed)).toEqual([1, 2, 3, 1.5]);
+    // The halo color is faded by icon-opacity, as the fill is.
+    expect(layer.getIconHaloColor(haloed)).toEqual([0, 255, 0, 128]);
+    const other = feature({size: 0.5, halo: 'rgba(0, 0, 255, 0.5)', width: 1});
+    expect(layer.getSdfIcon(other)).toEqual([1, 0.5, 1, 1.5]);
+    expect(layer.getIconHaloColor(other)).toEqual([0, 0, 255, 64]);
+    // A width of 0 draws no halo, whatever its color.
+    expect(layer.getIconHaloColor(feature({size: 1, halo: '#00ff00', width: 0}))).toEqual([
+      0, 0, 0, 0
+    ]);
+  });
+
+  test('SDF icon halos default to none; other icons never get one', () => {
+    expect(iconLayer({'icon-image': 'star-15'}).getSdfIcon(feature({}))).toEqual([1, 1, 0, 0]);
+    expect(iconLayer({'icon-image': 'star-15'}).getIconHaloColor(feature({}))).toEqual([
+      0, 0, 0, 0
+    ]);
+    const paint = {'icon-halo-color': '#00ff00', 'icon-halo-width': 2, 'icon-halo-blur': 1};
+    const plain = iconLayer({'icon-image': 'circle-11'}, paint);
+    expect(plain.getSdfIcon(feature({}))).toEqual([0, 1, 0, 0]);
+    expect(plain.getIconHaloColor(feature({}))).toEqual([0, 0, 0, 0]);
+  });
+
+  test('only icon layers with SDF images among their rows take the SDF extension', () => {
+    const paint = {'icon-halo-color': '#00ff00', 'icon-halo-width': 2};
+    const render = (image: string) => {
+      const layer = iconLayer({'icon-image': image}, paint);
+      const row = {position: [0, 0], __source: {object: feature({}), index: 0}};
+      layer.state = {labelData: [row]};
+      layer.context = {} as any;
+      layer.internalState = {subLayers: []} as any;
+      const [sublayer] = layer.renderIconLayers();
+      const names = sublayer.props.extensions.map(
+        (extension: any) => extension.constructor.extensionName
+      );
+      return {sublayer, names, row};
+    };
+    const sdf = render('star-15');
+    expect(sdf.names).toContain('SdfIconExtension');
+    const info = {index: 0, data: [sdf.row], target: []};
+    expect(sdf.sublayer.props.getSdfIcon(sdf.row, info)).toEqual([1, 1, 2, 0]);
+    expect(sdf.sublayer.props.getSdfIconHaloColor(sdf.row, info)).toEqual([0, 255, 0, 255]);
+    const plain = render('circle-11');
+    expect(plain.names).not.toContain('SdfIconExtension');
+    expect(plain.sublayer.props.getSdfIcon).toBeUndefined();
+  });
+
   test('icon-anchor and icon-offset shift the icon, scaled by icon-size', () => {
     const layer = iconLayer({
       'icon-image': 'circle-11',
