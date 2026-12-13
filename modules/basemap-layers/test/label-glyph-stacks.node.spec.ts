@@ -7,7 +7,7 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {describe, expect, test} from 'vitest';
+import {describe, expect, test, vi} from 'vitest';
 import {
   GlyphStore,
   MAX_GLYPH_STACKS,
@@ -231,4 +231,82 @@ describe.each([
     expect(state.glyphLoads).toBeFalsy();
     expect(state.labelData).toHaveLength(2);
   });
+});
+
+test('point labels reuse wrapping across layers and charge the current budget in row order', async () => {
+  const {store} = createGlyphStore();
+  const tile = getTile(2);
+  await store.load('Regular', ['abc def']);
+  const measure = vi.fn(() => 1);
+  const draw = (steps: number, reverse = false) => {
+    const state: Record<string, any> = {};
+    const layer = update(
+      {
+        tiles: [tile],
+        glyphs: store,
+        styleLayer: {
+          layout: {'text-field': 'abc def', 'text-font': ['Regular'], 'text-max-width': 4}
+        }
+      },
+      state
+    );
+    vi.spyOn(layer, 'getCharacterMeasurer').mockReturnValue(measure);
+    state.labelText.budget.steps = steps;
+    const features = reverse ? [...tile.features].reverse() : tile.features;
+    const labels = features.map(f => layer.getLabelText(f));
+    expect(layer.getLabelText(features[0])).toBe(labels[0]);
+    return {labels, left: state.labelText.budget.steps};
+  };
+  expect(draw(7)).toEqual({labels: ['abc def', 'abc def'], left: 7});
+  expect(draw(16)).toEqual({labels: ['abc\ndef', 'abc\ndef'], left: 0});
+  expect(measure).toHaveBeenCalled();
+  measure.mockClear();
+  expect(draw(8, true)).toEqual({labels: ['abc\ndef', 'abc def'], left: 0});
+  expect(draw(16)).toEqual({labels: ['abc\ndef', 'abc\ndef'], left: 0});
+  expect(measure).not.toHaveBeenCalled();
+});
+
+test('point wrapping uses current feature values, layout, font and loaded glyph ranges', async () => {
+  const {store} = createGlyphStore();
+  const tile = getTile(1);
+  const feature = tile.features[0];
+  await store.load('Regular', ['abc def']);
+  await store.load('Bold', ['abc def']);
+  const measure = vi.fn(() => 1);
+  const draw = (width = 4, spacing = 0, font = 'Regular') => {
+    const layer = update(
+      {
+        tiles: [tile],
+        glyphs: store,
+        styleLayer: {
+          layout: {
+            'text-field': '{name}',
+            'text-font': [font],
+            'text-max-width': width,
+            'text-letter-spacing': spacing
+          }
+        }
+      },
+      {}
+    );
+    vi.spyOn(layer, 'getCharacterMeasurer').mockReturnValue(measure);
+    measure.mockClear();
+    return layer.getLabelText(feature);
+  };
+  Object.assign(feature.properties, {name: 'abc def'});
+  expect(draw()).toBe('abc\ndef');
+  expect(draw()).toBe('abc\ndef');
+  expect(measure).not.toHaveBeenCalled();
+  Object.assign(feature.properties, {name: 'abc xyz'});
+  expect(draw()).toBe('abc\nxyz');
+  expect(draw(10)).toBe('abc xyz');
+  draw(10, 0.1);
+  expect(measure).toHaveBeenCalled();
+  draw(10, 0.1, 'Bold');
+  expect(measure).toHaveBeenCalled();
+  await store.load('Bold', ['Ω']);
+  measure.mockReturnValue(2);
+  expect(draw(10, 0.1, 'Bold')).toBe('abc\nxyz');
+  Object.assign(feature.properties, {name: ''});
+  expect(draw()).toBeUndefined();
 });

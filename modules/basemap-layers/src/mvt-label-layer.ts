@@ -72,7 +72,7 @@ import {
   getGlyphCharacterMeasurer,
   getGlyphFontRenderer
 } from './glyph-font-renderer';
-import type {GlyphStore} from './glyph-store';
+import {getGlyphMetricVersion, type GlyphStore} from './glyph-store';
 import {
   getPathCircles,
   needsFlip,
@@ -281,6 +281,21 @@ type TileRows = {
    */
   refusedGeneration?: number;
 };
+
+// Keep one result per live feature across tile and layer changes. A new row still reads
+// the current style and feature values. No cached result owns a tile or placement slot.
+type PointWrap = {
+  /** The glyph metric version (see `getGlyphMetricVersion`) the text was measured with. */
+  version: object;
+  font: string;
+  text: string;
+  maxWidth: number;
+  spacing: number;
+  /** The wrap budget steps the text cost. */
+  steps: number;
+  wrapped: string;
+};
+const pointWraps = new WeakMap<FeatureLike, PointWrap>();
 
 /** The tile-local `[0, 1)` square, as `ClipExtension` clips tile sublayers to it by anchor. */
 const TILE_SQUARE = [0, 0, 1, 1];
@@ -2028,18 +2043,49 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         );
         // As in MapLibre, each character's advance includes the letter spacing.
         const spacing = this.getLetterSpacing(feature, label);
-        let measure: ((character: string) => number) | undefined;
-        label = wrapText(
-          label,
-          maxWidth,
-          character => {
-            if (!measure) {
-              measure = this.getCharacterMeasurer();
-            }
-            return measure(character) + spacing;
-          },
-          this.state?.labelText?.budget
-        );
+        const entry = this.state?.labelText;
+        const {tiles, glyphs} = this.props;
+        const version = tiles && glyphs && entry ? getGlyphMetricVersion(glyphs) : undefined;
+        const cached = version && pointWraps.get(feature);
+        if (
+          cached &&
+          entry &&
+          cached.version === version &&
+          cached.font === entry.key[2] &&
+          cached.text === label &&
+          cached.maxWidth === maxWidth &&
+          cached.spacing === spacing &&
+          cached.steps <= entry.budget.steps
+        ) {
+          // Charge the same work in row order so later labels wrap exactly as on a miss.
+          entry.budget.steps -= cached.steps;
+          label = cached.wrapped;
+        } else {
+          const before = entry?.budget.steps;
+          let measure: ((character: string) => number) | undefined;
+          const wrapped = wrapText(
+            label,
+            maxWidth,
+            character => {
+              measure ??= this.getCharacterMeasurer();
+              return measure(character) + spacing;
+            },
+            entry?.budget
+          );
+          // A zero cost includes labels skipped because the budget ran out.
+          if (version && entry && before !== undefined && before > entry.budget.steps) {
+            pointWraps.set(feature, {
+              version,
+              font: entry.key[2],
+              text: label,
+              maxWidth,
+              spacing,
+              steps: before - entry.budget.steps,
+              wrapped
+            });
+          }
+          label = wrapped;
+        }
       } else {
         // As MapLibre, a label along a line is drawn along it in the order it is read.
         label = orderBidirectionalText(label);
