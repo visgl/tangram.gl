@@ -163,6 +163,26 @@ function evaluate<DataT, T>(
     : accessor;
 }
 
+// A tile block keeps an anchor when a new layer takes ownership of its rows.
+// Neither a row nor a GPU texture is retained by the anchor.
+const labelAnchors = new WeakMap<object, object>();
+const anchorLayouts = new WeakMap<object, WeakMap<object, CachedLayout>>();
+const anchorDefinitions = new WeakMap<object, WeakMap<object, CachedIconDefs>>();
+
+/** Associate the current picking row with the persistent label anchor of its tile. */
+export function bindLabelAnchor(row: object, anchor: object): void {
+  labelAnchors.set(row, anchor);
+}
+
+function atlasEntries<T>(tables: WeakMap<object, WeakMap<object, T>>, atlas: object) {
+  let entries = tables.get(atlas);
+  if (!entries) {
+    entries = new WeakMap<object, T>();
+    tables.set(atlas, entries);
+  }
+  return entries;
+}
+
 /** A label's packed character definitions and the inputs they were made from. */
 type CachedIconDefs = {
   text: string;
@@ -712,11 +732,20 @@ ${HIDE_CHARACTER_BEFORE}`
         continue;
       }
       const isObject = object && typeof object === 'object';
-      let entry = isObject ? cache.get(object as object) : undefined;
+      // The mapping contains every glyph metric. The texture can change when a layer
+      // is removed and restored with the same mapping.
+      const anchor =
+        isObject && iconMapping && typeof iconMapping === 'object'
+          ? labelAnchors.get(object as object)
+          : undefined;
+      const entries = anchor ? atlasEntries(anchorDefinitions, iconMapping) : cache;
+      const key = anchor || (object as object);
+      const texture = anchor ? undefined : iconAtlas;
+      let entry = isObject ? entries.get(key) : undefined;
       if (
         !entry ||
         entry.text !== text ||
-        entry.iconAtlas !== iconAtlas ||
+        entry.iconAtlas !== texture ||
         entry.iconMapping !== iconMapping ||
         !isSameNumbers(entry.offsets, offsets)
       ) {
@@ -730,9 +759,9 @@ ${HIDE_CHARACTER_BEFORE}`
           def[6] = 1;
           defs.set(def, j * size);
         });
-        entry = {text, offsets: offsets.slice(), iconAtlas, iconMapping, defs};
+        entry = {text, offsets: offsets.slice(), iconAtlas: texture, iconMapping, defs};
         if (isObject) {
-          cache.set(object as object, entry);
+          entries.set(key, entry);
         }
       }
       output.set(entry.defs, i);
@@ -944,8 +973,10 @@ Object.defineProperty(LabelTextLayer.prototype, 'transformParagraph', {
     const justify = evaluate(getTextJustify, object, objectInfo);
     const anchor = evaluate(getTextAnchor, object, objectInfo);
     const {atlas} = this.state.fontAtlasManager;
-    let cache = this.state.layouts;
-    const cached = object && typeof object === 'object' ? cache?.get(object) : undefined;
+    const key = object && typeof object === 'object' ? object : undefined;
+    const identity = key && atlas && labelAnchors.get(key);
+    const cache = identity && atlas ? atlasEntries(anchorLayouts, atlas) : this.state.layouts;
+    const cached = key ? cache?.get(identity || key) : undefined;
     if (
       cached &&
       cached.text === text &&
@@ -971,12 +1002,9 @@ Object.defineProperty(LabelTextLayer.prototype, 'transformParagraph', {
         anchorPosition
       );
     }
-    if (object && typeof object === 'object') {
-      if (!cache) {
-        cache = new WeakMap();
-        this.state.layouts = cache;
-      }
-      cache.set(object, {
+    if (key) {
+      const entries = cache || (this.state.layouts = new WeakMap());
+      entries.set(identity || key, {
         text,
         letterSpacing,
         justify,

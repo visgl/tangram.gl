@@ -590,3 +590,199 @@ describe('sprite plumbing', () => {
     );
   });
 });
+
+describe('icon blocks on lines', () => {
+  const tile = (x: number, scale: number) => ({
+    index: {x, y: 0, z: 1},
+    tileZoom: 1,
+    tile: {x},
+    features: [
+      {
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [0.1, 0.2],
+            [0.9, 0.8]
+          ]
+        },
+        properties: {scale}
+      }
+    ]
+  });
+
+  function render(
+    tiles: ReturnType<typeof tile>[],
+    zoom = 1,
+    rotate = 0,
+    placement = 'line-center',
+    id = 'arrows'
+  ) {
+    const layer = new MVTLabelLayer({
+      id,
+      tiles,
+      zoom,
+      config: {labels: true},
+      spriteAtlases: [DEFAULT_ATLAS],
+      styleLayer: {
+        layout: {
+          'symbol-placement': placement,
+          'icon-image': 'circle-11',
+          'icon-size': ['get', 'scale'],
+          'icon-offset': [1, 2],
+          'icon-rotate': rotate
+        }
+      }
+    } as any);
+    Object.assign(layer, {
+      state: {},
+      context: {viewport: {}},
+      internalState: {subLayers: []},
+      setState: (partial: object) => Object.assign(layer.state, partial)
+    });
+    const build = vi.spyOn(layer, 'getLabelData');
+    const size = vi.spyOn(layer, 'getIconSize');
+    layer.updateTileRows(tiles, false);
+    const layers = layer.renderLayers();
+    expect(layers).toHaveLength(1);
+    return {build, size, layer, props: layers[0].props};
+  }
+
+  test('reuses columns in draw order and restores the current picking owner', () => {
+    const a = tile(0, 1);
+    const b = tile(1, 2);
+    const first = render([a, b]);
+    expect(first.build).toHaveBeenCalledTimes(2);
+    const again = render([b, a]);
+    expect(again.build).not.toHaveBeenCalled();
+    expect(again.size).not.toHaveBeenCalled();
+    const {data} = again.props;
+    expect(Array.from(data.attributes.getSize.value)).toEqual([17, 34]);
+    expect(data[0].__source.parent).toBe(again.layer);
+    expect(data[0].__source.object).toBe(a.features[0]);
+    expect(data[0].__tile).toBe(a.tile);
+    expect(data.attributes.getPlacementSlot).toBeUndefined();
+    for (const [index, row] of data.entries()) {
+      expect(data.attributes.getAngle.value[index]).toBeCloseTo(again.props.getAngle(row));
+      const offset = again.props.getPixelOffset(row, {index});
+      expect(data.attributes.getPixelOffset.value[2 * index]).toBeCloseTo(offset[0]);
+      expect(data.attributes.getPixelOffset.value[2 * index + 1]).toBeCloseTo(offset[1]);
+    }
+  });
+
+  test('reuses repeated arrows after an overzoom crossing', () => {
+    const a = tile(0, 1);
+    const first = render([a], 3, 0, 'line');
+    expect(first.props.data.length).toBeGreaterThan(1);
+    render([a], 4, 0, 'line');
+    const again = render([a], 3, 0, 'line');
+    expect(again.build).not.toHaveBeenCalled();
+    expect(again.size).not.toHaveBeenCalled();
+    expect(again.props.data.attributes).toEqual(first.props.data.attributes);
+    expect(again.props.data.map((row: any) => row.position)).toEqual(
+      first.props.data.map((row: any) => row.position)
+    );
+  });
+
+  test('limits styles per feature array and refreshes a style on a cache hit', () => {
+    const a = tile(0, 1);
+    const draw = (index: number) => render([a], 1, 0, 'line-center', `style-${index}`);
+    for (let i = 0; i < 16; i++) draw(i);
+    expect(draw(0).build).not.toHaveBeenCalled();
+    draw(16);
+    expect(draw(0).build).not.toHaveBeenCalled();
+    const rebuilt = draw(1);
+    expect(rebuilt.build).toHaveBeenCalledOnce();
+    expect(rebuilt.props.data[0].__source.parent).toBe(rebuilt.layer);
+    expect(rebuilt.props.data[0].__tile).toBe(a.tile);
+    for (let i = 17; i < 50; i++) draw(i);
+    expect(draw(1).build).toHaveBeenCalledOnce();
+    expect(draw(49).build).not.toHaveBeenCalled();
+  });
+
+  test('evicts the least recently used zoom independently for each style', () => {
+    const a = tile(0, 1);
+    for (const zoom of [1, 2, 3, 4]) {
+      expect(render([a], zoom).build).toHaveBeenCalledOnce();
+    }
+    expect(render([a], 1).build).not.toHaveBeenCalled();
+    expect(render([a], 5).build).toHaveBeenCalledOnce();
+    for (const zoom of [1, 2, 3, 4]) {
+      render([a], zoom, 0, 'line-center', 'other');
+    }
+    expect(render([a], 1).build).not.toHaveBeenCalled();
+    expect(render([a], 2).build).toHaveBeenCalledOnce();
+  });
+
+  test('keeps point picking and halo text while reusing icon columns', () => {
+    const features = [1, 2].map(scale => ({
+      geometry: {type: 'Point', coordinates: [0.5, 0.5]},
+      properties: {scale, name: String(scale)}
+    }));
+    function draw(size: number | string[], clip = false) {
+      const tiles = [{index: {x: 0, y: 0, z: 1}, features}];
+      const layer = new MVTLabelLayer({
+        id: 'poi_r7',
+        tiles,
+        zoom: 16,
+        config: {labels: true},
+        spriteAtlases: [DEFAULT_ATLAS],
+        styleLayer: {
+          layout: {
+            'icon-image': 'circle-11',
+            'text-field': ['get', 'name'],
+            'text-size': size,
+            'icon-size': ['get','scale'],
+            'text-anchor': 'top',
+            'text-offset': [0, 0.6]
+          },
+          paint: {'text-halo-color': '#ffffff', 'text-halo-width': 1, 'text-halo-blur': 0.5}
+        }
+      } as any);
+      Object.assign(layer, {
+        state: {},
+        context: {viewport: {}},
+        internalState: {subLayers: []},
+        setState: (partial: object) => Object.assign(layer.state, partial)
+      });
+      const build = vi.spyOn(layer, 'getLabelData');
+      const iconSize = vi.spyOn(layer, 'getIconSize');
+      layer.updateTileRows(tiles as any, false);
+      if (clip) layer.state.labelData = layer.state.labelData!.slice(0, 1);
+      layer.state.halos = layer.getLabelHalos(layer.getRows());
+      const [icons, text] = layer.renderLayers();
+      return {icons, text, build, iconSize};
+    }
+    draw(12);
+    const {icons, text, build, iconSize} = draw(12);
+    expect(build).not.toHaveBeenCalled();
+    expect(iconSize).not.toHaveBeenCalled();
+    expect(icons.props.data[0]).toBe(text.props.data[0]);
+    expect(text.props.data[0].__source.object).toBe(features[1]);
+    expect(text.props.background).toBe(true);
+    expect(text.props.outlineWidth).toBeGreaterThan(0);
+    expect(text.props.getSize).toBe(12);
+    expect(text.props.getPixelOffset[1]).toBeCloseTo(7.2);
+    const clipped = draw(12, true);
+    expect(clipped.iconSize).not.toHaveBeenCalled();
+    expect(clipped.icons.props.data).toHaveLength(1);
+    expect(clipped.icons.props.data[0].__source.object).toBe(features[0]);
+    expect(Array.from(clipped.icons.props.data.attributes.getSize.value)).toEqual([17]);
+    expect(Array.from(draw(12).icons.props.data.attributes.getSize.value)).toEqual([34,17]);
+    const variable = draw(['get', 'scale']).text.props;
+    expect(variable.getSize(variable.data[0], {index: 0})).toBe(2);
+    expect(variable.getSize(variable.data[1], {index: 1})).toBe(1);
+  });
+
+  test('checks zoom, rotation and feature identity before reuse', () => {
+    const a = tile(0, 1);
+    render([a]);
+    expect(render([a], 2).build).toHaveBeenCalledOnce();
+    expect(render([a]).build).not.toHaveBeenCalled();
+    const rotated = render([a], 1, 30);
+    expect(rotated.size).toHaveBeenCalledOnce();
+    expect(rotated.props.data.attributes.getAngle.value[0]).toBeCloseTo(
+      rotated.props.getAngle(rotated.props.data[0])
+    );
+    expect(render([tile(0, 2)]).build).toHaveBeenCalledOnce();
+  });
+});
