@@ -535,6 +535,9 @@ export function mountBasemapNativeCrsRasterExample(container: HTMLElement): () =
 
     const basemapProps = {
       loadOptions: BASEMAP_LOAD_OPTIONS,
+      // Hold vector tile loads while the view zooms: a zoom gesture does not decode and triangulate
+      // the tiles of each tile zoom that it passes through.
+      zoomLoadDelay: 250,
       ...(scene.maxStretch !== undefined && {projectedMaxStretch: scene.maxStretch})
     };
     // A layer keeps the state of one kind of view: each projection has its own layers.

@@ -8,12 +8,15 @@
 
 import {describe, expect, test, vi} from 'vitest';
 import {FirstPersonViewport, _GlobeViewport as GlobeViewport, WebMercatorViewport} from '@deck.gl/core';
+import {IconLayer} from '@deck.gl/layers';
 import {GridIndex, allowsOverlap} from '../src/grid-index.ts';
 import {FirstPersonLabelSizeExtension} from '../src/globe-line-angle-extension.ts';
 import {
   ANCHOR_SHIFT,
   ICON_VISIBLE,
   LabelPlacement,
+  LabelPlacementExtension,
+  type LabelPlacementExtensionProps,
   PLACEMENT_VIEWPORT_PADDING,
   TEXT_VISIBLE,
   placeSymbol,
@@ -610,6 +613,57 @@ describe('LabelPlacement', () => {
     placement.prepare(device as any, fakeViewport('map', 4), false, 200);
     expect(place).toHaveBeenCalledTimes(4);
   });
+});
+
+test('WebGPU labels reuse the fallback texture when placement is disabled and release it on removal', () => {
+  const extension = new LabelPlacementExtension();
+  const device = {...fakeDevice(), type: 'webgpu'};
+  const createTexture = vi.spyOn(device, 'createTexture');
+  const state = {};
+  const model = {};
+  const uniforms: {part?: number; labelPlacementTexture?: unknown} = {};
+  // deck.gl transfers the state and models when a layer receives new props.
+  function draw(labelPlacement: LabelPlacement | null) {
+    const layer = Object.assign(
+      new IconLayer<unknown, LabelPlacementExtensionProps>({id: 'icons', labelPlacement, placementPart: 1}),
+      {
+        state,
+        context: {device, viewport: fakeViewport()},
+        getAttributeManager: () => ({}),
+        getModels: () => [model],
+        setShaderModuleProps: ({labelPlacement}: {labelPlacement: typeof uniforms}) =>
+          Object.assign(uniforms, labelPlacement)
+      }
+    );
+    extension.updateState.call(layer, {}, extension);
+    extension.draw.call(layer, {}, extension);
+    return layer;
+  }
+
+  draw(null);
+  expect(createTexture).toHaveBeenCalledTimes(1);
+  expect(createTexture).toHaveBeenCalledWith({width: 1, height: 1, format: 'rgba8unorm'});
+  const fallback = createTexture.mock.results[0].value;
+  const destroyFallback = vi.spyOn(fallback, 'destroy');
+  expect(uniforms).toEqual({part: -1, labelPlacementTexture: fallback});
+
+  const placement = new LabelPlacement();
+  draw(placement);
+  expect(createTexture).toHaveBeenCalledTimes(2);
+  const active = createTexture.mock.results[1].value;
+  const destroyActive = vi.spyOn(active, 'destroy');
+  expect(uniforms).toEqual({part: 1, labelPlacementTexture: active});
+
+  const layer = draw(null);
+  expect(createTexture).toHaveBeenCalledTimes(2);
+  expect(uniforms).toEqual({part: -1, labelPlacementTexture: fallback});
+  expect(destroyFallback).not.toHaveBeenCalled();
+  extension.finalizeState.call(layer);
+  extension.finalizeState.call(layer);
+  expect(destroyFallback).toHaveBeenCalledTimes(1);
+  expect(destroyActive).not.toHaveBeenCalled();
+  placement.destroy();
+  expect(destroyActive).toHaveBeenCalledTimes(1);
 });
 
 const ATLAS = {
