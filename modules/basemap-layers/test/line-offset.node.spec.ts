@@ -261,10 +261,10 @@ describe('line-offset and line-gap-width', () => {
     expect(layers.filter(Boolean)).toEqual([]);
   });
 
-  test('draws the round caps of a gap as half rings, from a line across the gap', () => {
+  test.each([false, true])('draws the round caps of a gap as half rings (webgpuDevice %s)', webgpuDevice => {
     const features = [line({gap: 0}), line({gap: 4})];
     const paint = {'line-gap-width': ['get', 'gap'], 'line-width': 2, 'line-offset': 3};
-    const layers = renderLines(paint, features, 12, {'line-cap': 'round'});
+    const layers = renderLines(paint, features, 12, {'line-cap': 'round'}, {webgpuDevice});
     expect(layers.map(layer => layer.id.replace(/^.*?(-gap.*)?$/, '$1'))).toEqual([
       '',
       '-gap',
@@ -292,8 +292,7 @@ describe('line-offset and line-gap-width', () => {
 
   test.each([
     ['butt caps', {}, {}, {}],
-    ['dashes', {'line-dasharray': [2, 1]}, {'line-cap': 'round'}, {}],
-    ['WebGPU', {}, {'line-cap': 'round'}, {webgpuDevice: true}]
+    ['dashes', {'line-dasharray': [2, 1]}, {'line-cap': 'round'}, {}]
   ])('draws no cap rings with %s', (_, paint, layout, tileProps) => {
     const layers = renderLines(
       {'line-gap-width': 4, 'line-width': 2, ...paint},
