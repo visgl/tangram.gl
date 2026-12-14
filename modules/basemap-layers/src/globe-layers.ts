@@ -3700,8 +3700,6 @@ type GeometryStyle = {
   pattern?: FillPatternGroup;
   /** The line's `line-gradient` ramp, which replaces `line-color`. */
   lineGradient: LineGradientRamp | null;
-  /** A gradient line's `line-color`, which it draws where the ramp shader does not run. */
-  lineGradientFallbackColor: StyleAccessor<number[]> | null;
   /**
    * A patterned line's `line-width` at the integer zoom, which its image's height is drawn at
    * along the line, as in MapLibre GL JS.
@@ -4010,7 +4008,6 @@ function getGeometryStyle({
     lineShape,
     pattern,
     lineGradient,
-    lineGradientFallbackColor: lineGradient ? paint.lineColor : null,
     linePatternWidth: linePattern
       ? getStyleAccessor(
           styleLayer,
@@ -4335,7 +4332,6 @@ function createGeometrySubLayer({
     hasLineTranslate,
     pattern,
     lineGradient,
-    lineGradientFallbackColor,
     linePatternWidth,
     zoom
   } = first;
@@ -4547,8 +4543,7 @@ function createGeometrySubLayer({
       ? {
           lineGradientImage: lineGradient.image,
           textureParameters: lineGradient.textureParameters,
-          getLineClip,
-          getLineGradientFallbackColor: lineGradientFallbackColor?.value
+          getLineClip
         }
       : {}),
     ...(linePattern && linePatternWidth
@@ -4597,8 +4592,7 @@ function createGeometrySubLayer({
       getGapEdge: drawsGap ? offsetTrigger : undefined,
       getBlur: lineBlur?.updateTrigger,
       getLinePattern: linePattern ? Math.floor(zoom) : undefined,
-      getLinePatternWidth: linePatternWidth?.updateTrigger,
-      getLineGradientFallbackColor: lineGradientFallbackColor?.updateTrigger
+      getLinePatternWidth: linePatternWidth?.updateTrigger
     },
     lineWidthUnits: 'pixels',
     lineWidthMinPixels: 0,
