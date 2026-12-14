@@ -17,6 +17,7 @@ import type {
   FilterContext
 } from '@deck.gl/core';
 import {Buffer} from '@luma.gl/core';
+import {buildBrowserFontAtlas} from '@luma.gl/engine/text-fonts';
 import type {Texture} from '@luma.gl/core';
 import {LabelBackgroundLayer, withGlobeHorizonWGSL} from './globe-horizon-extension';
 import {getLabelFontRenderer} from './label-font-renderer';
@@ -847,6 +848,27 @@ export class LabelTextLayer<DataT = any, ExtraPropsT extends {} = {}> extends Te
     const manager = this.state.fontAtlasManager as any;
     const getKey = manager._getKey.bind(manager);
     manager._getKey = () => `${getKey()} ${LABEL_ATLAS_KEY}`;
+    // deck.gl reuses the shared atlas until a new character arrives. On growth, pack the
+    // complete set in order. A luma.gl cache key would keep the old slots in tile arrival order.
+    manager._generateFontAtlas = (added: Set<string>, previous?: {mapping: object}) => {
+      const characterSet = [...Object.keys(previous?.mapping ?? {}), ...added].sort();
+      const settings = {...manager.props, characterSet};
+      const {pages, ...atlas} = buildBrowserFontAtlas({
+        settings,
+        renderSettings: {
+          mode: settings.sdf ? 'sdf' : 'bitmap',
+          threshold: settings.cutoff,
+          smoothing: settings.smoothing
+        },
+        createRenderer: () => manager._getFontRenderer(settings)
+      });
+      const source = pages[0] as HTMLCanvasElement | OffscreenCanvas;
+      const data = document.createElement('canvas');
+      data.width = source.width;
+      data.height = source.height;
+      data.getContext('2d')!.drawImage(source, 0, 0);
+      return {...atlas, data};
+    };
   }
 
   renderLayers(): any {
