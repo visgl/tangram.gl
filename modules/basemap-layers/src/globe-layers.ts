@@ -8,6 +8,8 @@ import {SharedMVTLayer, SharedTile2DLayer, SharedTileset2D} from '@deck.gl-commu
 import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport} from './projected-viewport';
 import {getTileFeaturesInLngLat} from './projected-tile-data';
+import {PersistentFillLayer} from './persistent-fill-layer';
+import type {FillTile} from './fill-ranges';
 import {getFillOutlineRows, getFillRings} from './fill-rings';
 import {getFillPolygonData, type FillProjection} from './fill-triangles';
 import {getPathPositionData} from './path-positions';
@@ -18,6 +20,7 @@ import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getTerrainFilterContext} from './terrain-culling';
 import {getSourceTileBounds, getSourceTileTemplates, WORLD_TILE_EXTENT} from './source-tiles';
 import {
+  MapView,
   type _ConstructorOf,
   type Color,
   type Layer,
@@ -1657,11 +1660,21 @@ function getTileGeometryMode(projectionMode: number | undefined): number | 'web-
     : projectionMode;
 }
 
+/** A zoom change can hide a style while its tile remains in the cache. */
+type MapTileFills = {
+  style: unknown;
+  active: StyledGeoJsonLayer[];
+  hidden: StyledGeoJsonLayer[];
+};
+
 class StyledMVTLayer extends SharedMVTLayer {
   declare state: SharedMVTLayer['state'] & {
     sourceTilesetOwner?: SourceTilesetOwner;
     /** The sublayers last generated for each tile, by tile id. */
     keptTileLayers?: Map<string, Layer[]>;
+    /** The inputs of the persistent fills. Only actual outline layers enter the tile cache. */
+    tileMapFills?: Map<string, MapTileFills>;
+    mapFillLayers?: Map<string, PersistentFillLayer>;
     /** Hidden tiles whose sublayers were kept rather than regenerated, by tile id. */
     staleTiles?: Set<string>;
     /** The tile object each id stood for at the last render (see `forgetRemovedTiles`). */
@@ -1737,6 +1750,8 @@ class StyledMVTLayer extends SharedMVTLayer {
       this.state.staleTiles?.clear();
       this.state.tileLabelFeatures?.clear();
       this.state.tileHeatmapPoints?.clear();
+      this.state.tileMapFills?.clear();
+      this.state.mapFillLayers = undefined;
     }
   }
 
@@ -1767,6 +1782,14 @@ class StyledMVTLayer extends SharedMVTLayer {
       this.state.keptTileLayers = new Map();
       this.state.staleTiles = new Set();
     }
+    const useMapFills = this.usesMapFills();
+    if (useMapFills !== Boolean(this.state.tileMapFills)) {
+      this.state.tileMapFills = useMapFills ? new Map() : undefined;
+      this.state.mapFillLayers = undefined;
+      tileLayers.clear();
+      this.state.keptTileLayers.clear();
+      this.state.staleTiles!.clear();
+    }
     const kept = this.state.keptTileLayers;
     const stale = this.state.staleTiles!;
     const tiles: SharedTile[] = (tileset?.tiles as SharedTile[] | undefined) || [];
@@ -1792,10 +1815,75 @@ class StyledMVTLayer extends SharedMVTLayer {
       return layers;
     }
     return [
-      ...sortTileSubLayers(layers as (Layer[] | null)[]),
+      ...sortTileSubLayers([this.collectMapFills(tiles), ...(layers as (Layer[] | null)[])]),
       ...this.renderHeatmapLayers(tiles),
       ...this.renderLabelLayers(tiles)
     ];
+  }
+
+  /** A map fill has a single clip rectangle per tile. Other views can select different tiles. */
+  private usesMapFills(): boolean {
+    // GlobeView also uses a Web Mercator viewport above zoom 12. Only a single MapView
+    // without world copies can use one visibility flag per tile.
+    const views = this.context.deck?.getViews?.();
+    return views?.length === 1 && views[0] instanceof MapView && !views[0].props.repeat &&
+      getTileGeometryMode(this.state.projectionMode) === 'web-mercator' &&
+      (this.state.tilesetViews?.size ?? 0) <= 1 && !this.props.autoHighlight &&
+      this.props.highlightedFeatureId == null && !this.props.extensions?.length;
+  }
+
+  /** Keep the style order, including the outline pass after its fill. */
+  private collectMapFills(tiles: SharedTile[]): Layer[] {
+    const {tileMapFills} = this.state;
+    if (!tileMapFills) return [];
+    const groups = new Map<string, {sources: FillTile[]; sample: StyledGeoJsonLayer}>();
+    for (const tile of tiles) {
+      const fills = tileMapFills.get(tile.id);
+      if (!fills) continue;
+      const shown = this.isTileShown(tile);
+      for (const layer of [...fills.active, ...fills.hidden]) {
+        const visible = shown && !fills.hidden.includes(layer);
+        const p = layer.props;
+        const id = p.styleLayerIds![0];
+        let group = groups.get(id);
+        if (!group) {
+          group = {sources: [], sample: layer};
+          groups.set(id, group);
+        }
+        if (visible) group.sample = layer;
+        group.sources.push({tile, data: p.data as FillTile['data'], color: p.getFillColor as FillTile['color'],
+          nextColor: p.getNextFillColor as FillTile['nextColor'], visible, version: layer});
+      }
+    }
+    const previous = this.state.mapFillLayers;
+    const next = new Map<string, PersistentFillLayer>();
+    this.state.mapFillLayers = next;
+    for (const [id, {sources, sample}] of groups) {
+      const old = previous?.get(id);
+      if (old && old.props.data.length === sources.length &&
+        old.props.data.every((prior, i) => prior.version === sources[i].version &&
+          prior.tile === sources[i].tile && prior.visible === sources[i].visible)) {
+        next.set(id, old);
+        continue;
+      }
+      const p = sample.props;
+      next.set(id, new PersistentFillLayer({
+        id: `${this.id}-fill-range-${JSON.stringify(id)}`,
+        data: sources,
+        styleLayerIds: p.styleLayerIds!,
+        styleLayerIndex: p.styleLayerIndex!,
+        coordinateSystem: 'cartesian',
+        pickable: p.pickable,
+        visible: p.visible && sources.some(tile => tile.visible),
+        opacity: p.opacity,
+        parameters: p.parameters,
+        shadowEnabled: p.shadowEnabled,
+        zoomPaint: p.zoomPaint ?? undefined,
+        zoomPaintBucket: p.zoomPaintBucket ?? undefined,
+        zoomPaintGeneration: p.zoomPaintGeneration ?? undefined
+      }));
+    }
+    return [...next.values()];
   }
 
   /**
@@ -2101,12 +2189,17 @@ class StyledMVTLayer extends SharedMVTLayer {
     this.state.tileHeatmapPoints.set(props.tile.id, heatmapPoints);
     (props as any)[TILE_HEATMAP_POINTS] = heatmapPoints;
     const previous = this.state.keptTileLayers?.get(props.tile.id);
+    const style = (this.props as {paintStyle?: unknown}).paintStyle;
+    const cached = this.state.tileMapFills?.get(props.tile.id);
+    const previousFills = cached && cached.style === style ? [...cached.active, ...cached.hidden] : [];
+    const mapFills: StyledGeoJsonLayer[] | undefined = this.state.tileMapFills ? [] : undefined;
     const styledProps = {
       ...props,
       [ZOOM_PAINT_CONTEXT]: zoomPaintContext,
+      mapFills,
       [WEBGPU_DEVICE]: this.context.device?.type === 'webgpu',
       [PREVIOUS_TILE_LAYERS]: previous
-        ? new Map(previous.map((layer: Layer) => [layer.id, layer]))
+        ? new Map([...previous, ...previousFills].map((layer: Layer) => [layer.id, layer]))
         : undefined,
       [AUTO_HIGHLIGHT]: Boolean(this.props.autoHighlight)
     } as typeof props;
@@ -2114,7 +2207,18 @@ class StyledMVTLayer extends SharedMVTLayer {
       return this.renderProjectedSubLayers(styledProps);
     }
     // `SharedMVTLayer` turns `autoHighlight` off for the tile sublayers, which it highlights itself.
-    return super.renderSubLayers(styledProps);
+    const layers = super.renderSubLayers(styledProps);
+    if (mapFills) {
+      // A parent tile can be drawn briefly at the next style zoom while its children load.
+      // Retain its old fill ranges without drawing them, until reuse, style change or eviction.
+      const active = new Set(mapFills.map(layer => layer.id));
+      this.state.tileMapFills!.set(props.tile.id, {
+        style,
+        active: mapFills,
+        hidden: previousFills.filter(layer => !active.has(layer.id))
+      });
+    }
+    return layers;
   }
 
   /**
@@ -2185,6 +2289,7 @@ class StyledMVTLayer extends SharedMVTLayer {
     this.state.staleTiles?.delete(tile.id);
     this.state.tileLabelFeatures?.delete(tile.id);
     this.state.tileHeatmapPoints?.delete(tile.id);
+    this.state.tileMapFills?.delete(tile.id);
   }
 
   /** Releases the shared tileset and the textures of `ZoomPaintExtension`. */
@@ -2253,6 +2358,10 @@ function updatePathPositions(
  */
 class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   drawsLineStrings?: boolean;
+  mapFill?: boolean;
+  styleLayerIds?: string[];
+  styleLayerIndex?: number;
+  shadowEnabled?: boolean;
   /** Whether to check the paint at draw and pick time before rendering retained geometry. */
   deferredZoomPaint?: boolean;
 }> {
@@ -2347,7 +2456,7 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     }
     // A projected view of another projection draws the same rows from other positions.
     const projection = this.getWorkerTrianglesProjection();
-    if (dataChanged || projection !== state.fillProjection) {
+    if (!this.props.mapFill && (dataChanged || projection !== state.fillProjection)) {
       state.fillProjection = projection;
       this.updateFillTriangles(layerProps.polygons, state.fillRows, projection);
     }
@@ -2425,7 +2534,7 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   protected shouldRenderSubLayer(subLayerId: string, data: any): boolean {
     if (
       subLayerId.startsWith('points-') ||
-      (subLayerId === 'polygons-fill' && !this.props.filled) ||
+      (subLayerId === 'polygons-fill' && (!this.props.filled || this.props.mapFill)) ||
       (subLayerId === 'polygons-stroke' && !this.props.stroked) ||
       (subLayerId === 'linestrings' && !this.props.drawsLineStrings)
     ) {
@@ -2441,6 +2550,7 @@ const PREVIOUS_TILE_LAYERS = 'previousTileLayers';
 const tileLayerInputs = new WeakMap<object, Record<string, unknown>>();
 /** Previous tile sublayers that `getTileGeoJsonLayer` has just kept, until `TileLayer` adds them. */
 const keptTileLayers = new WeakSet<object>();
+
 
 /**
  * Whether two prop values are the same to deck.gl: equal, or arrays and plain objects of the
@@ -2900,6 +3010,7 @@ function createVectorLayerGroup({
       })) as RenderHeatmapLayers,
     renderSubLayers: (props: Parameters<SharedMVTLayer['renderSubLayers']>[0]) => {
       const styleProps = props as typeof props & {
+        mapFills?: StyledGeoJsonLayer[];
         styleAutoHighlight?: boolean;
         highlightedFeatureId?: string | number | null;
         zoomPaintContext?: ZoomPaintContext | null;
@@ -2935,6 +3046,7 @@ function createVectorLayerGroup({
                 props: {
                   ...props,
                   [STYLE_LAYER_INDEX]: batchIndex,
+                  mapFills: ownProps ? undefined : styleProps.mapFills,
                   [ZOOM_PAINT_CONTEXT]: styleProps[WEBGPU_DEVICE] && ownProps ? null : zoomPaintContext
                 },
                 styles: batch,
@@ -3013,7 +3125,8 @@ function createVectorLayerGroup({
             // style layers would be highlighted only under the second one's copy.
             // A style layer with extra props draws in a sublayer of its own, which takes them.
             const key =
-              mode === 'globe' || highlights || styleLayerProps?.has(styleLayer)
+              mode === 'globe' || highlights || styleLayerProps?.has(styleLayer) ||
+              (styleProps.mapFills && style.isFill && !style.hasFillStyle)
                 ? null
                 : getBatchKey(style, webgpuZoomPaint);
             if (!canBatch(batch, style, key, webgpuZoomPaint)) {
@@ -4513,6 +4626,8 @@ function createGeometrySubLayer({
     data,
     stroked: drawsLines,
     filled: drawsFill,
+    ...(props.mapFills && drawsFill && isFill && !hasFillStyle && styles.length === 1
+      ? {mapFill: true} : {}),
     // A fill's line strings draw only as its 1 pixel outline.
     drawsLineStrings: drawsLines,
     getFillColor: isFill ? (fillColor.value as any) : [0, 0, 0, 0],
@@ -4610,6 +4725,10 @@ function createGeometrySubLayer({
     parameters: getTileParameters(mode, depthTested)
   };
   const layer = getTileGeoJsonLayer(props, layerProps, zoomPaint ? zoom : undefined);
+  if (layer.props.mapFill) {
+    props.mapFills.push(layer);
+    return drawsLines ? layer : null;
+  }
   if (!drawsGap) {
     return layer;
   }
