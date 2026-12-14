@@ -4057,6 +4057,15 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const textBoxes = new Float64Array(count * 4).fill(Number.NaN);
     const textOffsets = new Float64Array(count * 2);
     const iconBoxes = new Float64Array(count * 4).fill(Number.NaN);
+    // Before screen rotation, rows with the same sprite can share a box within this build.
+    // A fitted icon or a feature-dependent layout can give each row a different box.
+    const iconBoxRows =
+      icons && textFit === 'none' &&
+      !['icon-size', 'icon-padding', 'icon-anchor', 'icon-offset'].some(
+        name => this.getStyleProperty(name)?.isFeatureDependent
+      )
+        ? new Map<ResolvedSpriteIcon['entry'], number>()
+        : null;
     const sortKey = this.getStyleProperty('symbol-sort-key');
     const keys = sortKey ? new Float64Array(count) : null;
     const textPadding = this.getTextPadding();
@@ -4107,7 +4116,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         textOffsets.set([dx, dy], i * 2);
       }
       const resolved = icons?.[rowIndex];
-      if (resolved) {
+      const sourceRow = resolved ? iconBoxRows?.get(resolved.entry) : undefined;
+      if (sourceRow !== undefined) {
+        iconBoxes.copyWithin(i * 4, sourceRow * 4, sourceRow * 4 + 4);
+      } else if (resolved) {
+        iconBoxRows?.set(resolved.entry, i);
         const scale = Number(this.evaluateStyleProperty('icon-size', feature) ?? 1);
         const padding = (
           (this.evaluateStyleProperty('icon-padding', feature) as number[] | undefined) ??
