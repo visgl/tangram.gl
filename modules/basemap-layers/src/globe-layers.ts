@@ -2624,7 +2624,6 @@ function createStyledVectorSubLayer({
       features,
       zoom,
       featureState,
-      webgpu: Boolean(props[WEBGPU_DEVICE]),
       styleProps,
       translate:
         styleLayer.paint?.['circle-translate'] === undefined
@@ -4050,13 +4049,19 @@ function getLineGradient(
   return getLineGradientRamp(styleLayer);
 }
 
+/** Whether a fill or line needs paint at the viewport zoom. */
+function hasZoomPaint(styleLayer: GeometryStyle['styleLayer']): boolean {
+  return GEOMETRY_PAINT_PROPERTIES.some(name => styleLayer.paint?.[name] !== undefined &&
+    getCompiledStyleProperty(styleLayer, name)?.isZoomDependent);
+}
+
 /** Whether a geometry style can use paint from the texture. */
 function takesZoomPaint(style: GeometryStyle, webgpu = false): boolean {
-  // The WGSL shaders read one paint texel per style. Keep composite attributes, dashes
-  // and translated lines on their existing path.
-  if (webgpu && (style.dashArray || style.hasLineTranslate ||
-    typeof style.lineWidth.value === 'function' || typeof style.lineColor.value === 'function' ||
-    typeof style.fillColor.value === 'function')) {
+  // Keep translated lines and static attribute batches on their existing WebGPU path.
+  if (webgpu && (style.hasLineTranslate ||
+    ((style.dashArray || typeof style.lineWidth.value === 'function' ||
+      typeof style.lineColor.value === 'function' || typeof style.fillColor.value === 'function') &&
+      !hasZoomPaint(style.styleLayer)))) {
     return false;
   }
   const paint = style.styleLayer.paint;
@@ -4293,9 +4298,7 @@ function createGeometrySubLayer({
   const useZoomPaint = Boolean(
     zoomPaintContext && allStyles.length <= MAX_ZOOM_PAINT_PARTS &&
     (props[WEBGPU_DEVICE]
-      ? allStyles.every(style => takesZoomPaint(style, true)) && allStyles.some(({styleLayer}) =>
-          GEOMETRY_PAINT_PROPERTIES.some(name => styleLayer.paint?.[name] !== undefined &&
-            getCompiledStyleProperty(styleLayer, name)?.isZoomDependent))
+      ? allStyles.every(style => takesZoomPaint(style, true)) && allStyles.some(({styleLayer}) => hasZoomPaint(styleLayer))
       : takesZoomPaint(allStyles[0]))
   );
   if (useZoomPaint) {

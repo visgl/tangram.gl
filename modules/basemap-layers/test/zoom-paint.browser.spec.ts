@@ -8,6 +8,7 @@
 
 import {Deck, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 
@@ -15,6 +16,9 @@ import {BasemapLayer} from '../src/basemap-layer';
 // evaluated at the viewport zoom. After zooming across steps, they draw as a fresh basemap
 // of the same view.
 
+// The headless unit suite defaults to WebGL. The rendering suite selects each backend.
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
 const SIZE = 256;
 
 let deck: Deck<any> | null = null;
@@ -181,7 +185,7 @@ function createDeck(
     width: SIZE,
     height: SIZE,
     useDevicePixels: false,
-    deviceProps: {adapters: [webgl2Adapter]},
+    deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
     views: new MapView({id: 'map'}),
     viewState: {...center, zoom},
     layers: [new BasemapLayer({id: 'basemap', mode: 'map', fetch, style})],
@@ -245,7 +249,8 @@ describe('zoom-dependent fill and line paint', () => {
     // Both draw the paint at the 3.75 step.
     const constant = await createDeck(3.75, STYLE_AT_3_75);
     expect(countDifferent(zoomed, constant)).toBe(0);
-  }, 60_000);
+  // Software WebGPU compiles the batched fill and line pipelines for three fresh devices.
+  }, deviceType === 'webgpu' ? 180_000 : 60_000);
 });
 
 /** Centers the viewport on a tile so its horizontal stroke crosses the center column. */
@@ -361,5 +366,17 @@ describe('continuous paint inside a style zoom step', () => {
     const constant = await createDeck(15.2, style, fetchCircle, TILE_CENTER);
     expectContinuous(images.map(strokeWidth), [0, 4, 9, 10], 3);
     expect(countDifferent(images[2], constant)).toBe(0);
+  });
+
+  test('blends circle stroke width and opacity from feature values', async () => {
+    const images = await renderZooms('circle', {
+      'circle-color': '#ffffff',
+      'circle-radius': 8,
+      'circle-stroke-color': '#000000',
+      'circle-stroke-width': interpolateZoom(['get', 'r0'], ['get', 'r1']),
+      'circle-stroke-opacity': interpolateZoom(['get', 'a0'], ['get', 'a1'])
+    });
+    // Each side contributes the stroke width times the opacity.
+    expectContinuous(images.map(strokeWidth), [0, 2.24, 5.76, 8], 0.5);
   });
 });

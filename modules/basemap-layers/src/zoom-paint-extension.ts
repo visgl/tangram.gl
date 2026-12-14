@@ -256,8 +256,25 @@ function createPaintPlugin(path: boolean, composite = false, packed = false) {
   });
 }
 
-/** WebGPU paint for flat polygons, their outlines and paths with layer-constant paint. */
-function createPaintPluginWGSL(path: boolean): ShaderPlugin {
+/** WebGPU paint for flat polygons, their outlines and paths with continuous paint. */
+function createPaintPluginWGSL(path: boolean, composite = false, packed = false): ShaderPlugin {
+  const part = packed ? 'instanceNextDashedPaint.x' : 'instanceStyleParts';
+  const width = packed ? 'instanceNextDashedPaint.y' : 'instanceNextLineWidths';
+  const color = packed ? 'zoomPaint_unpackColor(instanceNextDashedPaint.zw)' :
+    path ? 'instanceNextLineColors' : 'nextFillColors';
+  const load = (row: number) =>
+    `textureLoad(zoomPaintTexture, vec2<i32>(i32(${part} + 0.5), ${row}), 0)`;
+  const vertexInputs: NonNullable<ShaderPlugin['vertexInputs']> = packed
+    ? {instanceNextDashedPaint: 'vec4<f32>'}
+    : {instanceStyleParts: 'f32'};
+  if (composite && !packed) {
+    if (path) {
+      vertexInputs.instanceNextLineWidths = 'f32';
+      vertexInputs.instanceNextLineColors = 'vec4<f32>';
+    } else {
+      vertexInputs.nextFillColors = 'vec4<f32>';
+    }
+  }
   const colorRow = path ? ZOOM_PAINT_LINE_COLOR_ROW : ZOOM_PAINT_FILL_COLOR_ROW;
   return {
     name: 'zoomPaint',
@@ -265,23 +282,39 @@ function createPaintPluginWGSL(path: boolean): ShaderPlugin {
       name: 'zoomPaint',
       source: /* wgsl */ `
 @group(0) @binding(auto) var zoomPaintTexture: texture_2d<f32>;
+${packed ? /* wgsl */ `
+fn zoomPaint_unpackColor(bytes: vec2<f32>) -> vec4<f32> {
+  let high = floor(bytes / 256.0);
+  let low = bytes - high * 256.0;
+  return vec4<f32>(high.x, low.x, high.y, low.y) / 255.0;
+}
+` : ''}
 `,
       bindingLayout: [{name: 'zoomPaintTexture', group: 0, sampleType: 'unfilterable-float'}]
     },
-    vertexInputs: {instanceStyleParts: 'f32'},
+    vertexInputs,
     interStageVariables: {zoomPaintAlpha: {type: 'f32', interpolation: 'flat'}},
     injections: [
       ...(path ? [{
         stage: 'vertex' as const,
         target: 'DECKGL_FILTER_SIZE',
         order: -1,
-        wgsl: `*size *= textureLoad(zoomPaintTexture, vec2<i32>(i32(instanceStyleParts + 0.5), ${ZOOM_PAINT_WIDTH_ROW}), 0).r;`
+        // The path hook receives the half width in pixels. Blend directly so zero can grow.
+        wgsl: (composite ? /* wgsl */ `
+  let halfWidth = mix((*size).x, ${width} * 0.5, ${load(ZOOM_PAINT_INTERPOLATION_ROW)}.r);
+  *size = vec3<f32>(halfWidth, halfWidth, 0.0);
+` : '') + `*size *= ${load(ZOOM_PAINT_WIDTH_ROW)}.r;`
       }] : []),
       {
         stage: 'vertex',
         target: path ? 'DECKGL_FILTER_PATH_COLOR_VERTEX' : 'DECKGL_FILTER_COLOR',
         wgsl: /* wgsl */ `
-  let paint = textureLoad(zoomPaintTexture, vec2<i32>(i32(instanceStyleParts + 0.5), ${colorRow}), 0);
+  ${composite ? /* wgsl */ `
+  let nextColor = ${color};
+  let blend = ${load(ZOOM_PAINT_INTERPOLATION_ROW)}.${path ? 'g' : 'b'};
+  *color = mix(*color, vec4<f32>(nextColor.rgb, nextColor.a * layer.opacity), blend);
+` : ''}
+  let paint = ${load(colorRow)};
   zoomPaintAlpha = paint.a;
   if (paint.a >= 0.0) {
     *color = vec4<f32>(paint.rgb, paint.a * layer.opacity);
@@ -297,6 +330,9 @@ function createPaintPluginWGSL(path: boolean): ShaderPlugin {
   };
 }
 
+const COMPOSITE_PATH_PLUGIN_WGSL = createPaintPluginWGSL(true, true);
+const PACKED_PATH_PLUGIN_WGSL = createPaintPluginWGSL(true, true, true);
+const COMPOSITE_POLYGON_PLUGIN_WGSL = createPaintPluginWGSL(false, true);
 const PATH_PLUGIN_WGSL = createPaintPluginWGSL(true);
 const POLYGON_PLUGIN_WGSL = createPaintPluginWGSL(false);
 
@@ -336,7 +372,7 @@ const boundTextures = new WeakMap<object, Texture>();
  * changes only with the data.
  *
  * The width factor applies after `widthMinPixels` and `widthMaxPixels`, which must not clamp.
- * The owner of a `ZoomPaint` destroys its texture. WebGPU uses the layer-constant variants.
+ * The owner of a `ZoomPaint` destroys its texture.
  */
 export class ZoomPaintExtension extends LayerExtension<{composite: boolean; packedPath: boolean}> {
   static extensionName = 'ZoomPaintExtension';
@@ -367,6 +403,10 @@ export class ZoomPaintExtension extends LayerExtension<{composite: boolean; pack
     }
     const {composite, packedPath} = extension.opts;
     if (this.context?.device?.type === 'webgpu') {
+      if (composite) {
+        const pathPlugin = packedPath ? PACKED_PATH_PLUGIN_WGSL : COMPOSITE_PATH_PLUGIN_WGSL;
+        return {plugins: [type === 'path' ? pathPlugin : COMPOSITE_POLYGON_PLUGIN_WGSL]};
+      }
       return {plugins: [type === 'path' ? PATH_PLUGIN_WGSL : POLYGON_PLUGIN_WGSL]};
     }
     const pathPlugin = packedPath ? PACKED_PATH_PLUGIN : COMPOSITE_PATH_PLUGIN;

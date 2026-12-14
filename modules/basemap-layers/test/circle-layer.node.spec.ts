@@ -124,7 +124,7 @@ describe('circle layers', () => {
     ).toBe(6);
   });
 
-  test('evaluates layer-wide sizes and colors at the viewport zoom on WebGL', () => {
+  test('evaluates layer-wide sizes and colors at the viewport zoom on both devices', () => {
     const interpolate = (a: unknown, b: unknown) => ['interpolate', ['linear'], ['zoom'], 15, a, 16, b];
     const layers = [circle({
       'circle-radius': interpolate(2, 12),
@@ -148,10 +148,8 @@ describe('circle layers', () => {
     expect(layer.props.getNextCircleSize).toEqual([0, 0]);
 
     const [webgpu] = render(layers, [point()], 15.1, {webgpu: true});
-    expect(webgpu.props.circleZoomPaint).toBeNull();
-    expect(webgpu.props.getRadius).toBe(2);
-    expect(webgpu.props.getFillColor[3]).toBe(0);
-    expect(webgpu.props.stroked).toBe(false);
+    expect(webgpu.props.circleZoomPaint(15.1)).toEqual({size, fillColor, lineColor, blend});
+    expect(webgpu.props.stroked).toBe(true);
   });
 
   test('uses the supplied circle paint zoom when the viewport is in another style step', () => {
@@ -162,7 +160,7 @@ describe('circle layers', () => {
     expect(layer.props.circleZoomPaint(5.625).size[0]).toBe(7);
   });
 
-  test('omits continuous circle shaders and attributes on a WebGPU device', () => {
+  test('installs continuous circle shaders and attributes on a WebGPU device', () => {
     const [layer] = render([circle({
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 15, ['get', 'size'], 16, 8]
     })], [point({size: 4})], 15);
@@ -172,10 +170,12 @@ describe('circle layers', () => {
     const updateState = vi.spyOn(ScatterplotLayer.prototype, 'updateState').mockImplementation(() => {});
     try {
       expect(layer.props.circleZoomPaint).toBeTypeOf('function');
-      const {plugins} = layer.getShaders();
+      const {plugins, source} = layer.getShaders();
+      expect(source).toContain('var attributes = input;');
+      expect(source).toContain('if (lineWidthPixels == 0.0)');
       layer.updateState({props: layer.props, changeFlags: {}});
-      expect.soft(plugins?.map(({name}: {name: string}) => name) ?? []).not.toContain('circleZoomPaint');
-      expect.soft(attributeManager.addInstanced).not.toHaveBeenCalled();
+      expect.soft(plugins?.map(({name}: {name: string}) => name) ?? []).toContain('circleZoomPaint');
+      expect.soft(attributeManager.addInstanced).toHaveBeenCalledOnce();
     } finally {
       getAttributeManager.mockRestore();
       updateState.mockRestore();
@@ -417,10 +417,12 @@ describe('circle layers', () => {
     ]);
   });
 
-  test('disables a constant zero stroke at the evaluation zoom', () => {
+  test('disables a constant zero stroke and keeps a zoom-dependent stroke', () => {
     expect(props({'circle-stroke-width': 0}).stroked).toBe(false);
     const layers = [circle({'circle-stroke-width': ['step', ['zoom'], 0, 13, 2]})];
-    expect(render(layers, [point()], 12, {webgpu: true})[0].props.stroked).toBe(false);
+    const [layer] = render(layers, [point()], 12, {webgpu: true});
+    expect(layer.props.stroked).toBe(true);
+    expect(layer.props.circleZoomPaint(12).size[1]).toBe(0);
     expect(render(layers, [point()], 13, {webgpu: true})[0].props.stroked).toBe(true);
   });
 
