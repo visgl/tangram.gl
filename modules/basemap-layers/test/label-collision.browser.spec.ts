@@ -8,8 +8,12 @@
 
 import {Deck, OrthographicView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test} from 'vitest';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
+
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
 
 const SIZE = 128;
 
@@ -41,7 +45,7 @@ function renderLabels(
       width: SIZE,
       height: SIZE,
       useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
       views: new OrthographicView({id: 'label-test'}),
       initialViewState: {target: [0, 0, 0], zoom: 0},
       layers: [
@@ -300,6 +304,13 @@ describe('label halo blur in the browser', () => {
   });
 
   test('the blurred halo follows the alpha of MapLibre GL JS', async () => {
+    // The first dark pixel does not locate the glyph edge to subpixel accuracy.
+    // Find the half-alpha crossing of a separate sharp halo of known width.
+    const sharp = (await renderProfile(0)).reverse();
+    const edge = sharp.findIndex(alpha => alpha < 127.5);
+    expect(edge).toBeGreaterThan(0);
+    const crossing = edge - 1 + (sharp[edge - 1] - 127.5) / (sharp[edge - 1] - sharp[edge]);
+    const glyphEdge = crossing - RED_HALO['text-halo-width'];
     for (const [width, blur] of [
       [2, 2],
       [1, 4]
@@ -312,8 +323,7 @@ describe('label halo blur in the browser', () => {
       const alphas = haloAlphaProfile(image).reverse();
       // From the second pixel out: the first one also holds the antialiased glyph edge.
       for (let x = 1; x < 8; x++) {
-        // The pixel's center is `x + 0.5` pixels from the text.
-        const expected = 255 * getMapLibreHaloAlpha(x + 0.5, width, blur);
+        const expected = 255 * getMapLibreHaloAlpha(x - glyphEdge, width, blur);
         expect(
           Math.abs(alphas[x] - expected),
           `width ${width}, blur ${blur}, pixel ${x}`

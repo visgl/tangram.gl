@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {SDF_ICON_WGSL_PATCHES, SdfIconExtension} from './sdf-icon-extension';
 import {LayerExtension, project} from '@deck.gl/core';
 import {IconLayer, _TextBackgroundLayer as TextBackgroundLayer} from '@deck.gl/layers';
 import type {Layer} from '@deck.gl/core';
@@ -97,14 +98,29 @@ fn label_isOccluded(anchor: vec3<f32>) -> bool {
 `;
 }
 
+/** Applies `patches` to a shader source, throwing if one does not match: deck.gl changed it. */
+export function patchIconShader(source: string, patches: [RegExp, string][]): string {
+  return patches.reduce((patched, [pattern, replacement]) => {
+    if (!pattern.test(patched)) {
+      throw new Error(`LabelIconLayer: the IconLayer shader no longer matches ${pattern}`);
+    }
+    return patched.replace(pattern, replacement);
+  }, source);
+}
+
 export class LabelIconLayer<DataT = unknown, ExtraProps extends {} = {}> extends IconLayer<DataT, ExtraProps> {
   static layerName = 'LabelIconLayer';
 
   getShaders() {
     const shaders = super.getShaders();
-    return this.context.device.type === 'webgpu'
-      ? {...shaders, source: withGlobeHorizonWGSL(shaders.source)}
-      : shaders;
+    if (this.context.device.type !== 'webgpu') {
+      return shaders;
+    }
+    let source = withGlobeHorizonWGSL(shaders.source);
+    if (this.props.extensions.some(extension => extension instanceof SdfIconExtension)) {
+      source = patchIconShader(source, SDF_ICON_WGSL_PATCHES);
+    }
+    return {...shaders, source};
   }
 }
 

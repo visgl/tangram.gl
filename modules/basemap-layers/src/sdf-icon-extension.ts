@@ -43,10 +43,10 @@ in vec4 sdfIcon_haloColor;
  */
 export const ICON_ALPHA_STATEMENT = 'float a = texColor.a * layer.opacity * vColor.a;';
 
-/** The constants above as GLSL float literals. */
-const GLSL_EDGE = SDF_ICON_EDGE.toFixed(2);
-const GLSL_PIXELS = SDF_ICON_PIXELS.toFixed(1);
-const GLSL_HALO_ORIGIN = MAX_SDF_ICON_HALO_WIDTH.toFixed(1);
+/** The constants above as shader float literals. */
+const SHADER_EDGE = SDF_ICON_EDGE.toFixed(2);
+const SHADER_PIXELS = SDF_ICON_PIXELS.toFixed(1);
+const SHADER_HALO_ORIGIN = MAX_SDF_ICON_HALO_WIDTH.toFixed(1);
 
 const injection = {
   // `sdfIcon_params`: whether the icon is an SDF image, the fill edge's smoothing, the halo's
@@ -57,8 +57,8 @@ const injection = {
   float sdfIcon_scale = max(instanceSdfIcons.y, 1e-6);
   float sdfIcon_edgeGamma = 0.105 / max(project.devicePixelRatio, 1e-6);
   float sdfIcon_haloWidth = instanceSdfIcons.z / sdfIcon_scale;
-  float sdfIcon_haloEdge = (${GLSL_HALO_ORIGIN} - sdfIcon_haloWidth) / ${GLSL_PIXELS};
-  float sdfIcon_haloBlur = instanceSdfIcons.w * 1.19 / ${GLSL_PIXELS};
+  float sdfIcon_haloEdge = (${SHADER_HALO_ORIGIN} - sdfIcon_haloWidth) / ${SHADER_PIXELS};
+  float sdfIcon_haloBlur = instanceSdfIcons.w * 1.19 / ${SHADER_PIXELS};
   sdfIcon_params = vec4(
     instanceSdfIcons.x,
     sdfIcon_edgeGamma / sdfIcon_scale,
@@ -70,7 +70,7 @@ const injection = {
   [ICON_ALPHA_STATEMENT]: /* glsl */ `
   if (sdfIcon_params.x > 0.5) {
     float sdfIcon_distance = texColor.a;
-    float sdfIcon_edge = ${GLSL_EDGE};
+    float sdfIcon_edge = ${SHADER_EDGE};
     float sdfIcon_gamma = sdfIcon_params.y;
     float sdfIcon_fill = vColor.a *
       smoothstep(sdfIcon_edge - sdfIcon_gamma, sdfIcon_edge + sdfIcon_gamma, sdfIcon_distance);
@@ -98,6 +98,43 @@ const injection = {
 `
 };
 
+// IconLayer reserves location 10 for row indexes and StretchIconLayer uses 11.
+// Set the fill and halo before the alpha cutoff so picking uses the same coverage.
+export const SDF_ICON_WGSL_PATCHES: [RegExp, string][] = [
+  [/@location\(9\) instancePixelOffset: vec2<f32>,/, `$&
+  @location(12) instanceSdfIcons: vec4<f32>,
+  @location(13) instanceSdfIconHaloColors: vec4<f32>,`],
+  [/@location\(4\) pickingColor: vec3<f32>,/, `$&
+  @location(5) @interpolate(flat) sdfParams: vec4<f32>,
+  @location(6) @interpolate(flat) haloColor: vec4<f32>,`],
+  [/var outp: Varyings;/, /* wgsl */ `$&
+  let sdfIcon = inp.instanceSdfIcons;
+  let scale = max(sdfIcon.y, 1e-6);
+  let edgeGamma = 0.105 / max(project.devicePixelRatio, 1e-6);
+  let haloEdge = (${SHADER_HALO_ORIGIN} - sdfIcon.z / scale) / ${SHADER_PIXELS};
+  let haloBlur = sdfIcon.w * 1.19 / ${SHADER_PIXELS};
+  outp.sdfParams = vec4<f32>(sdfIcon.x, edgeGamma / scale, haloEdge, (haloBlur + edgeGamma) / scale);
+  outp.haloColor = inp.instanceSdfIconHaloColors;`],
+  [/let rgb = mix\(texColor.rgb, inp.vColor.rgb, inp.vColorMode\);\s+let a = texColor.a \* layer.opacity \* inp.vColor.a;/,
+  /* wgsl */ `var rgb = mix(texColor.rgb, inp.vColor.rgb, inp.vColorMode);
+  var a = texColor.a * layer.opacity * inp.vColor.a;
+  if (inp.sdfParams.x > 0.5) {
+    let edge = ${SHADER_EDGE};
+    let gamma = inp.sdfParams.y;
+    let fill = inp.vColor.a * smoothstep(edge - gamma, edge + gamma, texColor.a);
+    let haloEdge = inp.sdfParams.z;
+    let haloGamma = inp.sdfParams.w;
+    let inside = smoothstep(edge, edge + 2.0 * haloGamma, texColor.a);
+    let outside = smoothstep(haloEdge - haloGamma, haloEdge + haloGamma, texColor.a);
+    let halo = (1.0 - fill) * inp.haloColor.a * min(outside, 1.0 - inside);
+    let alpha = fill + halo;
+    if (alpha > 0.0) {
+      rgb = (fill * inp.vColor.rgb + halo * inp.haloColor.rgb) / alpha;
+    }
+    a = alpha * layer.opacity;
+  }`]
+];
+
 /** Props that {@link SdfIconExtension} adds to an `IconLayer`. */
 export type SdfIconExtensionProps<DataT = unknown> = {
   /**
@@ -119,8 +156,8 @@ export type SdfIconExtensionProps<DataT = unknown> = {
  * the image's alpha is a distance field, not a mask. The fill (`getColor`, the `icon-color`) ends
  * at the distance field's edge, antialiased over about one device pixel, and a halo
  * (`icon-halo-color`, `icon-halo-width`, `icon-halo-blur`) rings it from that edge outward, all
- * per icon. The fill is drawn over the halo in one pass. Other images draw unchanged. WebGL only;
- * on WebGPU, SDF images draw as alpha masks without a halo.
+ * per icon. The fill is drawn over the halo in one pass. Other images draw unchanged. On WebGPU,
+ * LabelIconLayer reads the same attributes before the alpha cutoff.
  */
 export class SdfIconExtension extends LayerExtension {
   static extensionName = 'SdfIconExtension';
@@ -137,9 +174,6 @@ export class SdfIconExtension extends LayerExtension {
   }
 
   initializeState(this: Layer<SdfIconExtensionProps>) {
-    if (this.context.device.type === 'webgpu') {
-      return;
-    }
     this.getAttributeManager()?.addInstanced({
       instanceSdfIcons: {size: 4, accessor: 'getSdfIcon', defaultValue: [0, 1, 0, 0]},
       instanceSdfIconHaloColors: {

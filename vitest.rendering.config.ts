@@ -41,6 +41,8 @@ export default getVitestConfig({
     headless: {
       test: {
         include: [
+          'modules/basemap-layers/test/icon-halo.browser.spec.ts',
+          'modules/basemap-layers/test/label-collision.browser.spec.ts',
           'test/rendering/**/*.render.spec.ts',
           'modules/basemap-layers/test/zoom-paint.browser.spec.ts',
           'modules/basemap-layers/test/heatmap-views.browser.spec.ts',
