@@ -203,6 +203,13 @@ describe('MVTLabelLayer line placement', () => {
     await glyphs.load('Road', [name]);
     expect(draw().rows.length).toBeGreaterThan(0);
     expect(draw().build).not.toHaveBeenCalled();
+    // Loading an unrelated font leaves road placements valid.
+    await glyphs.load('Italic', ['A']);
+    expect(draw().build).not.toHaveBeenCalled();
+    // Loading another range in the same stack changes the token.
+    await glyphs.load('Road', ['Ω']);
+    expect(draw().build).toHaveBeenCalledOnce();
+    expect(draw().build).not.toHaveBeenCalled();
     for (let i = 0; i < MAX_GLYPH_STACKS; i++) {
       await glyphs.load(`Other ${i}`, ['A']);
     }
@@ -214,6 +221,31 @@ describe('MVTLabelLayer line placement', () => {
     expect(reloaded.build).toHaveBeenCalledOnce();
     expect(reloaded.rows).toHaveLength(0);
     expect(draw().build).not.toHaveBeenCalled();
+  });
+
+  test('keeps equal rows in one tile and replaces rows when the picking tile changes', () => {
+    const features = [ACROSS_TILE];
+    const tile = {index: {x: 0, y: 0, z: 14}, tileZoom: 14, features, tile: {}};
+    const state = {};
+    function draw(zoom: number) {
+      const layer = lineLayer({tiles: [tile], zoom});
+      Object.assign(layer, {
+        state,
+        context: {viewport: {}, device: {type: 'webgl'}},
+        setState: (partial: object) => Object.assign(state, partial)
+      });
+      layer.updateTileRows([tile] as any, false);
+      return layer.getRows();
+    }
+    const first = draw(14);
+    expect(first.length).toBeGreaterThan(0);
+    (state as any).tileRows.values().next().value.anchorKey = 'force placement';
+    expect(draw(14.25)).toBe(first);
+    tile.tile = {};
+    const replaced = draw(14.5);
+    expect(replaced).not.toBe(first);
+    expect((replaced[0] as any).__tile).toBe(tile.tile);
+    expect(draw(16)).not.toBe(replaced);
   });
 
   test('restores road anchors at the original zoom with the current picking owner', () => {
@@ -252,6 +284,13 @@ describe('MVTLabelLayer line placement', () => {
     const webgpu = draw(15, {}, 0, 'webgpu');
     expect(webgpu.build).not.toHaveBeenCalled();
     expect(webgpu.rows.map(row => row.position)).toEqual(first.rows.map(row => row.position));
+    // Five distinct placements fit. A sixth displaces the least recently used one.
+    for (const spacing of [201, 202, 203, 204, 205]) {
+      expect(draw(15, {'symbol-spacing': spacing}).build).toHaveBeenCalledOnce();
+    }
+    expect(draw(15, {'symbol-spacing': 201}).build).not.toHaveBeenCalled();
+    expect(draw(15, {'symbol-spacing': 206}).build).toHaveBeenCalledOnce();
+    expect(draw(15, {'symbol-spacing': 202}).build).toHaveBeenCalledOnce();
   });
 
   test('places rows along the line in pixels at the tile zoom, with the line direction', () => {

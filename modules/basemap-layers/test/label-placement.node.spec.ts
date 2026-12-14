@@ -1021,6 +1021,39 @@ describe('MVTLabelLayer placement symbols', () => {
     expect(getVariableAnchorOffset('bottom', [5, 3], false)).toEqual([0, -3 + b]);
   });
 
+  test('shares a sprite box only within a build with feature-independent icon layout', () => {
+    const rows = [
+      {properties: {size: 1}, x: 100},
+      {properties: {size: 2}, x: 130}
+    ];
+    const layout = {'icon-image': 'dot', 'icon-size': 1, 'icon-padding': 0};
+    const layer = labelLayer(layout, rows);
+    const offset = vi.spyOn(layer, 'getIconPixelOffset');
+    expect(Array.from(layer.getPlacementGeometry().iconBoxes)).toEqual([-4, -4, 4, 4, -4, -4, 4, 4]);
+    expect(offset).toHaveBeenCalledOnce();
+    layout['icon-size'] = 2;
+    expect(Array.from(layer.getPlacementGeometry().iconBoxes)).toEqual([-8, -8, 8, 8, -8, -8, 8, 8]);
+    expect(offset).toHaveBeenCalledTimes(2);
+    const dynamic = labelLayer({...layout, 'icon-size': ['get', 'size']}, rows);
+    expect(Array.from(dynamic.getPlacementGeometry().iconBoxes)).toEqual([-4, -4, 4, 4, -8, -8, 8, 8]);
+  });
+
+  test('keeps different sprites and text-fitted icons separate', () => {
+    const rows = [
+      {properties: {sprite: 'dot', name: 'A'}, x: 100},
+      {properties: {sprite: 'bar', name: 'Long label'}, x: 150}
+    ];
+    const mixed = labelLayer({'icon-image': ['get', 'sprite'], 'icon-padding': 0}, rows);
+    expect(Array.from(mixed.getPlacementGeometry().iconBoxes)).toEqual([-4, -4, 4, 4, -8, -2, 8, 2]);
+    const fitted = labelLayer(
+      {'icon-image': 'dot', 'icon-text-fit': 'both', 'text-field': '{name}'},
+      rows
+    );
+    const fit = vi.spyOn(fitted, 'getFittedIcon');
+    fitted.getPlacementGeometry();
+    expect(fit).toHaveBeenCalledTimes(2);
+  });
+
   test('the icon box: the image at icon-size, placed by icon-anchor, padded by icon-padding', () => {
     const box = (layout: Record<string, unknown>) => {
       const layer = labelLayer({'icon-image': 'dot', ...layout}, [{properties: {}, x: 100}]);

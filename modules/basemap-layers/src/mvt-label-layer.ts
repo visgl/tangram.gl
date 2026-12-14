@@ -154,6 +154,29 @@ type LabelRow = {
  */
 type RowLine = LabelLine & {zoom: number};
 
+function sameNumbers(a?: ArrayLike<number>, b?: ArrayLike<number>): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (!Object.is(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+function sameTileRows(previous: LabelRow[], rows: LabelRow[]): boolean {
+  return previous.length === rows.length && rows.every((row, i) => {
+    const old = previous[i];
+    return old.__source?.object === row.__source?.object &&
+      old.__source?.index === row.__source?.index &&
+      old.textAnchorIndex === row.textAnchorIndex && old.textAnchorCount === row.textAnchorCount &&
+      Object.is(old.angle, row.angle) && sameNumbers(old.position, row.position) &&
+      sameNumbers((old as any).world, (row as any).world) &&
+      sameNumbers((old as any).pixel, (row as any).pixel) &&
+      old.line?.zoom === row.line?.zoom && old.line?.segment === row.line?.segment &&
+      Object.is(old.line?.t, row.line?.t) && sameNumbers(old.line?.points, row.line?.points);
+  });
+}
+
 type StyleLayerLike = {
   layout?: Record<string, any>;
   paint?: Record<string, any>;
@@ -270,6 +293,7 @@ type TileRows = {
   labelBlock?: LabelBlock;
   features: FeatureLike[];
   anchorKey: string;
+  placement: string;
   /** The text and font the glyphs were loaded for (see `getGlyphKey`). */
   glyphKey: string;
   /** The tile the rows report when picked (see `LabelTile.tile`). */
@@ -284,10 +308,11 @@ type TileRows = {
   refusedGeneration?: number;
 };
 
-// A tile can leave the style zoom range and lose its layer. Keep four placements
+// A tile can leave the style zoom range and lose its layer. Keep five road placements and four other placements
 // per feature array and style layer in order of use. Never retain a deck.gl row's parent layer here.
 const MAX_LABEL_STYLES_PER_TILE = 16;
 const MAX_PLACEMENTS_PER_STYLE = 4;
+const MAX_LINE_TEXT_PLACEMENTS = 5;
 type LabelBlock = {
   key: string;
   metricVersion?: object;
@@ -3616,7 +3641,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // A feature array can outlive the glyph stack that supplied its line advances.
     // Compare the version by identity. Serializing it into the anchor key loses that identity.
     const metricVersion = textLine && this.props.glyphs
-      ? getGlyphMetricVersion(this.props.glyphs)
+      ? getGlyphMetricVersion(this.props.glyphs, this.getFontStack())
       : undefined;
     const tileRows = tiles.map(tile => {
       const {x, y, z} = tile.index;
@@ -3715,7 +3740,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           const anchors = rows.map(({__source, ...row}) => ({row, index: __source!.index}));
           labelBlock = {key, atlas, anchors, metricVersion};
           const cache = styles || new Map<string, LabelBlock[]>();
-          cache.set(this.id, [labelBlock, ...blocks.slice(0, MAX_PLACEMENTS_PER_STYLE - 1)]);
+          const limit = textLine ? MAX_LINE_TEXT_PLACEMENTS : MAX_PLACEMENTS_PER_STYLE;
+          cache.set(this.id, [labelBlock, ...blocks.slice(0, limit - 1)]);
           if (cache.size > MAX_LABEL_STYLES_PER_TILE) {
             const oldest = cache.keys().next();
             if (!oldest.done) cache.delete(oldest.value);
@@ -3723,6 +3749,15 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           if (!styles) {
             labelBlocks.set(tile.features, cache);
           }
+        }
+        // Only reuse the previous rows of this resident tile, never another tile's block rows.
+        if (
+          cached && cached.placement === placement && cached.features === tile.features && cached.tile === tile.tile &&
+          cached.glyphKey === glyphKey && cached.labelBlock?.metricVersion === metricVersion &&
+          cached.labelBlock?.atlas === atlas && cached.refusedGeneration === undefined &&
+          !refused.size && sameTileRows(cached.rows, rows)
+        ) {
+          rows = cached.rows;
         }
         if (labelBlock && (textLine || placement === 'point')) {
           for (let i = 0; i < rows.length; i++) {
@@ -3738,6 +3773,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           labelBlock,
           features: tile.features,
           anchorKey,
+          placement,
           glyphKey,
           tile: tile.tile,
           rows,
@@ -4057,6 +4093,15 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const textBoxes = new Float64Array(count * 4).fill(Number.NaN);
     const textOffsets = new Float64Array(count * 2);
     const iconBoxes = new Float64Array(count * 4).fill(Number.NaN);
+    // Before screen rotation, rows with the same sprite can share a box within this build.
+    // A fitted icon or a feature-dependent layout can give each row a different box.
+    const iconBoxRows =
+      icons && textFit === 'none' &&
+      !['icon-size', 'icon-padding', 'icon-anchor', 'icon-offset'].some(
+        name => this.getStyleProperty(name)?.isFeatureDependent
+      )
+        ? new Map<ResolvedSpriteIcon['entry'], number>()
+        : null;
     const sortKey = this.getStyleProperty('symbol-sort-key');
     const keys = sortKey ? new Float64Array(count) : null;
     const textPadding = this.getTextPadding();
@@ -4107,7 +4152,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         textOffsets.set([dx, dy], i * 2);
       }
       const resolved = icons?.[rowIndex];
-      if (resolved) {
+      const sourceRow = resolved ? iconBoxRows?.get(resolved.entry) : undefined;
+      if (sourceRow !== undefined) {
+        iconBoxes.copyWithin(i * 4, sourceRow * 4, sourceRow * 4 + 4);
+      } else if (resolved) {
+        iconBoxRows?.set(resolved.entry, i);
         const scale = Number(this.evaluateStyleProperty('icon-size', feature) ?? 1);
         const padding = (
           (this.evaluateStyleProperty('icon-padding', feature) as number[] | undefined) ??
