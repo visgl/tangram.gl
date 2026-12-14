@@ -9,6 +9,7 @@
 import {Deck, OrthographicView} from '@deck.gl/core';
 import {TextLayer} from '@deck.gl/layers';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test} from 'vitest';
 import {
   LabelCharactersLayer,
@@ -17,6 +18,10 @@ import {
 } from '../src/label-text-layer';
 import {getLabelFontRenderer} from '../src/label-font-renderer';
 import {LabelPlacement, LabelPlacementExtension} from '../src/label-placement';
+
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
+const deviceProps = {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]};
 
 const WIDTH = 320;
 const HEIGHT = 64;
@@ -46,7 +51,7 @@ function renderPixels(layer: any, next?: any): Promise<Uint8ClampedArray> {
       width: WIDTH,
       height: HEIGHT,
       useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps,
       views: new OrthographicView({id: 'text-test'}),
       initialViewState: {target: [0, 0, 0], zoom: 0},
       layers: [layer],
@@ -200,7 +205,7 @@ describe('LabelTextLayer in the browser', () => {
         width: WIDTH * 2,
         height: HEIGHT,
         useDevicePixels: false,
-        deviceProps: {adapters: [webgl2Adapter]},
+        deviceProps,
         views: [
           new OrthographicView({id: 'main', x: 0, width: WIDTH}),
           new OrthographicView({id: 'mini', x: WIDTH, width: WIDTH})
@@ -310,7 +315,7 @@ describe('LabelTextLayer in the browser', () => {
         width: WIDTH,
         height: HEIGHT,
         useDevicePixels: false,
-        deviceProps: {adapters: [webgl2Adapter]},
+        deviceProps,
         views: new OrthographicView({id: 'text-test'}),
         viewState: {target: [0, 0, 0], zoom: 0},
         layers: [layer],
@@ -416,7 +421,7 @@ describe('LabelTextLayer in the browser', () => {
         width: WIDTH,
         height: HEIGHT,
         useDevicePixels: false,
-        deviceProps: {adapters: [webgl2Adapter]},
+        deviceProps,
         views: new OrthographicView({id: 'text-test'}),
         viewState: {target: [0, 0, 0], zoom},
         layers: [layer],
@@ -462,6 +467,8 @@ describe('LabelTextLayer in the browser', () => {
     const props = {
       ...PROPS,
       pickable: true,
+      // Only straight text uses this offset. The glyph positions already include their offsets.
+      getPixelOffset: [0, HEIGHT * 2],
       getLineGlyphs: (d: any) => {
         const count = Array.from(d.text as string).length;
         const glyphs = new Float32Array(count * 4);
@@ -475,19 +482,22 @@ describe('LabelTextLayer in the browser', () => {
     const pixels = await renderPixels(new LabelTextLayer({id: 'text', ...props} as any));
     // Ink right of the middle; the left half of the straight label's box is empty.
     let inkRight = 0;
+    let inkX = -1;
     for (let y = 0; y < HEIGHT; y++) {
       for (let x = WIDTH / 2 + 20; x < WIDTH; x++) {
-        inkRight += pixels[(y * WIDTH + x) * 4 + 3] > 128 ? 1 : 0;
+        if (pixels[(y * WIDTH + x) * 4 + 3] > 128) {
+          inkRight++;
+          if (y === HEIGHT / 2) {
+            inkX = x;
+          }
+        }
       }
     }
     expect(inkRight).toBeGreaterThan(20);
-    const pick = (x: number) =>
-      (deck as any).pickObject({x, y: HEIGHT / 2, radius: 0})?.object ?? null;
-    expect(pick(WIDTH / 2 - 30)).toBe(null);
-    let picked = null;
-    for (let x = WIDTH / 2 + 20; x < WIDTH && !picked; x++) {
-      picked = pick(x);
-    }
-    expect(picked).toBe(props.data[0]);
+    const pick = async (x: number) =>
+      (await deck!.pickObjectAsync({x, y: HEIGHT / 2, radius: 0}))?.object ?? null;
+    expect(await pick(WIDTH / 2 - 30)).toBe(null);
+    expect(inkX).toBeGreaterThan(WIDTH / 2);
+    expect(await pick(inkX)).toBe(props.data[0]);
   });
 });

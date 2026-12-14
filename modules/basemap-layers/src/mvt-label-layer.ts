@@ -25,7 +25,7 @@ import {
   type SymbolPlacementRules
 } from './label-placement';
 import type {OverlapMode} from './grid-index';
-import {GeoJsonLayer, IconLayer} from '@deck.gl/layers';
+import {GeoJsonLayer} from '@deck.gl/layers';
 import {bindLabelAnchor, LabelTextLayer} from './label-text-layer';
 import type {LabelTextJustify} from './label-text-layer';
 import {SharedTextureSet} from './shared-texture';
@@ -54,7 +54,7 @@ import {
 import type {FittedIcon, IconTextFit} from './icon-text-fit';
 import {StretchIconLayer} from './stretch-icon-layer';
 import type {ResolvedSpriteIcon, SpriteAtlas} from './sprite';
-import {GlobeHorizonExtension} from './globe-horizon-extension';
+import {GlobeHorizonExtension, LabelIconLayer} from './globe-horizon-extension';
 import {getFillTranslateOffset, SymbolTranslateExtension} from './fill-style-extensions';
 import type {FillTranslateExtensionProps} from './fill-style-extensions';
 import {
@@ -1731,7 +1731,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         );
         if (!fitted) {
           return [
-            new IconLayer({
+            new LabelIconLayer({
               ...this.getSubLayerProps({id: getUniqueId(`icons-${atlas.id}${idSuffix}`)}),
               ...props,
               data: rows
@@ -3130,13 +3130,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   /**
    * Whether the glyphs of this layer's labels along lines are each placed on the line, as MapLibre
    * draws them: text turned to lines on a flat map (where it is drawn in the map plane), sized in
-   * pixels, on WebGL. Otherwise labels are drawn straight, turned to their anchor's segment. On a
+   * pixels. Otherwise labels are drawn straight, turned to their anchor's segment. On a
    * globe, labels are billboards turned on screen, and stay straight.
    */
   curvesLineText(viewport: any = this.context?.viewport): boolean {
     // In a projected view, glyph offsets along a line, measured in Web Mercator space, have
     // another direction and length: labels stay straight there.
-    if (!viewport || isGeographicViewport(viewport) || this.usesMercatorLineBillboard(viewport) || this.context?.device?.type === 'webgpu') {
+    if (!viewport || isGeographicViewport(viewport) || this.usesMercatorLineBillboard(viewport)) {
       return false;
     }
     if (this.props.labelSizeUnits !== 'pixels' || !this.getStyleProperty('text-field')) {
@@ -3611,8 +3611,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       !this.getStyleProperty('text-font')?.isFeatureDependent &&
       this.props.styleLayer?.layout?.['text-field']?.[0] !== 'format' &&
       !isGlobeViewport(viewport) &&
-      !isGeographicFirstPersonViewport(viewport) &&
-      this.context?.device?.type !== 'webgpu';
+      !isGeographicFirstPersonViewport(viewport);
     const revision = textLine ? this.getLineGlyphWidthsRevision()() : 0;
     // A feature array can outlive the glyph stack that supplied its line advances.
     // Compare the version by identity. Serializing it into the anchor key loses that identity.

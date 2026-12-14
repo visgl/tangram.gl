@@ -10,6 +10,7 @@ import {Deck, MapView, _GlobeView as GlobeView} from '@deck.gl/core';
 import {parse} from '@loaders.gl/core';
 import {MVTLoader} from '@loaders.gl/tiles/mvt';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
@@ -17,6 +18,10 @@ import {isGlobeViewport} from '../src/is-globe-viewport';
 import {encodeBoxTile} from './fixtures/mvt-test-tile';
 import {loadSpriteAtlases} from '../src/sprite';
 import type {SpriteAtlas} from '../src/sprite';
+
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
+const deviceProps = {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]};
 
 const SIZE = 128;
 
@@ -93,7 +98,7 @@ function renderGlobe(
       width: SIZE,
       height: SIZE,
       useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps,
       views: view,
       initialViewState: viewState,
       layers,
@@ -225,6 +230,22 @@ describe('labels beyond the horizon of a globe', () => {
       view
     );
     expect(countPixels(beyond, isDark)).toBe(0);
+  });
+
+  test.each([85, 95])('an orthographic globe clips the sprite at the horizon, longitude %d', async longitude => {
+    const image = await renderGlobe(
+      [createGlobeLabelLayer('edge', {'icon-image': 'square'}, {
+        points: [[longitude, 0]],
+        spriteAtlases: await loadSquareSprite()
+      })],
+      {longitude: 0, latitude: 0, zoom: -1},
+      new GlobeView({resolution: 36, id: 'globe-ortho', orthographic: true} as any)
+    );
+    if (longitude < 90) {
+      expect(countPixels(image, isRed)).toBeGreaterThan(10);
+    } else {
+      expect(countPixels(image, isRed)).toBe(0);
+    }
   });
 
   test('a far-side label does not hide a near-side label in the collision pass', async () => {
@@ -382,7 +403,7 @@ describe('vector tiles across a switch between map and globe views', () => {
       width: SIZE,
       height: SIZE,
       useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps,
       views: new MapView({id: 'view'}),
       initialViewState: {longitude: 0, latitude: 0, zoom: 0},
       layers: [getBasemap('map')],

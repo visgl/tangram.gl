@@ -93,36 +93,46 @@ const GLOBE_LINE_ANGLE_MODULES = {
   instancePixelOffsets: getGlobeLineAngleModule(true, 'instancePixelOffsets')
 };
 
-/** Apply the same screen-space rotation to Mercator billboards on WebGPU. */
-function getMercatorLineAnglePluginWGSL(pixelOffset: string, keepUpright: boolean): ShaderPlugin {
+/** Project the line tangent onto the screen before turning a billboard. */
+function getLineAnglePluginWGSL(pixelOffset: string, keepUpright: boolean, keepOffsetSide = true): ShaderPlugin {
   // Glyphs and text backgrounds both expose these attributes in their vertex entry point.
   const input = pixelOffset === 'instancePixelOffsets' ? 'attributes' : 'inp';
   return {
-    name: `mercatorLineAngle${keepUpright ? 'Upright' : ''}_${pixelOffset}`,
+    name: `lineAngle${keepUpright ? 'Upright' : ''}_${pixelOffset}_${keepOffsetSide}`,
     injections: [
       {stage: 'vertex', target: '#decl', wgsl: `
-var<private> mercatorLineAngle: f32;
-var<private> mercatorLinePixelOffset: vec2<f32>;
+var<private> lineAngle: f32;
+var<private> linePixelOffset: vec2<f32>;
 `},
       {stage: 'vertex', target: '#main-start', wgsl: `
-mercatorLineAngle = radians(${input}.instanceAngles);
-${keepUpright ? `mercatorLinePixelOffset = vec2<f32>(${input}.${pixelOffset}.x, -${input}.${pixelOffset}.y);` : ''}
+lineAngle = radians(${input}.instanceAngles);
+${keepUpright && keepOffsetSide ? `linePixelOffset = vec2<f32>(${input}.${pixelOffset}.x, -${input}.${pixelOffset}.y);` : ''}
 `},
       {
       stage: 'vertex',
       target: 'DECKGL_FILTER_SIZE',
       wgsl: /* wgsl */ `
   {
-    let angle = mercatorLineAngle;
+    let angle = lineAngle;
     let direction = vec2<f32>(cos(angle), sin(angle));
-    let clip = project_common_position_to_clipspace(geometry.position);
-    let tangent = project.viewProjectionMatrix * vec4<f32>(direction, 0.0, 0.0);
+    var axis = vec3<f32>(direction, 0.0);
+    var anchor = geometry.position;
+    if (project.projectionMode == PROJECTION_MODE_GLOBE) {
+      let lng = radians(geometry.worldPosition.x);
+      let lat = radians(geometry.worldPosition.y);
+      let east = vec3<f32>(cos(lng), sin(lng), 0.0);
+      let north = vec3<f32>(-sin(lng) * sin(lat), cos(lng) * sin(lat), cos(lat));
+      axis = direction.x * east + direction.y * north;
+      anchor = vec4<f32>(project_position_vec3_f64(geometry.worldPosition, vec3<f32>(0.0)), 1.0);
+    }
+    let clip = project_common_position_to_clipspace(anchor);
+    let tangent = project.viewProjectionMatrix * vec4<f32>(axis, 0.0);
     let screen = (tangent.xy * clip.w - clip.xy * tangent.w) * project.viewportSize;
     let turn = atan2(screen.y, screen.x) - angle;
     var offset = (*size).xy;
     ${keepUpright ? `
     if (screen.x < 0.0) {
-      offset = 2.0 * mercatorLinePixelOffset - offset;
+      offset = 2.0 * linePixelOffset - offset;
     }
     ` : ''}
     let rotation = mat2x2<f32>(cos(turn), sin(turn), -sin(turn), cos(turn));
@@ -140,20 +150,21 @@ const MERCATOR_LINE_ANGLE_MODULES = {
   instancePixelOffsets: getGlobeLineAngleModule(true, 'instancePixelOffsets', true)
 };
 
-const MERCATOR_LINE_ANGLE_WGSL = {
+const LINE_ANGLE_WGSL = {
+  uprightIcon: getLineAnglePluginWGSL('instancePixelOffset', true, false),
   instancePixelOffset: {
-    free: getMercatorLineAnglePluginWGSL('instancePixelOffset', false),
-    upright: getMercatorLineAnglePluginWGSL('instancePixelOffset', true)
+    free: getLineAnglePluginWGSL('instancePixelOffset', false),
+    upright: getLineAnglePluginWGSL('instancePixelOffset', true)
   },
   instancePixelOffsets: {
-    free: getMercatorLineAnglePluginWGSL('instancePixelOffsets', false),
-    upright: getMercatorLineAnglePluginWGSL('instancePixelOffsets', true)
+    free: getLineAnglePluginWGSL('instancePixelOffsets', false),
+    upright: getLineAnglePluginWGSL('instancePixelOffsets', true)
   }
 };
 
 /**
  * Turns camera-facing labels along the projected line, upright with `keepUpright`. The globe
- * uses this on WebGL. With `mercator`, viewport-pitched road text uses it on both backends.
+ * and viewport-pitched road text use this on both backends.
  *
  * Added to a composite layer such as `TextLayer`, it reaches the character and background
  * sublayers. With `keepOffsetSide`, text kept upright is turned around without its pixel offset,
@@ -175,14 +186,14 @@ export class GlobeLineAngleExtension extends LayerExtension<{
     // `TextLayer`'s backgrounds name the attribute in the plural.
     const attributes = (this.getAttributeManager() as any)?.attributes || {};
     const pixelOffset = attributes.instancePixelOffsets ? 'instancePixelOffsets' : 'instancePixelOffset';
-    if (mercator) {
-      const plugin = this.context.device.type === 'webgpu'
-        ? MERCATOR_LINE_ANGLE_WGSL[pixelOffset][keepUpright ? 'upright' : 'free']
-        : MERCATOR_LINE_ANGLE_MODULES[keepUpright ? pixelOffset : 'free'];
+    if (this.context.device.type === 'webgpu') {
+      const plugin = !mercator && keepUpright && !keepOffsetSide
+        ? LINE_ANGLE_WGSL.uprightIcon
+        : LINE_ANGLE_WGSL[pixelOffset][keepUpright ? 'upright' : 'free'];
       return {plugins: [plugin]};
     }
-    if (this.context.device.type === 'webgpu') {
-      return {};
+    if (mercator) {
+      return {plugins: [MERCATOR_LINE_ANGLE_MODULES[keepUpright ? pixelOffset : 'free']]};
     }
     if (!keepUpright) {
       return {plugins: [GLOBE_LINE_ANGLE_MODULES.free]};

@@ -490,7 +490,12 @@ describe('StretchIconLayer shaders', () => {
     const getShaders = (state: Record<string, unknown>) => {
       const layer: any = new StretchIconLayer({id: 'icons', data: []});
       layer.state = state;
-      layer.context = {viewport: {}, defaultShaderModules: [], defaultShaderPlugins: []};
+      layer.context = {
+        device: {type: 'webgpu'},
+        viewport: {},
+        defaultShaderModules: [],
+        defaultShaderPlugins: []
+      };
       return layer.getShaders();
     };
     const shaders = getShaders({});
@@ -498,6 +503,7 @@ describe('StretchIconLayer shaders', () => {
     expect(shaders.vs).toContain(
       'vec2 pixelOffset = positions / 2.0 * iconSize * instanceIconStretch + instanceOffsets;'
     );
+    expect(shaders.source).toContain('label_isOccluded(anchorCommon)');
     expect(shaders.source).toContain('@location(11) instanceIconStretch: vec2<f32>,');
     expect(shaders.source).toContain(
       'var pixelOffset = inp.positions / 2.0 * iconSize * inp.instanceIconStretch + inp.instanceOffsets;'
