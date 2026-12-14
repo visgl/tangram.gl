@@ -3,12 +3,16 @@
 // Copyright (c) vis.gl contributors
 
 import {Deck, type Layer, MapView} from '@deck.gl/core';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test} from 'vitest';
 import {getBasemapLayers} from '../src/index';
 import type {SpriteAtlas} from '../src/sprite';
 import {pixel, SIZE} from './backend-paint-tests';
 import {box, CENTER, createQuadrantSprite, fillTile} from './fill-style-tests';
+
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
 
 /** A sprite of solid 8 x 8 images: red, blue and green. */
 async function createSolidSprite(): Promise<SpriteAtlas> {
@@ -89,17 +93,21 @@ async function renderZooms(
   canvas.style.cssText = `position: absolute; left: 0; top: 0; width: ${SIZE}px; height: ${SIZE}px;`;
   document.body.append(canvas);
   let frames = 0;
+  const copy = document.createElement('canvas');
+  copy.width = copy.height = SIZE;
+  const context = copy.getContext('2d')!;
   const viewStateAt = (zoom: number) => ({longitude: 0, latitude: 0, zoom, bearing: 0, pitch: 0});
   const current = new Deck({
     canvas,
     width: SIZE,
     height: SIZE,
     useDevicePixels: false,
-    deviceProps: {type: 'webgl', adapters: [webgl2Adapter], webgl: {preserveDrawingBuffer: true}},
+    deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter], webgl: {preserveDrawingBuffer: true}},
     views: new MapView({id: 'crossfade'}),
     viewState: viewStateAt(zooms[0]),
     layers: layersAt(zooms[0]),
     onAfterRender: () => {
+      context.drawImage(canvas!, 0, 0);
       frames++;
     }
   } as any);
@@ -127,15 +135,7 @@ async function renderZooms(
     frames = 0;
     await settle();
   }
-  const gl = (current as any).device.gl as WebGL2RenderingContext;
-  const data = new Uint8ClampedArray(SIZE * SIZE * 4);
-  gl.readPixels(0, 0, SIZE, SIZE, gl.RGBA, gl.UNSIGNED_BYTE, data);
-  // WebGL rows run bottom up.
-  const image = new ImageData(SIZE, SIZE);
-  for (let y = 0; y < SIZE; y++) {
-    image.data.set(data.subarray((SIZE - 1 - y) * SIZE * 4, (SIZE - y) * SIZE * 4), y * SIZE * 4);
-  }
-  return image;
+  return context.getImageData(0, 0, SIZE, SIZE);
 }
 
 function expectColorNear(actual: number[], expected: number[], tolerance = 3) {
@@ -146,7 +146,7 @@ function expectColorNear(actual: number[], expected: number[], tolerance = 3) {
   }
 }
 
-describe('webgl: pattern cross-fade', () => {
+describe( `${deviceType}: pattern cross-fade`, () => {
   test('zooming in to 5.4 mixes the zoom 4 image (60%) into the zoom 5 image (40%)', async () => {
     // Red again from zoom 6: MapLibre GL JS's tile atlas holds red (see `getFillPatternGroups`).
     const image = await renderZooms([4.9, 5.4], 1000, ['step', ['zoom'], 'red', 5, 'blue', 6, 'red']);
