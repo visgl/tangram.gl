@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {LayerExtension, project} from '@deck.gl/core';
+import {IconLayer, _TextBackgroundLayer as TextBackgroundLayer} from '@deck.gl/layers';
 import type {Layer} from '@deck.gl/core';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
@@ -70,5 +71,50 @@ export class GlobeHorizonExtension extends LayerExtension {
       return {};
     }
     return {plugins: [globeHorizonModule]};
+  }
+}
+
+
+/**
+ * deck.gl tests the anchor before the position hook. Replace that test so an orthographic
+ * view keeps the full visible hemisphere. Perspective views keep the native test.
+ */
+export function withGlobeHorizonWGSL(source: string): string {
+  const test = 'project_globe_is_occluded(anchorCommon)';
+  if (!source.includes(test)) {
+    throw new Error('The WGSL billboard horizon test has changed');
+  }
+  return source.replace(test, 'label_isOccluded(anchorCommon)') + /* wgsl */ `
+fn label_isOccluded(anchor: vec3<f32>) -> bool {
+  let m = project.viewProjectionMatrix;
+  let w = vec3<f32>(m[0][3], m[1][3], m[2][3]);
+  if (project.projectionMode == PROJECTION_MODE_GLOBE && dot(w, w) == 0.0) {
+    let depth = vec3<f32>(m[0][2], m[1][2], m[2][2]);
+    return dot(anchor, depth) > 0.0;
+  }
+  return project_globe_is_occluded(anchor);
+}
+`;
+}
+
+export class LabelIconLayer<DataT = unknown, ExtraProps extends {} = {}> extends IconLayer<DataT, ExtraProps> {
+  static layerName = 'LabelIconLayer';
+
+  getShaders() {
+    const shaders = super.getShaders();
+    return this.context.device.type === 'webgpu'
+      ? {...shaders, source: withGlobeHorizonWGSL(shaders.source)}
+      : shaders;
+  }
+}
+
+export class LabelBackgroundLayer extends TextBackgroundLayer {
+  static layerName = 'LabelBackgroundLayer';
+
+  getShaders() {
+    const shaders = super.getShaders();
+    return this.context.device.type === 'webgpu'
+      ? {...shaders, source: withGlobeHorizonWGSL(shaders.source)}
+      : shaders;
   }
 }

@@ -7,7 +7,7 @@
 // Copyright (c) vis.gl contributors
 
 import {WebMercatorViewport, createIterable} from '@deck.gl/core';
-import {TextLayer, _MultiIconLayer as MultiIconLayer} from '@deck.gl/layers';
+import {TextLayer, _MultiIconLayer as MultiIconLayer, _TextBackgroundLayer as TextBackgroundLayer} from '@deck.gl/layers';
 import type {TextLayerProps} from '@deck.gl/layers';
 import type {
   Accessor,
@@ -18,6 +18,7 @@ import type {
 } from '@deck.gl/core';
 import {Buffer} from '@luma.gl/core';
 import type {Texture} from '@luma.gl/core';
+import {LabelBackgroundLayer, withGlobeHorizonWGSL} from './globe-horizon-extension';
 import {getLabelFontRenderer} from './label-font-renderer';
 import {SharedTextureSet} from './shared-texture';
 import {withShadowEnabled} from './shadow-props';
@@ -44,7 +45,7 @@ type _LabelTextLayerProps<DataT> = {
   /**
    * Where each glyph of a label along a line is drawn in a viewport (see {@link LineGlyphPlacement}),
    * or null to draw the label straight, turned by `getAngle`. Null for every label draws them all
-   * straight. Its update trigger is `updateTriggers.getLineGlyphs`. WebGL only.
+   * straight. Its update trigger is `updateTriggers.getLineGlyphs`.
    */
   getLineGlyphs?: ((object: DataT, viewport: any) => Float32Array | null) | null;
   /**
@@ -336,7 +337,7 @@ if (sdf.enabled) {
  * and font atlas are the same, so the labels a layer held before are not packed again.
  *
  * On WebGL it antialiases glyph and halo edges as MapLibre GL JS (see `LABEL_SDF_EDGES`). The
- * WebGPU shader is `MultiIconLayer`'s.
+ * WebGPU shader keeps the edge calculation of `MultiIconLayer`.
  */
 /** @internal Exported for tests. */
 export class LabelCharactersLayer extends MultiIconLayer<any> {
@@ -367,14 +368,33 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
     lineGlyphRevision?: number;
   };
 
-  /** Whether characters can be placed along lines: on WebGL, whose shader this layer extends. */
-  drawsLineGlyphs(): boolean {
-    return this.context.device.type !== 'webgpu';
-  }
-
-  /** Glyph and halo edges as MapLibre GL JS, then, on WebGL, glyphs along lines. */
   getShaders(): any {
     const iconShaders = super.getShaders();
+    if (this.context.device.type === 'webgpu') {
+      const {source} = iconShaders;
+      const clip = '@location(11) instanceClipRect: vec4<f32>,';
+      const turn = `pixelOffset = rotate_by_angle(pixelOffset, inp.instanceAngles) * instanceScale;
+  pixelOffset = pixelOffset + inp.instancePixelOffset;`;
+      const position = 'outp.position = pos;';
+      if (![clip, turn, position].every(part => source.includes(part))) {
+        throw new Error('LabelCharactersLayer: the WGSL text vertex shader has changed');
+      }
+      return {
+        ...iconShaders,
+        // Location 12 is reserved for collision priorities.
+        source: withGlobeHorizonWGSL(source).replace(clip, `${clip}
+  @location(13) instanceLineGlyphs: vec4<f32>,
+  @location(14) instanceGlyphCentres: f32,`)
+          .replace(turn, `if (inp.instanceLineGlyphs.w > 0.5) {
+    pixelOffset.x -= inp.instanceGlyphCentres;
+    pixelOffset = rotate_by_angle(pixelOffset, inp.instanceLineGlyphs.z) * instanceScale +
+      inp.instanceLineGlyphs.xy;
+  } else {
+    ${turn}
+  }`)
+          .replace(position, `outp.position = select(pos, vec4<f32>(0.0, 0.0, 2.0, 1.0), inp.instanceLineGlyphs.w < -0.5);`)
+      };
+    }
     if (!SDF_EDGES.test(iconShaders.fs)) {
       throw new Error(`${this.id}: MultiIconLayer's signed distance field edges not found`);
     }
@@ -383,9 +403,6 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
       modules: [...iconShaders.modules, labelEdgeUniforms],
       fs: iconShaders.fs.replace(SDF_EDGES, LABEL_SDF_EDGES)
     };
-    if (!this.drawsLineGlyphs()) {
-      return shaders;
-    }
     const {vs} = shaders;
     if (!vs.includes(TURN_CHARACTER) || !vs.includes(HIDE_CHARACTER_BEFORE)) {
       throw new Error('LabelCharactersLayer: the text vertex shader has changed');
@@ -419,9 +436,6 @@ ${HIDE_CHARACTER_BEFORE}`
 
   initializeState(): void {
     super.initializeState();
-    if (!this.drawsLineGlyphs()) {
-      return;
-    }
     this.getAttributeManager()!.addInstanced({
       instanceLineGlyphs: {
         size: 4,
@@ -440,7 +454,7 @@ ${HIDE_CHARACTER_BEFORE}`
     super.updateState(params);
     const {props, oldProps} = params;
     const attributes = this.getAttributeManager();
-    if (attributes && this.drawsLineGlyphs()) {
+    if (attributes) {
       if (props.iconMapping !== oldProps.iconMapping) {
         attributes.invalidate('instanceGlyphCentres');
       }
@@ -459,12 +473,14 @@ ${HIDE_CHARACTER_BEFORE}`
    * view is drawn.
    */
   draw(params: any): void {
-    const radius = Number((this.props as any).sdfRadius) || 12;
-    const foreshortening = getLabelForeshortening(this.context.viewport, this.props.billboard);
-    const capped = (this.props as any).sdfEdgeCapped === false ? 0 : 1;
-    this.setShaderModuleProps({
-      labelEdge: {distancePerAtlasPixel: 1 / radius, foreshortening, capped}
-    });
+    if (this.context.device.type !== 'webgpu') {
+      const radius = Number((this.props as any).sdfRadius) || 12;
+      const foreshortening = getLabelForeshortening(this.context.viewport, this.props.billboard);
+      const capped = (this.props as any).sdfEdgeCapped === false ? 0 : 1;
+      this.setShaderModuleProps({
+        labelEdge: {distancePerAtlasPixel: 1 / radius, foreshortening, capped}
+      });
+    }
     const {getLineGlyphs, getLineGlyphKey} = this.props as any;
     const attribute = this.getAttributeManager()?.attributes.instanceLineGlyphs;
     if (getLineGlyphs && getLineGlyphKey && attribute && !attribute.isConstant && attribute.value) {
@@ -509,7 +525,9 @@ ${HIDE_CHARACTER_BEFORE}`
       }
       // With one view, the attribute stays bound; with more, each view binds its own glyphs.
       if (this.state.lineGlyphViews?.size && buffer) {
-        this.state.model?.setAttributes({instanceLineGlyphs: buffer});
+        for (const model of this.getModels()) {
+          model.setAttributes({instanceLineGlyphs: buffer});
+        }
       }
     }
     super.draw(params);
@@ -851,6 +869,9 @@ export class LabelTextLayer<DataT = any, ExtraPropsT extends {} = {}> extends Te
 
   /** Its characters are drawn by a `LabelCharactersLayer`. */
   getSubLayerClass(subLayerId: string, DefaultLayerClass: any): any {
+    if (subLayerId === 'background' && DefaultLayerClass === TextBackgroundLayer) {
+      return super.getSubLayerClass(subLayerId, LabelBackgroundLayer);
+    }
     if (subLayerId === 'characters' && DefaultLayerClass === MultiIconLayer) {
       return super.getSubLayerClass(subLayerId, LabelCharactersLayer);
     }

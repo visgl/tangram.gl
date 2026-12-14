@@ -248,7 +248,10 @@ describe('MVTLabelLayer line placement', () => {
     expect(draw(15, {'symbol-spacing': 120}).build).toHaveBeenCalledOnce();
     expect(draw(15, {'text-field': 'Other'}).build).toHaveBeenCalledOnce();
     expect(draw(15, {}, 1).build).toHaveBeenCalledOnce();
-    expect(draw(15, {}, 0, 'webgpu').build).toHaveBeenCalledOnce();
+    // The same glyph metrics give the same anchor key on both backends.
+    const webgpu = draw(15, {}, 0, 'webgpu');
+    expect(webgpu.build).not.toHaveBeenCalled();
+    expect(webgpu.rows.map(row => row.position)).toEqual(first.rows.map(row => row.position));
   });
 
   test('places rows along the line in pixels at the tile zoom, with the line direction', () => {

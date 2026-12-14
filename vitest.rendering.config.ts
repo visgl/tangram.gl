@@ -40,7 +40,16 @@ export default getVitestConfig({
     browser: false,
     headless: {
       test: {
-        include: ['test/rendering/**/*.render.spec.ts', 'modules/basemap-layers/test/zoom-paint.browser.spec.ts', 'modules/basemap-layers/test/heatmap-views.browser.spec.ts', 'modules/basemap-layers/test/pattern-crossfade.browser.spec.ts'],
+        include: [
+          'test/rendering/**/*.render.spec.ts',
+          'modules/basemap-layers/test/zoom-paint.browser.spec.ts',
+          'modules/basemap-layers/test/heatmap-views.browser.spec.ts',
+          'modules/basemap-layers/test/pattern-crossfade.browser.spec.ts',
+          'modules/basemap-layers/test/label-text-layer.browser.spec.ts',
+          'modules/basemap-layers/test/line-label-keep-upright.browser.spec.ts',
+          'modules/basemap-layers/test/globe-labels.browser.spec.ts',
+          'modules/basemap-layers/test/shared-texture.browser.spec.ts'
+        ],
         fileParallelism: false,
         testTimeout: 45000,
         hookTimeout: 45000,
