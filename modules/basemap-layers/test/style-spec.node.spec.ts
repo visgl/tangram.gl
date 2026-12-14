@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {describe, expect, test} from 'vitest';
+import {describe, expect, test, vi} from 'vitest';
 import {Color} from '@maplibre/maplibre-gl-style-spec';
 import {colorToArray, filterFeatures, parseProperties} from '../src/mapbox-style';
 import {resolveBasemapStyle} from '../src/style-resolver';
@@ -14,6 +14,39 @@ function evaluatePaint(paint: Record<string, unknown>, zoom: number) {
 }
 
 describe('style-spec evaluation', () => {
+  test.each(['fill-extrusion-height', 'fill-extrusion-base'])(
+    '%s uses zero without a type warning when a feature has no height',
+    name => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const input = ['get', 'metres'];
+        const height = compileStylePropertyValue(name, input)!;
+        expect(height.isFeatureDependent).toBe(true);
+        expect(height.evaluate(13, {properties: {}})).toBe(0);
+        expect(height.evaluateWithGlobals({zoom: 14}, {properties: {metres: null}})).toBe(0);
+        expect(height.evaluate(14, {properties: {metres: 7.5}})).toBe(7.5);
+        expect(height.evaluate(13, {properties: {metres: 0}})).toBe(0);
+        expect(input).toEqual(['get', 'metres']);
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    }
+  );
+
+  test('extrusion height keeps explicit fallbacks, object lookups and feature state', () => {
+    const name = 'fill-extrusion-height';
+    const feature = {properties: {roof: {height: 7}}};
+    const fallback = compileStylePropertyValue(name, ['coalesce', ['get', 'height'], 5])!;
+    expect(fallback.evaluate(13, feature)).toBe(5);
+    const nested = compileStylePropertyValue(name, ['get', 'height', ['get', 'roof']])!;
+    expect(nested.evaluate(14, feature)).toBe(7);
+    const state = compileStylePropertyValue(name, ['feature-state', 'height'])!;
+    expect(state.isStateDependent).toBe(true);
+    expect(state.evaluate(14, feature, undefined, {height: 12})).toBe(12);
+    expect(state.evaluate(14, feature, undefined, {height: 18})).toBe(18);
+  });
+
   test('colors evaluate to [r, g, b, a] with RGB in 0-255 and alpha in 0-1', () => {
     const {'line-color': color} = evaluatePaint({'line-color': 'rgba(255, 128, 0, 0.5)'}, 0);
     expect(color).toHaveLength(4);

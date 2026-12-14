@@ -234,8 +234,17 @@ export function compileStylePropertyValue(
     if (Array.isArray(value) && !takesArray && !expression.isExpression(value)) {
       throw new Error(`Unknown expression "${String(value[0])}"`);
     }
+    // Lower zoom tiles can lack building heights. Use the style default before the numeric
+    // assertion throws for each missing value. Only a direct feature lookup has this fallback.
+    const useHeightDefault =
+      (propertyName === 'fill-extrusion-height' || propertyName === 'fill-extrusion-base') &&
+      reference?.default === 0 &&
+      Array.isArray(value) &&
+      value.length === 2 &&
+      value[0] === 'get' &&
+      typeof value[1] === 'string';
     compiled = expression.normalizePropertyExpression(
-      value as any,
+      (useHeightDefault ? ['coalesce', value, 0] : value) as any,
       reference as any,
       globalState as Record<string, unknown> | undefined
     );
