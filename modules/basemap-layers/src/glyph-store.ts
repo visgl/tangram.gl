@@ -126,12 +126,21 @@ export class GlyphStore {
   /** Whether the ranges of every code point of `text` are loaded, except local glyphs. */
   hasGlyphs(fontStack: string, text: string): boolean {
     const stack = this.getStack(fontStack, false);
+    // A loaded range needs no local font check. Only remember it for this call.
+    let loadedRange = -1;
     for (const character of text) {
       const codePoint = character.codePointAt(0)!;
-      if (codePoint <= MAX_CODE_POINT && !isLocalGlyph(codePoint)) {
-        if (!stack?.ranges.has(getGlyphRange(codePoint))) {
-          return false;
-        }
+      if (codePoint > MAX_CODE_POINT) {
+        continue;
+      }
+      const range = getGlyphRange(codePoint);
+      if (range === loadedRange) {
+        continue;
+      }
+      if (stack?.ranges.has(range)) {
+        loadedRange = range;
+      } else if (!isLocalGlyph(codePoint)) {
+        return false;
       }
     }
     return true;
