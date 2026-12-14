@@ -223,6 +223,31 @@ describe('MVTLabelLayer line placement', () => {
     expect(draw().build).not.toHaveBeenCalled();
   });
 
+  test('keeps equal rows in one tile and replaces rows when the picking tile changes', () => {
+    const features = [ACROSS_TILE];
+    const tile = {index: {x: 0, y: 0, z: 14}, tileZoom: 14, features, tile: {}};
+    const state = {};
+    function draw(zoom: number) {
+      const layer = lineLayer({tiles: [tile], zoom});
+      Object.assign(layer, {
+        state,
+        context: {viewport: {}, device: {type: 'webgl'}},
+        setState: (partial: object) => Object.assign(state, partial)
+      });
+      layer.updateTileRows([tile] as any, false);
+      return layer.getRows();
+    }
+    const first = draw(14);
+    expect(first.length).toBeGreaterThan(0);
+    (state as any).tileRows.values().next().value.anchorKey = 'force placement';
+    expect(draw(14.25)).toBe(first);
+    tile.tile = {};
+    const replaced = draw(14.5);
+    expect(replaced).not.toBe(first);
+    expect((replaced[0] as any).__tile).toBe(tile.tile);
+    expect(draw(16)).not.toBe(replaced);
+  });
+
   test('restores road anchors at the original zoom with the current picking owner', () => {
     const features = [ACROSS_TILE];
     function draw(zoom: number, layout = {}, revision = 0, device = 'webgl') {

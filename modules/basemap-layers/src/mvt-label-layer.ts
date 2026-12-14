@@ -154,6 +154,29 @@ type LabelRow = {
  */
 type RowLine = LabelLine & {zoom: number};
 
+function sameNumbers(a?: ArrayLike<number>, b?: ArrayLike<number>): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (!Object.is(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+function sameTileRows(previous: LabelRow[], rows: LabelRow[]): boolean {
+  return previous.length === rows.length && rows.every((row, i) => {
+    const old = previous[i];
+    return old.__source?.object === row.__source?.object &&
+      old.__source?.index === row.__source?.index &&
+      old.textAnchorIndex === row.textAnchorIndex && old.textAnchorCount === row.textAnchorCount &&
+      Object.is(old.angle, row.angle) && sameNumbers(old.position, row.position) &&
+      sameNumbers((old as any).world, (row as any).world) &&
+      sameNumbers((old as any).pixel, (row as any).pixel) &&
+      old.line?.zoom === row.line?.zoom && old.line?.segment === row.line?.segment &&
+      Object.is(old.line?.t, row.line?.t) && sameNumbers(old.line?.points, row.line?.points);
+  });
+}
+
 type StyleLayerLike = {
   layout?: Record<string, any>;
   paint?: Record<string, any>;
@@ -270,6 +293,7 @@ type TileRows = {
   labelBlock?: LabelBlock;
   features: FeatureLike[];
   anchorKey: string;
+  placement: string;
   /** The text and font the glyphs were loaded for (see `getGlyphKey`). */
   glyphKey: string;
   /** The tile the rows report when picked (see `LabelTile.tile`). */
@@ -3726,6 +3750,15 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             labelBlocks.set(tile.features, cache);
           }
         }
+        // Only reuse the previous rows of this resident tile, never another tile's block rows.
+        if (
+          cached && cached.placement === placement && cached.features === tile.features && cached.tile === tile.tile &&
+          cached.glyphKey === glyphKey && cached.labelBlock?.metricVersion === metricVersion &&
+          cached.labelBlock?.atlas === atlas && cached.refusedGeneration === undefined &&
+          !refused.size && sameTileRows(cached.rows, rows)
+        ) {
+          rows = cached.rows;
+        }
         if (labelBlock && (textLine || placement === 'point')) {
           for (let i = 0; i < rows.length; i++) {
             bindLabelAnchor(rows[i], labelBlock.anchors[i]);
@@ -3740,6 +3773,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           labelBlock,
           features: tile.features,
           anchorKey,
+          placement,
           glyphKey,
           tile: tile.tile,
           rows,
