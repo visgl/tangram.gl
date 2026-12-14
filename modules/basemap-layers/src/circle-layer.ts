@@ -609,6 +609,43 @@ function getPointFeatures(features: any[]): any[] {
   return points;
 }
 
+type GlobeTileBounds = {west: number; north: number; east: number; south: number};
+
+const southLimit = -Math.atan(Math.sinh(Math.PI)) * (180 / Math.PI);
+const globePointCache = new WeakMap<any[], {
+  bounds: GlobeTileBounds;
+  wrapped: boolean;
+  points: any[];
+}>();
+
+/** Keep one copy of each center in the tile buffer. Tile y increases to the south. */
+function getGlobePoints(points: any[], bounds: GlobeTileBounds, wrapped: boolean): any[] {
+  const cached = globePointCache.get(points);
+  if (cached?.bounds === bounds && cached.wrapped === wrapped) {
+    return cached.points;
+  }
+  const {west, north, east, south} = bounds;
+  // Treat rounding differences between the tile bounds and decoded coordinates as ties.
+  // Move both sides by the same amount so adjacent tiles still share one boundary.
+  const epsilon = 1e-12; // degrees
+  // The last row has no southern neighbor. Only the GeoJSON tiler guarantees
+  // a western copy of a point at +180 degrees.
+  const includeEast = east === 180 && !wrapped;
+  const includeSouth = Math.abs(south - southLimit) <= epsilon;
+  const owned = points.filter(point => {
+    const [lng, lat] = point.position ?? point.geometry.coordinates;
+    return (
+      lng >= west - epsilon &&
+      (includeEast ? lng <= east + epsilon : lng < east - epsilon) &&
+      lat <= north + epsilon &&
+      (includeSouth ? lat >= south - epsilon : lat > south + epsilon)
+    );
+  });
+  const result = owned.length === points.length ? points : owned;
+  globePointCache.set(points, {bounds, wrapped, points: result});
+  return result;
+}
+
 /**
  * Draws a `circle` style layer's points (and each point of a multipoint) with MapLibre's circle
  * paint: the stroke is drawn outside `circle-radius`. Under pitch, circles shrink with distance
@@ -622,6 +659,8 @@ export function createCircleSubLayer({
   id,
   styleLayer,
   features,
+  globeBounds,
+  wrapped = false,
   zoom,
   featureState,
   styleProps,
@@ -632,6 +671,8 @@ export function createCircleSubLayer({
   id: string;
   styleLayer: BasemapStyleLayer;
   features: any[];
+  globeBounds?: GlobeTileBounds;
+  wrapped?: boolean;
   zoom: number;
   /** The feature states the style layer's paint reads, if it reads any. */
   featureState?: FeatureStateLookup;
@@ -641,7 +682,8 @@ export function createCircleSubLayer({
   translate?: FillTranslateExtensionProps | null;
   parameters: any;
 }) {
-  const points = getPointFeatures(features);
+  const expanded = getPointFeatures(features);
+  const points = globeBounds ? getGlobePoints(expanded, globeBounds, wrapped) : expanded;
   if (points.length === 0) {
     return null;
   }

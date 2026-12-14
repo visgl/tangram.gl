@@ -2562,6 +2562,7 @@ function createStyledVectorSubLayer({
   labelPlacement,
   light,
   featureState,
+  wrapped,
   lineMetrics,
   styleProps
 }: {
@@ -2587,6 +2588,7 @@ function createStyledVectorSubLayer({
   light?: FillExtrusionLight;
   /** The feature states the style layer's paint reads, if it reads any. */
   featureState?: FeatureStateLookup;
+  wrapped: boolean;
   /** Whether the source is a GeoJSON source with `lineMetrics`, which `line-gradient` needs. */
   lineMetrics?: boolean;
   /** Extra props that will be applied to the created sublayer. */
@@ -2621,6 +2623,8 @@ function createStyledVectorSubLayer({
       baseProps: {...getSubLayerBaseProps(props), [STYLE_LAYER_IDS]: [styleLayer.id]},
       id: getStyleSubLayerId(props.id, styleLayer.id),
       styleLayer,
+      globeBounds: mode === 'globe' ? props.tile?.bbox : undefined,
+      wrapped,
       features,
       zoom,
       featureState,
@@ -3059,6 +3063,7 @@ function createVectorLayerGroup({
           labelPlacement,
           light: getFillExtrusionLight(styleDefinition, zoom),
           featureState: featureStates[styleLayerIndex],
+          wrapped: source.type === 'geojson',
           lineMetrics: source.type === 'geojson' && Boolean(source.lineMetrics),
           styleProps: extraProps
         });
