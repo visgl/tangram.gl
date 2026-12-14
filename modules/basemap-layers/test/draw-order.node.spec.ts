@@ -393,6 +393,19 @@ describe('globe draw order', () => {
     expect(background.props.parameters).toMatchObject({depthCompare: 'less-equal', depthWriteEnabled: true});
   });
 
+  test('the flat map background leaves depth clear for features at a nonzero pitch', () => {
+    const background: any = getBasemapLayers({
+      idPrefix: 'test',
+      mode: 'map',
+      zoom: 4,
+      styleDefinition: {version: 8, sources: SOURCES, layers: RASTER_FIRST_LAYERS} as any
+    }).find((layer: any) => layer.id === 'test-background');
+    expect(background.props.parameters).toMatchObject({
+      depthCompare: 'always',
+      depthWriteEnabled: false
+    });
+  });
+
   /** Water, buildings from z14, then a boundary line, a raster and roads from another source. */
   const EXTRUSION_LAYERS = [
     {id: 'water', type: 'fill', source: 'tiles', 'source-layer': 'water'},

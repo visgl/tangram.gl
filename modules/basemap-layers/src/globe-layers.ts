@@ -362,14 +362,14 @@ export function reportTileError(
 }
 
 /**
- * Depth parameters are set as luma.gl sets them on both backends: `depthCompare: 'always'` turns
- * the depth test off. WebGPU has no `depthTest` parameter, and luma.gl logs an error for it.
+ * WebGPU can write depth even when the comparison always passes. A flat background must
+ * leave the depth buffer clear for map features on the same plane at a nonzero pitch.
  */
 function getBackgroundParameters(mode: BasemapMode) {
   return (
     mode === 'globe'
       ? {depthWriteEnabled: true, depthCompare: 'less-equal', cullMode: 'back'}
-      : {depthCompare: 'always', cullMode: 'none'}
+      : {depthCompare: 'always', depthWriteEnabled: false, cullMode: 'none'}
   ) as any;
 }
 
