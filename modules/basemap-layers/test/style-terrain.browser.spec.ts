@@ -523,13 +523,15 @@ describe('style terrain', () => {
     expect(elevation).toBeGreaterThan(500);
   }, 120_000);
 
-  test('picks the draped lake and road at the pixels where they show on the pitched terrain', async () => {
+  // Each synchronous pick draws and reads the picking buffer. Check alternate rows in separate
+  // tests so that software rendering can cover the full grid within the time limit.
+  test.each([0, 3])('picks the draped lake and road on pitched terrain from row %i', async firstRow => {
     const style = getStyle({source: 'dem', exaggeration: 1.5});
     const layer = new BasemapLayer({id: 'basemap', pickable: true, style: structuredClone(style)});
     const pixels = await render(style, {viewState: PITCHED, layer});
-    // The pixels of the lake fill and of the road line, every third pixel in each direction.
+    // Together the two tests sample every third pixel in each direction.
     const samples: {x: number; y: number; type: string}[] = [];
-    for (let y = 0; y < SIZE; y += 3) {
+    for (let y = firstRow; y < SIZE; y += 6) {
       for (let x = 0; x < SIZE; x += 3) {
         const index = (y * SIZE + x) * 4;
         const [red, green, blue] = [pixels[index], pixels[index + 1], pixels[index + 2]];
