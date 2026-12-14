@@ -26,7 +26,7 @@ import {
 } from './label-placement';
 import type {OverlapMode} from './grid-index';
 import {GeoJsonLayer, IconLayer} from '@deck.gl/layers';
-import {LabelTextLayer} from './label-text-layer';
+import {bindLabelAnchor, LabelTextLayer} from './label-text-layer';
 import type {LabelTextJustify} from './label-text-layer';
 import {SharedTextureSet} from './shared-texture';
 import {isSameList} from './util';
@@ -133,6 +133,7 @@ type FeatureLike = {
 type FittedIconPiece = LabelRow & {row: LabelRow; rowIndex: number; part: number | null};
 
 type LabelRow = {
+  __source?: {object: FeatureLike; index: number};
   position: number[];
   /** For labels along a line: the line's direction, in degrees counter-clockwise from east. */
   angle?: number;
@@ -266,6 +267,7 @@ export type LabelTile = {
 
 /** The anchors of one tile of a {@link MVTLabelLayerProps.tiles} layer. */
 type TileRows = {
+  labelBlock?: LabelBlock;
   features: FeatureLike[];
   anchorKey: string;
   /** The text and font the glyphs were loaded for (see `getGlyphKey`). */
@@ -281,6 +283,19 @@ type TileRows = {
    */
   refusedGeneration?: number;
 };
+
+// A tile can leave the style zoom range and lose its layer. Keep four placements
+// per feature array and style layer in order of use. Never retain a deck.gl row's parent layer here.
+const MAX_LABEL_STYLES_PER_TILE = 16;
+const MAX_PLACEMENTS_PER_STYLE = 4;
+type LabelBlock = {
+  key: string;
+  metricVersion?: object;
+  atlas?: SpriteAtlas;
+  anchors: {row: LabelRow; index: number}[];
+  columns?: {trigger: string; sizes: Float32Array; offsets: Float32Array; angles: Float32Array};
+};
+const labelBlocks = new WeakMap<FeatureLike[], Map<string, LabelBlock[]>>();
 
 // Keep one result per live feature across tile and layer changes. A new row still reads
 // the current style and feature values. No cached result owns a tile or placement slot.
@@ -739,6 +754,7 @@ type MVTLabelLayerState = {
   /** In a `tiles` layer: each tile's anchors, by tile index, and the tiles they were combined for. */
   tileRows?: Map<string, TileRows>;
   rowTiles?: LabelTile[];
+  iconData?: {rows: LabelRow[]; trigger: string; atlas: SpriteAtlas; data: LabelRow[]};
 };
 
 /** A label halo as deck.gl `TextLayer` draws it: an SDF outline color, width and blur. */
@@ -1495,6 +1511,117 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     };
   }
 
+  /** Supply uniform point label values to both the character and picking sublayers. */
+  private getPointTextConstants(): {getSize?: number; getPixelOffset?: [number, number]} {
+    const feature = this.getRows()[0]?.__source?.object;
+    if (
+      !feature ||
+      !this.props.tiles ||
+      this.getSymbolPlacement() !== 'point' ||
+      !this.getStyleProperty('icon-image') ||
+      this.getStyleProperty('text-rotate') ||
+      this.getStyleProperty('text-variable-anchor') ||
+      this.getStyleProperty('text-variable-anchor-offset') ||
+      ['text-size', 'text-offset', 'text-anchor', 'text-radial-offset'].some(
+        name => this.getStyleProperty(name)?.isFeatureDependent
+      )
+    ) {
+      return {};
+    }
+    return {
+      getSize: this.getLabelSize(feature),
+      getPixelOffset: this.getLabelPixelOffset(feature)
+    };
+  }
+
+  /** Combine tile columns in draw order. Keep placement slots dynamic. */
+  private getIconData(
+    atlas: SpriteAtlas,
+    trigger: string,
+    getAngle: ((row: LabelRow) => number) | null
+  ): LabelRow[] {
+    const rows = this.getRows();
+    const {rowTiles, tileRows, iconData} = this.state;
+    if (!rowTiles || !tileRows || !rows.length) return rows;
+    if (iconData?.rows === rows && iconData.trigger === trigger && iconData.atlas === atlas) {
+      return iconData.data;
+    }
+    const blocks: {block: LabelBlock; source: LabelRow[]}[] = [];
+    let length = 0;
+    for (let i = rowTiles.length - 1; i >= 0; i--) {
+      const {x, y, z} = rowTiles[i].index;
+      const entry = tileRows.get(getTileKey(x, y, z));
+      const block = entry?.labelBlock;
+      if (
+        !entry ||
+        !block ||
+        block.atlas !== atlas ||
+        entry.rows.length !== block.anchors.length
+      ) {
+        return rows;
+      }
+      blocks.push({block, source: entry.rows});
+      length += block.anchors.length;
+    }
+    // Mixed zoom and projection clipping can remove individual anchors.
+    const clipped = length !== rows.length;
+    if (clipped && this.getSymbolPlacement() !== 'point') return rows;
+    length = rows.length;
+    const sizes = new Float32Array(length);
+    const angles = new Float32Array(length);
+    const offsets = new Float32Array(length * 2);
+    let start = 0;
+    for (const {block, source} of blocks) {
+      const count = block.anchors.length;
+      if (block.columns?.trigger !== trigger) {
+        const columns = {
+          trigger,
+          sizes: new Float32Array(count),
+          angles: new Float32Array(count),
+          offsets: new Float32Array(count * 2)
+        };
+        for (let i = 0; i < count; i++) {
+          const row = source[count - i - 1];
+          const feature = row.__source!.object;
+          const angle = getAngle?.(row) ?? 0;
+          columns.sizes[i] = this.getIconSize(feature);
+          columns.angles[i] = angle;
+          const offset = this.getIconPixelOffset(feature);
+          columns.offsets.set(getAngle ? rotatePixelOffset(offset, angle) : offset, 2 * i);
+        }
+        block.columns = columns;
+      }
+      if (clipped) {
+        // Both filters preserve row order. Match by identity so repeated features
+        // and anchors at a tile edge keep their own offsets and picking slots.
+        const columns = block.columns;
+        for (let i = 0; i < count; i++) {
+          if (source[count - i - 1] !== rows[start]) continue;
+          sizes[start] = columns.sizes[i];
+          angles[start] = columns.angles[i];
+          offsets[2 * start] = columns.offsets[2 * i];
+          offsets[2 * start + 1] = columns.offsets[2 * i + 1];
+          start++;
+        }
+        continue;
+      }
+      sizes.set(block.columns.sizes, start);
+      angles.set(block.columns.angles, start);
+      offsets.set(block.columns.offsets, 2 * start);
+      start += count;
+    }
+    if (start !== length) return rows;
+    const data = Object.assign(rows.slice(), {
+      attributes: {
+        getSize: {value: sizes, size: 1},
+        getAngle: {value: angles, size: 1},
+        getPixelOffset: {value: offsets, size: 2}
+      }
+    });
+    this.state.iconData = {rows, trigger, atlas, data};
+    return data;
+  }
+
   /**
    * One `IconLayer` per sprite that this layer's icons come from. Each holds every label row, so
    * an icon has the same row index, and so the same placement slot, as its own label. Rows whose
@@ -1607,6 +1734,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             new IconLayer({
               ...this.getSubLayerProps({id: getUniqueId(`icons-${atlas.id}${idSuffix}`)}),
               ...props,
+              data: rows
+                ? labelRows
+                : this.getIconData(atlas, JSON.stringify(iconTriggers), getAngle),
               iconMapping: atlas.mapping,
               getIcon: ((_: LabelRow, {index}: {index: number}) =>
                 isOwnRow(index) ? icons[index]!.name : null) as any,
@@ -3460,17 +3590,50 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // Whether the glyph store refused a font stack of a tile (see `TileRows.refusedGeneration`).
     let refusedAny = false;
     const generation = this.props.glyphs?.generation;
+    const placement = this.getSymbolPlacement();
+    const atlas =
+      this.props.spriteAtlases?.length === 1 &&
+      this.getStyleProperty('icon-image') &&
+      ((isLinePlacement(placement) && !this.getStyleProperty('text-field')) ||
+        (placement === 'point' &&
+          !this.getStyleProperty('text-variable-anchor') &&
+          !this.getStyleProperty('text-variable-anchor-offset') &&
+          this.getIconTextFit() === 'none'))
+        ? this.props.spriteAtlases[0]
+        : undefined;
+    // A text-only line has no sprite atlas. Its anchors depend on the measured
+    // font advances. Keep view-dependent glyph turns and collision slots live.
+    const viewport = this.context?.viewport;
+    const textLine =
+      isLinePlacement(placement) &&
+      !this.getStyleProperty('icon-image') &&
+      Boolean(this.getStyleProperty('text-field')) &&
+      !this.getStyleProperty('text-font')?.isFeatureDependent &&
+      this.props.styleLayer?.layout?.['text-field']?.[0] !== 'format' &&
+      !isGlobeViewport(viewport) &&
+      !isGeographicFirstPersonViewport(viewport) &&
+      this.context?.device?.type !== 'webgpu';
+    const revision = textLine ? this.getLineGlyphWidthsRevision()() : 0;
+    // A feature array can outlive the glyph stack that supplied its line advances.
+    // Compare the version by identity. Serializing it into the anchor key loses that identity.
+    const metricVersion = textLine && this.props.glyphs
+      ? getGlyphMetricVersion(this.props.glyphs)
+      : undefined;
     const tileRows = tiles.map(tile => {
       const {x, y, z} = tile.index;
       const tileKey = getTileKey(x, y, z);
       this.placingTile = tile;
       try {
-        const anchorKey = this.getAnchorKey(geographic);
+        const inputs = this.getAnchorKey(geographic);
+        const anchorKey = textLine ? JSON.stringify([inputs, revision]) : inputs;
         const glyphKey = this.getGlyphKey();
         const cached = previous.get(tileKey);
         if (
           cached &&
           cached.features === tile.features &&
+          cached.labelBlock?.atlas === atlas &&
+          cached.labelBlock?.metricVersion === metricVersion &&
+          (!cached.labelBlock || cached.glyphKey === glyphKey) &&
           cached.anchorKey === anchorKey &&
           cached.tile === tile.tile &&
           // Rows placed while the store refused font stacks are placed again once it may not.
@@ -3510,12 +3673,37 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           // kept across a change of text or font would draw the new text without its glyphs.
           if (cached) {
             next.set(tileKey, cached);
-            return cached.glyphKey === glyphKey ? cached.rows : [];
+            const sameGlyphs =
+              cached.glyphKey === glyphKey && cached.labelBlock?.metricVersion === metricVersion;
+            return sameGlyphs ? cached.rows : [];
           }
           return [];
         }
-        let rows = this.getLabelData(this.withoutRefusedLabels(tile.features, refused), geographic);
-        if (!geographic) {
+        // A refused font can omit features and change the source indices.
+        const eligible = (atlas || textLine) && !refused.size;
+        const key = eligible ? JSON.stringify([tileKey, anchorKey, glyphKey]) : '';
+        const styles = eligible ? labelBlocks.get(tile.features) : undefined;
+        const previousBlocks = styles?.get(this.id);
+        // A style ID can change on each style replacement. Refresh its position on hits too.
+        if (styles && previousBlocks) {
+          styles.delete(this.id);
+          styles.set(this.id, previousBlocks);
+        }
+        const blocks = previousBlocks?.[0]?.metricVersion === metricVersion
+          ? previousBlocks || []
+          : [];
+        const hit = blocks.findIndex(block => block.key === key && block.atlas === atlas);
+        let labelBlock: LabelBlock | undefined = blocks[hit];
+        if (hit > 0) {
+          blocks.splice(hit, 1);
+          blocks.unshift(labelBlock);
+        }
+        let rows = labelBlock
+          ? labelBlock.anchors.map(({row, index}) =>
+              this.getSubLayerRow({...row}, tile.features[index], index)
+            )
+          : this.getLabelData(this.withoutRefusedLabels(tile.features, refused), geographic);
+        if (!labelBlock && !geographic) {
           const scale = 2 ** z;
           rows = rows
             .filter(row => isInsideBounds(row.position, TILE_SQUARE))
@@ -3524,12 +3712,31 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
               return {...row, position: worldToLngLat(world), world};
             });
         }
+        if (eligible && !labelBlock) {
+          const anchors = rows.map(({__source, ...row}) => ({row, index: __source!.index}));
+          labelBlock = {key, atlas, anchors, metricVersion};
+          const cache = styles || new Map<string, LabelBlock[]>();
+          cache.set(this.id, [labelBlock, ...blocks.slice(0, MAX_PLACEMENTS_PER_STYLE - 1)]);
+          if (cache.size > MAX_LABEL_STYLES_PER_TILE) {
+            const oldest = cache.keys().next();
+            if (!oldest.done) cache.delete(oldest.value);
+          }
+          if (!styles) {
+            labelBlocks.set(tile.features, cache);
+          }
+        }
+        if (labelBlock && (textLine || placement === 'point')) {
+          for (let i = 0; i < rows.length; i++) {
+            bindLabelAnchor(rows[i], labelBlock.anchors[i]);
+          }
+        }
         if (tile.tile) {
           for (const row of rows) {
             (row as any).__tile = tile.tile;
           }
         }
         const entry = {
+          labelBlock,
           features: tile.features,
           anchorKey,
           glyphKey,
@@ -4349,6 +4556,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       // Icons draw under their labels.
       const icons = this.getRowIcons();
       layers.push(...this.renderIconLayers(icons));
+      if (
+        this.props.tiles &&
+        this.getStyleProperty('icon-image') &&
+        !this.getStyleProperty('text-field')
+      ) {
+        return layers;
+      }
       const font = this.getFont();
       // While the sprites load, every row is taken to have its icon (see `spriteAtlases`).
       const spritesLoading = this.props.spriteAtlases === null;
@@ -4455,6 +4669,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             new LabelTextLayer({
               ...this.getSubLayerProps({id: `text${idSuffix}`}),
               ...textProps,
+              ...(!rows && this.getPointTextConstants()),
               outlineWidth: halo?.outlineWidth ?? 0,
               outlineColor: (halo?.outlineColor ?? [0, 0, 0, 0]) as any,
               textHaloBlurGamma: halo?.outlineBlur ?? 0,

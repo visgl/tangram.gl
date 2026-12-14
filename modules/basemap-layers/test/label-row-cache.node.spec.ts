@@ -6,7 +6,7 @@
 import {describe, expect, test, vi} from 'vitest';
 import {_MultiIconLayer as MultiIconLayer} from '@deck.gl/layers';
 import {MVTLabelLayer, type MVTLabelLayerProps} from '../src/mvt-label-layer.ts';
-import {LabelTextLayer} from '../src/label-text-layer.ts';
+import {bindLabelAnchor, LabelTextLayer} from '../src/label-text-layer.ts';
 import {getCompiledStyleProperty} from '../src/style-expression.ts';
 
 /** Runs `updateState` outside deck.gl, carrying state over as deck.gl does between updates. */
@@ -173,6 +173,24 @@ describe('label layouts', () => {
   }
   const info = {index: 0, data: [], target: []} as any;
 
+  test('shares the layout of a restored point only for matching inputs', () => {
+    const anchor = {};
+    const atlas = {baselineOffset: 2};
+    const a = {text: 'ab'};
+    const b = {...a};
+    bindLabelAnchor(a, anchor);
+    bindLabelAnchor(b, anchor);
+    const first = textLayer({}, atlas);
+    const second = textLayer({}, atlas);
+    const layout = first.transformParagraph(a, info);
+    expect(second.transformParagraph(b, info)).toBe(layout);
+    expect(second.getBoundingRect(b, info)).toEqual(first.getBoundingRect(a, info));
+    expect(textLayer().transformParagraph(b, info)).not.toBe(layout);
+    expect(textLayer({getLetterSpacing: 1}, atlas).transformParagraph(b, info)).not.toBe(layout);
+    b.text = 'abc';
+    expect(second.transformParagraph(b, info).size[0]).toBeGreaterThan(layout.size[0]);
+  });
+
   test('are kept while the text and layout inputs do not change', () => {
     const layer = textLayer();
     const row = {text: 'ab'};
@@ -261,7 +279,8 @@ describe('label characters', () => {
 
   /** The `instanceIconDefs` of `rows` as `layer` packs them. */
   function pack(layer: any, rows: any[]): Float32Array {
-    layer.props = {...layer.props, data: rows};
+    // The async props can be inherited. Keep them when replacing the rows.
+    layer.props = {...layer.props, iconMapping: layer.props.iconMapping, iconAtlas: layer.props.iconAtlas, data: rows};
     const starts = [0];
     for (const row of rows) {
       starts.push(starts[starts.length - 1] + Array.from(row.text).length);
@@ -279,6 +298,25 @@ describe('label characters', () => {
     {text: 'ab', offsets: [0, 1, 10, 1]},
     {text: 'c', offsets: [3, 4]}
   ];
+
+  test('reuses point glyphs across textures and checks the mapping and offsets', () => {
+    const anchor = {};
+    const first = getRows()[0];
+    const second = {...first};
+    bindLabelAnchor(first, anchor);
+    bindLabelAnchor(second, anchor);
+    const expected = pack(charactersLayer(CharactersLayer, [first]), [first]);
+    const layer = charactersLayer(CharactersLayer, [second], {iconAtlas: 'replacement'});
+    const getDef = vi.spyOn(layer, 'getInstanceIconDef');
+    expect(pack(layer, [second])).toEqual(expected);
+    expect(getDef).not.toHaveBeenCalled();
+    second.offsets = [1, 3, 11, 3];
+    expect(pack(layer, [second])).toEqual(pack(charactersLayer(MultiIconLayer, [second]), [second]));
+    expect(getDef).toHaveBeenCalledTimes(2);
+    layer.props = {...layer.props, iconMapping: {...mapping}};
+    pack(layer, [second]);
+    expect(getDef).toHaveBeenCalledTimes(4);
+  });
 
   test('are packed as by MultiIconLayer', () => {
     const rows = getRows();
