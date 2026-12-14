@@ -468,6 +468,9 @@ export class GapCapOffsetExtension extends PathStyleExtension {
       return props;
     }
     const {getOffset, getGapEdge, updateTriggers} = props;
+    // Constant paint gives both accessors the same tuple. Keep its numbers at the top
+    // level so deck.gl can compare them when a zoom step creates a new tuple.
+    const {getOffset: offsetTrigger, getGapEdge: edgeTrigger} = updateTriggers;
     const packed: Accessor<unknown, [number, number]> = (feature, info) => [
       typeof getOffset === 'function' ? getOffset(feature, info) : getOffset,
       typeof getGapEdge === 'function' ? getGapEdge(feature, info) : getGapEdge
@@ -477,7 +480,10 @@ export class GapCapOffsetExtension extends PathStyleExtension {
       getOffset: packed,
       updateTriggers: {
         ...updateTriggers,
-        getOffset: [updateTriggers.getOffset, updateTriggers.getGapEdge]
+        getOffset:
+          Array.isArray(offsetTrigger) && (edgeTrigger === undefined || edgeTrigger === offsetTrigger)
+            ? offsetTrigger
+            : [offsetTrigger, edgeTrigger]
       }
     };
   }
