@@ -116,7 +116,10 @@ export class LabelIconLayer<DataT = unknown, ExtraProps extends {} = {}> extends
     if (this.context.device.type !== 'webgpu') {
       return shaders;
     }
-    let source = withGlobeHorizonWGSL(shaders.source);
+    // Both shaders flip pixelOffset.y after rotation. Use the GLSL rotation before that flip.
+    let source = patchIconShader(withGlobeHorizonWGSL(shaders.source), [
+      [/mat2x2<f32>\(vec2<f32>\(c, s\), vec2<f32>\(-s, c\)\)/, 'mat2x2<f32>(c, -s, s, c)']
+    ]);
     if (this.props.extensions.some(extension => extension instanceof SdfIconExtension)) {
       source = patchIconShader(source, SDF_ICON_WGSL_PATCHES);
     }
