@@ -407,6 +407,9 @@ describe('vector tiles across a switch between map and globe views', () => {
       views: new MapView({id: 'view'}),
       initialViewState: {longitude: 0, latitude: 0, zoom: 0},
       layers: [getBasemap('map')],
+      // Keep drawing until the loaded tile is visible. A frame that finishes loading
+      // the tile can precede the first frame that draws it.
+      _animate: true,
       onAfterRender: () => {
         const layers = (deck as any)?.layerManager?.getLayers() || [];
         if (!onFrame || !layers.length || layers.some((layer: any) => !layer.isLoaded)) {

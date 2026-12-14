@@ -9,6 +9,7 @@
 import {Deck, OrthographicView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test} from 'vitest';
+import {LabelIconLayer} from '../src/globe-horizon-extension';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
 import {getSharedTextureCount} from '../src/shared-texture';
 import type {SpriteAtlas} from '../src/sprite';
@@ -107,7 +108,7 @@ describe('shared label textures', () => {
         .map(layer => layer.getAttributeManager() && layer.state.iconManager.getTexture());
     // The glyphs of each text layer, and the icon layers.
     const glyphTextures = atlasOf(layer => layer.id.endsWith('-characters'));
-    const iconTextures = atlasOf(layer => layer.constructor.layerName === 'IconLayer');
+    const iconTextures = atlasOf(layer => layer instanceof LabelIconLayer);
     expect(glyphTextures).toHaveLength(2);
     expect(glyphTextures[0]).toBeTruthy();
     expect(glyphTextures[1]).toBe(glyphTextures[0]);
