@@ -4,6 +4,7 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {LayerExtension, WebMercatorViewport} from '@deck.gl/core';
+import {worldToLngLat} from '@math.gl/geospatial/web-mercator';
 import {ScatterplotLayer} from '@deck.gl/layers';
 import {describe, expect, test, vi} from 'vitest';
 import {CircleBlurExtension, CircleTranslateExtension} from '../src/circle-layer.ts';
@@ -29,11 +30,15 @@ function render(
   zoom = 12,
   {
     mode = 'map',
+    bbox,
+    geoJson = false,
     extensions,
     webgpu = false,
     styleProps
   }: {
     mode?: 'map' | 'globe';
+    geoJson?: boolean;
+    bbox?: {west: number; north: number; east: number; south: number};
     extensions?: unknown[];
     webgpu?: boolean;
     styleProps?: Record<string, unknown>;
@@ -44,7 +49,11 @@ function render(
     mode,
     zoom,
     styleLayerProps: styleProps ? new Map([[layers[0], styleProps]]) : undefined,
-    styleDefinition: {version: 8, sources: SOURCES, layers} as any
+    styleDefinition: {
+      version: 8,
+      sources: geoJson ? {tiles: {type: 'geojson', data: {type: 'FeatureCollection', features: []}}} : SOURCES,
+      layers
+    } as any
   }).find(layer => layer.id === 'test-tiles');
   return (
     vectorLayer?.props
@@ -54,7 +63,7 @@ function render(
         extensions,
         // As the vector tile layer tells its tiles on WebGPU.
         ...(webgpu ? {webgpuDevice: true} : {}),
-        tile: {index: {x: 0, y: 0, z: 12}}
+        tile: {index: {x: 0, y: 0, z: 12}, bbox}
       })
       .filter(Boolean) ?? []
   );
@@ -271,6 +280,52 @@ describe('circle layers', () => {
       expect(datum.geometry).toBe(multi.geometry);
     }
     expect(render([circle()], other)).toEqual([]);
+  });
+
+  test('a globe tile owns the west and north edges of its point and multipoint data', () => {
+    const bbox = {west: 0, north: 10, east: 10, south: 0};
+    const corner = point({}, [0, 10]);
+    const multi = {
+      ...point(),
+      geometry: {type: 'MultiPoint', coordinates: [[5, 5], [10, 4], [4, 0], [-1, 2], [2, 11]]}
+    };
+    const features = [corner, multi, point({}, [11, 3])];
+    const layer = circle();
+    const draw = (mode: 'globe' | 'map', bounds = bbox) =>
+      render([layer], features, 12, {mode, bbox: bounds})[0]?.props;
+    const tile = draw('globe');
+    expect(tile.data.map(tile.getPosition)).toEqual([[0, 10], [5, 5]]);
+    expect(tile.data[0]).toBe(corner);
+    expect(tile.data[1].geometry).toBe(multi.geometry);
+    expect(draw('globe').data).toBe(tile.data);
+    expect(draw('map').data).toHaveLength(7);
+    const east = draw('globe', {...bbox, west: 10, east: 20});
+    expect(east.data.map(east.getPosition)).toEqual([[10, 4], [11, 3]]);
+    expect(draw('globe', {...bbox, west: 20, east: 30})).toBeUndefined();
+  });
+
+  test('a vector tile keeps centers on all four outer world edges', () => {
+    // The tile header and the MVT decoder use different inverse Mercator formulas.
+    const limit = Math.atan(Math.sinh(Math.PI)) * (180 / Math.PI);
+    const bbox = {west: -180, east: 180, north: limit, south: -limit};
+    const features = [[0, 256], [512, 256], [256, 512], [256, 0], [256, 0.001]].map(
+      xy => point({}, worldToLngLat(xy))
+    );
+    const [tile] = render([circle()], features, 0, {mode: 'globe', bbox});
+    expect(tile.props.data).toEqual(features);
+    const [corner] = render([circle()], [point({}, [180, -limit]), point({}, [180.01, -limit]), point({}, [170, -limit - 0.01])], 1, {
+      mode: 'globe', bbox: {west: 0, east: 180, north: 0, south: -limit}
+    });
+    expect(corner.props.data.map(corner.props.getPosition)).toEqual([[180, -limit]]);
+  });
+
+  test('the GeoJSON tiler supplies both antimeridian copies, so only the west copy draws', () => {
+    const bbox = {west: -180, east: 180, north: 0, south: -10};
+    const layer = circle();
+    delete layer['source-layer'];
+    const points = [point({}, [-180, 0]), point({}, [180, 0])];
+    const [tile] = render([layer], points, 0, {mode: 'globe', bbox, geoJson: true});
+    expect(tile.props.data.map(tile.props.getPosition)).toEqual([[-180, 0]]);
   });
 
   test.each(['Point', 'MultiPoint'])('reuses %s data across zoom steps', type => {
