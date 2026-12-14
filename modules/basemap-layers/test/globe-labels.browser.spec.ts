@@ -331,7 +331,8 @@ function expectBoxAt(image: ImageData, viewport: any): void {
   expect(inside).toBeGreaterThan(50);
 }
 
-describe('vector tiles across a switch between map and globe views', () => {
+// The headless project checks tile reuse. The rendering project checks label visibility.
+describe.skipIf(typeof __TEST_DEVICE__ !== 'undefined')('vector tiles across a switch between map and globe views', () => {
   // Tiles decode once, to tile-local coordinates, into a cache the basemap owns. A view switch
   // converts them for the new view: drawn in tile coordinates on a map, in longitude/latitude on
   // a globe. It neither fetches nor decodes them again.
@@ -407,9 +408,6 @@ describe('vector tiles across a switch between map and globe views', () => {
       views: new MapView({id: 'view'}),
       initialViewState: {longitude: 0, latitude: 0, zoom: 0},
       layers: [getBasemap('map')],
-      // Keep drawing until the loaded tile is visible. A frame that finishes loading
-      // the tile can precede the first frame that draws it.
-      _animate: true,
       onAfterRender: () => {
         const layers = (deck as any)?.layerManager?.getLayers() || [];
         if (!onFrame || !layers.length || layers.some((layer: any) => !layer.isLoaded)) {

@@ -47,7 +47,8 @@ export default getVitestConfig({
           'modules/basemap-layers/test/pattern-crossfade.browser.spec.ts',
           'modules/basemap-layers/test/label-text-layer.browser.spec.ts',
           'modules/basemap-layers/test/line-label-keep-upright.browser.spec.ts',
-          'modules/basemap-layers/test/globe-labels.browser.spec.ts'
+          'modules/basemap-layers/test/globe-labels.browser.spec.ts',
+          'modules/basemap-layers/test/shared-texture.browser.spec.ts'
         ],
         fileParallelism: false,
         testTimeout: 45000,
