@@ -159,6 +159,10 @@ vec4 zoomPaint_color(vec4 color, int row) {
 `;
 
 /** Reads the style part from its own vertex input. */
+const TILE_PART = /* glsl */ `
+in vec4 instancePathTile;
+#define ZOOM_PAINT_PART instancePathTile.x
+`;
 const STYLE_PART = /* glsl */ `
 in float instanceStyleParts;
 #define ZOOM_PAINT_PART instanceStyleParts
@@ -196,7 +200,7 @@ export function packZoomPaintColor(color: number[]): [number, number] {
 }
 
 /** Applies per-part widths and colors to a path or flat polygon. */
-function createPaintPlugin(path: boolean, composite = false, packed = false) {
+function createPaintPlugin(path: boolean, composite = false, packed = false, tiled = false) {
   const colorRow = path ? ZOOM_PAINT_LINE_COLOR_ROW : ZOOM_PAINT_FILL_COLOR_ROW;
   const nextColor = path ? 'ZOOM_PAINT_NEXT_COLOR' : 'nextFillColors';
   const colorFactor = path ? 'g' : 'b';
@@ -204,7 +208,7 @@ function createPaintPlugin(path: boolean, composite = false, packed = false) {
     ...zoomPaintModule,
     inject: {
       'vs:#decl':
-        (packed ? PACKED_PATH_NEXT : STYLE_PART) +
+        (packed ? PACKED_PATH_NEXT : tiled ? TILE_PART : STYLE_PART) +
         DECLARATIONS +
         (path && composite ? 'float zoomPaint_currentWidth;\n' : '') +
         (composite && !packed ? (path ? PATH_NEXT : 'in vec4 nextFillColors;') : ''),
@@ -257,8 +261,8 @@ function createPaintPlugin(path: boolean, composite = false, packed = false) {
 }
 
 /** WebGPU paint for flat polygons, their outlines and paths with continuous paint. */
-function createPaintPluginWGSL(path: boolean, composite = false, packed = false): ShaderPlugin {
-  const part = packed ? 'instanceNextDashedPaint.x' : 'instanceStyleParts';
+function createPaintPluginWGSL(path: boolean, composite = false, packed = false, tiled = false): ShaderPlugin {
+  const part = tiled ? 'instancePathTile.x' : packed ? 'instanceNextDashedPaint.x' : 'instanceStyleParts';
   const width = packed ? 'instanceNextDashedPaint.y' : 'instanceNextLineWidths';
   const color = packed ? 'zoomPaint_unpackColor(instanceNextDashedPaint.zw)' :
     path ? 'instanceNextLineColors' : 'nextFillColors';
@@ -266,7 +270,7 @@ function createPaintPluginWGSL(path: boolean, composite = false, packed = false)
     `textureLoad(zoomPaintTexture, vec2<i32>(i32(${part} + 0.5), ${row}), 0)`;
   const vertexInputs: NonNullable<ShaderPlugin['vertexInputs']> = packed
     ? {instanceNextDashedPaint: 'vec4<f32>'}
-    : {instanceStyleParts: 'f32'};
+    : tiled ? {instancePathTile: 'vec4<f32>'} : {instanceStyleParts: 'f32'};
   if (composite && !packed) {
     if (path) {
       vertexInputs.instanceNextLineWidths = 'f32';
@@ -333,6 +337,8 @@ fn zoomPaint_unpackColor(bytes: vec2<f32>) -> vec4<f32> {
 const COMPOSITE_PATH_PLUGIN_WGSL = createPaintPluginWGSL(true, true);
 const PACKED_PATH_PLUGIN_WGSL = createPaintPluginWGSL(true, true, true);
 const COMPOSITE_POLYGON_PLUGIN_WGSL = createPaintPluginWGSL(false, true);
+const MAP_PATH_WGSL = createPaintPluginWGSL(true, false, false, true);
+const MAP_PATH = createPaintPlugin(true, false, false, true);
 const PATH_PLUGIN_WGSL = createPaintPluginWGSL(true);
 const POLYGON_PLUGIN_WGSL = createPaintPluginWGSL(false);
 
@@ -402,6 +408,9 @@ export class ZoomPaintExtension extends LayerExtension<{composite: boolean; pack
       return null;
     }
     const {composite, packedPath} = extension.opts;
+    if (type === 'path' && !composite && 'getPathTile' in this.props) {
+      return {plugins: [this.context.device.type === 'webgpu' ? MAP_PATH_WGSL : MAP_PATH]};
+    }
     if (this.context?.device?.type === 'webgpu') {
       if (composite) {
         const pathPlugin = packedPath ? PACKED_PATH_PLUGIN_WGSL : COMPOSITE_PATH_PLUGIN_WGSL;
@@ -429,7 +438,9 @@ export class ZoomPaintExtension extends LayerExtension<{composite: boolean; pack
       ? {
           instanceNextDashedPaint: {size: 4, stepMode: 'instance', accessor: 'getNextDashedPaint'}
         }
-      : {
+      : type === 'path' && !composite && 'getPathTile' in layer.props
+        ? {instancePathTile: {size: 4, stepMode: 'instance', accessor: 'getPathTile'}}
+        : {
           instanceStyleParts: {size: 1, stepMode: 'dynamic', accessor: 'getStylePart', defaultValue: 0}
         };
     if (composite && !packed) {
@@ -442,7 +453,7 @@ export class ZoomPaintExtension extends LayerExtension<{composite: boolean; pack
     }
     const attributes = manager.getAttributes();
     const removed = [
-      'instanceNextDashedPaint', 'instanceStyleParts', 'instanceNextLineWidths',
+      'instanceNextDashedPaint', 'instancePathTile', 'instanceStyleParts', 'instanceNextLineWidths',
       'instanceNextLineColors', 'nextFillColors'
     ].filter(name => attributes[name] && !desired[name]);
     const added = Object.entries(desired).filter(([name]) => !attributes[name]);

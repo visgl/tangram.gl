@@ -8,6 +8,7 @@ import {SharedMVTLayer, SharedTile2DLayer, SharedTileset2D} from '@deck.gl-commu
 import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport} from './projected-viewport';
 import {getTileFeaturesInLngLat} from './projected-tile-data';
+import {MapPathBatches, getPathOwner, getPathDraw} from './map-path-batches';
 import {PersistentFillLayer} from './persistent-fill-layer';
 import type {FillTile} from './fill-ranges';
 import {getFillOutlineRows, getFillRings} from './fill-rings';
@@ -1675,6 +1676,7 @@ class StyledMVTLayer extends SharedMVTLayer {
     /** The inputs of the persistent fills. Only actual outline layers enter the tile cache. */
     tileMapFills?: Map<string, MapTileFills>;
     mapFillLayers?: Map<string, PersistentFillLayer>;
+    mapPaths?: MapPathBatches;
     /** Hidden tiles whose sublayers were kept rather than regenerated, by tile id. */
     staleTiles?: Set<string>;
     /** The tile object each id stood for at the last render (see `forgetRemovedTiles`). */
@@ -1752,6 +1754,7 @@ class StyledMVTLayer extends SharedMVTLayer {
       this.state.tileHeatmapPoints?.clear();
       this.state.tileMapFills?.clear();
       this.state.mapFillLayers = undefined;
+      this.state.mapPaths = undefined;
     }
   }
 
@@ -1786,6 +1789,7 @@ class StyledMVTLayer extends SharedMVTLayer {
     if (useMapFills !== Boolean(this.state.tileMapFills)) {
       this.state.tileMapFills = useMapFills ? new Map() : undefined;
       this.state.mapFillLayers = undefined;
+      this.state.mapPaths = undefined;
       tileLayers.clear();
       this.state.keptTileLayers.clear();
       this.state.staleTiles!.clear();
@@ -1814,8 +1818,10 @@ class StyledMVTLayer extends SharedMVTLayer {
     if (!Array.isArray(layers)) {
       return layers;
     }
+    const sorted = sortTileSubLayers([this.collectMapFills(tiles), ...(layers as (Layer[] | null)[])]);
+    const paths = useMapFills ? (this.state.mapPaths ??= new MapPathBatches()) : null;
     return [
-      ...sortTileSubLayers([this.collectMapFills(tiles), ...(layers as (Layer[] | null)[])]),
+      ...(paths ? paths.collect(sorted, tile => this.isTileShown(tile), isSameProps) : sorted),
       ...this.renderHeatmapLayers(tiles),
       ...this.renderLabelLayers(tiles)
     ];
@@ -2134,6 +2140,12 @@ class StyledMVTLayer extends SharedMVTLayer {
    * the recorded features are tile-local, on a globe in longitude/latitude.
    */
   getPickingInfo(params: any): any {
+    const owner = getPathOwner(params.sourceLayer, params.info.index);
+    if (owner) {
+      params.info.index = owner.index;
+      params.info.object = owner.object;
+      params = {...params, sourceLayer: owner.layer};
+    }
     const {sourceLayer} = params;
     // The index of the picked feature in the sublayer's data.
     const index: number = params.info.index;
@@ -2366,6 +2378,11 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   deferredZoomPaint?: boolean;
 }> {
   static layerName = 'StyledGeoJsonLayer';
+
+  get isLoaded(): boolean {
+    return getPathDraw(this)?.isLoaded ?? super.isLoaded;
+  }
+
   static defaultProps = {...GeoJsonLayer.defaultProps, drawsLineStrings: true};
 
   protected getSubLayerClass<T extends Layer>(id: string, defaultClass: _ConstructorOf<T>): _ConstructorOf<T>;

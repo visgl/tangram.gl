@@ -141,7 +141,7 @@ function nextFrame(): Promise<ImageData> {
 async function render(
   apart: boolean,
   repeat: boolean
-): Promise<{image: ImageData; sublayers: number; fillStyles: string[]}> {
+): Promise<{image: ImageData; sublayers: number; fillStyles: string[]; lineStyles: string[][]}> {
   cleanup();
   parent = document.createElement('div');
   document.body.append(parent);
@@ -166,7 +166,10 @@ async function render(
   const fillStyles = layers
     .filter(layer => layer.constructor.layerName === 'PersistentFillLayer')
     .map(layer => layer.props.styleLayerIds[0]);
-  return {image, sublayers, fillStyles};
+  const lineStyles = layers
+    .filter(layer => layer.constructor.layerName === 'StyledGeoJsonLayer' && layer.props.stroked)
+    .map(layer => layer.props.styleLayerIds);
+  return {image, sublayers, fillStyles, lineStyles};
 }
 
 function countDifferent(a: ImageData, b: ImageData): number {
@@ -202,8 +205,12 @@ describe('style layers drawn in one sublayer', () => {
     const batched = await render(false, false);
     expect(apart.fillStyles).toEqual(['park', 'water']);
     expect(batched.fillStyles).toEqual(['park', 'water']);
-    // Only the lines remain in the tile sublayers. Each tile has three lines or one batch.
-    expect(apart.sublayers).toBe(12);
+    // The casing and rail each share one draw across all four tiles. The road color
+    // depends on the feature, so each tile keeps its road or its combined line pass.
+    expect(apart.lineStyles).toEqual([
+      ['casing'], ['road'], ['road'], ['road'], ['road'], ['rail']
+    ]);
+    expect(apart.sublayers).toBe(6);
     expect(batched.sublayers).toBe(4);
     expect(countDifferent(apart.image, reference.image)).toBe(0);
     expect(countDifferent(batched.image, reference.image)).toBe(0);
