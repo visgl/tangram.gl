@@ -259,6 +259,13 @@ describe('MVTLabelLayer line placement', () => {
     const webgpu = draw(15, {}, 0, 'webgpu');
     expect(webgpu.build).not.toHaveBeenCalled();
     expect(webgpu.rows.map(row => row.position)).toEqual(first.rows.map(row => row.position));
+    // Five distinct placements fit. A sixth displaces the least recently used one.
+    for (const spacing of [201, 202, 203, 204, 205]) {
+      expect(draw(15, {'symbol-spacing': spacing}).build).toHaveBeenCalledOnce();
+    }
+    expect(draw(15, {'symbol-spacing': 201}).build).not.toHaveBeenCalled();
+    expect(draw(15, {'symbol-spacing': 206}).build).toHaveBeenCalledOnce();
+    expect(draw(15, {'symbol-spacing': 202}).build).toHaveBeenCalledOnce();
   });
 
   test('places rows along the line in pixels at the tile zoom, with the line direction', () => {

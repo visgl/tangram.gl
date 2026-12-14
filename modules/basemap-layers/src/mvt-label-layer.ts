@@ -284,10 +284,11 @@ type TileRows = {
   refusedGeneration?: number;
 };
 
-// A tile can leave the style zoom range and lose its layer. Keep four placements
+// A tile can leave the style zoom range and lose its layer. Keep five road placements and four other placements
 // per feature array and style layer in order of use. Never retain a deck.gl row's parent layer here.
 const MAX_LABEL_STYLES_PER_TILE = 16;
 const MAX_PLACEMENTS_PER_STYLE = 4;
+const MAX_LINE_TEXT_PLACEMENTS = 5;
 type LabelBlock = {
   key: string;
   metricVersion?: object;
@@ -3715,7 +3716,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           const anchors = rows.map(({__source, ...row}) => ({row, index: __source!.index}));
           labelBlock = {key, atlas, anchors, metricVersion};
           const cache = styles || new Map<string, LabelBlock[]>();
-          cache.set(this.id, [labelBlock, ...blocks.slice(0, MAX_PLACEMENTS_PER_STYLE - 1)]);
+          const limit = textLine ? MAX_LINE_TEXT_PLACEMENTS : MAX_PLACEMENTS_PER_STYLE;
+          cache.set(this.id, [labelBlock, ...blocks.slice(0, limit - 1)]);
           if (cache.size > MAX_LABEL_STYLES_PER_TILE) {
             const oldest = cache.keys().next();
             if (!oldest.done) cache.delete(oldest.value);
