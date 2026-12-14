@@ -236,14 +236,26 @@ export const LABEL_EDGE_DEVICE_PIXELS = 0.84;
  */
 const labelEdgeUniforms = {
   name: 'labelEdge',
+  source: /* wgsl */ `
+struct LabelEdgeUniforms {
+  distancePerAtlasPixel: f32,
+  foreshortening: f32,
+  capped: f32,
+  blur: f32,
+  blurCapped: f32,
+};
+@group(0) @binding(auto) var<uniform> labelEdge: LabelEdgeUniforms;
+`,
   fs: /* glsl */ `\
 layout(std140) uniform labelEdgeUniforms {
   float distancePerAtlasPixel;
   float foreshortening;
   float capped;
+  float blur;
+  float blurCapped;
 } labelEdge;
 `,
-  uniformTypes: {distancePerAtlasPixel: 'f32', foreshortening: 'f32', capped: 'f32'}
+  uniformTypes: {distancePerAtlasPixel: 'f32', foreshortening: 'f32', capped: 'f32', blur: 'f32', blurCapped: 'f32'}
 } as const;
 
 /** The cosine of 89 degrees: no label is foreshortened more, so the factor stays positive. */
@@ -330,14 +342,35 @@ if (sdf.enabled) {
       }
     }`;
 
+// The WGSL shader has one source for both stages. Replace only the SDF branch.
+const SDF_EDGES_WGSL = /if \(sdf.enabled > 0\.5\) \{[\s\S]*?\}(?= else if \(inp.vColorMode)/;
+const LABEL_SDF_EDGES_WGSL = /* wgsl */ `
+if (sdf.enabled > 0.5) {
+    let distance = alpha;
+    let atlasPixel = inp.vTextureCoords * vec2<f32>(textureDimensions(iconsTexture));
+    let unpitched = ${LABEL_EDGE_DEVICE_PIXELS.toFixed(2)} * length(dpdx(atlasPixel)) * labelEdge.distancePerAtlasPixel;
+    let fillGamma = select(unpitched, min(sdf.gamma, unpitched), labelEdge.capped > 0.5) / labelEdge.foreshortening;
+    alpha = smoothstep(sdf.buffer - fillGamma, sdf.buffer + fillGamma, distance);
+    if (sdf.outlineBuffer > 0.0 && sdf.outlineBuffer < sdf.buffer) {
+      let limit = sdf.outlineBuffer - 4.0 / 255.0;
+      let edge = min(unpitched / labelEdge.foreshortening, max(sdf.gamma, limit));
+      var gamma = edge + labelEdge.blur / labelEdge.foreshortening;
+      if (labelEdge.blurCapped > 0.5) {
+        gamma = max(edge, min(gamma, limit));
+      }
+      color = sdf.outlineColor;
+      let outer = smoothstep(sdf.outlineBuffer - gamma, sdf.outlineBuffer + gamma, distance);
+      alpha = min(outer, 1.0 - smoothstep(sdf.buffer, sdf.buffer + 2.0 * gamma, distance));
+    }
+  }`;
+
 /**
  * The character layer of a `LabelTextLayer`. `TextLayer` packs, for every character of every
  * label, its place in the font atlas and its offset in the label, whenever the layer's data
  * changes. The packed values of each label are kept, and reused while its text, character offsets
  * and font atlas are the same, so the labels a layer held before are not packed again.
  *
- * On WebGL it antialiases glyph and halo edges as MapLibre GL JS (see `LABEL_SDF_EDGES`). The
- * WebGPU shader keeps the edge calculation of `MultiIconLayer`.
+ * Both backends smooth glyph and halo edges as MapLibre GL JS does.
  */
 /** @internal Exported for tests. */
 export class LabelCharactersLayer extends MultiIconLayer<any> {
@@ -379,8 +412,12 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
       if (![clip, turn, position].every(part => source.includes(part))) {
         throw new Error('LabelCharactersLayer: the WGSL text vertex shader has changed');
       }
+      if (!SDF_EDGES_WGSL.test(iconShaders.source)) {
+        throw new Error(`${this.id}: MultiIconLayer WGSL distance field edges not found`);
+      }
       return {
         ...iconShaders,
+        modules: [...iconShaders.modules, labelEdgeUniforms],
         // Location 12 is reserved for collision priorities.
         source: withGlobeHorizonWGSL(source).replace(clip, `${clip}
   @location(13) instanceLineGlyphs: vec4<f32>,
@@ -392,7 +429,7 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
   } else {
     ${turn}
   }`)
-          .replace(position, `outp.position = select(pos, vec4<f32>(0.0, 0.0, 2.0, 1.0), inp.instanceLineGlyphs.w < -0.5);`)
+          .replace(position, `outp.position = select(pos, vec4<f32>(0.0, 0.0, 2.0, 1.0), inp.instanceLineGlyphs.w < -0.5);`).replace(SDF_EDGES_WGSL, LABEL_SDF_EDGES_WGSL)
       };
     }
     if (!SDF_EDGES.test(iconShaders.fs)) {
@@ -473,14 +510,18 @@ ${HIDE_CHARACTER_BEFORE}`
    * view is drawn.
    */
   draw(params: any): void {
-    if (this.context.device.type !== 'webgpu') {
-      const radius = Number((this.props as any).sdfRadius) || 12;
-      const foreshortening = getLabelForeshortening(this.context.viewport, this.props.billboard);
-      const capped = (this.props as any).sdfEdgeCapped === false ? 0 : 1;
-      this.setShaderModuleProps({
-        labelEdge: {distancePerAtlasPixel: 1 / radius, foreshortening, capped}
-      });
-    }
+    const radius = Number((this.props as any).sdfRadius) || 12;
+    const foreshortening = getLabelForeshortening(this.context.viewport, this.props.billboard);
+    const capped = (this.props as any).sdfEdgeCapped === false ? 0 : 1;
+    this.setShaderModuleProps({
+      labelEdge: {
+        distancePerAtlasPixel: 1 / radius,
+        foreshortening,
+        capped,
+        blur: (this.props as any).textHaloBlurGamma ?? 0,
+        blurCapped: (this.props as any).textHaloBlurCapped === false ? 0 : 1
+      }
+    });
     const {getLineGlyphs, getLineGlyphKey} = this.props as any;
     const attribute = this.getAttributeManager()?.attributes.instanceLineGlyphs;
     if (getLineGlyphs && getLineGlyphKey && attribute && !attribute.isConstant && attribute.value) {
@@ -530,6 +571,9 @@ ${HIDE_CHARACTER_BEFORE}`
         }
       }
     }
+    // deck.gl sets the glyph count on the outline model only. The WebGPU fill pass
+    // must draw the same glyphs, including when the text changes.
+    this.state.fillModel?.setInstanceCount(this.state.model!.instanceCount);
     super.draw(params);
   }
 
