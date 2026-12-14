@@ -13,8 +13,10 @@ import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
+import {setFillWorkerEnabled} from '../src/fill-worker';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
 import {isGlobeViewport} from '../src/is-globe-viewport';
+import {FixtureDeck} from './fixture-deck';
 import {encodeBoxTile} from './fixtures/mvt-test-tile';
 import {loadSpriteAtlases} from '../src/sprite';
 import type {SpriteAtlas} from '../src/sprite';
@@ -333,10 +335,17 @@ function expectBoxAt(image: ImageData, viewport: any): void {
 
 // The headless project checks tile reuse. The rendering project checks label visibility.
 describe.skipIf(typeof __TEST_DEVICE__ !== 'undefined')('vector tiles across a switch between map and globe views', () => {
+  afterEach(() => {
+    setFillWorkerEnabled(true);
+  });
+
   // Tiles decode once, to tile-local coordinates, into a cache the basemap owns. A view switch
   // converts them for the new view: drawn in tile coordinates on a map, in longitude/latitude on
   // a globe. It neither fetches nor decodes them again.
   test('switching from MapView to GlobeView draws the decoded tile in place, without a refetch', async () => {
+    // This test checks tile reuse across views. Prepare the single fill on the main thread
+    // so that the first map frame does not have to wait for the fill worker.
+    setFillWorkerEnabled(false);
     const tileBytes = encodeBoxTile(BOX);
     const requests = new Map<string, number>();
     let decodes = 0;
@@ -399,7 +408,7 @@ describe.skipIf(typeof __TEST_DEVICE__ !== 'undefined')('vector tiles across a s
     parent = document.createElement('div');
     document.body.append(parent);
     const mapFrame = nextRedFrame('MapView');
-    deck = new Deck({
+    deck = new FixtureDeck({
       parent,
       width: SIZE,
       height: SIZE,

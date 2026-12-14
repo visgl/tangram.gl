@@ -6,11 +6,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, type DeckProps, MapView} from '@deck.gl/core';
+import {type Deck, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer, type BasemapLayerProps} from '../src/basemap-layer';
 import {setFillWorkerEnabled} from '../src/fill-worker';
+import {FixtureDeck} from './fixture-deck';
 import {createStableFrameWait} from './stable-frame';
 
 // A tile that is hidden while the style changes, then shown again, draws as a fresh basemap draws
@@ -19,20 +20,6 @@ import {createStableFrameWait} from './stable-frame';
 const SIZE = 256;
 
 type ViewState = {longitude: number; latitude: number; zoom: number};
-
-// This test compares rendered pixels. It does not need the browser to present each frame.
-// Use a timer for this deck only. The animation loop still updates layers before every draw.
-class FixtureDeck extends Deck<MapView> {
-  constructor(props: DeckProps<MapView>) {
-    super(props);
-    this.animationLoop?.setProps({
-      animationFrameProvider: {
-        requestAnimationFrame: callback => window.setTimeout(() => callback(performance.now()), 16),
-        cancelAnimationFrame: id => window.clearTimeout(id)
-      }
-    });
-  }
-}
 
 let deck: Deck<any> | null = null;
 let parent: HTMLDivElement | null = null;
