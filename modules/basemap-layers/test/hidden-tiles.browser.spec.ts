@@ -10,6 +10,7 @@ import {Deck, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer, type BasemapLayerProps} from '../src/basemap-layer';
+import {setFillWorkerEnabled} from '../src/fill-worker';
 import {createStableFrameWait} from './stable-frame';
 
 // A tile that is hidden while the style changes, then shown again, draws as a fresh basemap draws
@@ -32,7 +33,10 @@ function cleanup() {
   stableFrames.cancel();
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  setFillWorkerEnabled(true);
+  cleanup();
+});
 
 /** Each tile holds a square and four labelled points, in tile-local coordinates. */
 const fetchTile = async (url: string) => {
@@ -185,6 +189,9 @@ describe('a hidden tile shown again after a style change', () => {
   ])(
     'after %s, draws as a fresh basemap of the same view, with its labels',
     async (_, before, zoomBefore, after, zoomAfter) => {
+      // This fixture checks style changes on retained tiles. Draw its squares on the
+      // main thread so the first frame does not have to wait for fill worker startup.
+      setFillWorkerEnabled(false);
       const first = basemap(style(before));
       const initial = await createDeck(first, {...HERE, zoom: zoomBefore});
       // Hide the tiles, change the style while they are hidden, then show them again.
