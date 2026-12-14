@@ -6,7 +6,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, MapView} from '@deck.gl/core';
+import {Deck, type DeckProps, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer, type BasemapLayerProps} from '../src/basemap-layer';
@@ -19,6 +19,20 @@ import {createStableFrameWait} from './stable-frame';
 const SIZE = 256;
 
 type ViewState = {longitude: number; latitude: number; zoom: number};
+
+// This test compares rendered pixels. It does not need the browser to present each frame.
+// Use a timer for this deck only. The animation loop still updates layers before every draw.
+class FixtureDeck extends Deck<MapView> {
+  constructor(props: DeckProps<MapView>) {
+    super(props);
+    this.animationLoop?.setProps({
+      animationFrameProvider: {
+        requestAnimationFrame: callback => window.setTimeout(() => callback(performance.now()), 16),
+        cancelAnimationFrame: id => window.clearTimeout(id)
+      }
+    });
+  }
+}
 
 let deck: Deck<any> | null = null;
 let parent: HTMLDivElement | null = null;
@@ -126,7 +140,7 @@ function createDeck(layer: unknown, viewState: ViewState): Promise<ImageData> {
   parent = document.createElement('div');
   document.body.append(parent);
   const frame = nextFrame();
-  deck = new Deck({
+  deck = new FixtureDeck({
     parent,
     width: SIZE,
     height: SIZE,
