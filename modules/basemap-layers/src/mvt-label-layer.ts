@@ -3616,7 +3616,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // A feature array can outlive the glyph stack that supplied its line advances.
     // Compare the version by identity. Serializing it into the anchor key loses that identity.
     const metricVersion = textLine && this.props.glyphs
-      ? getGlyphMetricVersion(this.props.glyphs)
+      ? getGlyphMetricVersion(this.props.glyphs, this.getFontStack())
       : undefined;
     const tileRows = tiles.map(tile => {
       const {x, y, z} = tile.index;

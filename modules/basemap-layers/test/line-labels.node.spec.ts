@@ -203,6 +203,13 @@ describe('MVTLabelLayer line placement', () => {
     await glyphs.load('Road', [name]);
     expect(draw().rows.length).toBeGreaterThan(0);
     expect(draw().build).not.toHaveBeenCalled();
+    // Loading an unrelated font leaves road placements valid.
+    await glyphs.load('Italic', ['A']);
+    expect(draw().build).not.toHaveBeenCalled();
+    // Loading another range in the same stack changes the token.
+    await glyphs.load('Road', ['Ω']);
+    expect(draw().build).toHaveBeenCalledOnce();
+    expect(draw().build).not.toHaveBeenCalled();
     for (let i = 0; i < MAX_GLYPH_STACKS; i++) {
       await glyphs.load(`Other ${i}`, ['A']);
     }
