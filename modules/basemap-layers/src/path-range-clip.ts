@@ -1,0 +1,45 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+import type {Layer} from '@deck.gl/core';
+import {ClipExtension} from '@deck.gl/extensions';
+import type {ShaderPlugin} from '@luma.gl/shaders';
+
+/** Limit the number of active and retired ranges per shared path layer. */
+export const PATH_TILE_LIMIT = 8;
+
+// The paint input also carries the tile offset and visibility for each path.
+// This leaves all dashed path layouts within the 16 guaranteed vertex inputs.
+class PathRangeClip extends ClipExtension {
+  static extensionName = 'PathRangeClip';
+  static defaultProps = {
+    ...ClipExtension.defaultProps,
+    getPathTile: {type: 'accessor', value: [0, 0, 0, 0]}
+  };
+
+  getShaders(this: Layer) {
+    const base = ClipExtension.prototype.getShaders.call(this).plugins[0];
+    const injections = base.injections;
+    if (!injections || Array.isArray(injections)) throw new Error('Missing map clip hooks');
+    const clip: ShaderPlugin = {
+      ...base,
+      name: 'path-range-clip',
+      interStageVariables: {
+        ...base.interStageVariables,
+        tileBox: {type: 'vec4<f32>', interpolation: 'flat'}
+      },
+      injections: {
+        'glsl:vs:DECKGL_FILTER_GL_POSITION': injections['glsl:vs:DECKGL_FILTER_GL_POSITION'] + `
+          tileBox = instancePathTile.w > 0.0 ? clip.bounds + instancePathTile.yzyz : vec4(0.0);`,
+        'wgsl:vs:DECKGL_FILTER_GL_POSITION': injections['wgsl:vs:DECKGL_FILTER_GL_POSITION'] + `
+          tileBox = select(vec4<f32>(0.0), clip.bounds + instancePathTile.yzyz, instancePathTile.w > 0.0);`,
+        'glsl:fs:DECKGL_FILTER_COLOR': 'if (any(lessThan(clip_commonPosition, tileBox.xy)) || any(greaterThanEqual(clip_commonPosition, tileBox.zw))) discard;',
+        'wgsl:fs:DECKGL_FILTER_COLOR': 'if (any(clip_commonPosition < tileBox.xy) || any(clip_commonPosition >= tileBox.zw)) { discard; }'
+      }
+    };
+    return {plugins: [clip]};
+  }
+}
+
+export const pathRangeClip = new PathRangeClip();

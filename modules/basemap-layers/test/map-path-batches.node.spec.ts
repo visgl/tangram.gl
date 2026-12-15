@@ -1,0 +1,266 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+import {Matrix4} from '@math.gl/core/matrix';
+import type {Feature} from 'geojson';
+import {expect, test} from 'vitest';
+import {GeoJsonLayer} from '@deck.gl/layers';
+import {ClipExtension} from '@deck.gl/extensions';
+import {ZoomPaintExtension} from '../src/zoom-paint-extension';
+import {isSameProps} from '../src/globe-layers';
+import {MapPathBatches, getPathDraw, getPathOwner} from '../src/map-path-batches';
+
+const paint = {};
+const extensions = [new ClipExtension(),new ZoomPaintExtension()];
+
+function makeTile(x: number, group = 'road', single = false) {
+  const id = x + '-1-4';
+  const data: Feature[] = [
+    {type: 'Feature', geometry: {type: 'LineString', coordinates: [[0, 0], [0.5, 0.5]]}, properties: {x}},
+    {type: 'Feature', geometry: {type: 'MultiLineString', coordinates: [[[0, 0], [1, 1]]]}, properties: {x}}
+  ];
+  const options = {
+    id: 'example-' + id + '-' + group,
+    tile: {id, index: {x, y: 1, z: 4}},
+    styleLayerIds: single ? [group] : [group, group + '-secondary'],
+    styleLayerParts: single ? null : new Uint16Array([0, 1]), getStylePart: 0,
+    styleLayerIndex: 4, data, extensions, zoomPaint: paint, stroked: true, filled: false,
+    clipBounds: [0, 0, 1, 1], drawsLineStrings: true, pickable: true,
+    modelMatrix: new Matrix4().scale([32, -32, 1]),
+    getLineColor: [0, 0, 0, 0] as [number, number, number, number],
+    coordinateSystem: 'cartesian' as const, coordinateOrigin: [32 * x, 0, 0] as [number, number, number]
+  };
+  return new GeoJsonLayer(options);
+}
+
+test('A tile arrival appends only its rows and keeps the coordinate origin and prior picks', () => {
+  const batches = new MapPathBatches();
+  const a = makeTile(1), b = makeTile(2), c = makeTile(3);
+  const shown = () => true;
+  const first = batches.collect([a,b], shown, isSameProps);
+  expect(first).toHaveLength(1);
+  expect(getPathDraw(a)).toBe(first[0]);
+  const batch = [...batches.current.values()][0];
+  expect(batch.rows[3].geometry.coordinates).toEqual([[[1,0],[2,1]]]);
+  expect(batch.rows[3].paint[0]).toBe(1);
+  const next = batches.collect([a,b,c], shown, isSameProps);
+  expect(next).toHaveLength(1);
+  const updated = [...batches.current.values()][0];
+  expect(updated.origin).toEqual(batch.origin);
+  expect(updated.rows[3]).toBe(batch.rows[3]);
+  expect(next[0].props._dataDiff?.(updated.rows, batch.rows)).toEqual([{startRow: 4, endRow: 6}]);
+  expect(getPathOwner(next[0], 3)?.layer).toBe(b);
+  expect(getPathOwner(next[0], 3)?.index).toBe(1);
+  expect(getPathOwner(next[0], 4)?.layer).toBe(c);
+  expect(getPathOwner(next[0], 6)).toBeNull();
+  expect(batches.collect([a,b,c], shown, isSameProps)[0]).toBe(next[0]);
+  for (const tile of [a, b, c]) expect(getPathDraw(tile)).toBe(next[0]);
+});
+
+test('Hiding a tile preserves rows and eviction clears its pick owner', () => {
+  const batches = new MapPathBatches();
+  const a = makeTile(1), b = makeTile(2);
+  const [original] = batches.collect([a,b], () => true, isSameProps);
+  const [off] = batches.collect([a,b], () => false, isSameProps);
+  expect(off.props.visible).toBe(false);
+  expect(off.props.updateTriggers.getPathTile).toBe(original.props.updateTriggers.getPathTile);
+  const [hidden] = batches.collect([a,b], tile => tile.index.x === 2, isSameProps);
+  expect(hidden.props.data).toBe(original.props.data);
+  expect(getPathOwner(hidden, 0)).toBeNull();
+  expect(getPathOwner(original, 0)?.layer).toBe(a);
+  const [shown] = batches.collect([a,b], () => true, isSameProps);
+  expect(getPathOwner(shown, 0)?.layer).toBe(a);
+  const [evicted] = batches.collect([b], () => true, isSameProps);
+  expect(getPathOwner(evicted, 0)).toBeNull();
+  expect(getPathOwner(evicted, 2)?.layer).toBe(b);
+  expect(evicted.props.data).not.toBe(original.props.data);
+  expect(evicted.props._dataDiff?.(evicted.props.data, original.props.data)).toEqual([{startRow: 0, endRow: 2}]);
+  expect(batches.collect([], () => true, isSameProps)).toEqual([]);
+  expect(batches.current.size).toBe(0);
+});
+
+test('Styles stay separate and incompatible paint and excess tiles keep their original draws', () => {
+  const batches = new MapPathBatches();
+  const a = makeTile(1), b = makeTile(2, 'bridge');
+  const c = makeTile(3).clone({getLineWidth: 2});
+  const shown = () => true;
+  const list = batches.collect([a,b,c], shown, isSameProps);
+  expect(list).toHaveLength(3);
+  expect(list[0]).toBe(a);
+  expect(list[2]).toBe(c);
+  expect(getPathOwner(list[1],0)?.layer).toBe(b);
+  const tiles = Array.from({length: 9}, (_,i) => makeTile(i));
+  expect(batches.collect(tiles, shown, isSameProps)).toEqual(tiles);
+  expect(getPathDraw(tiles[0])).toBeUndefined();
+});
+
+test('A replacement changes only the vacant range and leaves the old pick owner available', () => {
+  const batches = new MapPathBatches();
+  const a = makeTile(1), b = makeTile(2), c = makeTile(3), d = makeTile(4);
+  const shown = () => true;
+  const [first] = batches.collect([a, b, c], shown, isSameProps);
+  const before = [...batches.current.values()][0];
+  const [off] = batches.collect([a, c], shown, isSameProps);
+  expect(getPathDraw(b)).toBeUndefined();
+  expect(getPathDraw(c)).toBe(off);
+  const cleared = [...batches.current.values()][0];
+  expect(cleared.rows[2].geometry).not.toBe(before.rows[2].geometry);
+  expect(cleared.rows[2].paint).toEqual([0, 0, 0, 0]);
+  const [next] = batches.collect([a, d, c], shown, isSameProps);
+  const after = [...batches.current.values()][0];
+  expect(after.rows).toHaveLength(6);
+  expect(after.rows[4]).toBe(before.rows[4]);
+  expect(after.rows[2].geometry.coordinates).toEqual([[3, 0], [3.5, 0.5]]);
+  expect(next.props._dataDiff?.(after.rows, cleared.rows)).toEqual([{startRow: 2, endRow: 4}]);
+  expect(getPathOwner(first, 3)?.layer).toBe(b);
+  expect(getPathOwner(off, 3)).toBeNull();
+  expect(getPathOwner(next, 3)?.layer).toBe(d);
+  expect(getPathOwner(next, 4)?.layer).toBe(c);
+  batches.collect([], shown, isSameProps);
+  expect(getPathDraw(c)).toBeUndefined();
+  expect(getPathOwner(next, 4)?.layer).toBe(c);
+});
+
+test('A change in line closure or multi-line part count cannot move later paths', () => {
+  const shown = () => true;
+  const batches = new MapPathBatches();
+  const a = makeTile(1), b = makeTile(2), c = makeTile(3);
+  const data = (layer: typeof a) => Array.from(layer.props.data as Feature[]);
+  const triangle = [[0, 0], [1, 1], [0, 0]];
+  const open = [[0, 0], [1, 1], [0, 1]];
+  const closedLine = makeTile(4), openLine = makeTile(5);
+  data(closedLine)[0].geometry = {type: 'LineString', coordinates: triangle};
+  data(openLine)[0].geometry = {type: 'LineString', coordinates: open};
+  data(c)[1].geometry = {type: 'MultiLineString', coordinates: [open, open]};
+  batches.collect([closedLine, a, b], shown, isSameProps);
+  const [updated] = batches.collect([b, openLine, c], shown, isSameProps);
+  const after = [...batches.current.values()][0];
+  expect(after.rows).toHaveLength(10);
+  expect(getPathOwner(updated, 4)?.layer).toBe(b);
+  expect(updated.props._dataDiff?.(after.rows, [])).toEqual([
+    {startRow: 0, endRow: 4}, {startRow: 6, endRow: 10}
+  ]);
+});
+
+test('A full group can reuse matching slots without a new batch', () => {
+  const batches = new MapPathBatches();
+  const tiles = Array.from({length: 8}, (_, i) => makeTile(i));
+  const shown = () => true;
+  const [original] = batches.collect(tiles, shown, isSameProps);
+  const replacements = [makeTile(8), ...tiles.slice(1, 7), makeTile(9)];
+  const result = batches.collect(replacements, shown, isSameProps);
+  expect(result).toHaveLength(1);
+  expect(result[0].id).toBe(original.id);
+  expect(getPathOwner(result[0], 0)?.layer).toBe(replacements[0]);
+  expect(getPathOwner(result[0], 15)?.layer).toBe(replacements[7]);
+  expect([...batches.current.values()][0].rows).toHaveLength(16);
+});
+
+test('Only a single-style polygon stroke can use the constant tile input', () => {
+  const batches = new MapPathBatches();
+  const tile = makeTile(1, 'boundary');
+  const polygon: Feature = {type: 'Feature', properties: {},
+    geometry: {type: 'Polygon', coordinates: [[[0, 0], [0, 1], [1, 1], [0, 0]]]}};
+  const single = makeTile(2, 'boundary', true).clone({data: [polygon]});
+  const mixed = tile.clone({data: [polygon]});
+  const shown = () => true;
+  const [draw, unchanged] = batches.collect([single, mixed], shown, isSameProps);
+  expect(draw.id).toBe(single.id);
+  expect(draw.props.data).toBe(single.props.data);
+  expect(draw.props).toMatchObject({getPathTile: [0, 0, 0, 1]});
+  expect(unchanged).toBe(mixed);
+  expect(batches.collect([single], shown, isSameProps)[0]).toBe(draw);
+});
+
+test('A full group compacts in draw order without changing old pick owners', () => {
+  const batches = new MapPathBatches();
+  const tiles = Array.from({length: 11}, (_, x) => makeTile(x));
+  const shown = (tile: {index: {x: number}}) => [2, 6, 9].includes(tile.index.x);
+  const [original] = batches.collect(tiles.slice(0, 8), () => true, isSameProps);
+  const before = makeTile(20, 'before'), after = makeTile(21, 'after');
+  const layers = [tiles[0], tiles[1], before, ...tiles.slice(2), after];
+  const result = batches.collect(layers, shown, isSameProps);
+  expect(result).toHaveLength(3);
+  expect(result[0]).toBe(getPathDraw(before));
+  expect(result[2]).toBe(getPathDraw(after));
+  const compact = result[1];
+  expect(compact.id).toBe(original.id);
+  expect(compact.props._dataDiff).toBeNull();
+  expect(getPathOwner(original, 4)?.layer).toBe(tiles[2]);
+  expect(getPathOwner(compact, 0)?.layer).toBe(tiles[2]);
+  expect(getPathOwner(compact, 3)?.layer).toBe(tiles[6]);
+  expect(getPathOwner(compact, 5)?.layer).toBe(tiles[9]);
+  expect(getPathOwner(compact, 6)).toBeNull();
+  expect(batches.collect(layers, shown, isSameProps)[1]).toBe(compact);
+  for (const layer of tiles) expect(getPathDraw(layer)).toBe(compact);
+  const [back] = batches.collect(tiles, t => [0, 2, 6].includes(t.index.x), isSameProps);
+  expect(back.props._dataDiff).toBeNull();
+  expect([0, 2, 4].map(i => getPathOwner(back, i)?.layer)).toEqual([tiles[0], tiles[2], tiles[6]]);
+  expect(getPathOwner(compact, 5)?.layer).toBe(tiles[9]);
+});
+
+test('A long pan keeps a bounded draw and can hide and show the entire group', () => {
+  const batches = new MapPathBatches();
+  const tiles = Array.from({length: 31}, (_, x) => makeTile(x));
+  for (let step = 0; step <= 48; step++) {
+    const x = Math.min(step, 48 - step);
+    const result = batches.collect(tiles, t => t.index.x === x, isSameProps);
+    expect(result).toHaveLength(1);
+    const batch = [...batches.current.values()][0];
+    expect(batch.slots.length).toBeLessThanOrEqual(8);
+    const active = batch.slots.filter(s => s.visible);
+    expect(active).toHaveLength(1);
+    expect(getPathOwner(result[0], active[0].start)?.layer).toBe(tiles[x]);
+  }
+  const [hidden] = batches.collect(tiles, () => false, isSameProps);
+  expect(hidden.props.visible).toBe(false);
+  const [shown] = batches.collect(tiles, t => t.index.x === 30, isSameProps);
+  expect(shown.props.visible).toBe(true);
+  expect(getPathDraw(tiles[30])).toBe(shown);
+});
+
+test('Cached hidden tiles cannot move a visible style ahead of another pass', () => {
+  const batches = new MapPathBatches();
+  const hidden = makeTile(1), bridge = makeTile(2, 'bridge'), road = makeTile(3);
+  const [old] = batches.collect([hidden, road], () => true, isSameProps);
+  const layers = batches.collect([hidden, bridge, road], t => t.index.x !== 1, isSameProps);
+  expect(layers).toHaveLength(2);
+  expect(layers[0]).toBe(getPathDraw(bridge));
+  expect(layers[1]).toBe(getPathDraw(road));
+  expect(getPathOwner(layers[1], 0)).toBeNull();
+  expect(getPathOwner(old, 0)?.layer).toBe(hidden);
+  const separate = batches.collect([hidden, bridge, road], () => true, isSameProps);
+  expect(separate).toEqual([getPathDraw(hidden), getPathDraw(bridge), getPathDraw(road)]);
+  expect(separate[0].id).not.toBe(separate[2].id);
+  expect(getPathOwner(separate[0], 0)?.layer).toBe(hidden);
+  expect(getPathOwner(separate[2], 0)?.layer).toBe(road);
+  expect(getPathOwner(layers[1], 2)?.layer).toBe(road);
+  const off = batches.collect([hidden, bridge, road], () => false, isSameProps);
+  expect(off.map(l => l.id)).toEqual(separate.map(l => l.id));
+  expect(off.every(l => !l.props.visible)).toBe(true);
+  const again = batches.collect([hidden, bridge, road], () => true, isSameProps);
+  expect(again[2].props.data).toBe(separate[2].props.data);
+  expect(getPathOwner(again[2], 0)?.layer).toBe(road);
+  const [merged] = batches.collect([hidden, bridge, road], t => t.index.x !== 2, isSameProps);
+  expect(getPathDraw(road)).toBe(merged);
+  expect(getPathOwner(merged, 2)?.layer).toBe(road);
+  expect(getPathOwner(separate[2], 0)?.layer).toBe(road);
+});
+
+test('An early vacancy cannot move a later visible tile before its neighbour', () => {
+  const batches = new MapPathBatches();
+  const a = makeTile(1), b = makeTile(2), c = makeTile(3);
+  const shown = () => true;
+  const [original] = batches.collect([a, b], shown, isSameProps);
+  const [next] = batches.collect([b, c], shown, isSameProps);
+  expect(next.props._dataDiff).toBeNull();
+  expect(getPathOwner(next, 0)?.layer).toBe(b);
+  expect(getPathOwner(next, 2)?.layer).toBe(c);
+  expect(getPathOwner(original, 0)?.layer).toBe(a);
+  expect(batches.collect([b, c], shown, isSameProps)[0]).toBe(next);
+  const [reverse] = batches.collect([c, b], shown, isSameProps);
+  expect(getPathOwner(reverse, 0)?.layer).toBe(c);
+  expect(getPathOwner(reverse, 2)?.layer).toBe(b);
+  expect(getPathOwner(next, 0)?.layer).toBe(b);
+});

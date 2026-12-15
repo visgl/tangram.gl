@@ -145,7 +145,7 @@ function nextFrame(): Promise<ImageData> {
 async function render(
   apart: boolean,
   repeat: boolean
-): Promise<{image: ImageData; sublayers: number; fillStyles: string[]}> {
+): Promise<{image: ImageData; sublayers: number; fillStyles: string[]; lineStyles: string[][]}> {
   cleanup();
   parent = document.createElement('div');
   document.body.append(parent);
@@ -171,7 +171,10 @@ async function render(
   const fillStyles = layers
     .filter(layer => layer.constructor.layerName === 'PersistentFillLayer')
     .map(layer => layer.props.styleLayerIds[0]);
-  return {image, sublayers, fillStyles};
+  const lineStyles = layers
+    .filter(layer => layer.constructor.layerName === 'StyledGeoJsonLayer' && layer.props.stroked)
+    .map(layer => layer.props.styleLayerIds);
+  return {image, sublayers, fillStyles, lineStyles};
 }
 
 function countDifferent(a: ImageData, b: ImageData): number {
@@ -208,9 +211,22 @@ describe('style layers drawn in one sublayer', () => {
     const batched = await render(false, false);
     expect(apart.fillStyles).toEqual(['park', 'water']);
     expect(batched.fillStyles).toEqual(['park', 'water']);
-    // Only the lines remain. WebGPU draws the dashed rail separately on each tile.
-    expect(apart.sublayers).toBe(12);
-    expect(batched.sublayers).toBe(deviceType === 'webgpu' ? 8 : 4);
+    if (deviceType === 'webgpu') {
+      // Static attributes stay on each tile. Only the casing and the road combine within a tile.
+      expect(apart.lineStyles).toEqual(['casing', 'road', 'rail'].flatMap(id => Array(4).fill([id])));
+      expect(apart.sublayers).toBe(12);
+      expect(batched.lineStyles).toEqual([
+        ...Array(4).fill(['casing', 'road']), ...Array(4).fill(['rail'])
+      ]);
+      expect(batched.sublayers).toBe(8);
+    } else {
+      // The casing and rail each share one draw. The road color depends on the feature.
+      expect(apart.lineStyles).toEqual([
+        ['casing'], ['road'], ['road'], ['road'], ['road'], ['rail']
+      ]);
+      expect(apart.sublayers).toBe(6);
+      expect(batched.sublayers).toBe(4);
+    }
     expect(countDifferent(apart.image, reference.image)).toBe(0);
     expect(countDifferent(batched.image, reference.image)).toBe(0);
   }, 90_000);
