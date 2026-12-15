@@ -233,6 +233,46 @@ describe("a fill's outline", () => {
     expect(difference).toBeLessThanOrEqual(2);
   }, 60_000);
 
+  test('shares one WebGL program for tile outlines and batched outlines', async () => {
+    const layer = new BasemapLayer({
+      id: 'basemap',
+      mode: 'map',
+      pickable: true,
+      fetch: async () => [{
+        type: 'Feature',
+        properties: {layerName: 'land'},
+        geometry: {type: 'Polygon', coordinates: [getRing(0, 0, 1, 1)]}
+      }],
+      style: {
+        version: 8,
+        sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+        layers: [
+          {
+            id: 'park', type: 'fill', source: 'tiles', 'source-layer': 'land',
+            paint: {'fill-color': '#d8e8c8', 'fill-outline-color': '#ff0000'}
+          },
+          {
+            id: 'water', type: 'fill', source: 'tiles', 'source-layer': 'land',
+            paint: {'fill-color': '#9ebdff'}
+          }
+        ]
+      }
+    });
+    await render(layer, new MapView({id: 'map', repeat: false}),
+      {longitude: 0, latitude: 0, zoom: 4.6, pitch: 40, bearing: 20});
+    const outlines = (item: Layer): FillOutlineLayer[] => item instanceof CompositeLayer
+      ? item.getSubLayers().flatMap(outlines)
+      : item instanceof FillOutlineLayer ? [item] : [];
+    const strokes = outlines(layer);
+    expect(strokes.some(item => item.id.includes('"park"-polygons-stroke'))).toBe(true);
+    expect(strokes.some(item => item.id.includes('-map-outline-'))).toBe(true);
+    expect(strokes.some(item => item.id.includes('-pick-polygons-stroke'))).toBe(true);
+    const programs = strokes.flatMap(item => item.getModels().map(model => model.pipeline.handle));
+    expect(programs).toHaveLength(strokes.length);
+    expect(programs[0]).toBeTruthy();
+    expect(new Set(programs).size).toBe(1);
+  }, 60_000);
+
   test('picks the same tile on both sides of a tilted implicit outline', async () => {
     const draw = async (repeat: boolean, id: string) => {
       const layer = new BasemapLayer({

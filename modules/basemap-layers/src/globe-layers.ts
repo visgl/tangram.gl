@@ -9,6 +9,7 @@ import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport} from './projected-viewport';
 import {getTileFeaturesInLngLat} from './projected-tile-data';
 import {MapPathBatches, getPathOwner, getPathDraw} from './map-path-batches';
+import {pathRangeClip} from './path-range-clip';
 import {PersistentFillLayer} from './persistent-fill-layer';
 import type {FillTile} from './fill-ranges';
 import {getFillOutlineRows, getFillRings} from './fill-rings';
@@ -31,7 +32,7 @@ import {
   type UpdateParameters,
   log
 } from '@deck.gl/core';
-import {PathStyleExtension} from '@deck.gl/extensions';
+import {ClipExtension, PathStyleExtension} from '@deck.gl/extensions';
 import {GeoJsonLayer, PathLayer, PolygonLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import {Matrix4} from '@math.gl/core/matrix';
 import {ProjectedBackgroundLayer} from './projected-background-layer';
@@ -770,6 +771,16 @@ const WEBGPU_DEVICE = 'webgpuDevice';
 
 /** Shared by every fill and line sublayer, so deck.gl does not see their extensions change. */
 const ZOOM_PAINT_EXTENSION = new ZoomPaintExtension();
+
+// A tile stroke keeps its own origin and clip bounds. A zero offset lets it use the
+// program of the shared outlines. Only the stroke gets this input, never the fill.
+const TILE_OUTLINE = {
+  type: FillOutlineLayer,
+  extensions: [pathRangeClip],
+  getPathTile: [0, 0, 0, 1]
+};
+const ZOOM_PAINT_TILE_OUTLINE = {...TILE_OUTLINE, extensions: [pathRangeClip, ZOOM_PAINT_EXTENSION]};
+
 /** Shared by sublayers that blend two sets of composite paint attributes. */
 const COMPOSITE_ZOOM_PAINT_EXTENSION = new ZoomPaintExtension({composite: true});
 /** Shared by dashed sublayers that pack composite paint into one vertex input. */
@@ -4601,6 +4612,11 @@ function createGeometrySubLayer({
   const subLayerTypes = zoomPaint && isFill && props[WEBGPU_DEVICE]
     ? (drawsOutline ? ZOOM_PAINT_OUTLINED_FILL_SUBLAYER_PROPS : ZOOM_PAINT_FILL_SUBLAYER_PROPS)
     : (drawsOutline ? FILL_OUTLINE_SUBLAYER_PROPS : undefined);
+  // The first component of getPathTile selects style part zero. Other paint
+  // layouts and custom extensions must keep their own stroke shader.
+  const shareOutline = drawsOutline && props.mapFills && styles.length === 1 &&
+    !hasFillStyle && !hasComposite && baseProps.extensions?.length === 1 &&
+    baseProps.extensions[0] instanceof ClipExtension;
   // `line-translate` takes the extension of `fill-translate`, which moves any vertex.
   const translatesLine = !isFill && hasLineTranslate;
   // Offset joins keep PathLayer's cut. The default miter limit is reachable, so sharp turns
@@ -4663,7 +4679,11 @@ function createGeometrySubLayer({
     getLineColor: lineColor.value as any,
     getLineWidth: lineWidth.value as any,
     ...(geometryExtensions ? {extensions: geometryExtensions} : {}),
-    ...(subLayerTypes ? {_subLayerProps: subLayerTypes} : {}),
+    ...(subLayerTypes ? {
+      _subLayerProps: shareOutline
+        ? {...subLayerTypes, 'polygons-stroke': zoomPaint ? ZOOM_PAINT_TILE_OUTLINE : TILE_OUTLINE}
+        : subLayerTypes
+    } : {}),
     ...(zoomPaint
       ? {
           zoomPaint,
