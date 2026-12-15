@@ -233,6 +233,41 @@ describe("a fill's outline", () => {
     expect(difference).toBeLessThanOrEqual(2);
   }, 60_000);
 
+  test('picks the same tile on both sides of a tilted implicit outline', async () => {
+    const draw = async (repeat: boolean) => {
+      const layer = new BasemapLayer({
+        id: 'basemap',
+        mode: 'map',
+        pickable: true,
+        fetch: async (url: string) => [{
+          type: 'Feature',
+          properties: {layerName: 'land', owner: url},
+          geometry: {type: 'Polygon', coordinates: [getRing(0, 0, 1, 1)]}
+        }],
+        style: {
+          version: 8,
+          sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+          layers: [{
+            id: 'lake', type: 'fill', source: 'tiles', 'source-layer': 'land',
+            paint: {'fill-color': '#9ebdff'}
+          }]
+        }
+      });
+      await render(layer, new MapView({id: 'map', repeat}),
+        {longitude: 0, latitude: 0, zoom: 4.6, pitch: 40, bearing: 20});
+      const owners: string[] = [];
+      for (const x of [64, 126, 127, 128, 129, 192]) {
+        const hit = await deck!.pickObjectAsync({x, y: 128});
+        owners.push(hit?.object?.properties?.owner);
+      }
+      return owners;
+    };
+    const tile = await draw(true);
+    expect(tile.every(Boolean)).toBe(true);
+    expect(new Set(tile).size).toBeGreaterThan(1);
+    expect(await draw(false)).toEqual(tile);
+  }, 60_000);
+
   test('draws every edge of a ring on a map', async () => {
     const frame = await render(basemap(NEAR_RING, 'map', 4), new MapView({id: 'map'}), NEAR_VIEW);
     const shares = getEdgeShares(frame, NEAR_RING);
