@@ -8,6 +8,7 @@
 
 import {Deck, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import {createStableFrameWait} from './stable-frame';
@@ -15,6 +16,9 @@ import {createStableFrameWait} from './stable-frame';
 // Consecutive fill and line style layers drawn as one sublayer draw the same pixels as when each
 // draws alone. A symbol layer without features between two style layers keeps them apart. The
 // fills have no antialiasing outline: a fill with an outline always draws alone.
+
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
 
 const SIZE = 256;
 
@@ -138,7 +142,10 @@ function nextFrame(): Promise<ImageData> {
   });
 }
 
-async function render(apart: boolean): Promise<{image: ImageData; sublayers: number}> {
+async function render(
+  apart: boolean,
+  repeat: boolean
+): Promise<{image: ImageData; sublayers: number; fillStyles: string[]}> {
   cleanup();
   parent = document.createElement('div');
   document.body.append(parent);
@@ -148,9 +155,9 @@ async function render(apart: boolean): Promise<{image: ImageData; sublayers: num
     width: SIZE,
     height: SIZE,
     useDevicePixels: false,
-    deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
-    onDeviceInitialized: device => expect(device.type).toBe('webgl'),
-    views: new MapView({id: 'map'}),
+    deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+    onDeviceInitialized: device => expect(device.type).toBe(deviceType),
+    views: new MapView({id: 'map', repeat}),
     viewState: {longitude: 0, latitude: 0, zoom: 4.6} as any,
     layers: [new BasemapLayer({id: 'basemap', mode: 'map', fetch: fetchTile, style: style(apart)})],
     ...stableFrames.deckProps,
@@ -159,10 +166,12 @@ async function render(apart: boolean): Promise<{image: ImageData; sublayers: num
     }
   });
   const image = await frame;
-  const sublayers = ((deck as any).layerManager.getLayers() as any[]).filter(
-    layer => layer.constructor.layerName === 'StyledGeoJsonLayer'
-  ).length;
-  return {image, sublayers};
+  const layers = (deck as any).layerManager.getLayers() as any[];
+  const sublayers = layers.filter(layer => layer.constructor.layerName === 'StyledGeoJsonLayer').length;
+  const fillStyles = layers
+    .filter(layer => layer.constructor.layerName === 'PersistentFillLayer')
+    .map(layer => layer.props.styleLayerIds[0]);
+  return {image, sublayers, fillStyles};
 }
 
 function countDifferent(a: ImageData, b: ImageData): number {
@@ -181,11 +190,28 @@ function countDifferent(a: ImageData, b: ImageData): number {
 
 describe('style layers drawn in one sublayer', () => {
   test('draw the same pixels as when each draws alone, in fewer sublayers', async () => {
-    const apart = await render(true);
-    const batched = await render(false);
-    // Per tile: two fills and three lines alone, one fill batch and one line batch together.
-    expect(batched.sublayers).toBeLessThan(apart.sublayers);
-    expect(batched.sublayers * 5).toBe(apart.sublayers * 2);
+    // World repetition keeps the per-tile fill path. This view fits within a single world.
+    const apart = await render(true, true);
+    const batched = await render(false, true);
+    expect(apart.fillStyles).toEqual([]);
+    expect(batched.fillStyles).toEqual([]);
+    // WebGPU keeps the dashed rail in its own attribute batch. The other lines share zoom paint.
+    const batchesPerTile = deviceType === 'webgpu' ? 3 : 2;
+    expect(apart.sublayers).toBe(20);
+    expect(batched.sublayers).toBe(4 * batchesPerTile);
     expect(countDifferent(batched.image, apart.image)).toBe(0);
   }, 60_000);
+
+  test('one map fill per style draws the same pixels across four tiles', async () => {
+    const reference = await render(true, true);
+    const apart = await render(true, false);
+    const batched = await render(false, false);
+    expect(apart.fillStyles).toEqual(['park', 'water']);
+    expect(batched.fillStyles).toEqual(['park', 'water']);
+    // Only the lines remain. WebGPU draws the dashed rail separately on each tile.
+    expect(apart.sublayers).toBe(12);
+    expect(batched.sublayers).toBe(deviceType === 'webgpu' ? 8 : 4);
+    expect(countDifferent(apart.image, reference.image)).toBe(0);
+    expect(countDifferent(batched.image, reference.image)).toBe(0);
+  }, 90_000);
 });
