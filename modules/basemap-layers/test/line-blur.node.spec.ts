@@ -406,11 +406,14 @@ describe('line-blur', () => {
       if (!defines) throw new Error('Expected line blur shader defines');
       expect(Boolean(defines.LINE_BLUR_PER_FEATURE)).toBe(perFeature);
 
-      for (const other of [fakeLayer({}), fakeLayer({pathTesselator: {}}, 'webgpu')]) {
-        extension.initializeState.call(other, undefined as any, extension);
-        expect(other.attributes).toEqual({});
-        expect(extension.getShaders.call(other, extension)).toEqual({});
-      }
+      const gpu = fakeLayer({pathTesselator: {}}, 'webgpu');
+      extension.initializeState.call(gpu, undefined as any, extension);
+      expect(Object.keys(gpu.attributes)).toEqual(perFeature ? ['instanceLineBlur'] : []);
+      expect(extension.getShaders.call(gpu, extension).plugins?.[0].module?.source).toContain('LineBlurUniforms');
+      const other = fakeLayer({});
+      extension.initializeState.call(other, undefined as any, extension);
+      expect(other.attributes).toEqual({});
+      expect(extension.getShaders.call(other, extension)).toEqual({});
     }
   });
 

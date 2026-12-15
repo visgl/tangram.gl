@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {lineDashWGSL} from './line-style-wgsl';
 import {LayerExtension, log} from '@deck.gl/core';
-import type {Accessor, CompositeLayer, Layer} from '@deck.gl/core';
+import type {Layer} from '@deck.gl/core';
 import type {Device, Texture} from '@luma.gl/core';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
@@ -17,7 +18,6 @@ type DashPattern = {
   intervals: readonly DashArray[];
   period: number;
   dashLength: number;
-  merged: DashArray;
 };
 
 const patternRows = new Map<string, number>();
@@ -51,19 +51,16 @@ export function getDashPatternRow(pattern: number[]): number {
   const intervals: DashArray[] = [];
   let period = 0;
   let dashLength = 0;
-  let gapLength = 0;
   for (const [index, length] of pattern.entries()) {
     const end = period + 2 * length;
     if (index % 2 === 0) {
       intervals.push([period, end]);
       dashLength += 2 * length;
-    } else {
-      gapLength += 2 * length;
     }
     period = end;
   }
   const row = patterns.length;
-  patterns.push({intervals, period, dashLength, merged: [dashLength, gapLength]});
+  patterns.push({intervals, period, dashLength});
   patternRows.set(key, row);
   return row;
 }
@@ -71,16 +68,6 @@ export function getDashPatternRow(pattern: number[]): number {
 /** The pattern stored in an atlas row, in half line widths. */
 export function getDashPattern(row: number): DashPattern | undefined {
   return patterns[row];
-}
-
-function decodeDashArray(array: DashArray): DashArray {
-  const [period, marker] = array;
-  const pattern = marker < 0 ? getDashPattern(-marker - 1) : undefined;
-  if (!pattern) {
-    return array;
-  }
-  const scale = period / pattern.period;
-  return [pattern.merged[0] * scale, pattern.merged[1] * scale];
 }
 
 function getPatternTexture(device: Device): Texture {
@@ -98,13 +85,14 @@ function getPatternTexture(device: Device): Texture {
     intervals.forEach((interval, index) => data.set(interval, start + 4 + index * 2));
   });
   const texture = device.createTexture({
-    format: 'rgba32float',
+    // WebGPU cannot filter rgba32float on all devices. Read the same bits as integers.
+    format: device.type === 'webgpu' ? 'rgba32uint' : 'rgba32float',
     width: TEXTURE_WIDTH,
     height,
     mipLevels: 1,
     sampler: {minFilter: 'nearest', magFilter: 'nearest'}
   });
-  texture.writeData(data);
+  texture.writeData(device.type === 'webgpu' ? new Uint32Array(data.buffer) : data);
   previous?.texture.destroy();
   patternTextures.set(device, {texture, rows});
   return texture;
@@ -256,8 +244,7 @@ flat in float lineDash_offset;
  * attribute of its own, as a dashed path with offsets has none left. The negative gap turns
  * deck.gl's own dash test off; the pattern's dashes come from a data texture shared by the
  * device's layers. Dashes are box-filtered along the path, and end in semicircles with round
- * caps, so a zero-length dash draws a dot. A gap of 0 or more is drawn by deck.gl as before. WebGL
- * only: on WebGPU, `getDashArray` is replaced by the pattern's total dash and gap lengths.
+ * caps, so a zero-length dash draws a dot. A gap of 0 or more is drawn by deck.gl as before.
  */
 export class LineDashExtension extends LayerExtension {
   static extensionName = 'LineDashExtension';
@@ -267,24 +254,7 @@ export class LineDashExtension extends LayerExtension {
 
   /** Whether this layer can run the pattern shader. */
   isEnabled(layer: Layer): boolean {
-    return layer.context.device.type === 'webgl' && 'pathTesselator' in (layer.state || {});
-  }
-
-  /** On WebGPU, forward the merged dash and gap to PathStyleExtension. */
-  getSubLayerProps(this: CompositeLayer, extension: this) {
-    const props: {
-      getDashArray?: Accessor<unknown, DashArray>;
-      updateTriggers: Record<string, unknown>;
-    } = LayerExtension.prototype.getSubLayerProps.call(this, extension);
-    const {getDashArray} = props;
-    if (this.context.device.type !== 'webgpu' || !getDashArray) {
-      return props;
-    }
-    const decoded: Accessor<unknown, DashArray> =
-      typeof getDashArray === 'function'
-        ? (object, info) => decodeDashArray(getDashArray(object, info))
-        : decodeDashArray(getDashArray);
-    return {...props, getDashArray: decoded};
+    return 'pathTesselator' in (layer.state || {});
   }
 
   /** Bind the current device atlas, including rows registered since the last draw. */
@@ -298,6 +268,9 @@ export class LineDashExtension extends LayerExtension {
 
   /** Install the ordered dash calculations on supported PathLayers. */
   getShaders(this: Layer, extension: this) {
-    return extension.isEnabled(this) ? {plugins: [LINE_DASH_PLUGIN]} : {};
+    if (!extension.isEnabled(this)) {
+      return {};
+    }
+    return {plugins: [this.context.device.type === 'webgpu' ? lineDashWGSL : LINE_DASH_PLUGIN]};
   }
 }
