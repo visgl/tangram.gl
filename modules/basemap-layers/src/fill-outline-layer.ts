@@ -71,7 +71,14 @@ const float FILL_OUTLINE_REACH = 1.05;
 vec4 fillOutline_getClipPosition(vec3 position, vec3 position64Low) {
   geometry.worldPosition = position;
   vec3 tileOffset = ${tiled ? 'vec3(instancePathTile.yz, 0.0)' : 'vec3(0.0)'};
-  vec4 clipPosition = project_position_to_clipspace(position, position64Low, tileOffset, geometry.position);
+  // Use the same projection as an ordinary tile for a zero offset. On Metal,
+  // a variable zero offset can move an outline across a tile edge at pitch.
+  vec4 clipPosition;
+  if (all(equal(tileOffset, vec3(0.0)))) {
+    clipPosition = project_position_to_clipspace(position, position64Low, vec3(0.0), geometry.position);
+  } else {
+    clipPosition = project_position_to_clipspace(position, position64Low, tileOffset, geometry.position);
+  }
   DECKGL_FILTER_GL_POSITION(clipPosition, geometry);
   return clipPosition;
 }

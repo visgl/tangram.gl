@@ -244,7 +244,7 @@ describe("a fill's outline", () => {
     expect(difference).toBeLessThanOrEqual(2);
   }, 60_000);
 
-  test('shares one WebGL program for tile outlines and batched outlines', async () => {
+  test.runIf(deviceType === 'webgl')('shares one WebGL program for tile outlines and batched outlines', async () => {
     const layer = new BasemapLayer({
       id: 'basemap',
       mode: 'map',
