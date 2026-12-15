@@ -57,6 +57,7 @@ export default getVitestConfig({
           'modules/basemap-layers/test/persistent-fill.browser.spec.ts',
           'modules/basemap-layers/test/layer-batching.browser.spec.ts',
           'modules/basemap-layers/test/fill-outline-globe.browser.spec.ts',
+          'modules/basemap-layers/test/map-path-batches.browser.spec.ts',
           'modules/basemap-layers/test/shared-texture.browser.spec.ts'
         ],
         fileParallelism: false,
