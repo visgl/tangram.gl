@@ -8,7 +8,7 @@ import {
   WebMercatorViewport
 } from '@deck.gl/core';
 import {sharedTile2DDeckAdapter} from '@deck.gl-community/layers/geo-layers';
-import {Tileset2D} from '@deck.gl/geo-layers';
+import {_Tileset2D as Tileset2D} from '@deck.gl/geo-layers';
 import {projectionEngine} from '@math.gl/geospatial/projection';
 import {
   DEFAULT_MAX_PROJECTED_TILES,
@@ -822,9 +822,9 @@ describe('ProjectedTileset2D', () => {
     expect(tileset.selectedTiles!.length).toBeGreaterThan(0);
     const cullRect = {x: 0, y: 0, width: WIDTH, height: HEIGHT};
     expect(tileset.selectedTiles!.every(tile => tileset.isTileVisible(tile, cullRect))).toBe(true);
-    // `Tileset2D` hides them all: the box of the screen corners has no numbers.
+    // deck.gl samples the inside of the rectangle when the corners have no coordinates.
     const isVisible = Tileset2D.prototype.isTileVisible;
-    expect(tileset.selectedTiles!.some(tile => isVisible.call(tileset, tile, cullRect))).toBe(false);
+    expect(tileset.selectedTiles!.every(tile => isVisible.call(tileset, tile, cullRect))).toBe(true);
     tileset.finalize();
   });
 

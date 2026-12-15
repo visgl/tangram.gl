@@ -52,6 +52,7 @@ function renderPixels(layer: any, next?: any): Promise<Uint8ClampedArray> {
       height: HEIGHT,
       useDevicePixels: false,
       deviceProps,
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       views: new OrthographicView({id: 'text-test'}),
       initialViewState: {target: [0, 0, 0], zoom: 0},
       layers: [layer],
@@ -208,6 +209,7 @@ describe('LabelTextLayer in the browser', () => {
         height: HEIGHT,
         useDevicePixels: false,
         deviceProps,
+        onDeviceInitialized: device => expect(device.type).toBe(deviceType),
         views: [
           new OrthographicView({id: 'main', x: 0, width: WIDTH}),
           new OrthographicView({id: 'mini', x: WIDTH, width: WIDTH})
@@ -318,6 +320,7 @@ describe('LabelTextLayer in the browser', () => {
         height: HEIGHT,
         useDevicePixels: false,
         deviceProps,
+        onDeviceInitialized: device => expect(device.type).toBe(deviceType),
         views: new OrthographicView({id: 'text-test'}),
         viewState: {target: [0, 0, 0], zoom: 0},
         layers: [layer],
@@ -424,6 +427,7 @@ describe('LabelTextLayer in the browser', () => {
         height: HEIGHT,
         useDevicePixels: false,
         deviceProps,
+        onDeviceInitialized: device => expect(device.type).toBe(deviceType),
         views: new OrthographicView({id: 'text-test'}),
         viewState: {target: [0, 0, 0], zoom},
         layers: [layer],

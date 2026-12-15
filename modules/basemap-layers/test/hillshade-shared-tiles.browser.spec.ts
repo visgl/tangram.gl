@@ -157,7 +157,8 @@ describe("hillshade layers of one raster-dem source", () => {
             width: SIZE,
             height: SIZE,
             useDevicePixels: false,
-            deviceProps: { adapters: [webgl2Adapter] },
+            deviceProps: { type: "webgl", adapters: [webgl2Adapter] },
+            onDeviceInitialized: device => expect(device.type).toBe("webgl"),
             views: new MapView({ id: "view" }),
             viewState: VIEW_STATE as any,
             layers: [

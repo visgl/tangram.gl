@@ -4,7 +4,7 @@
 
 import {sharedTile2DDeckAdapter} from '@deck.gl-community/layers/geo-layers';
 import type {FilterContext, Viewport} from '@deck.gl/core';
-import {TileLayer, Tileset2D} from '@deck.gl/geo-layers';
+import {TileLayer, _Tileset2D as Tileset2D} from '@deck.gl/geo-layers';
 import {
   DEFAULT_MAX_STRETCH,
   getProjectedTileIndices,

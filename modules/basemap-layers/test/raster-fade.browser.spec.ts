@@ -64,6 +64,7 @@ function render(layers: unknown[]) {
       height: SIZE,
       useDevicePixels: false,
       deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType === 'webgpu' ? 'webgpu' : 'webgl'),
       views: new OrthographicView({id: 'flat'}),
       initialViewState: {target: [0, 0, 0], zoom: 0},
       layers: layers as any,
