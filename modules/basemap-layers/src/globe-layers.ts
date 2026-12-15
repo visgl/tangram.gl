@@ -397,7 +397,11 @@ function getTileParameters(mode: BasemapMode, depthTested = false) {
   return {
     depthWriteEnabled: false,
     depthCompare: 'less-equal',
-    cullMode: mode === 'globe' ? 'back' : 'none'
+    cullMode: mode === 'globe' ? 'back' : 'none',
+    // On a map, only extrusions write depth, and flat layers draw in style order. A flat layer
+    // needs no bias of its own. The deck.gl default bias changes with the layer index, and on
+    // WebGPU the bias is part of the render pipeline, so each layer compiled its own pipeline.
+    ...(mode === 'map' && {depthBias: 0})
   } as any;
 }
 
