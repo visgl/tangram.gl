@@ -62,8 +62,19 @@ function outlineRows(features: Feature[]): Line[] | null {
   return lines;
 }
 
-/** Only flat, untranslated lines and implicit fill outlines with layer-constant zoom paint. */
+// Layer props are immutable for each instance, and the extensions keep their options.
+// Check each layer and build its comparison props once, not on each changed frame.
+const eligibility = new WeakMap<Layer, boolean>();
+const comparisons = new WeakMap<Layer, Record<string, unknown>>();
+
 function eligible(layer: Layer): layer is Input {
+  let result = eligibility.get(layer);
+  if (result === undefined) eligibility.set(layer, result = checkEligible(layer));
+  return result;
+}
+
+/** Only flat, untranslated lines and implicit fill outlines with layer-constant zoom paint. */
+function checkEligible(layer: Layer): boolean {
   const p = layer.props as Partial<Input['props']>;
   return Boolean(p.tile && !p.wrapLongitude && p.styleLayerIds && p.stroked && p.drawsLineStrings &&
     (!p.filled || (p.mapFill && p.styleLayerIds.length === 1 && outlineStyles.has(p.styleLayerIds[0]))) &&
@@ -78,9 +89,13 @@ function eligible(layer: Layer): layer is Input {
     Array.isArray(p.data) && p.data.length && !p.transitions);
 }
 
-function comparable(layer: Input) {
-  const {id, tile, data, coordinateOrigin, styleLayerParts, zoomPaintGeneration, ...shared} =
-    layer.props as Input['props'] & {zoomPaintGeneration?: unknown};
+function comparable(layer: Input): Record<string, unknown> {
+  let shared = comparisons.get(layer);
+  if (!shared) {
+    const {id, tile, data, coordinateOrigin, styleLayerParts, zoomPaintGeneration, ...rest} =
+      layer.props as Input['props'] & {zoomPaintGeneration?: unknown};
+    comparisons.set(layer, shared = rest);
+  }
   return shared;
 }
 
