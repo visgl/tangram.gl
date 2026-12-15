@@ -40,7 +40,12 @@ describe('label draw parameters', () => {
       'labels-text'
     ]);
     for (const sublayer of sublayers) {
-      expect(sublayer.props.parameters).toMatchObject({cullMode: 'none', depthCompare: 'always'});
+      expect(sublayer.props.parameters).toMatchObject({
+        cullMode: 'none',
+        depthCompare: 'always',
+        // A label must not write depth: a later road would fail its depth test behind the label.
+        depthWriteEnabled: false
+      });
     }
   });
 
