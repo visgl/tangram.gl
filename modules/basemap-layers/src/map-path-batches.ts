@@ -247,34 +247,66 @@ function makeBatch(id: string, group: Input[], previous: Batch | undefined,
   return {origin, rows, slots, layer, hidden};
 }
 
-/** Keep cached tiles separate from the draw budget. Only a full group needs compaction. */
-function packGroup(id: string, group: Input[], previous: Batch | undefined,
+/** Keep a range only while its visible rows follow the source draw order. */
+function inOrder(batch: Batch, visible: Input[]) {
+  let i = 0;
+  for (const slot of batch.slots) {
+    if (slot.visible && slot.source !== visible[i++]) return false;
+  }
+  return i === visible.length;
+}
+
+function packGroup(id: string, group: Input[], visible: Input[], previous: Batch | undefined,
   shown: (tile: Tile) => boolean) {
+  if (visible.length > PATH_TILE_LIMIT) return null;
   if (group.length <= PATH_TILE_LIMIT) {
     const batch = makeBatch(id, group, previous, shown);
-    // An incompatible vacant range can fill the last slot even with few live tiles.
-    return batch ?? (previous?.slots.length === PATH_TILE_LIMIT
-      ? makeBatch(id, group, undefined, shown) : null);
+    if (batch && inOrder(batch, visible)) return batch;
+    // A vacant slot can precede an earlier visible tile or exhaust the slot budget.
+    return previous ? makeBatch(id, group, undefined, shown) : null;
   }
-  const visible = group.filter(layer => shown(layer.props.tile));
-  if (visible.length > PATH_TILE_LIMIT) return null;
   const keep = new Set(previous?.slots.map(slot => slot.source));
   for (const layer of visible) keep.add(layer);
   const resident = group.filter(layer => keep.has(layer));
   if (resident.length && resident.length <= PATH_TILE_LIMIT) {
     const batch = makeBatch(id, resident, previous, shown);
     // Re-entering the viewport can expose earlier appends in a different order.
-    if (batch && batch.slots.filter(slot => slot.visible).every((slot, i) =>
-      slot.source === visible[i])) return batch;
+    if (batch && inOrder(batch, visible)) return batch;
   }
   // Start a fresh layout in the original draw order. Keep one hidden representative
   // when all tiles are hidden, so the tile cache can still check the draw's load state.
   return makeBatch(id, visible.length ? visible : [group[0]], undefined, shown);
 }
 
-/** Keep the first position of each compatible style in the sorted MapView list. */
+/** Split a style at intervening visible passes. Keep hidden tiles in the cache. */
+function consecutiveRuns(group: Input[], positions: Map<Layer, number>, starts: WeakSet<Layer>) {
+  // A hidden zoom level must not merge its runs and recreate their models on return.
+  const hidden = !group.some(layer => positions.has(layer));
+  const runs: Input[][] = [];
+  let last: number | undefined;
+  let run: Input[] = [];
+  for (const layer of group) {
+    const position = positions.get(layer);
+    const split = hidden ? starts.has(layer) :
+      position !== undefined && last !== undefined && position !== last + 1;
+    if (split && run.length) {
+      runs.push(run);
+      run = [];
+      starts.add(layer);
+    } else {
+      starts.delete(layer);
+    }
+    if (position !== undefined) last = position;
+    run.push(layer);
+  }
+  runs.push(run);
+  return runs;
+}
+
+/** Combine only consecutive visible passes at the first visible position. */
 export class MapPathBatches {
   current = new Map<string, Batch>();
+  private readonly runStarts = new WeakSet<Layer>();
 
   collect(layers: Layer[], shown: (tile: Tile) => boolean,
     same: (a: Record<string, unknown>, b: Record<string, unknown>) => boolean): Layer[] {
@@ -282,7 +314,10 @@ export class MapPathBatches {
     // arrive compiles extra WebGL programs for each style.
     const replacements = new Map<Layer, Layer | null>();
     const candidates = new Map<string, Input[]>();
+    const positions = new Map<Layer, number>();
     for (const layer of layers) {
+      const tile = (layer.props as {tile?: Tile}).tile;
+      if (!tile || shown(tile)) positions.set(layer, positions.size);
       draws.delete(layer);
       if (!eligible(layer)) continue;
       const stroke = singleStroke(layer);
@@ -301,17 +336,22 @@ export class MapPathBatches {
     }
     const next = new Map<string, Batch>();
     for (const [key, group] of candidates) {
-      const previous = this.current.get(key);
-      const first = group.length > PATH_TILE_LIMIT
-        ? group.find(layer => shown(layer.props.tile)) ?? group[0] : group[0];
-      const shared = comparable(first);
-      if (!group.every(l => l.props.zoomPaint === first.props.zoomPaint && same(shared, comparable(l)))) continue;
-      const batch = packGroup(key, group, previous, shown);
-      if (!batch) continue;
-      next.set(key, batch);
-      for (const l of group) {
-        draws.set(l, batch.layer);
-        replacements.set(l, l === first ? batch.layer : null);
+      const shared = comparable(group[0]);
+      if (!group.every(l => l.props.zoomPaint === group[0].props.zoomPaint && same(shared, comparable(l)))) continue;
+      if (group.length > PATH_TILE_LIMIT && group.filter(l => positions.has(l)).length > PATH_TILE_LIMIT) continue;
+      const runs = consecutiveRuns(group, positions, this.runStarts);
+      for (const [index, run] of runs.entries()) {
+        // Keep the batched shader and an independent owner map even for a one-tile run.
+        const id = index ? key + '-run-' + index : key;
+        const visible = run.filter(layer => positions.has(layer));
+        const first = visible[0] ?? run[0];
+        const batch = packGroup(id, run, visible, this.current.get(id), shown);
+        if (!batch) continue;
+        next.set(id, batch);
+        for (const layer of run) {
+          draws.set(layer, batch.layer);
+          replacements.set(layer, layer === first ? batch.layer : null);
+        }
       }
     }
     // Retired layers can stay alive for outstanding picks. Their loading delegates
