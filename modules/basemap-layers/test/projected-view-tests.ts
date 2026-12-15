@@ -133,6 +133,7 @@ function createHarness(
     height: HEIGHT,
     useDevicePixels: false,
     deviceProps: {type: DEVICE_TYPE, adapters},
+    onDeviceInitialized: device => expect(device.type).toBe(DEVICE_TYPE),
     views: new CustomProjectionView({id: 'projected', crs: projection.crs}),
     viewState: getViewState(),
     layers: [new BasemapLayer({id: 'basemap', style: style as any, labelPlacementInterval: 0})],

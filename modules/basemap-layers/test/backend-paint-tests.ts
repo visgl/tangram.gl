@@ -307,6 +307,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       height: SIZE,
       useDevicePixels: false,
       deviceProps: {type: deviceType, adapters, webgl: {preserveDrawingBuffer: true}} as any,
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       views: view,
       initialViewState: viewState as any,
       layers: layers as any,
