@@ -17,7 +17,7 @@ import type {
   FilterContext
 } from '@deck.gl/core';
 import {Buffer} from '@luma.gl/core';
-import {buildBrowserFontAtlas} from '@luma.gl/engine/text/fonts';
+import {buildBrowserFontAtlas, MAX_CANVAS_WIDTH} from '@luma.gl/engine/text/fonts';
 import type {Texture} from '@luma.gl/core';
 import {LabelBackgroundLayer, withGlobeHorizonWGSL} from './globe-horizon-extension';
 import {getLabelFontRenderer} from './label-font-renderer';
@@ -851,6 +851,26 @@ function setConstant(attribute: Attribute): void {
 }
 
 /**
+ * Atlas pixels to reserve around each glyph, as deck.gl's `FontAtlasManager` reserves them for a
+ * custom font renderer: a signed distance field reaches `radius * (1 - cutoff)` pixels beyond the
+ * glyph edge, capped so that the widest TinySDF bitmap (`fontSize + 5 * padding`) fits the atlas.
+ */
+function getGlyphPadding({
+  sdf,
+  buffer,
+  radius,
+  cutoff,
+  fontSize
+}: Required<NonNullable<TextLayerProps['fontSettings']>>): number {
+  if (!sdf) {
+    return buffer;
+  }
+  const fieldPadding = Math.ceil(radius * (1 - cutoff));
+  const maxPadding = Math.floor((MAX_CANVAS_WIDTH - fontSize) / 5);
+  return Math.max(buffer, Math.min(fieldPadding, maxPadding));
+}
+
+/**
  * Mip levels of the font atlas texture: the atlas and one of half its size. A label atlas is drawn
  * at 64 px per em and labels at 10 to 16 px, 4 to 6 times smaller at device pixel ratio 1, where a
  * full mip chain samples levels of 16 or 8 px per em: averaging the distance field over that many
@@ -896,7 +916,9 @@ export class LabelTextLayer<DataT = any, ExtraPropsT extends {} = {}> extends Te
     // complete set in order. A luma.gl cache key would keep the old slots in tile arrival order.
     manager._generateFontAtlas = (added: Set<string>, previous?: {mapping: object}) => {
       const characterSet = [...Object.keys(previous?.mapping ?? {}), ...added].sort();
-      const settings = {...manager.props, characterSet};
+      // Reserve the glyph padding that deck.gl reserves for a custom font renderer, so that label
+      // atlases keep the outline range of the distance field and match `TextLayer` atlases.
+      const settings = {...manager.props, characterSet, buffer: getGlyphPadding(manager.props)};
       const {pages, ...atlas} = buildBrowserFontAtlas({
         settings,
         renderSettings: {
