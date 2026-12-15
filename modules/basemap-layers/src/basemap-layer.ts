@@ -342,7 +342,8 @@ export type BasemapLayerProps = {
    * the function changes, not for each tile. `extensions` are added after the sublayer's own and
    * `updateTriggers` are merged with its own; `id` and `data` are ignored. A fill or line layer
    * with extra props draws in a sublayer of its own, not batched with its neighbors. Pass a
-   * stable function: the tiles regenerate when it changes.
+   * stable function: the tiles regenerate when it changes. The basemap sets its own depth bias on
+   * its sublayers, so an extension that reads the fragment depth sees that bias.
    */
   getStyleLayerProps?:
     | ((styleLayer: ResolvedBasemapStyleLayer) => StyleLayerSubLayerProps | null | undefined)

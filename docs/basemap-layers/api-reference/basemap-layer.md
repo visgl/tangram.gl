@@ -647,6 +647,8 @@ The layer calls the function one time for each style layer when the style or the
 
 The props go to the fill, line, circle, extrusion and label sublayers of each tile, and to the layer of a background, raster or hillshade style layer. A fill or line style layer with extra props draws in a sublayer of its own: it does not share a sublayer with its neighbors in the style. A style layer that the function gives props for can thus cost one more draw call for each tile.
 
+The basemap sets its own depth bias on its sublayers. Flat map layers share one bias, extrusions share another, and labels and the map background use none. So the layers share render pipelines on WebGPU. An extension that reads the fragment depth (`@builtin(position).z` in WGSL, `gl_FragCoord.z` in GLSL) sees that bias, not the deck.gl default bias for the layer index.
+
 The function receives the resolved style layer. Select style layers by `id`, `type`, `source` or `source-layer`, not by the deck.gl ids of the sublayers: those change when the style changes. The deck.gl form of this prop for other composite layers is `_subLayerProps`, keyed by sublayer id.
 
 ## First-person views
