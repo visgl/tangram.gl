@@ -127,6 +127,10 @@ export class PersistentFillLayer extends Layer<Props> {
   static layerName = 'PersistentFillLayer';
   declare state: {ranges: FillRanges; model: Model};
 
+  // deck.gl transfers the buffers to the next layer but decodes a pending pick on
+  // the instance that drew it. Keep its lookup outside the shared layer state.
+  private pickRow?: FillRanges['lookup'];
+
   initializeState(): void {
     this.state = {
       ranges: new FillRanges(this.context.device),
@@ -176,11 +180,12 @@ export class PersistentFillLayer extends Layer<Props> {
       rgba: values ? values.subarray(FILL_OFFSET, FILL_OFFSET + 4) : ATTRIBUTE_COLOR,
       blend: values?.[BLEND_OFFSET] ?? 0
     }});
+    this.pickRow = ranges.lookup;
     model.draw(this.context.renderPass);
   }
 
   getPickingInfo({info}: GetPickingInfoParams) {
-    return Object.assign(info, this.state.ranges.lookup(info.index));
+    return Object.assign(info, this.pickRow?.(info.index));
   }
 
   finalizeState(context: LayerContext): void {

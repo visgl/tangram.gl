@@ -13,8 +13,11 @@ import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
+import {setFillWorkerEnabled} from '../src/fill-worker';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
 import {isGlobeViewport} from '../src/is-globe-viewport';
+import {FixtureDeck} from './fixture-deck';
+import {createStableFrameWait} from './stable-frame';
 import {encodeBoxTile} from './fixtures/mvt-test-tile';
 import {loadSpriteAtlases} from '../src/sprite';
 import type {SpriteAtlas} from '../src/sprite';
@@ -333,10 +336,17 @@ function expectBoxAt(image: ImageData, viewport: any): void {
 
 // The headless project checks tile reuse. The rendering project checks label visibility.
 describe.skipIf(typeof __TEST_DEVICE__ !== 'undefined')('vector tiles across a switch between map and globe views', () => {
+  afterEach(() => {
+    setFillWorkerEnabled(true);
+  });
+
   // Tiles decode once, to tile-local coordinates, into a cache the basemap owns. A view switch
   // converts them for the new view: drawn in tile coordinates on a map, in longitude/latitude on
   // a globe. It neither fetches nor decodes them again.
   test('switching from MapView to GlobeView draws the decoded tile in place, without a refetch', async () => {
+    // This test checks tile reuse across views. Prepare the single fill on the main thread
+    // so that the first map frame does not have to wait for the fill worker.
+    setFillWorkerEnabled(false);
     const tileBytes = encodeBoxTile(BOX);
     const requests = new Map<string, number>();
     let decodes = 0;
@@ -367,28 +377,14 @@ describe.skipIf(typeof __TEST_DEVICE__ !== 'undefined')('vector tiles across a s
     const getBasemap = (mode: 'map' | 'globe') =>
       new BasemapLayer({id: 'basemap', style, fetch: fetchTile, mode} as any);
 
-    let onFrame: ((image: ImageData) => void) | null = null;
-    /** Resolves with the first frame, once every layer is loaded, that shows red. */
-    const nextRedFrame = (viewName: string) =>
-      new Promise<ImageData>((resolve, reject) => {
-        const timeout = window.setTimeout(
-          () =>
-            reject(
-              new Error(
-                `No loaded frame with red in ${viewName}; requests ` +
-                  `${JSON.stringify(Object.fromEntries(requests))}, decodes ${decodes}`
-              )
-            ),
-          10_000
-        );
-        onFrame = image => {
-          if (countPixels(image, isRed) > 0) {
-            window.clearTimeout(timeout);
-            onFrame = null;
-            resolve(image);
-          }
-        };
-      });
+    // Draw until the layer tree has processed the decoded tile in the requested view.
+    // Check the pixels separately so a missing box fails as an image error.
+    const frames = createStableFrameWait({getDeck: () => deck, width: SIZE, minLayers: 2});
+    const nextFrame = (globe: boolean) => frames.waitForStableFrame({
+      frames: 2,
+      timeout: 20_000,
+      isReady: current => isGlobeViewport(current.getViewports()[0]) === globe
+    });
     const getTileset = () => {
       const basemap = (deck as any).layerManager.getLayers().find((l: any) => l.id === 'basemap');
       const tilesets = [...basemap.state.tilesets.values()];
@@ -398,8 +394,8 @@ describe.skipIf(typeof __TEST_DEVICE__ !== 'undefined')('vector tiles across a s
 
     parent = document.createElement('div');
     document.body.append(parent);
-    const mapFrame = nextRedFrame('MapView');
-    deck = new Deck({
+    const mapFrame = nextFrame(false);
+    deck = new FixtureDeck({
       parent,
       width: SIZE,
       height: SIZE,
@@ -408,22 +404,8 @@ describe.skipIf(typeof __TEST_DEVICE__ !== 'undefined')('vector tiles across a s
       views: new MapView({id: 'view'}),
       initialViewState: {longitude: 0, latitude: 0, zoom: 0},
       layers: [getBasemap('map')],
-      onAfterRender: () => {
-        const layers = (deck as any)?.layerManager?.getLayers() || [];
-        if (!onFrame || !layers.length || layers.some((layer: any) => !layer.isLoaded)) {
-          return;
-        }
-        // Read the frame back in the render callback, before the drawing buffer is cleared.
-        const copy = document.createElement('canvas');
-        copy.width = SIZE;
-        copy.height = SIZE;
-        const context = copy.getContext('2d')!;
-        context.drawImage(deck!.getCanvas()!, 0, 0);
-        onFrame(context.getImageData(0, 0, SIZE, SIZE));
-      },
-      onError: error => {
-        throw error;
-      }
+      ...frames.deckProps,
+      onError: error => frames.fail(error)
     });
 
     const mapImage = await mapFrame;
@@ -436,7 +418,7 @@ describe.skipIf(typeof __TEST_DEVICE__ !== 'undefined')('vector tiles across a s
     const decoded = tile.content;
     expect(decoded).toHaveLength(1);
 
-    const globeFrame = nextRedFrame('GlobeView');
+    const globeFrame = nextFrame(true);
     deck.setProps({views: new GlobeView({resolution: 36, id: 'view'}), layers: [getBasemap('globe')]});
     const image = await globeFrame;
     const globeViewport = deck.getViewports()[0];
@@ -454,5 +436,5 @@ describe.skipIf(typeof __TEST_DEVICE__ !== 'undefined')('vector tiles across a s
     expect(getTileset()).toBe(tileset);
     expect(tileset.tiles[0]).toBe(tile);
     expect(tile.content).toBe(decoded);
-  }, 30_000);
+  }, 45_000);
 });

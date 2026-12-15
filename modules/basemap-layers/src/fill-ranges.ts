@@ -73,6 +73,20 @@ type TileRange = {
   /** Whether the index buffer holds the triangles, even if the whole style is hidden. */
   enabled: boolean;
 };
+type PickRange = Readonly<Span & Pick<FillTile, 'data' | 'tile'>>;
+
+// Keep only the owner and row bounds. The allocator can reuse this span immediately.
+// No GPU buffers, index arrays or mutable TileRange objects belong to the lookup.
+function makePickLookup(owners: readonly PickRange[]) {
+  return (row: number) => {
+    for (const {start, size, data, tile} of owners) {
+      const index = row - start;
+      if (index >= 0 && index < size) return {index, object: data[index], tile};
+    }
+    return null;
+  };
+}
+
 const STRIDE = 32;
 const INDEX_SIZE = 4;
 
@@ -123,6 +137,8 @@ export class FillRanges {
   vertexBuffer?: Buffer;
   indexBuffer?: Buffer;
   indexCount = 0;
+  /** Resolve a row against the visible owners of this update. */
+  lookup = makePickLookup([]);
 
   constructor(private readonly device: Device) {}
 
@@ -212,20 +228,13 @@ export class FillRanges {
       if (source.visible) this.add(source);
     }
     this.indexCount = 0;
-    for (const {source, elements} of this.ranges.values()) {
-      if (source.visible) this.indexCount = Math.max(this.indexCount, elements.start + elements.size);
+    const owners: PickRange[] = [];
+    for (const {source, elements, picks} of this.ranges.values()) {
+      if (!source.visible) continue;
+      this.indexCount = Math.max(this.indexCount, elements.start + elements.size);
+      owners.push({start: picks.start, size: picks.size, tile: source.tile, data: source.data});
     }
-  }
-
-  /** Return the original feature, including the owner of a clipped feature. */
-  lookup(row: number) {
-    for (const {source, picks} of this.ranges.values()) {
-      const index = row - picks.start;
-      if (source.visible && index >= 0 && index < picks.size) {
-        return {index, object: source.data[index], tile: source.tile};
-      }
-    }
-    return null;
+    this.lookup = makePickLookup(owners);
   }
 
   /** Dispose of both buffers when deck.gl finalizes the style layer. */
@@ -233,5 +242,6 @@ export class FillRanges {
     this.vertexBuffer?.destroy();
     this.indexBuffer?.destroy();
     this.ranges.clear();
+    this.lookup = makePickLookup([]);
   }
 }

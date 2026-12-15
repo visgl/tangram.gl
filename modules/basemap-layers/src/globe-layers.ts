@@ -1879,7 +1879,9 @@ class StyledMVTLayer extends SharedMVTLayer {
         styleLayerIds: p.styleLayerIds!,
         styleLayerIndex: p.styleLayerIndex!,
         coordinateSystem: 'cartesian',
-        pickable: p.pickable,
+        // At a tile edge the next fill can cover the previous implicit outline.
+        // Pick these two passes in tile order, even if the colors are identical.
+        pickable: p.pickable && !p.stroked,
         visible: p.visible && sources.some(tile => tile.visible),
         opacity: p.opacity,
         parameters: p.parameters,
@@ -2419,6 +2421,10 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
 
   /** Keeps the geometry resident while its layer-constant paint is invisible. */
   filterSubLayer(context: Parameters<GeoJsonLayer['filterSubLayer']>[0]): boolean {
+    // The shared fill draws the screen pass. Only a pick needs its tile copies.
+    if (this.props.mapFill && context.layer instanceof SolidPolygonLayer && !context.isPicking) {
+      return false;
+    }
     const {deferredZoomPaint, zoomPaint, zoomPaintGeneration, zoomPaintBucket, filled, stroked} = this.props;
     return (
       (!deferredZoomPaint ||
@@ -2549,9 +2555,10 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   }
 
   protected shouldRenderSubLayer(subLayerId: string, data: any): boolean {
+    const pickWithOutline = this.props.pickable && this.props.stroked;
     if (
       subLayerId.startsWith('points-') ||
-      (subLayerId === 'polygons-fill' && (!this.props.filled || this.props.mapFill)) ||
+      (subLayerId === 'polygons-fill' && (!this.props.filled || (this.props.mapFill && !pickWithOutline))) ||
       (subLayerId === 'polygons-stroke' && !this.props.stroked) ||
       (subLayerId === 'linestrings' && !this.props.drawsLineStrings)
     ) {
@@ -4567,10 +4574,9 @@ function createGeometrySubLayer({
   const offsetTrigger =
     typeof offsetValue === 'function' ? lineOffset?.updateTrigger : offsetValue;
   // MapLibre draws a gap as one stroke with a hole, whose round caps join the gap's two lines in a
-  // half ring. The two lines end flat, and a third sublayer draws the rings (WebGL only, and not
-  // between dashes).
+  // half ring. The two lines end flat, and a third sublayer draws the rings (except between dashes).
   const drawsCapRing = Boolean(
-    drawsGap && lineShape?.lineCapRounded && !dashArray && !isFill && !props[WEBGPU_DEVICE]
+    drawsGap && lineShape?.lineCapRounded && !dashArray && !isFill
   );
   const getBlurGap = (side: number) =>
     gapOffset && typeof gapOffset.value !== 'function'
