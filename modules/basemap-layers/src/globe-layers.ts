@@ -2373,6 +2373,8 @@ function updatePathPositions(
 class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   drawsLineStrings?: boolean;
   mapFill?: boolean;
+  /** Keep the tile and its implicit outline together for picking only. */
+  mapFillPickOnly?: boolean;
   styleLayerIds?: string[];
   styleLayerIndex?: number;
   shadowEnabled?: boolean;
@@ -2422,7 +2424,8 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   /** Keeps the geometry resident while its layer-constant paint is invisible. */
   filterSubLayer(context: Parameters<GeoJsonLayer['filterSubLayer']>[0]): boolean {
     // The shared fill draws the screen pass. Only a pick needs its tile copies.
-    if (this.props.mapFill && context.layer instanceof SolidPolygonLayer && !context.isPicking) {
+    if (this.props.mapFill && !context.isPicking &&
+      (context.layer instanceof SolidPolygonLayer || this.props.mapFillPickOnly)) {
       return false;
     }
     const {deferredZoomPaint, zoomPaint, zoomPaintGeneration, zoomPaintBucket, filled, stroked} = this.props;

@@ -18,6 +18,15 @@ class PathRangeClip extends ClipExtension {
     getPathTile: {type: 'accessor', value: [0, 0, 0, 0]}
   };
 
+  // A constant WebGPU fill can omit ZoomPaintExtension. Bind its tile data here.
+  initializeState(this: Layer) {
+    if (!('zoomPaint' in this.props && this.props.zoomPaint)) {
+      this.getAttributeManager()?.add({
+        instancePathTile: {size: 4, stepMode: 'vertex', accessor: 'getPathTile'}
+      });
+    }
+  }
+
   getShaders(this: Layer) {
     const base = ClipExtension.prototype.getShaders.call(this).plugins[0];
     const injections = base.injections;
@@ -25,6 +34,8 @@ class PathRangeClip extends ClipExtension {
     const clip: ShaderPlugin = {
       ...base,
       name: 'path-range-clip',
+      ...(!('zoomPaint' in this.props && this.props.zoomPaint)
+        ? {vertexInputs: {instancePathTile: 'vec4<f32>' as const}} : {}),
       interStageVariables: {
         ...base.interStageVariables,
         tileBox: {type: 'vec4<f32>', interpolation: 'flat'}
