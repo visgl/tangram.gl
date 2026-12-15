@@ -4626,7 +4626,10 @@ function createGeometrySubLayer({
     data,
     stroked: drawsLines,
     filled: drawsFill,
-    ...(props.mapFills && drawsFill && isFill && !hasFillStyle && styles.length === 1
+    // Keep a separate outline color next to its own tile fill. At a shared edge a
+    // later tile's fill can cover the previous outline when the view is tilted.
+    ...(props.mapFills && drawsFill && isFill && !hasFillStyle && styles.length === 1 &&
+      (!drawsLines || first.styleLayer.paint?.['fill-outline-color'] === undefined)
       ? {mapFill: true} : {}),
     // A fill's line strings draw only as its 1 pixel outline.
     drawsLineStrings: drawsLines,
