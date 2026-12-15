@@ -5,6 +5,7 @@
 import {LayerExtension} from '@deck.gl/core';
 import type {Layer, LayerProps, UpdateParameters} from '@deck.gl/core';
 import type {_Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
+import type {ShaderPlugin} from '@luma.gl/shaders';
 import type {Texture} from '@luma.gl/core';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {ProjectedTileLayer} from './projected-tileset';
@@ -146,16 +147,45 @@ export type RasterFadeExtensionProps = {
   rasterFadeParentImage?: unknown;
 };
 
-/** Whether the extension's shader runs on a layer's device. It is written in GLSL only. */
-export function isRasterFadeSupported(layer: Layer): boolean {
-  return layer.context.device.type !== 'webgpu';
-}
+const rasterFadeWGSL: ShaderPlugin = {
+  ...rasterFadePlugin,
+  module: {
+    ...rasterFadePlugin.module,
+    name: 'rasterFade',
+    source: /* wgsl */ `
+struct RasterFadeUniforms {
+  parentTopLeft: vec2<f32>,
+  parentScale: f32,
+  parentMix: f32,
+  opacity: f32,
+};
+@group(0) @binding(auto) var<uniform> rasterFade: RasterFadeUniforms;
+@group(0) @binding(auto) var rasterFadeParentTexture: texture_2d<f32>;
+@group(0) @binding(auto) var rasterFadeParentTextureSampler: sampler;
+`
+  },
+  injections: [{
+    stage: 'fragment',
+    target: 'DECKGL_FILTER_COLOR',
+    order: -1,
+    wgsl: /* wgsl */ `
+  if (rasterFade.parentMix > 0.0) {
+    let parentColor = textureSample(
+      rasterFadeParentTexture, rasterFadeParentTextureSampler,
+      rasterFade.parentTopLeft + geometry.uv * rasterFade.parentScale
+    );
+    *color = mix(*color, vec4<f32>(parentColor.rgb, parentColor.a * layer.opacity), rasterFade.parentMix);
+  }
+  (*color).a *= rasterFade.opacity;
+`
+  }]
+};
 
 /**
  * Fades a raster tile's `BitmapLayer` in over `raster-fade-duration`, as MapLibre GL JS does:
  * from its ancestor's image (`rasterFadeParentImage`, enlarged) where one was loaded, else from
  * transparent. The fade is read from the clock at each draw, and the layer redraws until it
- * ends. WebGL only; on WebGPU tiles are drawn at once.
+ * ends. Both shaders mix the images before the raster color adjustments.
  */
 export class RasterFadeExtension extends LayerExtension {
   static extensionName = 'RasterFadeExtension';
@@ -168,13 +198,10 @@ export class RasterFadeExtension extends LayerExtension {
   };
 
   getShaders(this: Layer<RasterFadeExtensionProps>) {
-    return isRasterFadeSupported(this) ? {plugins: [rasterFadePlugin]} : {};
+    return {plugins: [this.context.device.type === 'webgpu' ? rasterFadeWGSL : rasterFadePlugin]};
   }
 
   draw(this: Layer<RasterFadeExtensionProps & {image?: unknown}>) {
-    if (!isRasterFadeSupported(this)) {
-      return;
-    }
     const {rasterFade, rasterFadeDuration = 0, rasterFadeParentImage, image} = this.props;
     const clock = this.props.rasterFadeClock || defaultRasterFadeClock;
     const parent = rasterFade?.parent && rasterFadeParentImage ? rasterFade.parent : null;
@@ -313,9 +340,9 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
     }
   }
 
-  /** Whether tiles fade: a positive duration, on a device that runs the fade's shader. */
+  /** Tiles fade when the duration is positive. */
   private fades(): boolean {
-    return this.props.rasterFadeDuration! > 0 && isRasterFadeSupported(this as unknown as Layer);
+    return this.props.rasterFadeDuration! > 0;
   }
 
   /**

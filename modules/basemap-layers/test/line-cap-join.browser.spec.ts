@@ -8,9 +8,13 @@
 
 import {Deck, OrthographicView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {getBasemapLayers} from '../src/index';
 import {createStableFrameWait} from './stable-frame';
+
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
 
 const SIZE = 128;
 
@@ -82,8 +86,8 @@ function render(layers: unknown[], view: unknown, viewState: Record<string, unkn
     width: SIZE,
     height: SIZE,
     useDevicePixels: false,
-    deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
-    onDeviceInitialized: device => expect(device.type).toBe('webgl'),
+    deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+    onDeviceInitialized: device => expect(device.type).toBe(deviceType === 'webgpu' ? 'webgpu' : 'webgl'),
     views: view as any,
     initialViewState: viewState as any,
     layers: layers as any,

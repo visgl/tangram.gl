@@ -27,7 +27,7 @@ export default getVitestConfig({
     // Exercise published bundles (including the inlined scene worker).
     optimizeDeps: {
       include: ['@deck.gl/core', '@luma.gl/core', '@luma.gl/engine', '@luma.gl/core/webgl', '@luma.gl/core/webgpu',
-        '@luma.gl/engine/webxr', '@math.gl/core/matrix', '@math.gl/geometry/culling', '@loaders.gl/tiles/mvt',
+        '@luma.gl/engine/webxr', '@luma.gl/engine/text/fonts', '@math.gl/core/matrix', '@math.gl/geometry/culling', '@loaders.gl/tiles/mvt',
         '@deck.gl/geo-layers', '@deck.gl/mesh-layers', '@loaders.gl/raster/terrain', '@loaders.gl/images', '@loaders.gl/images/image', 'mjolnir.js',
         // The optional CPU query index is imported after other test pages load.
         // Prebundle its CommonJS helper before that import can invalidate URLs.
@@ -44,11 +44,15 @@ export default getVitestConfig({
           'modules/basemap-layers/test/icon-halo.browser.spec.ts',
           'modules/basemap-layers/test/label-collision.browser.spec.ts',
           'test/rendering/**/*.render.spec.ts',
+          'modules/basemap-layers/test/raster-fade.browser.spec.ts',
           'modules/basemap-layers/test/zoom-paint.browser.spec.ts',
           'modules/basemap-layers/test/heatmap-views.browser.spec.ts',
           'modules/basemap-layers/test/pattern-crossfade.browser.spec.ts',
           'modules/basemap-layers/test/label-text-layer.browser.spec.ts',
           'modules/basemap-layers/test/line-label-keep-upright.browser.spec.ts',
+          'modules/basemap-layers/test/line-cap-join.browser.spec.ts',
+          'modules/basemap-layers/test/line-offset.browser.spec.ts',
+          'modules/basemap-layers/test/line-blur.browser.spec.ts',
           'modules/basemap-layers/test/globe-labels.browser.spec.ts',
           'modules/basemap-layers/test/shared-texture.browser.spec.ts'
         ],

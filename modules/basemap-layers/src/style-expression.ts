@@ -209,6 +209,35 @@ function toPlainValue(value: any): unknown {
   return value instanceof Color ? colorToArray(value) : value;
 }
 
+/** A direct get reads a named property of the current feature. */
+function getFeatureKey(value: unknown): string | undefined {
+  return Array.isArray(value) &&
+    value.length === 2 &&
+    value[0] === 'get' &&
+    typeof value[1] === 'string'
+    ? value[1]
+    : undefined;
+}
+
+/**
+ * MapLibre asserts the literal's type before an ordered comparison. A missing value
+ * selects the default of the whole expression. Follow only the first operand of
+ * short-circuit operators. A later operand might never run.
+ */
+function getRequiredComparisonKey(value: unknown): string | undefined {
+  while (Array.isArray(value) && ['all', 'any', '!', 'case'].includes(value[0])) {
+    value = value[1];
+  }
+  if (!Array.isArray(value) || value.length !== 3 || !['<', '<=', '>', '>='].includes(value[0])) {
+    return undefined;
+  }
+  const [, left, right] = value;
+  if (typeof right === 'number' || typeof right === 'string') {
+    return getFeatureKey(left);
+  }
+  return typeof left === 'number' || typeof left === 'string' ? getFeatureKey(right) : undefined;
+}
+
 /**
  * Compiles a single property value against its style-spec reference. Returns `null` and logs a
  * warning once for a value the style spec rejects, so the property is treated as unset, as
@@ -234,17 +263,21 @@ export function compileStylePropertyValue(
     if (Array.isArray(value) && !takesArray && !expression.isExpression(value)) {
       throw new Error(`Unknown expression "${String(value[0])}"`);
     }
-    // Lower zoom tiles can lack building heights. Use the style default before the numeric
-    // assertion throws for each missing value. Only a direct feature lookup has this fallback.
-    const useHeightDefault =
-      (propertyName === 'fill-extrusion-height' || propertyName === 'fill-extrusion-base') &&
-      reference?.default === 0 &&
-      Array.isArray(value) &&
-      value.length === 2 &&
-      value[0] === 'get' &&
-      typeof value[1] === 'string';
+    // Keep explicit fallbacks and nested object lookups under MapLibre control.
+    let input = value;
+    if (
+      (reference?.type === 'number' && typeof reference.default === 'number') ||
+      (reference?.type === 'color' && typeof reference.default === 'string')
+    ) {
+      const key = getRequiredComparisonKey(value);
+      if (key !== undefined) {
+        input = ['case', ['==', ['get', key], null], reference.default, value];
+      } else if (getFeatureKey(value) !== undefined) {
+        input = ['coalesce', value, reference.default];
+      }
+    }
     compiled = expression.normalizePropertyExpression(
-      (useHeightDefault ? ['coalesce', value, 0] : value) as any,
+      input as any,
       reference as any,
       globalState as Record<string, unknown> | undefined
     );
@@ -390,7 +423,12 @@ export function compileStyleFilter(filter: unknown): StyleFilter {
   try {
     const globalState = isCacheable ? boundGlobalStates.get(filter as object) : undefined;
     const filterFn = featureFilter(filter as any, globalState as Record<string, unknown>).filter;
+    const key = expression.isExpressionFilter(filter)
+      ? getRequiredComparisonKey(filter)
+      : undefined;
+    // A failed type assertion rejects the entire filter, even inside a negation.
     compiled = (globalProperties, feature) =>
+      (key === undefined || feature.properties?.[key] != null) &&
       filterFn(globalProperties as any, toEvaluationFeature(feature) as any);
   } catch (error) {
     warnInvalidValue('filter', filter, error);

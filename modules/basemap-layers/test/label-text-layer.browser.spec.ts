@@ -101,10 +101,12 @@ const PROPS = {
  * `TextLayer` with `LabelTextLayer`'s glyph layer, which antialiases edges as MapLibre GL JS: what
  * `LabelTextLayer` draws, but for its letter spacing, justification and shared font atlas texture.
  */
-function referenceTextLayer(props: Record<string, unknown>): any {
+function referenceTextLayer(props: typeof PROPS): any {
   return new TextLayer({
     id: 'text',
     ...props,
+    // Use the same packing order so that the pixel comparison includes identical mip samples.
+    characterSet: Array.from(props.data.map(row => row.text).join('')).sort(),
     // The glyphs of `LabelTextLayer`'s atlas keep their overhang: a default atlas would place them apart.
     _getFontRenderer: getLabelFontRenderer,
     _subLayerProps: {
@@ -504,4 +506,24 @@ describe('LabelTextLayer in the browser', () => {
     expect(inkX).toBeGreaterThan(WIDTH / 2);
     expect(await pick(inkX)).toBe(props.data[0]);
   });
+});
+
+test('packs the same glyphs at the same positions after opposite tile orders', async () => {
+  async function grow(first: string, family: string) {
+    const layer = (text: string) => new LabelTextLayer({
+      ...PROPS, id: 'order', fontFamily: family, data: [{position: [0, 0], text}]
+    } as any);
+    const final = layer('Z1A0');
+    const pixels = await renderPixels(layer(first), final);
+    const mapping = final.state.fontAtlasManager.mapping;
+    deck?.finalize();
+    parent?.remove();
+    return {mapping, pixels};
+  }
+  const left = await grow('Z1', 'sans-serif, order-left');
+  const right = await grow('A0', 'sans-serif, order-right');
+  expect(Object.keys(left.mapping!)).toHaveLength(4);
+  expect(left.mapping).toEqual(right.mapping);
+  expect(left.pixels.some(value => value > 0)).toBe(true);
+  expect(left.pixels).toEqual(right.pixels);
 });
