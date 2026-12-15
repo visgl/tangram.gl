@@ -601,9 +601,7 @@ async function toPngResponse(canvas: OffscreenCanvas): Promise<Response> {
   });
 }
 
-// WebGL only. On WebGPU these frames show the icon turned the other way, by twice its angle from
-// the line; the cause is not isolated. The text of a line label is correct on both backends.
-for (const projection of DEVICE_TYPE === 'webgl' ? PROJECTIONS : []) {
+for (const projection of PROJECTIONS) {
   test(`${DEVICE_TYPE}: ${projection.name} turns icons along a line to the projected line`, async () => {
     const [lng, lat] = projection.center;
     // A sprite with one image: a bar four times as long as it is high.
