@@ -390,6 +390,11 @@ function getBackgroundParameters(mode: BasemapMode) {
  * never against other flat layers, and extrusions draw at high zoom, where tiles lie close enough
  * to the sphere to pass the test against the background.
  */
+/** The deck.gl depth bias step between two layers (`LAYER_DEPTH_BIAS_STEP` in deck.gl). */
+const MAP_FLAT_DEPTH_BIAS = -100;
+/** On a map, all extrusions share one depth bias (see `getTileParameters`). */
+const MAP_EXTRUSION_DEPTH_BIAS = 0;
+
 function getTileParameters(mode: BasemapMode, depthTested = false) {
   if (mode === 'globe' && !depthTested) {
     return {depthCompare: 'always', depthWriteEnabled: false, cullMode: 'back'} as any;
@@ -398,10 +403,12 @@ function getTileParameters(mode: BasemapMode, depthTested = false) {
     depthWriteEnabled: false,
     depthCompare: 'less-equal',
     cullMode: mode === 'globe' ? 'back' : 'none',
-    // On a map, only extrusions write depth, and flat layers draw in style order. A flat layer
-    // needs no bias of its own. The deck.gl default bias changes with the layer index, and on
-    // WebGPU the bias is part of the render pipeline, so each layer compiled its own pipeline.
-    ...(mode === 'map' && {depthBias: 0})
+    // On a map, only extrusions write depth, and flat layers draw in style order. The deck.gl
+    // default bias changes with the layer index, and on WebGPU the bias is part of the render
+    // pipeline, so each layer compiled its own pipeline. All flat layers share one bias, one step
+    // nearer than the shared extrusion bias, so a flat layer still draws over the roof of an
+    // earlier zero-height extrusion.
+    ...(mode === 'map' && {depthBias: MAP_FLAT_DEPTH_BIAS})
   } as any;
 }
 
@@ -2800,6 +2807,7 @@ function createStyledVectorSubLayer({
   if (styleLayer.type === 'fill-extrusion') {
     return createExtrusionSubLayers({
       props,
+      mode,
       styleLayer,
       features,
       zoom,
@@ -4936,6 +4944,8 @@ function getExtrusionBounds(height: unknown, base: unknown): [number, number] {
 
 type ExtrusionSubLayerOptions = {
   props: any;
+  /** On a map, extrusions share one depth bias. */
+  mode?: BasemapMode;
   styleLayer: BasemapStyleLayer;
   features: any[];
   zoom: number;
@@ -4985,6 +4995,7 @@ function createExtrusionSubLayers(options: ExtrusionSubLayerOptions) {
 function createExtrusionSubLayer(
   {
     props,
+    mode,
     styleLayer,
     features,
     zoom,
@@ -5039,6 +5050,9 @@ function createExtrusionSubLayer(
       : mirrored
         ? MIRRORED_PATTERN_EXTRUSION_PARAMETERS
         : PATTERN_EXTRUSION_PARAMETERS;
+  }
+  if (mode === 'map') {
+    parameters = {...parameters, depthBias: MAP_EXTRUSION_DEPTH_BIAS};
   }
 
   return getTileGeoJsonLayer(props, {

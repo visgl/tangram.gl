@@ -542,14 +542,15 @@ describe('globe draw order', () => {
     }
   });
 
-  test('on a map, flat layers share one depth bias; extrusions and the globe keep the deck.gl bias', () => {
+  test('on a map, flat layers share one depth bias nearer than the shared extrusion bias; the globe keeps the deck.gl bias', () => {
     // On WebGPU the bias is part of the render pipeline. A bias for each layer index gave each
     // flat layer its own pipeline and shader compile.
     const map = getExtrusionLayers('map', 15);
     for (const parameters of [map.water, map.boundary, map.relief, map.reliefTile, map.roads]) {
-      expect(parameters).toMatchObject({depthBias: 0});
+      expect(parameters).toMatchObject({depthBias: -100});
     }
-    expect(map.building).not.toHaveProperty('depthBias');
+    // One step farther than the flat layers, so a later road draws over a zero-height roof.
+    expect(map.building).toMatchObject({depthBias: 0});
     const globe = getExtrusionLayers('globe', 15);
     for (const parameters of [globe.water, globe.boundary, globe.relief, globe.roads, globe.building]) {
       expect(parameters).not.toHaveProperty('depthBias');
