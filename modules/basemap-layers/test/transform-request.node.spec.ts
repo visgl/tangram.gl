@@ -229,11 +229,10 @@ describe('transformRequest', () => {
     const raster = getRasterLayer({});
     const tileLayer = {
       context: {resourceManager: {contains: () => false}},
-      props: {loaders: [], _dataLoadOptions: 'auto'},
-      getLoadOptions: () => null
+      props: {_dataLoadOptions: 'auto'}
     };
     await Promise.resolve(
-      raster.props.fetch(rasterUrl, {propName: 'data', layer: tileLayer, loadOptions})
+      raster.props.fetch(rasterUrl, {propName: 'data', layer: tileLayer, loaders: [], loadOptions})
     ).catch(() => null);
     expectTransformed(findRequest(requests, rasterUrl), rasterUrl);
 

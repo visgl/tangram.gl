@@ -48,13 +48,16 @@ function getTileIndices(layer: any, viewport: any): string[] {
  */
 function isHidden(layer: any, viewport: any): boolean {
   const tile = {isLoaded: true, content: [], layers: [], index: {x: 0, y: 0, z: 0}};
-  const rendered = TileLayer.prototype.renderLayers.call({
-    props: layer.props,
+  const {minZoom} = layer.props;
+  const tileset = new Tileset2D({minZoom, getTileData: () => null});
+  const fixture = Object.assign(new TileLayer(layer.props), {
     context: {viewport},
-    state: {tileset: {tiles: [tile]}},
+    state: {tileset: {tiles: [tile], minZoom: tileset.minZoom, unroundedMinZoom: tileset.unroundedMinZoom}},
     getSubLayerPropsByTile: () => null
-  } as any) as unknown[];
-  return rendered.length === 0;
+  });
+  const rendered = fixture.renderLayers();
+  tileset.finalize();
+  return Array.isArray(rendered) && rendered.length === 0;
 }
 
 describe('tile pyramid range', () => {
