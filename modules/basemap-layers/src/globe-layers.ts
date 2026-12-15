@@ -4612,9 +4612,9 @@ function createGeometrySubLayer({
   const subLayerTypes = zoomPaint && isFill && props[WEBGPU_DEVICE]
     ? (drawsOutline ? ZOOM_PAINT_OUTLINED_FILL_SUBLAYER_PROPS : ZOOM_PAINT_FILL_SUBLAYER_PROPS)
     : (drawsOutline ? FILL_OUTLINE_SUBLAYER_PROPS : undefined);
-  // The first component of getPathTile selects style part zero. Other paint
-  // layouts and custom extensions must keep their own stroke shader.
-  const shareOutline = drawsOutline && props.mapFills && styles.length === 1 &&
+  // Avoid a second WebGL program link. The first component of getPathTile
+  // selects style part zero, so other paint layouts keep their stroke shader.
+  const shareOutline = drawsOutline && props.mapFills && !props[WEBGPU_DEVICE] && styles.length === 1 &&
     !hasFillStyle && !hasComposite && baseProps.extensions?.length === 1 &&
     baseProps.extensions[0] instanceof ClipExtension;
   // `line-translate` takes the extension of `fill-translate`, which moves any vertex.
