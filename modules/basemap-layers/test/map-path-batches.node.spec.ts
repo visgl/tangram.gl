@@ -328,3 +328,43 @@ test('The shared outline draws on screen. The original tiles remain in pick orde
   expect(next[1]).toBe(result[1]);
   expect(next[2]).toBe(result[2]);
 });
+
+test('An unchanged pan frame reuses the previous groups without comparing props again', () => {
+  const batches = new MapPathBatches();
+  const tiles = [makeTile(1), makeTile(2), makeTile(3)];
+  let visible = new Set(tiles);
+  const shown = (tile: {id: string}) => [...visible].some(layer => layer.props.tile.id === tile.id);
+  let comparisons = 0;
+  const same = (a: Record<string, unknown>, b: Record<string, unknown>) => (comparisons++, isSameProps(a, b));
+  const first = batches.collect(tiles, shown, same);
+  expect(comparisons).toBeGreaterThan(0);
+
+  // A new array with the same layers and the same visibility: no work and the same result.
+  comparisons = 0;
+  const again = batches.collect([...tiles], shown, same);
+  expect(comparisons).toBe(0);
+  expect(again).toBe(first);
+  for (const tile of tiles) expect(getPathDraw(tile)).toBe(first[0]);
+
+  // A visibility change recomputes the groups.
+  visible = new Set([tiles[0], tiles[1]]);
+  const hidden = batches.collect(tiles, shown, same);
+  expect(comparisons).toBeGreaterThan(0);
+  expect(hidden).not.toBe(first);
+  expect(getPathOwner(hidden[0], 4)).toBeNull();
+
+  // A new layer instance for a tile recomputes the groups.
+  comparisons = 0;
+  const replaced = [tiles[0], tiles[1], makeTile(3)];
+  visible = new Set(replaced);
+  const next = batches.collect(replaced, shown, same);
+  expect(comparisons).toBeGreaterThan(0);
+  expect(getPathOwner(next[0], 4)?.layer).toBe(replaced[2]);
+
+  // A different comparison function recomputes the groups.
+  comparisons = 0;
+  batches.collect(replaced, shown, isSameProps);
+  const other = batches.collect(replaced, shown, same);
+  expect(comparisons).toBeGreaterThan(0);
+  expect(other).toHaveLength(1);
+});

@@ -341,17 +341,35 @@ function consecutiveRuns(group: Input[], positions: Map<Layer, number>, starts: 
 export class MapPathBatches {
   current = new Map<string, Batch>();
   private readonly runStarts = new WeakSet<Layer>();
+  private last: {layers: Layer[]; visible: boolean[]; same: unknown; result: Layer[]} | null = null;
 
   collect(layers: Layer[], shown: (tile: Tile) => boolean,
+    same: (a: Record<string, unknown>, b: Record<string, unknown>) => boolean): Layer[] {
+    // A pan frame often has the same layer instances and the same visible tiles.
+    // Layer props are immutable, so the previous groups and draws still apply.
+    const visible = layers.map(layer => {
+      const tile = (layer.props as {tile?: Tile}).tile;
+      return !tile || shown(tile);
+    });
+    const last = this.last;
+    if (last && last.same === same && last.layers.length === layers.length &&
+      layers.every((layer, i) => layer === last.layers[i] && visible[i] === last.visible[i])) {
+      return last.result;
+    }
+    const result = this.group(layers, visible, shown, same);
+    this.last = {layers: layers.slice(), visible, same, result};
+    return result;
+  }
+
+  private group(layers: Layer[], visible: boolean[], shown: (tile: Tile) => boolean,
     same: (a: Record<string, unknown>, b: Record<string, unknown>) => boolean): Layer[] {
     // Start with the first tile. Switching between two shader layouts as tiles
     // arrive compiles extra WebGL programs for each style.
     const replacements = new Map<Layer, Layer | null>();
     const candidates = new Map<string, Input[]>();
     const positions = new Map<Layer, number>();
-    for (const layer of layers) {
-      const tile = (layer.props as {tile?: Tile}).tile;
-      if (!tile || shown(tile)) positions.set(layer, positions.size);
+    for (const [i, layer] of layers.entries()) {
+      if (visible[i]) positions.set(layer, positions.size);
       draws.delete(layer);
       if (!eligible(layer)) continue;
       const stroke = layer.props.mapFill ? null : singleStroke(layer);
