@@ -45,7 +45,7 @@ const config = getVitestConfig({
       ]
     },
     optimizeDeps: {include: [
-      'sinon', '@luma.gl/engine/experimental-webxr', '@deck.gl/mesh-layers',
+      'sinon', '@luma.gl/engine/webxr', '@deck.gl/mesh-layers',
       // Surface queries must not reload a browser test during lazy dependency discovery.
       '@math.gl/geometry/culling', '@math.gl/tasks', 'quickselect',
       // Archive/parser conformance imports must not reload unrelated tests mid-run.
