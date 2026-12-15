@@ -41,7 +41,7 @@ test.each(traversalFixtures)('full loaders-backed candidate loads the frozen $na
         const tiles = candidate.updateConsumer(Symbol('host'), state, 8);
         expect(tiles.map(tile => TileID.coordKey(tile.content.index))).toEqual(keys);
         expect(tiles.map(tile => tile.key)).toEqual(keys.map(key => `world/${key}/8`));
-        await Promise.all(tiles.map(tile => tile.content.data));
+        await Promise.all(tiles.map(tile => tile.content.whenReady()));
         expect(load).toHaveBeenCalledTimes(keys.length);
         expect(candidate.getStatistics()).toEqual({decodedTiles: keys.length, decodedBytes: 100 * keys.length, meshConsumers: 1});
         expect(JSON.stringify(state)).toBe(before);
@@ -58,9 +58,9 @@ test('overzoom and sparse levels deduplicate decoded content without collapsing 
         expect(first).toHaveLength(1); expect(second).toHaveLength(1);
         expect(first[0].key).toBe('world/5/3/4/6'); expect(second[0].key).toBe('world/5/3/4/12');
         expect(first[0].content).toBe(second[0].content);
-        await first[0].content.data; expect(load).toHaveBeenCalledOnce();
+        await first[0].content.whenReady(); expect(load).toHaveBeenCalledOnce();
         const changed = replacement.updateConsumer(Symbol('replacement'), state, 12);
-        await changed[0].content.data;
+        await changed[0].content.whenReady();
         expect(changed[0].content).not.toBe(second[0].content); expect(load).toHaveBeenCalledTimes(2);
     } finally { candidate.finalize(); replacement.finalize(); }
 });
@@ -73,7 +73,7 @@ test('overzoom duplicate mesh keys are removed, while unwrapped world copies rem
         const second = candidate.updateConsumer(Symbol('east'), createState({x: 0, y: 0, z: 0}), 12);
         expect(first[0].key).toBe('world/-1/0/0/12'); expect(second[0].key).toBe('world/0/0/0/12');
         expect(first[0].content).not.toBe(second[0].content);
-        await Promise.all([first[0].content.data, second[0].content.data]);
+        await Promise.all([first[0].content.whenReady(), second[0].content.whenReady()]);
     } finally { candidate.finalize(); }
 });
 
@@ -84,7 +84,7 @@ test('both stereo hosts protect one header, and coarse globe preload survives th
         const left = candidate.updateConsumer(first, state, 6), right = candidate.updateConsumer(second, state, 6);
         candidate.setPreload([{x: 0, y: 0, z: 0}]);
         expect(left[0].content).toBe(right[0].content);
-        await Promise.all(candidate.decodedTileset.tiles.map(tile => tile.data));
+        await Promise.all(candidate.decodedTileset.tiles.map(tile => tile.whenReady()));
         candidate.detachConsumer(first); expect(unloaded).not.toHaveBeenCalled();
         candidate.detachConsumer(second); expect(unloaded).toHaveBeenCalledExactlyOnceWith({key: '0/0/1', byteLength: 100});
         expect(candidate.decodedTileset.selectedTiles).toEqual([]);
@@ -101,7 +101,7 @@ test('authored ancestor and descendant fallbacks retain data without applying de
         candidate.updateConsumer(Symbol('parent'), createState(parent), 1);
         const selected = candidate.updateConsumer(Symbol('child'), createState(child), 12,
             [{index: parent, styleZoom: 1}, {index: detail, styleZoom: 12}]);
-        await Promise.all(candidate.decodedTileset.tiles.map(tile => tile.data));
+        await Promise.all(candidate.decodedTileset.tiles.map(tile => tile.whenReady()));
         candidate.decodedTileset.prepareTiles();
         expect(selected[0].content.parent?.index).toMatchObject(parent);
         expect(selected[0].content.children?.map(tile => tile.index)).toMatchObject([detail]);
@@ -122,14 +122,14 @@ test('nearest cached header is not always Tangram\'s nearest loaded styled ances
     const child = {source, coords: childIndex, key: childKey, style_z: 2, loaded: false};
     try {
         candidate.setPreload([rootIndex]);
-        await candidate.decodedTileset.getTile(rootIndex)?.data;
+        await candidate.decodedTileset.getTile(rootIndex)?.whenReady();
         candidate.updateConsumer(Symbol('pending-parent'), createState(parentIndex), 1);
         const header = candidate.updateConsumer(Symbol('child'), createState(childIndex), 2,
             [{index: rootIndex, styleZoom: 0}])[0].content;
-        await header.data; candidate.decodedTileset.prepareTiles();
+        await header.whenReady(); candidate.decodedTileset.prepareTiles();
         for (const tile of [root, parent, child]) pyramid.addTile(tile);
         expect(header.parent?.index).toMatchObject(parentIndex);
-        expect(header.parent?.isLoaded).toBe(false);
+        expect(header.parent?.contentState).toBe('loading');
         expect(pyramid.getAncestor(child)?.coords).toEqual(rootIndex);
         expect(candidate.decodedTileset.visibleTiles.some(tile => TileID.coordKey(tile.index) === '0/0/0')).toBe(true);
     } finally { candidate.finalize(); pending.resolve({key: 'retired', byteLength: 100}); }
@@ -143,7 +143,7 @@ test('queued/running decoded requests share capacity; final detachment blocks la
     try {
         const header = candidate.updateConsumer(first, state, 6)[0].content;
         candidate.updateConsumer(second, state, 12);
-        const completion = header.data;
+        const completion = header.whenReady();
         await vi.waitFor(() => expect(load).toHaveBeenCalledOnce(), {interval: 1});
         candidate.detachConsumer(first); expect(load.mock.calls[0][1].aborted).toBe(false);
         candidate.detachConsumer(second); expect(load.mock.calls[0][1].aborted).toBe(true);
@@ -159,10 +159,10 @@ test('cached failure retries only explicitly, and successful content is not relo
     try {
         const index = {x: 0, y: 0, z: 1}, consumer = Symbol('host'), state = createState(index);
         const header = candidate.updateConsumer(consumer, state, 6)[0].content;
-        await header.data; expect(header.hasError).toBe(true);
+        await header.whenReady(); expect(header.contentState).toBe('failed');
         candidate.updateConsumer(consumer, state, 6); expect(load).toHaveBeenCalledOnce();
-        expect(await candidate.retryTile(index).data).toEqual({key: '0/0/1', byteLength: 100});
-        expect(header.hasError).toBe(false);
+        expect(await candidate.retryTile(index).whenReady()).toEqual({key: '0/0/1', byteLength: 100});
+        expect(header.contentState).toBe('ready');
         expect(candidate.retryTile(index)).toBe(header); expect(load).toHaveBeenCalledTimes(2);
     } finally { candidate.finalize(); }
 });
@@ -172,10 +172,10 @@ test('decoded warm count is explicit and does not reinterpret an off-screen mesh
         maxDecodedTiles: 1, getByteLength: value => value.byteLength, onContentUnload: unloaded});
     const host = Symbol('host');
     try {
-        await candidate.updateConsumer(host, createState({x: 0, y: 0, z: 1}), 6)[0].content.data;
+        await candidate.updateConsumer(host, createState({x: 0, y: 0, z: 1}), 6)[0].content.whenReady();
         candidate.updateConsumer(host, {eyes: []}, 6);
         expect(candidate.getStatistics().decodedTiles).toBe(1); // Explicit warm cache, unlike the default zero.
-        await candidate.updateConsumer(host, createState({x: 1, y: 0, z: 1}), 6)[0].content.data;
+        await candidate.updateConsumer(host, createState({x: 1, y: 0, z: 1}), 6)[0].content.whenReady();
         expect(unloaded).toHaveBeenCalledExactlyOnceWith({key: '0/0/1', byteLength: 100});
         expect(candidate.getStatistics()).toMatchObject({decodedTiles: 1, decodedBytes: 100});
     } finally { candidate.finalize(); }
@@ -187,14 +187,14 @@ test('finalizing a source revision aborts pending work and cannot unload or publ
     const load = vi.fn((_index: TileCoordinates, _signal: AbortSignal) => pending.promise);
     const candidate = new LoadersTilesetCandidate({source, adapter, load, onContentUnload: unloaded});
     const state = createState({x: 0, y: 0, z: 1});
-    const header = candidate.updateConsumer(Symbol('old'), state, 6)[0].content, completion = header.data;
+    const header = candidate.updateConsumer(Symbol('old'), state, 6)[0].content, completion = header.whenReady();
     try {
         await vi.waitFor(() => expect(load).toHaveBeenCalledOnce(), {interval: 1});
         candidate.finalize(); expect(load.mock.calls[0][1].aborted).toBe(true);
         const replacement = new LoadersTilesetCandidate({source, adapter, load: loadContent});
         try {
             const current = replacement.updateConsumer(Symbol('new'), state, 6)[0].content;
-            expect(await current.data).toEqual({key: '0/0/1', byteLength: 100});
+            expect(await current.whenReady()).toEqual({key: '0/0/1', byteLength: 100});
             pending.resolve({key: 'obsolete', byteLength: 100});
             expect(await completion).toBeNull(); expect(header.content).toBeNull();
             expect(current.content?.key).toBe('0/0/1'); expect(unloaded).not.toHaveBeenCalled();
@@ -205,7 +205,7 @@ test('finalizing a source revision aborts pending work and cannot unload or publ
 test.each([undefined, NaN, -1])('unknown/invalid allocation %s stays unknown rather than becoming zero', async bytes => {
     const candidate = new LoadersTilesetCandidate({source, adapter, load: async () => ({geometry: [1, 2]}), getByteLength: () => bytes});
     try {
-        await candidate.updateConsumer(Symbol('host'), createState({x: 0, y: 0, z: 0}), 6)[0].content.data;
+        await candidate.updateConsumer(Symbol('host'), createState({x: 0, y: 0, z: 0}), 6)[0].content.whenReady();
         expect(candidate.decodedTileset.cacheByteSize).toBe(0); // Published engine assumes a byteLength field.
         expect(candidate.getStatistics().decodedBytes).toBeUndefined();
     } finally { candidate.finalize(); }
@@ -215,12 +215,12 @@ test('published finalize releases decoded tiles; candidate teardown rejects reus
     const referenceUnload = vi.fn();
     const reference = new Tileset2D({adapter, getTileData: () => ({byteLength: 100}), onTileUnload: referenceUnload});
     reference.getTileIndices({viewState: {eyes: []}, zRange: null});
-    await reference.getTile({x: 0, y: 0, z: 0}, true).data;
+    await reference.getTile({x: 0, y: 0, z: 0}, true).whenReady();
     reference.finalize(); expect(referenceUnload).toHaveBeenCalledOnce();
     const unload = vi.fn();
     const candidate = new LoadersTilesetCandidate({source, adapter, load: loadContent, onContentUnload: unload});
     const state = createState({x: 0, y: 0, z: 0});
-    await candidate.updateConsumer(Symbol('host'), state, 6)[0].content.data;
+    await candidate.updateConsumer(Symbol('host'), state, 6)[0].content.whenReady();
     candidate.finalize(); candidate.finalize(); expect(unload).toHaveBeenCalledOnce();
     expect(candidate.getStatistics()).toEqual({decodedTiles: 0, decodedBytes: 0, meshConsumers: 0});
     expect(() => candidate.updateConsumer(Symbol('host'), state, 6)).toThrow('finalized');
