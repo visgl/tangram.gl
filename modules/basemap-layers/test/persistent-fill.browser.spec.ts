@@ -4,10 +4,14 @@
 
 import {Deck, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {expect, test} from 'vitest';
 import type {FillTile} from '../src/fill-ranges';
 import {PersistentFillLayer} from '../src/persistent-fill-layer';
 import {createStableFrameWait} from './stable-frame';
+
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
 
 function tile(x: number): FillTile {
   const ring = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]];
@@ -48,7 +52,8 @@ test('a delayed fill pick keeps its feature and tile after slot reuse and finali
   try {
     deck = new Deck({
       parent, width: 128, height: 128, useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       views: new MapView({id: 'map', repeat: false}),
       initialViewState: {longitude: -45, latitude: 40, zoom: 2},
       layers: [first], ...wait.deckProps, onError: error => wait.fail(error)
