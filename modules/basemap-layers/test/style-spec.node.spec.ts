@@ -4,10 +4,21 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {describe, expect, test, vi} from 'vitest';
-import {Color} from '@maplibre/maplibre-gl-style-spec';
+import {
+  Color,
+  featureFilter,
+  expression,
+  latest,
+  type FilterSpecification,
+  type ExpressionSpecification
+} from '@maplibre/maplibre-gl-style-spec';
 import {colorToArray, filterFeatures, parseProperties} from '../src/mapbox-style';
 import {resolveBasemapStyle} from '../src/style-resolver';
-import {compileStylePropertyValue, getStylePropertyDefault} from '../src/style-expression';
+import {
+  compileStyleFilter,
+  compileStylePropertyValue,
+  getStylePropertyDefault
+} from '../src/style-expression';
 
 function evaluatePaint(paint: Record<string, unknown>, zoom: number) {
   return Object.assign({}, ...parseProperties({id: 'layer', type: 'line', paint}, {zoom}));
@@ -110,5 +121,133 @@ describe('style-spec evaluation', () => {
       source: 'base',
       'source-layer': 'roads'
     });
+  });
+});
+
+describe('missing comparison properties', () => {
+  const comparison: ExpressionSpecification = ['<=', ['get', 'ref_length'], 6];
+  const liberty: ExpressionSpecification = [
+    'all',
+    comparison,
+    ['match', ['geometry-type'], ['LineString', 'MultiLineString'], true, false],
+    ['match', ['get', 'network'], ['us-highway', 'us-state'], true, false]
+  ];
+  const feature = (properties: Record<string, unknown>) => ({
+    type: 2 as const,
+    properties: {network: 'us-state', ...properties}
+  });
+  const rows = [
+    feature({ref_length: 6}),
+    feature({}),
+    feature({ref_length: 0}),
+    feature({ref_length: null}),
+    feature({ref_length: 7}),
+    feature({ref_length: 3, network: 'other'}),
+    feature({ref_length: 5})
+  ];
+
+  test('keeps Liberty rows in order without a missing value warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const expected = featureFilter(liberty);
+      const selected = rows.filter(row => expected.filter({zoom: 12}, row));
+      expect(selected).toEqual([rows[0], rows[2], rows[6]]);
+      warn.mockClear();
+      for (let pass = 0; pass < 2; pass++) {
+        const actual = filterFeatures({
+          features: rows,
+          filter: liberty,
+          globalProperties: {zoom: 12}
+        });
+        expect(actual).toEqual(selected);
+        actual.forEach((row, index) => expect(row).toBe(selected[index]));
+      }
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('uses the style default when a required numeric property is missing', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const inputs: ExpressionSpecification[] = [
+        ['case', comparison, 5, 9],
+        ['get', 'ref_length']
+      ];
+      for (const input of inputs) {
+        const oracle = expression.normalizePropertyExpression(
+          input,
+          latest.paint_line['line-width']
+        );
+        const expected = rows.map(row => oracle.evaluate({zoom: 12}, row));
+        warn.mockClear();
+        const property = compileStylePropertyValue('line-width', input)!;
+        expect(property.isFeatureDependent).toBe(true);
+        expect(rows.map(row => property.evaluate(12, row))).toEqual(expected);
+        expect(rows.map(row => property.evaluateWithGlobals({zoom: 12}, row))).toEqual(expected);
+        expect(expected[1]).toBe(1);
+        expect(warn).not.toHaveBeenCalled();
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('uses the default color only when the required property is missing', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const color = compileStylePropertyValue('line-color', ['get', 'color'])!;
+      const byLength = compileStylePropertyValue('line-color', ['case', comparison, 'red', 'blue'])!;
+      expect(color.evaluate(12, feature({}))).toEqual([0, 0, 0, 1]);
+      expect(color.evaluate(12, feature({color: 'red'}))).toEqual([255, 0, 0, 1]);
+      expect(byLength.evaluate(12, feature({ref_length: null}))).toEqual([0, 0, 0, 1]);
+      expect(byLength.evaluate(12, feature({ref_length: 7}))).toEqual([0, 0, 255, 1]);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('matches MapLibre on short circuits, equality, legacy filters, wrong types and nested lookups', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const features = [
+        ...rows,
+        feature({ref_length: '3'}),
+        feature({ref_length: false}),
+        feature({ref_length: 0, object: {length: 6}})
+      ];
+      const filters: FilterSpecification[] = [
+        comparison,
+        ['!', comparison],
+        ['any', comparison, true],
+        ['any', true, comparison],
+        ['all', false, comparison],
+        ['==', ['get', 'ref_length'], null],
+        ['!=', ['get', 'ref_length'], 0],
+        ['<=', 'ref_length', 6],
+        ['>', 6, ['get', 'ref_length']],
+        ['<', ['get', 'length', ['get', 'object']], 7],
+        ['>=', ['coalesce', ['get', 'ref_length'], 8], 5]
+      ];
+      for (const filter of filters) {
+        const oracle = featureFilter(filter);
+        const predicate = compileStyleFilter(filter);
+        for (const row of features) {
+          expect(predicate({zoom: 12}, row)).toBe(oracle.filter({zoom: 12}, row));
+        }
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('recompiles after a change to the lookup key', () => {
+    const lookup = ['get', 'missing'];
+    const filter = ['<', lookup, 6];
+    expect(compileStyleFilter(filter)({}, rows[2])).toBe(false);
+    lookup[1] = 'ref_length';
+    expect(compileStyleFilter(filter)({}, rows[2])).toBe(true);
   });
 });
