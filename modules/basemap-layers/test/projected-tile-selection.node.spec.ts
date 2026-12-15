@@ -8,7 +8,7 @@ import {
   WebMercatorViewport
 } from '@deck.gl/core';
 import {sharedTile2DDeckAdapter} from '@deck.gl-community/layers/geo-layers';
-import {Tileset2D} from '@deck.gl/geo-layers';
+import {_Tileset2D as Tileset2D} from '@deck.gl/geo-layers';
 import {projectionEngine} from '@math.gl/geospatial/projection';
 import {
   DEFAULT_MAX_PROJECTED_TILES,

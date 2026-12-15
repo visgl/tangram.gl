@@ -11,7 +11,7 @@ import {
   type SharedTileset2DAdapter
 } from '@deck.gl-community/layers/geo-layers';
 import type {RequestScheduler} from '@loaders.gl/core/loader-utils';
-import {TileLayer, type Tile2DHeader} from '@deck.gl/geo-layers';
+import {TileLayer, type _Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
 import {pickTerrainSurface, type TerrainSurface, type TerrainSurfaceHit} from './terrain-query';
 import {isGlobeViewport} from './is-globe-viewport';
 import {ZoomLoadGate} from './zoom-load-gate';
