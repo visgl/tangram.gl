@@ -190,5 +190,6 @@ describe('labels while the map rotates', () => {
     // Tiles came into view, and with them new label rows, while the view moved.
     expect(rowsChanged).toBeGreaterThan(0);
     expect(lost).toEqual([]);
-  }, 60_000);
+    // 180 frames, each read back in full. The coverage build in CI needs more than 60 s.
+  }, 120_000);
 });
