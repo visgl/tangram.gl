@@ -8,6 +8,7 @@
 
 import {Deck, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import {createStableFrameWait} from './stable-frame';
@@ -15,6 +16,9 @@ import {createStableFrameWait} from './stable-frame';
 // Consecutive fill and line style layers drawn as one sublayer draw the same pixels as when each
 // draws alone. A symbol layer without features between two style layers keeps them apart. The
 // fills have no antialiasing outline: a fill with an outline always draws alone.
+
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
 
 const SIZE = 256;
 
@@ -151,7 +155,8 @@ async function render(
     width: SIZE,
     height: SIZE,
     useDevicePixels: false,
-    deviceProps: {adapters: [webgl2Adapter]},
+    deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+    onDeviceInitialized: device => expect(device.type).toBe(deviceType),
     views: new MapView({id: 'map', repeat}),
     viewState: {longitude: 0, latitude: 0, zoom: 4.6} as any,
     layers: [new BasemapLayer({id: 'basemap', mode: 'map', fetch: fetchTile, style: style(apart)})],
@@ -193,9 +198,10 @@ describe('style layers drawn in one sublayer', () => {
     const batched = await render(false, true);
     expect(apart.fillStyles).toEqual([]);
     expect(batched.fillStyles).toEqual([]);
-    // Per tile: two fills and three lines alone, one fill batch and one line batch together.
-    expect(batched.sublayers).toBeLessThan(apart.sublayers);
-    expect(batched.sublayers * 5).toBe(apart.sublayers * 2);
+    // WebGPU keeps the dashed rail in its own attribute batch. The other lines share zoom paint.
+    const batchesPerTile = deviceType === 'webgpu' ? 3 : 2;
+    expect(apart.sublayers).toBe(20);
+    expect(batched.sublayers).toBe(4 * batchesPerTile);
     expect(countDifferent(batched.image, apart.image)).toBe(0);
   }, 60_000);
 
@@ -205,13 +211,22 @@ describe('style layers drawn in one sublayer', () => {
     const batched = await render(false, false);
     expect(apart.fillStyles).toEqual(['park', 'water']);
     expect(batched.fillStyles).toEqual(['park', 'water']);
-    // The casing and rail each share one draw across all four tiles. The road color
-    // depends on the feature, so each tile keeps its road or its combined line pass.
-    expect(apart.lineStyles).toEqual([
-      ['casing'], ['road'], ['road'], ['road'], ['road'], ['rail']
-    ]);
-    expect(apart.sublayers).toBe(6);
-    expect(batched.sublayers).toBe(4);
+    if (deviceType === 'webgpu') {
+      // Static attributes stay on each tile. Only the casing and the road combine within a tile.
+      expect(apart.lineStyles).toEqual(['casing', 'road', 'rail'].flatMap(id => Array(4).fill([id])));
+      expect(apart.sublayers).toBe(12);
+      expect(batched.lineStyles).toEqual([
+        ...Array(4).fill(['casing', 'road']), ...Array(4).fill(['rail'])
+      ]);
+      expect(batched.sublayers).toBe(8);
+    } else {
+      // The casing and rail each share one draw. The road color depends on the feature.
+      expect(apart.lineStyles).toEqual([
+        ['casing'], ['road'], ['road'], ['road'], ['road'], ['rail']
+      ]);
+      expect(apart.sublayers).toBe(6);
+      expect(batched.sublayers).toBe(4);
+    }
     expect(countDifferent(apart.image, reference.image)).toBe(0);
     expect(countDifferent(batched.image, reference.image)).toBe(0);
   }, 90_000);

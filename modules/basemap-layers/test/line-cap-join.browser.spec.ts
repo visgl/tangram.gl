@@ -87,6 +87,7 @@ function render(layers: unknown[], view: unknown, viewState: Record<string, unkn
     height: SIZE,
     useDevicePixels: false,
     deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+    onDeviceInitialized: device => expect(device.type).toBe(deviceType === 'webgpu' ? 'webgpu' : 'webgl'),
     views: view as any,
     initialViewState: viewState as any,
     layers: layers as any,

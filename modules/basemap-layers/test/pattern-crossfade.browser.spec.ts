@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {Deck, type Layer, MapView} from '@deck.gl/core';
+import type {Device} from '@luma.gl/core';
 import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test} from 'vitest';
@@ -103,6 +104,7 @@ async function renderZooms(
     height: SIZE,
     useDevicePixels: false,
     deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter], webgl: {preserveDrawingBuffer: true}},
+    onDeviceInitialized: (device: Device) => expect(device.type).toBe(deviceType),
     views: new MapView({id: 'crossfade'}),
     viewState: viewStateAt(zooms[0]),
     layers: layersAt(zooms[0]),

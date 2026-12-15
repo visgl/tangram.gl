@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Layer, color, picking, project32, type LayerContext, type GetPickingInfoParams} from '@deck.gl/core';
+import {Layer, color, picking, project32, type LayerContext, type LayerDrawOptions, type GetPickingInfoParams} from '@deck.gl/core';
 import {Model} from '@luma.gl/engine';
 import type {ShaderModule} from '@luma.gl/shaders';
 import {FillRanges, type FillTile} from './fill-ranges';
@@ -168,7 +168,7 @@ export class PersistentFillLayer extends Layer<Props> {
     model.setVertexCount(ranges.indexCount);
   }
 
-  draw(): void {
+  draw(options: LayerDrawOptions): void {
     const {model, ranges} = this.state;
     if (!ranges.indexCount) return;
     const {zoomPaint, zoomPaintBucket, zoomPaintGeneration} = this.props;
@@ -181,7 +181,8 @@ export class PersistentFillLayer extends Layer<Props> {
       blend: values?.[BLEND_OFFSET] ?? 0
     }});
     this.pickRow = ranges.lookup;
-    model.draw(this.context.renderPass);
+    // The pick pass encodes the layer ID in the blend constant.
+    model.draw(options.renderPass, this.getModelDrawOptions(model, options));
   }
 
   getPickingInfo({info}: GetPickingInfoParams) {
