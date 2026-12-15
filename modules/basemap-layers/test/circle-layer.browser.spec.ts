@@ -74,7 +74,8 @@ function render(layers: unknown[], map: {bearing: number; globe?: boolean} | nul
       width: SIZE,
       height: SIZE,
       useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
+      onDeviceInitialized: device => expect(device.type).toBe('webgl'),
       // `circle-translate` is in pixels on the map's ground, so it is tested on a map.
       views: map?.globe ? new GlobeView() : map ? new MapView({id: 'map'}) : new OrthographicView({id: 'flat'}),
       initialViewState: map

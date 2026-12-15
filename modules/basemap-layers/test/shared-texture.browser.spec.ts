@@ -84,6 +84,7 @@ function render(layers: any[]): Promise<any[]> {
       height: SIZE,
       useDevicePixels: false,
       deviceProps,
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       views: new OrthographicView({id: 'texture-test'}),
       initialViewState: {target: [0, 0, 0], zoom: 0},
       layers,

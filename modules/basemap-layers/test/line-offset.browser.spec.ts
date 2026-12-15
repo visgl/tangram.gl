@@ -105,6 +105,7 @@ function render(layers: unknown[]) {
       height: SIZE,
       useDevicePixels: false,
       deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType === 'webgpu' ? 'webgpu' : 'webgl'),
       views: new MapView({id: 'map'}),
       initialViewState: {longitude: 0, latitude: 0, zoom: ZOOM},
       layers: layers as any,

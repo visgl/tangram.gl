@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {Tileset2D} from '@loaders.gl/tiles/tileset-2d';
-import type {Tile2DHeader, Tileset2DAdapter} from '@loaders.gl/tiles/tileset-2d';
+import type {Tile2D, Tileset2DAdapter} from '@loaders.gl/tiles/tileset-2d';
 import {TileID} from '../../src/tile/tile_id';
 import type {TileCoordinates, TileSource} from '../../src/tile/tile_id';
 import type {TangramTraversalState} from '../../src/tile/tile_traversal_adapter';
@@ -16,7 +16,7 @@ export interface CandidateMeshTile<DataT> {
     /** Display zoom must not be taken from the decoded data header. */
     readonly styleZoom: number;
     /** Published shared data header; no mesh or selection-buffer ownership. */
-    readonly content: Tile2DHeader<DataT>;
+    readonly content: Tile2D<DataT>;
 }
 
 /** Development-only candidate options; decoded cache budgets are not mesh budgets. */
@@ -61,11 +61,10 @@ export default class LoadersTilesetCandidate<DataT> {
             getTileData: async ({index, signal}) => {
                 if (!signal || signal.aborted || this.finalized) throw createTileLeaseAbortError();
                 const content = await options.load(index, signal);
-                // Published headers otherwise accept a late non-cooperative result after abort.
+                // Discard a late result if the provider ignored the abort signal.
                 if (signal.aborted || this.finalized) throw createTileLeaseAbortError();
                 return content;
             }, onTileUnload: tile => {
-                if (tile.isLoading) tile.abort();
                 if (tile.content !== null) options.onContentUnload?.(tile.content);
             }});
         this.decodedTileset.getTileIndices({viewState: {eyes: []}, zRange: null});
@@ -103,11 +102,11 @@ export default class LoadersTilesetCandidate<DataT> {
     }
 
     /** Retry a cached failure explicitly rather than introducing automatic request loops. */
-    retryTile(index: TileCoordinates): Tile2DHeader<DataT> {
+    retryTile(index: TileCoordinates): Tile2D<DataT> {
         if (this.finalized) throw new Error('Tileset candidate is finalized');
         const normalized = TileID.normalizedCoord(index, this.options.source);
         const cached = this.decodedTileset.getTile(normalized);
-        if (cached?.hasError) cached.setNeedsReload();
+        if (cached?.contentState === 'failed') this.decodedTileset.invalidateTile(cached);
         return this.decodedTileset.getTile(normalized, true);
     }
 

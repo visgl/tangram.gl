@@ -15,12 +15,16 @@
 
 import {CompositeLayer, Deck, type Layer, MapView, _GlobeView as GlobeView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {lngLatToWorld} from '@math.gl/geospatial/web-mercator';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import {FillOutlineLayer} from '../src/fill-outline-layer';
 import {PersistentFillLayer} from '../src/persistent-fill-layer';
 import {createStableFrameWait} from './stable-frame';
+
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
 
 const SIZE = 256;
 
@@ -116,7 +120,8 @@ async function render(
     width: SIZE,
     height: SIZE,
     useDevicePixels: false,
-    deviceProps: {adapters: [webgl2Adapter]},
+    deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+    onDeviceInitialized: device => expect(device.type).toBe(deviceType),
     views: view as any,
     viewState: {pitch: 0, bearing: 0, ...viewState} as any,
     layers: [layer] as any,
@@ -195,7 +200,7 @@ describe("a fill's outline", () => {
 
   test('keeps an explicit outline with its tile fill at a pitched map seam', async () => {
     const viewState = {longitude: 0, latitude: 0, zoom: 4.6, pitch: 40, bearing: 20};
-    const makeLayer = () => new BasemapLayer({
+    const makeLayer = (outlineColor = '#ff0000') => new BasemapLayer({
       id: 'basemap',
       mode: 'map',
       fetch: async () => [{
@@ -211,16 +216,22 @@ describe("a fill's outline", () => {
           type: 'fill',
           source: 'tiles',
           'source-layer': 'land',
-          paint: {'fill-color': '#d8e8c8', 'fill-opacity': 0.7, 'fill-outline-color': '#ff0000'}
+          paint: {'fill-color': '#d8e8c8', 'fill-opacity': 0.7, 'fill-outline-color': outlineColor}
         }]
       }
     });
 
     // Repetition selects the per-tile renderer. The camera sees only one world.
     const reference = await render(makeLayer(), new MapView({id: 'map', repeat: true}), viewState);
+    if (deviceType === 'webgpu') {
+      // The green fill shows through the antialiased edge. Isolate the red channel of the stroke.
+      const black = await render(makeLayer('#000000'), new MapView({id: 'map', repeat: true}), viewState);
+      expect(reference.image.data.some((value, i) => i % 4 === 0 && value - black.image.data[i] > 60)).toBe(true);
+    } else {
+      expect(countRed(reference.image)).toBeGreaterThan(0);
+    }
     const layer = makeLayer();
     const map = await render(layer, new MapView({id: 'map', repeat: false}), viewState);
-    expect(countRed(reference.image)).toBeGreaterThan(0);
     const leaves = (item: Layer): Layer[] =>
       item instanceof CompositeLayer ? item.getSubLayers().flatMap(leaves) : [item];
     const layers = leaves(layer);
