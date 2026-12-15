@@ -56,7 +56,7 @@ function isHidden(layer: any, viewport: any): boolean {
     getSubLayerPropsByTile: () => null,
     // No new-tile pacing: every loaded tile renders.
     _getDeferredTiles: () => null
-  });
+  } as any);
   const rendered = fixture.renderLayers();
   tileset.finalize();
   return Array.isArray(rendered) && rendered.length === 0;
