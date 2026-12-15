@@ -4550,10 +4550,9 @@ function createGeometrySubLayer({
   const offsetTrigger =
     typeof offsetValue === 'function' ? lineOffset?.updateTrigger : offsetValue;
   // MapLibre draws a gap as one stroke with a hole, whose round caps join the gap's two lines in a
-  // half ring. The two lines end flat, and a third sublayer draws the rings (WebGL only, and not
-  // between dashes).
+  // half ring. The two lines end flat, and a third sublayer draws the rings (except between dashes).
   const drawsCapRing = Boolean(
-    drawsGap && lineShape?.lineCapRounded && !dashArray && !isFill && !props[WEBGPU_DEVICE]
+    drawsGap && lineShape?.lineCapRounded && !dashArray && !isFill
   );
   const getBlurGap = (side: number) =>
     gapOffset && typeof gapOffset.value !== 'function'

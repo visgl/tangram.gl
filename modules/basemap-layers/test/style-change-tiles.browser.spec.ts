@@ -447,11 +447,13 @@ describe('a style update by diff', () => {
         }
       };
       createDeck(createLayer(createStyle(), props));
-      // Without its TileJSON, the source draws nothing: wait for the load, not for a frame.
-      await vi.waitFor(() => expect(getBasemapState()?.resolvedStyle).toBeTruthy(), {
-        timeout: 10_000
-      });
-      await new Promise(resolve => setTimeout(resolve, 500));
+      // A failed TileJSON can leave the map empty. Wait for the style and the sprite
+      // result, including an empty atlas list after a failure, before changing the style.
+      await vi.waitFor(() => {
+        const state = getBasemapState();
+        expect(state.resolvedStyle).toBeTruthy();
+        expect(state.spriteAtlases).not.toBeNull();
+      }, DECK_UPDATE);
       expect(requests.resources.filter(url => url.endsWith(failOnce))).toHaveLength(1);
       expect(errors).toHaveLength(1);
       expect(errors[0]?.message).toContain(failOnce);

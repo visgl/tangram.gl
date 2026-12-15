@@ -4,10 +4,13 @@
 
 import {Deck, OrthographicView} from '@deck.gl/core';
 import {Texture} from '@luma.gl/core';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test} from 'vitest';
 import {getBasemapLayers} from '../src/index';
 
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
 const SIZE = 128;
 
 let deck: Deck<any> | null = null;
@@ -35,7 +38,7 @@ function rasterTile(paint: Record<string, unknown>, image: HTMLCanvasElement, in
   const rasterLayer: any = layers.find(layer => layer.id === 'test-imagery');
   const half = SIZE / 2;
   // As in `TileLayer.renderLayers`, the tile receives the layer's props and its sublayer props.
-  rasterLayer.context = {device: {type: 'webgl'}};
+  rasterLayer.context = {device: {type: deviceType}};
   return rasterLayer.props.renderSubLayers({
     ...rasterLayer.props,
     ...rasterLayer.getSubLayerProps({id: 'tile'}),
@@ -60,7 +63,7 @@ function render(layers: unknown[]) {
       width: SIZE,
       height: SIZE,
       useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
       views: new OrthographicView({id: 'flat'}),
       initialViewState: {target: [0, 0, 0], zoom: 0},
       layers: layers as any,

@@ -85,6 +85,30 @@ function getExtensions(layer: any): any[] {
 }
 
 describe('line-offset and line-gap-width', () => {
+  test.each([0, 4])('keeps the WebGL offset trigger stable across zoom steps with gap %i', gap => {
+    const features = [line()];
+    const paint = {'line-offset': 1, 'line-gap-width': gap, 'line-width': 2, 'line-blur': 1};
+    const triggers = (zoom: number, changes = {}) =>
+      renderLines({...paint, ...changes}, features, zoom, {'line-cap': 'round'}).map(layer => {
+        const [extension] = getExtensions(layer);
+        layer.context = {device: {type: 'webgl'}};
+        layer.state = {binary: false};
+        return extension.getSubLayerProps.call(layer, extension).updateTriggers.getOffset;
+      });
+
+    const before = triggers(12);
+    const after = triggers(12.25);
+    expect(before).toHaveLength(gap ? 3 : 1);
+    // deck.gl compares only the first level of each trigger.
+    before.forEach((trigger, index) => {
+      expect(after[index]).toHaveLength(trigger.length);
+      trigger.forEach((value: unknown, i: number) => expect(after[index][i]).toBe(value));
+    });
+    for (const key of Object.keys(paint)) {
+      expect(triggers(12.25, {[key]: 6})).not.toEqual(before);
+    }
+  });
+
   test('leaves data and extensions unchanged without offset paint', () => {
     const features = [line()];
     const layer = renderLine({}, features);
@@ -237,10 +261,10 @@ describe('line-offset and line-gap-width', () => {
     expect(layers.filter(Boolean)).toEqual([]);
   });
 
-  test('draws the round caps of a gap as half rings, from a line across the gap', () => {
+  test.each([false, true])('draws the round caps of a gap as half rings (webgpuDevice %s)', webgpuDevice => {
     const features = [line({gap: 0}), line({gap: 4})];
     const paint = {'line-gap-width': ['get', 'gap'], 'line-width': 2, 'line-offset': 3};
-    const layers = renderLines(paint, features, 12, {'line-cap': 'round'});
+    const layers = renderLines(paint, features, 12, {'line-cap': 'round'}, {webgpuDevice});
     expect(layers.map(layer => layer.id.replace(/^.*?(-gap.*)?$/, '$1'))).toEqual([
       '',
       '-gap',
@@ -268,8 +292,7 @@ describe('line-offset and line-gap-width', () => {
 
   test.each([
     ['butt caps', {}, {}, {}],
-    ['dashes', {'line-dasharray': [2, 1]}, {'line-cap': 'round'}, {}],
-    ['WebGPU', {}, {'line-cap': 'round'}, {webgpuDevice: true}]
+    ['dashes', {'line-dasharray': [2, 1]}, {'line-cap': 'round'}, {}]
   ])('draws no cap rings with %s', (_, paint, layout, tileProps) => {
     const layers = renderLines(
       {'line-gap-width': 4, 'line-width': 2, ...paint},
