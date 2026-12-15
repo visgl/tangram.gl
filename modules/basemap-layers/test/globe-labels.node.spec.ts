@@ -44,7 +44,9 @@ describe('label draw parameters', () => {
         cullMode: 'none',
         depthCompare: 'always',
         // A label must not write depth: a later road would fail its depth test behind the label.
-        depthWriteEnabled: false
+        depthWriteEnabled: false,
+        // One bias for all labels, so that they share a WebGPU pipeline.
+        depthBias: 0
       });
     }
   });

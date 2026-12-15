@@ -402,7 +402,9 @@ describe('globe draw order', () => {
     }).find((layer: any) => layer.id === 'test-background');
     expect(background.props.parameters).toMatchObject({
       depthCompare: 'always',
-      depthWriteEnabled: false
+      depthWriteEnabled: false,
+      // One bias for all backgrounds, so that they share a WebGPU pipeline.
+      depthBias: 0
     });
   });
 

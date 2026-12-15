@@ -374,7 +374,8 @@ function getBackgroundParameters(mode: BasemapMode) {
   return (
     mode === 'globe'
       ? {depthWriteEnabled: true, depthCompare: 'less-equal', cullMode: 'back'}
-      : {depthCompare: 'always', depthWriteEnabled: false, cullMode: 'none'}
+      : // No depth test or write: one bias lets the backgrounds share a WebGPU pipeline.
+        {depthCompare: 'always', depthWriteEnabled: false, cullMode: 'none', depthBias: 0}
   ) as any;
 }
 
