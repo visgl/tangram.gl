@@ -13,11 +13,13 @@
  * The tiles are made by the test: the scene has no network data.
  */
 
-import {Deck, MapView, _GlobeView as GlobeView} from '@deck.gl/core';
+import {CompositeLayer, Deck, type Layer, MapView, _GlobeView as GlobeView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {lngLatToWorld} from '@math.gl/geospatial/web-mercator';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
+import {FillOutlineLayer} from '../src/fill-outline-layer';
+import {PersistentFillLayer} from '../src/persistent-fill-layer';
 import {createStableFrameWait} from './stable-frame';
 
 const SIZE = 256;
@@ -103,7 +105,7 @@ type Frame = {image: ImageData; project: (position: number[]) => number[]};
 async function render(
   layer: unknown,
   view: unknown,
-  viewState: {longitude: number; latitude: number; zoom: number}
+  viewState: {longitude: number; latitude: number; zoom: number; pitch?: number; bearing?: number}
 ): Promise<Frame> {
   cleanup();
   parent = document.createElement('div');
@@ -116,7 +118,7 @@ async function render(
     useDevicePixels: false,
     deviceProps: {adapters: [webgl2Adapter]},
     views: view as any,
-    viewState: {...viewState, pitch: 0, bearing: 0} as any,
+    viewState: {pitch: 0, bearing: 0, ...viewState} as any,
     layers: [layer] as any,
     ...stableFrames.deckProps,
     onError: error => {
@@ -189,6 +191,46 @@ describe("a fill's outline", () => {
     for (const [edge, share] of Object.entries(shares)) {
       expect(share, `${edge} edge: ${JSON.stringify(shares)}`).toBeGreaterThan(0.95);
     }
+  }, 60_000);
+
+  test('keeps an explicit outline with its tile fill at a pitched map seam', async () => {
+    const viewState = {longitude: 0, latitude: 0, zoom: 4.6, pitch: 40, bearing: 20};
+    const makeLayer = () => new BasemapLayer({
+      id: 'basemap',
+      mode: 'map',
+      fetch: async () => [{
+        type: 'Feature',
+        properties: {layerName: 'land'},
+        geometry: {type: 'Polygon', coordinates: [getRing(0, 0, 1, 1)]}
+      }],
+      style: {
+        version: 8,
+        sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+        layers: [{
+          id: 'park',
+          type: 'fill',
+          source: 'tiles',
+          'source-layer': 'land',
+          paint: {'fill-color': '#d8e8c8', 'fill-opacity': 0.7, 'fill-outline-color': '#ff0000'}
+        }]
+      }
+    });
+
+    // Repetition selects the per-tile renderer. The camera sees only one world.
+    const reference = await render(makeLayer(), new MapView({id: 'map', repeat: true}), viewState);
+    const layer = makeLayer();
+    const map = await render(layer, new MapView({id: 'map', repeat: false}), viewState);
+    expect(countRed(reference.image)).toBeGreaterThan(0);
+    const leaves = (item: Layer): Layer[] =>
+      item instanceof CompositeLayer ? item.getSubLayers().flatMap(leaves) : [item];
+    const layers = leaves(layer);
+    expect(layers.filter(item => item instanceof FillOutlineLayer).length).toBeGreaterThan(1);
+    expect(layers.some(item => item instanceof PersistentFillLayer)).toBe(false);
+    let difference = 0;
+    for (let i = 0; i < map.image.data.length; i++) {
+      difference = Math.max(difference, Math.abs(map.image.data[i] - reference.image.data[i]));
+    }
+    expect(difference).toBeLessThanOrEqual(2);
   }, 60_000);
 
   test('draws every edge of a ring on a map', async () => {
