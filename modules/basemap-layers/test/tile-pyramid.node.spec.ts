@@ -53,7 +53,9 @@ function isHidden(layer: any, viewport: any): boolean {
   const fixture = Object.assign(new TileLayer(layer.props), {
     context: {viewport},
     state: {tileset: {tiles: [tile], minZoom: tileset.minZoom, unroundedMinZoom: tileset.unroundedMinZoom}},
-    getSubLayerPropsByTile: () => null
+    getSubLayerPropsByTile: () => null,
+    // No new-tile pacing: every loaded tile renders.
+    _getDeferredTiles: () => null
   });
   const rendered = fixture.renderLayers();
   tileset.finalize();
