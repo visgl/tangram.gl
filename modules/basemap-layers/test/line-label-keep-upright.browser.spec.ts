@@ -212,6 +212,7 @@ async function turn(scene: Scene): Promise<string[]> {
     height: size,
     useDevicePixels: false,
     deviceProps,
+    onDeviceInitialized: device => expect(device.type).toBe(deviceType),
     views: scene.mode === 'globe' ? new GlobeView({resolution: 36, id: 'view'}) : new MapView({id: 'view'}),
     viewState: {...viewState, bearing: 30},
     layers: [
