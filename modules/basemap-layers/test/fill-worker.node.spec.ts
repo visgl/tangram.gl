@@ -520,11 +520,11 @@ describe('getVectorTileLoader with the tile worker', () => {
     );
     expect(content).toBeInstanceOf(TileFeatures);
     expect(loader.getTileData).not.toHaveBeenCalled();
-    // With 4 cores: a tile worker for each core past one, as the tile worker also decodes.
+    // With 4 cores: 2 workers, as for the fill triangles.
     expect(workers.map(worker => worker.url.split('/').pop())).toEqual(
-      Array(3).fill('tile-task-worker.js')
+      Array(2).fill('tile-task-worker.js')
     );
-    expect(workers.map(worker => worker.options)).toEqual(Array(3).fill({type: 'module'}));
+    expect(workers.map(worker => worker.options)).toEqual(Array(2).fill({type: 'module'}));
     const pass = new TileFilters().forTile(content);
     const drawn = pass.filter(shapes, 1);
     expect(drawn).toEqual(features);
@@ -631,8 +631,8 @@ describe('getVectorTileLoader with the tile worker', () => {
       release = resolve;
     });
     const waitForResult = vi.fn(() => result);
-    // With 3 cores: 2 tile workers.
-    const {layers, workers, getTerminated} = await loadWithFakeWorker('run', 3, undefined, waitForResult);
+    // 2 tile workers.
+    const {layers, workers, getTerminated} = await loadWithFakeWorker('run', 4, undefined, waitForResult);
     const {TileFeatures} = await import('../src/tile-features');
     const {bytesLoader, loader} = await getTileLoaders();
     const [fills, tileTask] = getOptions(bytesLoader);

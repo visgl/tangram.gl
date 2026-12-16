@@ -34,16 +34,6 @@ function getFillWorkerCount(): number {
   return Math.min(MAX_FILL_WORKERS, Math.max(MIN_FILL_WORKERS, cores - 2));
 }
 
-/**
- * The count of workers that decode vector tiles (see `TileTask`): a worker for each core past
- * one, from `MIN_FILL_WORKERS` to `MAX_FILL_WORKERS`. The tile worker also does the decode, which
- * `getFillWorkerCount` leaves a core for.
- */
-function getTileWorkerCount(): number {
-  const cores = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 0;
-  return Math.min(MAX_FILL_WORKERS, Math.max(MIN_FILL_WORKERS, cores - 1));
-}
-
 /** Whether fills are triangulated, and vector tiles decoded, in workers where workers are available. For tests. */
 let workerEnabled = true;
 
@@ -68,14 +58,14 @@ type PoolSlot = Promise<InitializedTask<any> | null>;
  */
 class TaskPool {
   failed = false;
-  private readonly runner: TaskRunner;
+  private readonly count = getFillWorkerCount();
+  private readonly runner = new TaskRunner({maxConcurrency: this.count});
   private readonly idle: PoolSlot[];
   /** The tiles that wait for a worker, in the order they arrived, with their priorities. */
   private readonly waiting = new Map<(slot: PoolSlot) => void, () => number>();
 
-  constructor(task: PoolTask, count: number) {
-    this.runner = new TaskRunner({maxConcurrency: count});
-    this.idle = Array.from({length: count}, () =>
+  constructor(task: PoolTask) {
+    this.idle = Array.from({length: this.count}, () =>
       this.runner.initializeTask(task as any, {}, {execution: 'worker'}).catch(() => {
         this.fail();
         return null;
@@ -224,7 +214,7 @@ function getTaskPool(task: PoolTask): TaskPool | null {
     try {
       // Bundlers emit each worker from the literal `new URL` in its task. The CommonJS build has
       // no `import.meta.url` and throws here.
-      pool = new TaskPool(task, task === TileTask ? getTileWorkerCount() : getFillWorkerCount());
+      pool = new TaskPool(task);
     } catch {
       pool = null;
     }
