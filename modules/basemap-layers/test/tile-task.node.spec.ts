@@ -25,6 +25,7 @@ import {querySourceFeaturesInTiles} from '../src/source-features';
 import {TileFeatures} from '../src/tile-features';
 import {TileFilters} from '../src/tile-filter';
 import {processTileTask, TileTask, type TileTaskInput} from '../src/tile-task';
+import {readTaskTile} from '../src/tile-task-decode';
 import {getTileTaskGroups} from '../src/tile-task-loader';
 
 const FIXTURES = join(__dirname, 'reference-render/fixtures');
@@ -239,6 +240,48 @@ describe('TileTask on the fixture tiles and styles', () => {
       }
     }
     expect(checked).toBeGreaterThan(20);
+  });
+});
+
+describe('readTaskTile', () => {
+  test('reads all features of the fixture tiles as the MVT decoder does', async () => {
+    let checked = 0;
+    for (const style of fixtureStyles) {
+      for (const tile of style.tiles) {
+        const features = await decodeOnMainThread(tile, style.sourceLayers);
+        for (const mvt of [
+          getDecodeOptions(tile, style.sourceLayers),
+          // All layers, in the order of the tile, with the source layer name.
+          {...getDecodeOptions(tile, style.sourceLayers), layers: undefined, sourceLayer: true}
+        ]) {
+          const expected =
+            mvt.layers === undefined
+              ? ((await parse(tile.bytes.slice(0), MVTLoader, {mvt, core: {worker: false}} as any)) as any)
+                  .features
+              : features;
+          const read = readTaskTile(tile.bytes.slice(0), mvt)!;
+          expect(read, `${style.name} ${tile.name}`).not.toBeNull();
+          const actual = read.features.map(({type: _type, ...feature}, index) => {
+            const {id, properties, sourceLayer} = feature;
+            const result: any = {type: 'Feature', geometry: read.getGeometry(index), properties};
+            if (id !== undefined) result.id = id;
+            if (sourceLayer !== undefined) result.sourceLayer = sourceLayer;
+            return result;
+          });
+          expect(serialize(actual), `${style.name} ${tile.name}`).toBe(serialize(expected));
+          checked += actual.length;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(10000);
+  });
+
+  test('leaves other coordinates and data that it does not read to the decoder', () => {
+    const tile = fixtureStyles[0].tiles[0];
+    const mvt = getDecodeOptions(tile, fixtureStyles[0].sourceLayers);
+    expect(readTaskTile(tile.bytes.slice(0), {...mvt, coordinates: 'wgs84'})).toBeNull();
+    expect(() => readTaskTile(new Uint8Array([0x1a, 0xff, 0xff, 0xff]).buffer, mvt)).toThrow();
+    expect(readTaskTile(new ArrayBuffer(0), mvt)!.features).toEqual([]);
   });
 });
 

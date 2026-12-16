@@ -18,6 +18,7 @@ import {
 } from './tile-decode';
 import type {ResolvedBasemapStyleLayer as BasemapStyleLayer} from './style-resolver';
 import {TileFilters} from './tile-filter';
+import {readTaskTile, type TaskTile, TaskTileReadError} from './tile-task-decode';
 
 /**
  * The features that a group of style layers selects: those with the same source layer, filter and
@@ -176,12 +177,18 @@ class ValueTable {
   }
 }
 
-/** Writes the features at `indices` of `features` in columns (see `TileTaskFeatures`). */
+/**
+ * Writes the features at `indices` of `features` in columns (see `TileTaskFeatures`), with the
+ * geometry `geometries[i]` of feature `indices[i]`. With `checkFields`, the features are those of
+ * the MVT decoder, and a feature with another field fails the task.
+ */
 function writeFeatures(
   features: any[],
   indices: Uint32Array,
+  geometries: readonly any[],
   layerNames: ValueTable,
-  layerProperty: string | number | null | undefined
+  layerProperty: string | number | null | undefined,
+  checkFields: boolean
 ): TileTaskFeatures {
   const count = indices.length;
   const layers = new Uint16Array(count);
@@ -198,17 +205,20 @@ function writeFeatures(
   const values = new ValueTable();
   for (let i = 0; i < count; i++) {
     const feature = features[indices[i]];
-    for (const key in feature) {
-      if (!FEATURE_KEYS.has(key)) {
-        throw new Error(`A tile feature has the field ${key}`);
+    if (checkFields) {
+      for (const key in feature) {
+        if (!FEATURE_KEYS.has(key)) {
+          throw new Error(`A tile feature has the field ${key}`);
+        }
       }
     }
-    const type = GEOMETRY_TYPES.indexOf(feature.geometry?.type);
+    const geometry = geometries[i];
+    const type = GEOMETRY_TYPES.indexOf(geometry?.type);
     if (type < 0) {
-      throw new Error(`A tile feature has the geometry type ${feature.geometry?.type}`);
+      throw new Error(`A tile feature has the geometry type ${geometry?.type}`);
     }
     geometryTypes[i] = type;
-    writeCoordinates(feature.geometry.coordinates, GEOMETRY_DEPTHS[type], lengths, positions);
+    writeCoordinates(geometry.coordinates, GEOMETRY_DEPTHS[type], lengths, positions);
     lengthStarts[i + 1] = lengths.length;
     positionStarts[i + 1] = positions.length;
     if (feature.id !== undefined) {
@@ -249,12 +259,6 @@ function writeFeatures(
   };
 }
 
-/**
- * Decodes a vector tile, runs the filter of each group on its features, and triangulates the
- * polygons of the features that the `fill` groups select. Runs in the tile worker (see
- * `TileTask`), or in tests. The filters run with the same code as on the main thread (see
- * `TileFilterPass`), so they select the same features.
- */
 /** A filter group as the filters of a worker run it, kept for the next tiles. */
 type GroupFilter = {styleLayer: BasemapStyleLayer; readsZoom: boolean};
 
@@ -292,8 +296,64 @@ function getGroupFilter(group: TileTaskFilterGroup): GroupFilter {
   return groupFilter;
 }
 
-export function processTileTask({bytes, mvt, groups, zooms}: TileTaskInput): TileTaskResult {
+/**
+ * The features of the tile for the filters, and the geometry of each one on demand: from
+ * `readTaskTile`, which decodes the geometry only of the selected features, or from the MVT
+ * decoder for a tile that `readTaskTile` does not read.
+ */
+function readTile(bytes: ArrayBuffer, mvt: TileDecodeOptions): TaskTile & {decoded: boolean} {
+  let tile: TaskTile | null = null;
+  try {
+    tile = readTaskTile(bytes, mvt);
+  } catch {
+    // The decoder reads the tile below, or reports why it cannot.
+  }
+  if (tile) {
+    const {features, getGeometry} = tile;
+    return {
+      features,
+      getGeometry: index => {
+        try {
+          return getGeometry(index);
+        } catch (error) {
+          throw error instanceof TaskTileReadError ? error : new TaskTileReadError(String(error));
+        }
+      },
+      decoded: false
+    };
+  }
   const features = decodeTileFeatures(bytes, mvt);
+  return {features, getGeometry: index => features[index].geometry, decoded: true};
+}
+
+/**
+ * Decodes a vector tile, runs the filter of each group on its features, and triangulates the
+ * polygons of the features that the `fill` groups select. Runs in the tile worker (see
+ * `TileTask`), or in tests. The filters run with the same code as on the main thread (see
+ * `TileFilterPass`), so they select the same features. The geometry is decoded only for the
+ * selected features (see `readTaskTile`).
+ */
+export function processTileTask(input: TileTaskInput): TileTaskResult {
+  try {
+    return processTile(input, readTile(input.bytes, input.mvt));
+  } catch (error) {
+    if (!(error instanceof TaskTileReadError)) {
+      throw error;
+    }
+    // A selected feature has geometry that `readTaskTile` does not read as the decoder does.
+    const features = decodeTileFeatures(input.bytes, input.mvt);
+    return processTile(input, {
+      features,
+      getGeometry: index => features[index].geometry,
+      decoded: true
+    });
+  }
+}
+
+function processTile(
+  {mvt, groups, zooms}: TileTaskInput,
+  {features, getGeometry, decoded}: TaskTile & {decoded: boolean}
+): TileTaskResult {
   const groupFilterList = groups.map(getGroupFilter);
   const pass = workerFilters.forTile(features);
   const featureIndices = new Map<unknown, number>();
@@ -336,14 +396,15 @@ export function processTileTask({bytes, mvt, groups, zooms}: TileTaskInput): Til
 
   const layerNames = new ValueTable();
   const indices = Uint32Array.from(selected);
-  const columns = writeFeatures(features, indices, layerNames, mvt.layerProperty);
+  const geometries = selected.map(getGeometry);
+  const columns = writeFeatures(features, indices, geometries, layerNames, mvt.layerProperty, decoded);
 
   let fills: {triangles: FillTriangles; fillPolygonStarts: Uint32Array} | null = null;
   const polygons: number[][][][] = [];
   const fillPolygonStarts = new Uint32Array(selected.length + 1);
   selected.forEach((index, local) => {
     if (isFilled[index]) {
-      polygons.push(...getFeatureFillPolygons(features[index]));
+      polygons.push(...getFeatureFillPolygons({geometry: geometries[local]}));
     }
     fillPolygonStarts[local + 1] = polygons.length;
   });
