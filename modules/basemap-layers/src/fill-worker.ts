@@ -59,7 +59,8 @@ class FillWorker {
   private readonly count = getFillWorkerCount();
   private readonly runner = new TaskRunner({maxConcurrency: this.count});
   private readonly idle: FillWorkerSlot[];
-  private readonly waiting = new Set<(slot: FillWorkerSlot) => void>();
+  /** The tiles that wait for a worker, in the order they arrived, with their priorities. */
+  private readonly waiting = new Map<(slot: FillWorkerSlot) => void, () => number>();
 
   constructor(task: FillWorkerTask) {
     this.idle = Array.from({length: this.count}, () =>
@@ -77,8 +78,20 @@ class FillWorker {
     }
   }
 
+  /**
+   * Gives a free worker to the waiting tile of the lowest priority, read now; of tiles with the
+   * same priority, to the one that arrived first.
+   */
   private release(slot: FillWorkerSlot): void {
-    const [next] = this.waiting;
+    let next: ((slot: FillWorkerSlot) => void) | null = null;
+    let lowest = Infinity;
+    for (const [start, getPriority] of this.waiting) {
+      const priority = getPriority();
+      if (next === null || priority < lowest) {
+        next = start;
+        lowest = priority;
+      }
+    }
     if (next) {
       this.waiting.delete(next);
       next(slot);
@@ -92,13 +105,15 @@ class FillWorker {
    * keeps their triangles for the fill sublayers (see `getFillPolygonData`). With a projection,
    * the polygons are longitude/latitude, and the worker converts them to the projection; it also
    * converts `paths`, and keeps their positions for the path sublayers (see
-   * `getPathPositionData`).
+   * `getPathPositionData`). While all workers are busy, the tile waits; `getPriority` orders the
+   * waiting tiles (see `release`).
    */
   triangulate(
     polygons: number[][][][],
     projection: FillProjection | null,
     paths: number[][][],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    getPriority: () => number = () => 0
   ): Promise<void> {
     return new Promise((resolve, reject) => {
       const start = (slot: FillWorkerSlot) => {
@@ -116,7 +131,7 @@ class FillWorker {
       if (slot) {
         start(slot);
       } else {
-        this.waiting.add(start);
+        this.waiting.set(start, getPriority);
       }
     });
   }
@@ -191,14 +206,16 @@ function getFillWorker(task: FillWorkerTask): FillWorker | null {
  * projected view, the worker also converts the lines and rings of the features of
  * `pathSourceLayers` (null for all, `undefined` for none) to the projection. Resolves when their
  * triangles and positions are kept, or at once where no worker can start; a sublayer whose rows
- * have nothing from the worker is drawn on the main thread, as before.
+ * have nothing from the worker is drawn on the main thread, as before. While all workers are
+ * busy, the waiting tile of the lowest `getPriority` starts first.
  */
 export async function triangulateTileFills(
   features: unknown,
   sourceLayers: ReadonlySet<string> | null,
   projection: FillProjection | null = null,
   pathSourceLayers?: ReadonlySet<string> | null,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  getPriority?: () => number
 ): Promise<void> {
   if (signal?.aborted || !Array.isArray(features)) {
     return;
@@ -211,6 +228,6 @@ export async function triangulateTileFills(
   const paths =
     projection && pathSourceLayers !== undefined ? getTilePaths(features, pathSourceLayers) : [];
   if (polygons.length > 0 || paths.length > 0) {
-    await worker.triangulate(polygons, projection, paths, signal);
+    await worker.triangulate(polygons, projection, paths, signal, getPriority);
   }
 }
