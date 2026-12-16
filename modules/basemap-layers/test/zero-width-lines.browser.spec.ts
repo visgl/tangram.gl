@@ -10,6 +10,7 @@ import {Deck, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
+import {getStyleSubLayers} from './geometry-layers';
 import {createStableFrameWait} from './stable-frame';
 
 // Lines kept at width 0 for a zoom step, alone or in a batch, draw nothing and are not picked.
@@ -168,7 +169,7 @@ async function render(
     }
   });
   const image = await frame;
-  const sublayers = ((deck as any).layerManager.getLayers() as any[])
+  const sublayers = getStyleSubLayers((deck as any).layerManager.getLayers() as any[])
     .filter(layer => layer.constructor.layerName === 'StyledGeoJsonLayer')
     // A sublayer whose paint draws nothing at this zoom is skipped (`deferredZoomPaint`).
     .map(
