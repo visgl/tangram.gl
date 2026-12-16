@@ -3,8 +3,8 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {MapView, WebMercatorViewport} from '@deck.gl/core';
-import {describe, expect, test, vi} from 'vitest';
+import {GlobeView, MapView, WebMercatorViewport} from '@deck.gl/core';
+import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest';
 import {getBasemapLayers} from '../src/index.ts';
 
 const STYLE: any = {
@@ -350,3 +350,309 @@ describe('hidden tiles', () => {
     expect(layersOf(tile)).toEqual([]);
   });
 });
+
+/** The latitude where the map shows tile row 2048.75 of zoom 12 at the center. */
+const PREPARATION_LATITUDE = (Math.atan(Math.sinh((-0.75 * Math.PI) / 2048)) * 180) / Math.PI;
+/** The wait for an idle camera (see `TILE_PREPARATION_DELAY`). */
+const WAIT = 250;
+
+/** A flat 800 x 900 map view at zoom 12.36, above tile column 2048 of zoom 12. */
+function createMapViewport(props: Record<string, number> = {}) {
+  return new WebMercatorViewport({
+    zoom: 12.36,
+    longitude: 0,
+    latitude: PREPARATION_LATITUDE,
+    width: 800,
+    height: 900,
+    ...props
+  });
+}
+
+function createIndexedTile(x: number, y: number, isVisible = false, content: unknown = FEATURES) {
+  return {...createTile(x, isVisible), id: `${x}-${y}-12`, index: {x, y, z: 12}, content};
+}
+
+/**
+ * The vector tile layer in a single MapView. The test controls the timers, the idle callbacks,
+ * the page visibility, the load state and the camera.
+ */
+function createPreparationLayer(tiles: any[]) {
+  const fixture = createTileLayer(tiles);
+  const {layer} = fixture;
+  const camera = {viewport: createMapViewport()};
+  layer.context = {
+    viewport: camera.viewport,
+    deck: {getViews: () => [new MapView({repeat: false})], getViewports: () => [camera.viewport]}
+  };
+  layer.state.projectionMode = camera.viewport.projectionMode;
+  const loaded = vi.spyOn(layer, 'isLoaded', 'get').mockReturnValue(true);
+  vi.spyOn(layer, 'getCurrentLayer').mockReturnValue(layer);
+  let idleRequests = 0;
+  const idle = vi.fn<(callback: IdleRequestCallback) => number>(() => ++idleRequests);
+  const cancelIdle = vi.fn();
+  const page = {hidden: false};
+  vi.stubGlobal('document', page);
+  vi.stubGlobal('requestIdleCallback', idle);
+  vi.stubGlobal('cancelIdleCallback', cancelIdle);
+  const update = vi.spyOn(layer, 'setNeedsUpdate');
+  /** Runs the last idle request, with `timeRemaining` milliseconds in the idle period. */
+  const runIdle = (timeRemaining = 12) =>
+    idle.mock.calls[idle.mock.calls.length - 1][0]({didTimeout: false, timeRemaining: () => timeRemaining});
+  /**
+   * Waits for the idle camera, runs the idle request and the update that it asks for. A camera
+   * that moved during the first wait needs a second wait.
+   */
+  const prepareNext = () => {
+    vi.advanceTimersByTime(2 * WAIT);
+    runIdle();
+    return layer.renderLayers();
+  };
+  return {...fixture, camera, loaded, idle, cancelIdle, page, update, runIdle, prepareNext};
+}
+
+describe('tile preparation', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  test('prepares at most two tiles that the view can show, and a pan releases their slots', () => {
+    const shown = createIndexedTile(2048, 2048, true);
+    const first = createIndexedTile(2047, 2047);
+    const second = createIndexedTile(2048, 2047);
+    const third = createIndexedTile(2047, 2049);
+    const east = createIndexedTile(2060, 2048);
+    const tiles = [shown, first, second, third, east];
+    const {layer, camera, idle, update, runIdle, prepareNext, layersOf} = createPreparationLayer(tiles);
+    layer.renderLayers();
+    prepareNext();
+    prepareNext();
+    expect(layersOf(first)).toHaveLength(1);
+    expect(layersOf(second)).toHaveLength(1);
+    expect([...layer.state.preparedTiles]).toEqual([first, second]);
+
+    // The third candidate finds no free slot. The preparation stops without a timer.
+    vi.advanceTimersByTime(WAIT);
+    expect(idle).toHaveBeenCalledTimes(3);
+    runIdle();
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(layer.state.tilePreparation).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+    layer.renderLayers();
+    expect(layersOf(third)).toEqual([]);
+
+    // After a pan the first two tiles are not candidates. They release their slots and keep
+    // their sublayers in the cache.
+    camera.viewport = createMapViewport({longitude: 1.0986});
+    layer.renderLayers();
+    prepareNext();
+    expect(layersOf(east)).toHaveLength(1);
+    expect([...layer.state.preparedTiles]).toEqual([east]);
+    expect(layer.state.keptTileLayers.has(first.id)).toBe(true);
+    expect(layersOf(first)).toHaveLength(1);
+
+    // A released tile that leaves the tileset leaves the cache too.
+    tiles.splice(tiles.indexOf(first), 1);
+    layer.renderLayers();
+    expect(layer.state.keptTileLayers.has(first.id)).toBe(false);
+  });
+
+  test('a prepared tile draws nothing until the view shows it', () => {
+    const shown = createIndexedTile(2048, 2048, true, []);
+    const edge = createIndexedTile(2047, 2047);
+    const {prepareNext, layer, layersOf} = createPreparationLayer([shown, edge]);
+    layer.renderLayers();
+    const prepared = prepareNext();
+    expect(layersOf(edge)).toHaveLength(1);
+    expect(prepared.length).toBeGreaterThan(0);
+    expect(prepared.map((sublayer: any) => sublayer.props.visible)).toEqual(prepared.map(() => false));
+
+    edge.isVisible = true;
+    const drawn = layer.renderLayers();
+    expect(drawn.map((sublayer: any) => sublayer.id)).toEqual(prepared.map((sublayer: any) => sublayer.id));
+    expect(drawn.map((sublayer: any) => sublayer.props.visible)).toEqual(drawn.map(() => true));
+  });
+
+  test('waits until the camera stops, without a tile scan while it moves', () => {
+    const shown = createIndexedTile(2048, 2048, true);
+    const edge = createIndexedTile(2047, 2047);
+    const {layer, camera, idle, prepareNext, layersOf} = createPreparationLayer([shown, edge]);
+    layer.renderLayers();
+    const scan = vi.spyOn(layer, 'canPrepareTile');
+    const timeout = vi.spyOn(globalThis, 'setTimeout');
+    for (let step = 1; step <= 5; step++) {
+      camera.viewport = createMapViewport({longitude: step * 0.001});
+      layer.renderLayers();
+      vi.advanceTimersByTime(WAIT / 2);
+    }
+    expect(scan).not.toHaveBeenCalled();
+    expect(idle).not.toHaveBeenCalled();
+    // Only the timer callbacks start a wait again, not each update.
+    expect(timeout.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // The camera stopped at the last update. A wait ends between one and two delays later.
+    vi.advanceTimersByTime(2 * WAIT);
+    expect(idle).toHaveBeenCalledTimes(1);
+    prepareNext();
+    expect(layersOf(edge)).toHaveLength(1);
+  });
+
+  test('retries after a short idle period, a hidden page or a layer that loads', () => {
+    const shown = createIndexedTile(2048, 2048, true);
+    const edge = createIndexedTile(2047, 2047);
+    const {layer, idle, update, runIdle, page, loaded, layersOf} = createPreparationLayer([shown, edge]);
+    layer.renderLayers();
+    vi.advanceTimersByTime(WAIT);
+    // A short idle period asks for the next idle period at once.
+    runIdle(1);
+    expect(idle).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // A hidden page and a layer that loads wait again first.
+    page.hidden = true;
+    runIdle();
+    expect(idle).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(60_000);
+    expect(idle).toHaveBeenCalledTimes(3);
+    page.hidden = false;
+    loaded.mockReturnValue(false);
+    runIdle();
+    vi.advanceTimersByTime(60_000);
+    expect(idle).toHaveBeenCalledTimes(4);
+    loaded.mockReturnValue(true);
+    runIdle();
+    expect(update).toHaveBeenCalledTimes(1);
+    layer.renderLayers();
+    expect(layersOf(edge)).toHaveLength(1);
+  });
+
+  test('stops after a bound of retries and starts again at the next update', () => {
+    const shown = createIndexedTile(2048, 2048, true);
+    const edge = createIndexedTile(2047, 2047);
+    const {layer, idle, update, prepareNext, runIdle, layersOf} = createPreparationLayer([shown, edge]);
+    layer.renderLayers();
+    vi.advanceTimersByTime(WAIT);
+    for (let retry = 0; retry <= 6; retry++) runIdle(1);
+    expect(idle).toHaveBeenCalledTimes(7);
+    expect(layer.state.tilePreparation).toBeUndefined();
+    expect(update).not.toHaveBeenCalled();
+
+    layer.renderLayers();
+    prepareNext();
+    expect(layersOf(edge)).toHaveLength(1);
+  });
+
+  test.each(['pitch', 'bearing'])('a %s change cancels the preparation', key => {
+    const shown = createIndexedTile(2048, 2048, true);
+    const edge = createIndexedTile(2047, 2047);
+    const {layer, camera, idle, update, runIdle, layersOf} = createPreparationLayer([shown, edge]);
+    layer.renderLayers();
+    camera.viewport = createMapViewport({[key]: 30});
+    layer.renderLayers();
+    expect(layer.state.tilePreparation).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // The same change between the wait and the idle period.
+    camera.viewport = createMapViewport();
+    layer.renderLayers();
+    vi.advanceTimersByTime(WAIT);
+    camera.viewport = createMapViewport({[key]: 30});
+    runIdle();
+    expect(idle).toHaveBeenCalledTimes(1);
+    expect(update).not.toHaveBeenCalled();
+    expect(layer.state.tilePreparation).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+    layer.renderLayers();
+    expect(layersOf(edge)).toEqual([]);
+  });
+
+  test('a tile that unloads before its update is not prepared', () => {
+    const shown = createIndexedTile(2048, 2048, true);
+    const edge = createIndexedTile(2047, 2047);
+    const {layer, runIdle, renderSubLayers, layersOf} = createPreparationLayer([shown, edge]);
+    layer.renderLayers();
+    vi.advanceTimersByTime(WAIT);
+    runIdle();
+    expect(layer.state.tilePreparation.ready).toBe(edge);
+    layer._onTileUnload(edge);
+    expect(layer.state.tilePreparation).toBeUndefined();
+    renderSubLayers.mockClear();
+    layer.renderLayers();
+    expect(renderSubLayers.calls).toBe(0);
+    expect(layersOf(edge)).toEqual([]);
+  });
+
+  test.each(['wait', 'idle request'])('finalize during the %s leaves no timer or idle callback', stage => {
+    const shown = createIndexedTile(2048, 2048, true);
+    const edge = createIndexedTile(2047, 2047);
+    const {layer, cancelIdle} = createPreparationLayer([shown, edge]);
+    layer.renderLayers();
+    if (stage === 'idle request') vi.advanceTimersByTime(WAIT);
+    const tileLayer = Object.getPrototypeOf(Object.getPrototypeOf(Object.getPrototypeOf(layer)));
+    vi.spyOn(tileLayer, 'finalizeState').mockImplementation(() => {});
+    layer.finalizeState();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(cancelIdle).toHaveBeenCalledTimes(stage === 'idle request' ? 1 : 0);
+    expect(layer.state.tilePreparation).toBeUndefined();
+  });
+
+  test.each([
+    ['a style without fill or line layers', (layer: any) => {
+      layer.props = Object.create(layer.props, {prepareTileGeometry: {value: false}});
+    }],
+    ['another source tileset', (layer: any) => updateTileLayer(layer, state => {
+      state.tileset = {tiles: state.tileset.tiles};
+    })],
+    ['a switch between a map and a globe', (layer: any) => updateTileLayer(layer, state => {
+      state.geographic = !state.geographic;
+    })],
+    ['a GlobeView', (layer: any) => {
+      layer.context.deck.getViews = () => [new GlobeView()];
+    }]
+  ])('%s clears the preparation', (name, change) => {
+    const shown = createIndexedTile(2048, 2048, true);
+    const edge = createIndexedTile(2047, 2047);
+    const next = createIndexedTile(2048, 2047);
+    const {layer, prepareNext} = createPreparationLayer([shown, edge, next]);
+    layer.renderLayers();
+    prepareNext();
+    expect([...layer.state.preparedTiles]).toEqual([edge]);
+    const pending = layer.state.tilePreparation;
+    const cancel = vi.spyOn(pending, 'cancel');
+    change(layer);
+    layer.renderLayers();
+    expect(cancel).toHaveBeenCalled();
+    const restarts = name.includes('tileset') || name.includes('switch');
+    // A new tileset or tile geometry starts again for the new tiles. The other views and styles
+    // cannot prepare tiles.
+    if (restarts) {
+      expect(layer.state.tilePreparation).not.toBe(pending);
+      expect(layer.state.tilePreparation.ready).toBeUndefined();
+    } else {
+      expect(layer.state.tilePreparation).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    }
+    // A style change keeps the hidden tile's sublayers, as at any style change.
+    expect(layer.state.preparedTiles.size).toBe(name.startsWith('a style') ? 1 : 0);
+  });
+});
+
+/** Runs the layer's own update, with a tile layer update that only makes `change`. */
+function updateTileLayer(layer: any, change: (state: any) => void) {
+  const parent = Object.getPrototypeOf(Object.getPrototypeOf(layer));
+  const updateState = vi.spyOn(parent, 'updateState').mockImplementation(function (this: any) {
+    change(this.state);
+  });
+  try {
+    layer.updateState({props: layer.props, oldProps: layer.props, changeFlags: {}});
+  } finally {
+    updateState.mockRestore();
+  }
+}

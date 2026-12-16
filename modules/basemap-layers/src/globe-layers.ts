@@ -1549,27 +1549,37 @@ type SharedTile = {
   isLoaded?: boolean;
 };
 
-/** Delay preparation until the camera stops. Prepare one tile per update. */
+/** Wait until the camera stops for this time. Prepare one tile per update. */
 const TILE_PREPARATION_DELAY = 250;
+/** The most prepared tiles that the current view can show but did not draw yet. */
 const MAX_PREPARED_TILES = 2;
+/** The most retries after a short idle period, a hidden page or tiles that load. */
+const MAX_TILE_PREPARATION_RETRIES = 6;
 
 type TilePreparation = {
+  /** The last viewport of the camera. */
   viewport: WebMercatorViewport;
+  /** The camera moved after the wait started. */
+  moved: boolean;
+  /** The retries after a short idle period, a hidden page or tiles that load. */
+  retries: number;
   cancel: () => void;
   ready?: SharedTile;
 };
 
-/** Find cached candidates at the current level's far edge, then at the next level. */
-function getTilePreparationCandidate(
+/** Find the cached tiles at the current level's far edge, then at the next level, in that order. */
+function getTilePreparationCandidates(
   viewport: WebMercatorViewport,
   tiles: SharedTile[],
   tileSize: number
-): SharedTile | undefined {
+): SharedTile[] {
   const {longitude, latitude, width, height, padding, position, fovy, orthographic} = viewport;
   const zoomOffset = Math.log2(512 / tileSize);
   const currentLevel = Math.floor(viewport.zoom + zoomOffset);
+  const candidates: SharedTile[] = [];
   for (const level of [currentLevel, currentLevel + 1]) {
-    if (!tiles.some(tile => tile.index.z === level)) continue;
+    const levelTiles = tiles.filter(tile => tile.index.z === level);
+    if (!levelTiles.length) continue;
     // The flat view at the lower zoom boundary covers the largest area at this level.
     // Use the same traversal as the live view, including its tile edge rules.
     const boundary = new WebMercatorViewport({
@@ -1584,10 +1594,9 @@ function getTilePreparationCandidate(
       maxZoom: level
     });
     const covered = new Set(indices.map(({x, y}) => `${x}/${y}`));
-    const candidate = tiles.find(({index: {x, y, z}}) => z === level && covered.has(`${x}/${y}`));
-    if (candidate) return candidate;
+    candidates.push(...levelTiles.filter(({index: {x, y}}) => covered.has(`${x}/${y}`)));
   }
-  return undefined;
+  return candidates;
 }
 
 /**
@@ -1766,7 +1775,13 @@ class StyledMVTLayer extends SharedMVTLayer {
     this.forgetRemovedTiles(tiles);
     const viewport = useMapFills ? this.getTilePreparationViewport() : undefined;
     const preparation = this.state.tilePreparation;
-    if (preparation && preparation.viewport !== viewport) this.cancelTilePreparation();
+    if (preparation && (!viewport || (preparation.ready && preparation.viewport !== viewport))) {
+      this.cancelTilePreparation();
+    } else if (preparation && preparation.viewport !== viewport) {
+      // Do not scan the tiles while the camera moves. The wait examines the view when it ends.
+      preparation.viewport = viewport!;
+      preparation.moved = true;
+    }
     const prepared = this.state.tilePreparation?.ready;
     if (prepared && tiles.includes(prepared) && this.canPrepareTile(prepared)) {
       tileLayers.delete(prepared.id);
@@ -1790,7 +1805,7 @@ class StyledMVTLayer extends SharedMVTLayer {
       }
     }
     if (prepared) this.cancelTilePreparation();
-    if (viewport) this.scheduleTilePreparation(viewport, tiles);
+    if (viewport && !this.state.tilePreparation) this.scheduleTilePreparation(viewport);
     if (!Array.isArray(layers)) {
       return layers;
     }
@@ -1818,30 +1833,83 @@ class StyledMVTLayer extends SharedMVTLayer {
   }
 
   /** Ask the normal layer update to build a cached tile while it is still culled. */
-  private scheduleTilePreparation(viewport: WebMercatorViewport, tiles: SharedTile[]): void {
-    if (this.state.tilePreparation || (this.state.preparedTiles?.size ?? 0) >= MAX_PREPARED_TILES ||
-      !tiles.some(tile => this.canPrepareTile(tile)) || !this.isLoaded) return;
-    const preparation: TilePreparation = {viewport, cancel: () => clearTimeout(timer)};
-    const timer = setTimeout(() => {
-      const idle = requestIdleCallback(deadline => {
-        const layer = this.getCurrentLayer() as StyledMVTLayer | null;
-        if (layer?.state.tilePreparation !== preparation) return;
-        const cached = layer.state.tileset?.tiles ?? [];
-        const tile = deadline.timeRemaining() >= 4 && !document.hidden && layer.isLoaded &&
-          layer.getTilePreparationViewport() === viewport
-          ? getTilePreparationCandidate(viewport, cached.filter(tile => layer.canPrepareTile(tile)),
-              layer.props.tileSize)
-          : undefined;
-        if (tile) {
-          preparation.ready = tile;
-          layer.setNeedsUpdate();
-        } else {
-          layer.cancelTilePreparation();
-        }
-      });
-      preparation.cancel = () => cancelIdleCallback(idle);
-    }, TILE_PREPARATION_DELAY);
+  private scheduleTilePreparation(viewport: WebMercatorViewport): void {
+    const preparation: TilePreparation = {viewport, moved: false, retries: 0, cancel: () => {}};
     this.state.tilePreparation = preparation;
+    this.waitForTilePreparation(preparation, TILE_PREPARATION_DELAY);
+  }
+
+  /** Wait for `delay`, then for an idle period. Wait again if the camera moved during the wait. */
+  private waitForTilePreparation(preparation: TilePreparation, delay: number): void {
+    const timer = setTimeout(() => {
+      if (preparation.moved) {
+        preparation.moved = false;
+        preparation.retries = 0;
+        this.waitForTilePreparation(preparation, TILE_PREPARATION_DELAY);
+      } else {
+        this.requestTilePreparation(preparation);
+      }
+    }, delay);
+    preparation.cancel = () => clearTimeout(timer);
+  }
+
+  private requestTilePreparation(preparation: TilePreparation): void {
+    const idle = requestIdleCallback(deadline => {
+      const layer = this.getCurrentLayer() as StyledMVTLayer | null;
+      if (layer?.state.tilePreparation === preparation) layer.findTileToPrepare(preparation, deadline);
+    });
+    preparation.cancel = () => cancelIdleCallback(idle);
+  }
+
+  /**
+   * Select the next tile to prepare, in an idle period. Try again later after a short idle period,
+   * on a hidden page or while tiles load. Stop when no tile can qualify for the current view.
+   */
+  private findTileToPrepare(preparation: TilePreparation, deadline: IdleDeadline): void {
+    const viewport = this.getTilePreparationViewport();
+    if (!viewport) {
+      this.cancelTilePreparation();
+      return;
+    }
+    if (preparation.moved || viewport !== preparation.viewport) {
+      preparation.viewport = viewport;
+      preparation.moved = false;
+      preparation.retries = 0;
+      this.waitForTilePreparation(preparation, TILE_PREPARATION_DELAY);
+      return;
+    }
+    const shortIdle = deadline.timeRemaining() < 4;
+    if (shortIdle || document.hidden || !this.isLoaded) {
+      if (++preparation.retries > MAX_TILE_PREPARATION_RETRIES) {
+        this.cancelTilePreparation();
+      } else if (shortIdle) {
+        this.requestTilePreparation(preparation);
+      } else {
+        const backoff = 2 ** Math.min(preparation.retries, 4);
+        this.waitForTilePreparation(preparation, TILE_PREPARATION_DELAY * backoff);
+      }
+      return;
+    }
+    const tiles = (this.state.tileset?.tiles as SharedTile[] | undefined) ?? [];
+    const candidates = getTilePreparationCandidates(viewport, tiles, this.props.tileSize);
+    // A prepared tile that the current view cannot show releases its slot. Its sublayers stay in
+    // `keptTileLayers` until the tile leaves the tileset, and the tile is not prepared again.
+    const {preparedTiles} = this.state;
+    if (preparedTiles?.size) {
+      const shown = new Set(candidates);
+      for (const tile of preparedTiles) {
+        if (!shown.has(tile)) preparedTiles.delete(tile);
+      }
+    }
+    const tile = (preparedTiles?.size ?? 0) < MAX_PREPARED_TILES
+      ? candidates.find(candidate => this.canPrepareTile(candidate))
+      : undefined;
+    if (tile) {
+      preparation.ready = tile;
+      this.setNeedsUpdate();
+    } else {
+      this.cancelTilePreparation();
+    }
   }
 
   private cancelTilePreparation(): void {
