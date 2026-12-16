@@ -145,7 +145,7 @@ class PickableBasemapLayer extends BasemapLayer {
 async function render(
   basemapStyle: any,
   zoom = 5
-): Promise<{image: ImageData; sublayers: string[]}> {
+): Promise<{image: ImageData; sublayers: {styleIds: string[]; hidden: boolean}[]}> {
   cleanup();
   parent = document.createElement('div');
   document.body.append(parent);
@@ -171,10 +171,10 @@ async function render(
   const sublayers = ((deck as any).layerManager.getLayers() as any[])
     .filter(layer => layer.constructor.layerName === 'StyledGeoJsonLayer')
     // A sublayer whose paint draws nothing at this zoom is skipped (`deferredZoomPaint`).
-    .map(
-      layer =>
-        `${layer.props.visible === false || layer.props.deferredZoomPaint ? 'hidden:' : ''}${layer.id.split('-').pop()}`
-    );
+    .map(layer => ({
+      styleIds: layer.props.styleLayerIds,
+      hidden: layer.props.visible === false || Boolean(layer.props.deferredZoomPaint)
+    }));
   return {image, sublayers};
 }
 
@@ -204,14 +204,14 @@ describe('lines kept at width 0', () => {
     const without = await render(style(false));
     const batched = await render(style(true));
     // The kept line shares the roads' batch; the dashed one too; the blurred one is left out.
-    expect(batched.sublayers.some(id => id.includes('"zero"'))).toBe(true);
-    expect(batched.sublayers.some(id => id.includes('"dashed"'))).toBe(true);
-    expect(batched.sublayers.some(id => id.includes('"blurred"'))).toBe(false);
+    expect(batched.sublayers.some(layer => layer.styleIds.includes('zero'))).toBe(true);
+    expect(batched.sublayers.some(layer => layer.styleIds.includes('dashed'))).toBe(true);
+    expect(batched.sublayers.some(layer => layer.styleIds.includes('blurred'))).toBe(false);
     expect(countDifferent(batched.image, without.image)).toBe(0);
 
     // A kept line that cannot join the roads' batch draws alone, hidden.
     const alone = await render(style(true, {alone: true}));
-    expect(alone.sublayers.some(id => id === 'hidden:"zero"')).toBe(true);
+    expect(alone.sublayers).toContainEqual({styleIds: ['zero'], hidden: true});
     expect(countDifferent(alone.image, without.image)).toBe(0);
   }, 90_000);
 

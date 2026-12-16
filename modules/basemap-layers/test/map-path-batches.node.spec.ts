@@ -25,7 +25,7 @@ function makeTile(x: number, group = 'road', single = false) {
     tile: {id, index: {x, y: 1, z: 4}},
     styleLayerIds: single ? [group] : [group, group + '-secondary'],
     styleLayerParts: single ? null : new Uint16Array([0, 1]), getStylePart: 0,
-    styleLayerIndex: 4, data, extensions, zoomPaint: paint, stroked: true, filled: false,
+    styleLayerIndex: 4, data, extensions, zoomPaint: paint, stroked: true, filled: false, matchLineGroup: false,
     clipBounds: [0, 0, 1, 1], drawsLineStrings: true, pickable: true,
     modelMatrix: new Matrix4().scale([32, -32, 1]),
     getLineColor: [0, 0, 0, 0] as [number, number, number, number],
@@ -78,6 +78,30 @@ test('Hiding a tile preserves rows and eviction clears its pick owner', () => {
   expect(evicted.props._dataDiff?.(evicted.props.data, original.props.data)).toEqual([{startRow: 0, endRow: 2}]);
   expect(batches.collect([], () => true, isSameProps)).toEqual([]);
   expect(batches.current.size).toBe(0);
+});
+
+test('line groups with the same last style split at different visible paint', () => {
+  const batches = new MapPathBatches();
+  const first = makeTile(1).clone({matchLineGroup: true});
+  const middle = makeTile(2).clone({
+    matchLineGroup: true, styleLayerIds: ['road-secondary'], styleLayerParts: null, zoomPaint: {}
+  });
+  const last = makeTile(3).clone({matchLineGroup: true});
+  const paths = [first, middle, last];
+  const [shared] = batches.collect(paths, tile => tile.index.x !== 2, isSameProps);
+  expect(getPathDraw(last)).toBe(shared);
+  expect(getPathOwner(shared, 2)).toBeNull();
+  expect(getPathOwner(shared, 4)?.object).toBe(last.props.data[0]);
+
+  const draws = batches.collect(paths, () => true, isSameProps);
+  expect(draws).toHaveLength(3);
+  expect(draws[0].id).toBe(shared.id);
+  for (let i = 0; i < paths.length; i++) {
+    const draw = draws[i];
+    const source = paths[i];
+    expect(draw.props).toHaveProperty('zoomPaint', source.props.zoomPaint);
+    expect(getPathOwner(draw, 0)?.object).toBe(source.props.data[0]);
+  }
 });
 
 test('Styles stay separate and incompatible paint and excess tiles keep their original draws', () => {

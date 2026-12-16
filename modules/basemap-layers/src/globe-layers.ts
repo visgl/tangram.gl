@@ -24,6 +24,7 @@ import {getTerrainFilterContext} from './terrain-culling';
 import {getSourceTileBounds, getSourceTileTemplates, WORLD_TILE_EXTENT} from './source-tiles';
 import {
   MapView,
+  WebMercatorViewport,
   type _ConstructorOf,
   type Color,
   type Layer,
@@ -656,8 +657,8 @@ const AUTO_HIGHLIGHT = 'styleAutoHighlight';
  * generated layers append `-<suffix>` to it: deck.gl's own composite sublayers, the second side of
  * a `line-gap-width` and the per-feature line shape groups. Quoting the style layer id as a JSON
  * string ends it at an unescaped quote, so no suffix can turn one style layer's id into another's.
- * Consecutive style layers drawn in one sublayer are named by the JSON array of their ids, which
- * starts with `[` where a single id starts with `"`.
+ * The JSON array starts with `[` where a single id starts with `"`. A solid MapView line group
+ * can instead use a JSON object (see `createGeometrySubLayer`).
  */
 function getStyleSubLayerId(parentId: string, styleLayerId: string | string[]): string {
   return `${parentId}-${JSON.stringify(styleLayerId)}`;
@@ -1545,7 +1546,49 @@ type SharedTile = {
   index: {x: number; y: number; z: number};
   bbox?: unknown;
   content?: unknown;
+  isLoaded?: boolean;
 };
+
+/** Delay preparation until the camera stops. Prepare one tile per update. */
+const TILE_PREPARATION_DELAY = 250;
+const MAX_PREPARED_TILES = 2;
+
+type TilePreparation = {
+  viewport: WebMercatorViewport;
+  cancel: () => void;
+  ready?: SharedTile;
+};
+
+/** Find cached candidates at the current level's far edge, then at the next level. */
+function getTilePreparationCandidate(
+  viewport: WebMercatorViewport,
+  tiles: SharedTile[],
+  tileSize: number
+): SharedTile | undefined {
+  const {longitude, latitude, width, height, padding, position, fovy, orthographic} = viewport;
+  const zoomOffset = Math.log2(512 / tileSize);
+  const currentLevel = Math.floor(viewport.zoom + zoomOffset);
+  for (const level of [currentLevel, currentLevel + 1]) {
+    if (!tiles.some(tile => tile.index.z === level)) continue;
+    // The flat view at the lower zoom boundary covers the largest area at this level.
+    // Use the same traversal as the live view, including its tile edge rules.
+    const boundary = new WebMercatorViewport({
+      longitude, latitude, width, height, padding, position, fovy, orthographic,
+      zoom: level - zoomOffset
+    });
+    const indices = getBasemapTilesetAdapter().getTileIndices({
+      viewState: boundary,
+      tileSize,
+      zoomOffset: VECTOR_TILE_ZOOM_OFFSET,
+      minZoom: level,
+      maxZoom: level
+    });
+    const covered = new Set(indices.map(({x, y}) => `${x}/${y}`));
+    const candidate = tiles.find(({index: {x, y, z}}) => z === level && covered.has(`${x}/${y}`));
+    if (candidate) return candidate;
+  }
+  return undefined;
+}
 
 /**
  * The id of the style layer a tile or label sublayer drew its feature `index` with: the sublayer's
@@ -1595,6 +1638,9 @@ class StyledMVTLayer extends SharedMVTLayer {
     mapPaths?: MapPathBatches;
     /** Hidden tiles whose sublayers were kept rather than regenerated, by tile id. */
     staleTiles?: Set<string>;
+    /** Hidden tiles prepared before their first draw. */
+    preparedTiles?: Set<SharedTile>;
+    tilePreparation?: TilePreparation;
     /** The tile object each id stood for at the last render (see `forgetRemovedTiles`). */
     keptTiles?: Map<string, SharedTile>;
     /** The paint textures of the fill and line sublayers (see `ZoomPaintExtension`). */
@@ -1671,6 +1717,8 @@ class StyledMVTLayer extends SharedMVTLayer {
       this.state.tileMapFills?.clear();
       this.state.mapFillLayers = undefined;
       this.state.mapPaths = undefined;
+      this.state.preparedTiles?.clear();
+      this.cancelTilePreparation();
     }
   }
 
@@ -1709,13 +1757,23 @@ class StyledMVTLayer extends SharedMVTLayer {
       tileLayers.clear();
       this.state.keptTileLayers.clear();
       this.state.staleTiles!.clear();
+      this.state.preparedTiles?.clear();
+      this.cancelTilePreparation();
     }
     const kept = this.state.keptTileLayers;
     const stale = this.state.staleTiles!;
     const tiles: SharedTile[] = (tileset?.tiles as SharedTile[] | undefined) || [];
     this.forgetRemovedTiles(tiles);
+    const viewport = useMapFills ? this.getTilePreparationViewport() : undefined;
+    const preparation = this.state.tilePreparation;
+    if (preparation && preparation.viewport !== viewport) this.cancelTilePreparation();
+    const prepared = this.state.tilePreparation?.ready;
+    if (prepared && tiles.includes(prepared) && this.canPrepareTile(prepared)) {
+      tileLayers.delete(prepared.id);
+    }
     for (const tile of tiles) {
       if (this.isTileShown(tile)) {
+        this.state.preparedTiles?.delete(tile);
         if (stale.delete(tile.id)) {
           tileLayers.delete(tile.id);
         }
@@ -1727,10 +1785,12 @@ class StyledMVTLayer extends SharedMVTLayer {
     const layers = super.renderLayers();
     for (const tile of tiles) {
       const generated = tileLayers.get(tile.id);
-      if (generated && !stale.has(tile.id)) {
+      if (generated && (!stale.has(tile.id) || this.state.preparedTiles?.has(tile))) {
         kept.set(tile.id, generated);
       }
     }
+    if (prepared) this.cancelTilePreparation();
+    if (viewport) this.scheduleTilePreparation(viewport, tiles);
     if (!Array.isArray(layers)) {
       return layers;
     }
@@ -1741,6 +1801,52 @@ class StyledMVTLayer extends SharedMVTLayer {
       ...this.renderHeatmapLayers(tiles),
       ...this.renderLabelLayers(tiles)
     ];
+  }
+
+  private getTilePreparationViewport(): WebMercatorViewport | undefined {
+    if (!(this.props as {prepareTileGeometry?: boolean}).prepareTileGeometry || !this.props.visible ||
+      typeof requestIdleCallback !== 'function') return undefined;
+    const viewport = this.context.deck?.getViewports?.()[0];
+    return viewport instanceof WebMercatorViewport && !viewport.pitch && !viewport.bearing &&
+      viewport.zoom >= 0 ? viewport : undefined;
+  }
+
+  private canPrepareTile(tile: SharedTile): boolean {
+    const {staleTiles, keptTileLayers, preparedTiles} = this.state;
+    return Boolean(tile.isLoaded && tile.content && staleTiles?.has(tile.id) &&
+      !keptTileLayers?.has(tile.id) && !preparedTiles?.has(tile) && !this.isTileShown(tile));
+  }
+
+  /** Ask the normal layer update to build a cached tile while it is still culled. */
+  private scheduleTilePreparation(viewport: WebMercatorViewport, tiles: SharedTile[]): void {
+    if (this.state.tilePreparation || (this.state.preparedTiles?.size ?? 0) >= MAX_PREPARED_TILES ||
+      !tiles.some(tile => this.canPrepareTile(tile)) || !this.isLoaded) return;
+    const preparation: TilePreparation = {viewport, cancel: () => clearTimeout(timer)};
+    const timer = setTimeout(() => {
+      const idle = requestIdleCallback(deadline => {
+        const layer = this.getCurrentLayer() as StyledMVTLayer | null;
+        if (layer?.state.tilePreparation !== preparation) return;
+        const cached = layer.state.tileset?.tiles ?? [];
+        const tile = deadline.timeRemaining() >= 4 && !document.hidden && layer.isLoaded &&
+          layer.getTilePreparationViewport() === viewport
+          ? getTilePreparationCandidate(viewport, cached.filter(tile => layer.canPrepareTile(tile)),
+              layer.props.tileSize)
+          : undefined;
+        if (tile) {
+          preparation.ready = tile;
+          layer.setNeedsUpdate();
+        } else {
+          layer.cancelTilePreparation();
+        }
+      });
+      preparation.cancel = () => cancelIdleCallback(idle);
+    }, TILE_PREPARATION_DELAY);
+    this.state.tilePreparation = preparation;
+  }
+
+  private cancelTilePreparation(): void {
+    this.state.tilePreparation?.cancel();
+    this.state.tilePreparation = undefined;
   }
 
   /** A map fill has a single clip rectangle per tile. Other views can select different tiles. */
@@ -2101,22 +2207,22 @@ class StyledMVTLayer extends SharedMVTLayer {
    * keep those it last rendered (see `getTileGeoJsonLayer`).
    */
   renderSubLayers(props: Parameters<SharedMVTLayer['renderSubLayers']>[0]) {
-    if (!this.isTileShown(props.tile)) {
+    const preparing = this.state.tilePreparation?.ready === props.tile && this.canPrepareTile(props.tile);
+    if (!preparing && !this.isTileShown(props.tile)) {
       this.state.staleTiles?.add(props.tile.id);
       return [];
     }
+    if (preparing) (this.state.preparedTiles ??= new Set()).add(props.tile);
     this.state.zoomPaintContext ||= new ZoomPaintContext();
     const {zoomPaintContext} = this.state;
     zoomPaintContext.setStyle((this.props as {paintStyle?: unknown}).paintStyle);
     // The tile's label features, recorded as `renderSubLayers` filters them.
     const labelFeatures = new Map<number, any[]>();
-    this.state.tileLabelFeatures ||= new Map();
-    this.state.tileLabelFeatures.set(props.tile.id, labelFeatures);
+    if (!preparing) (this.state.tileLabelFeatures ??= new Map()).set(props.tile.id, labelFeatures);
     (props as any)[TILE_LABEL_FEATURES] = labelFeatures;
     // The tile's heatmap points, recorded as `renderSubLayers` filters them.
     const heatmapPoints = new Map<number, HeatmapPoint[]>();
-    this.state.tileHeatmapPoints ||= new Map();
-    this.state.tileHeatmapPoints.set(props.tile.id, heatmapPoints);
+    if (!preparing) (this.state.tileHeatmapPoints ??= new Map()).set(props.tile.id, heatmapPoints);
     (props as any)[TILE_HEATMAP_POINTS] = heatmapPoints;
     const previous = this.state.keptTileLayers?.get(props.tile.id);
     const style = (this.props as {paintStyle?: unknown}).paintStyle;
@@ -2125,6 +2231,7 @@ class StyledMVTLayer extends SharedMVTLayer {
     const mapFills: StyledGeoJsonLayer[] | undefined = this.state.tileMapFills ? [] : undefined;
     const styledProps = {
       ...props,
+      preparingTileGeometry: preparing,
       [ZOOM_PAINT_CONTEXT]: zoomPaintContext,
       mapFills,
       [WEBGPU_DEVICE]: this.context.device?.type === 'webgpu',
@@ -2208,7 +2315,7 @@ class StyledMVTLayer extends SharedMVTLayer {
     for (const [id, tile] of keptTiles) {
       if (live.get(id) !== tile) {
         keptTiles.delete(id);
-        this.forgetTile({id} as SharedTile);
+        this.forgetTile(tile);
         this.state.tileLayers.delete(id);
       }
     }
@@ -2221,6 +2328,8 @@ class StyledMVTLayer extends SharedMVTLayer {
   private forgetTile(tile: SharedTile): void {
     this.state.keptTileLayers?.delete(tile.id);
     this.state.staleTiles?.delete(tile.id);
+    this.state.preparedTiles?.delete(tile);
+    if (this.state.tilePreparation?.ready === tile) this.cancelTilePreparation();
     this.state.tileLabelFeatures?.delete(tile.id);
     this.state.tileHeatmapPoints?.delete(tile.id);
     this.state.tileMapFills?.delete(tile.id);
@@ -2228,6 +2337,7 @@ class StyledMVTLayer extends SharedMVTLayer {
 
   /** Releases the shared tileset and the textures of `ZoomPaintExtension`. */
   finalizeState(): void {
+    this.cancelTilePreparation();
     super.finalizeState();
     this.releaseSourceTileset();
     this.state.zoomPaintContext?.destroy();
@@ -2293,6 +2403,8 @@ function updatePathPositions(
 class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   drawsLineStrings?: boolean;
   mapFill?: boolean;
+  /** A solid line group can keep its layer ID when its style members change. */
+  matchLineGroup?: boolean;
   /** Keep the tile and its implicit outline together for picking only. */
   mapFillPickOnly?: boolean;
   styleLayerIds?: string[];
@@ -2858,6 +2970,8 @@ function createVectorLayerGroup({
     // Name the source of picked features (see `getPickingInfo`).
     styleSourceId: sourceId,
     styleSource: source,
+    prepareTileGeometry: mode === 'map' && source.type === 'vector' && !styleLayerProps?.size &&
+      styleLayers.some(layer => layer.type === 'fill' || layer.type === 'line'),
     // The tile pyramid's range; style layers are gated by their own range in renderSubLayers.
     ...getTilePyramidProps(source),
     // The style layers whose paint `ZoomPaintExtension` draws (see `ZoomPaintContext.setStyle`).
@@ -2962,6 +3076,7 @@ function createVectorLayerGroup({
     renderSubLayers: (props: Parameters<SharedMVTLayer['renderSubLayers']>[0]) => {
       const styleProps = props as typeof props & {
         mapFills?: StyledGeoJsonLayer[];
+        preparingTileGeometry?: boolean;
         styleAutoHighlight?: boolean;
         highlightedFeatureId?: string | number | null;
         zoomPaintContext?: ZoomPaintContext | null;
@@ -3000,6 +3115,7 @@ function createVectorLayerGroup({
                   ...props,
                   [STYLE_LAYER_INDEX]: batchIndex,
                   mapFills: ownProps ? undefined : styleProps.mapFills,
+                  matchLineGroup: Boolean(styleProps.mapFills && !ownProps),
                   [ZOOM_PAINT_CONTEXT]: styleProps[WEBGPU_DEVICE] && ownProps ? null : zoomPaintContext
                 },
                 styles: batch,
@@ -3014,6 +3130,10 @@ function createVectorLayerGroup({
 
       styleLayers.forEach((styleLayer, styleLayerIndex) => {
         if (!isStyleLayerVisibleAtZoom(styleLayer, zoom)) {
+          return;
+        }
+        if (styleProps.preparingTileGeometry && styleLayer.type !== 'fill' && styleLayer.type !== 'line') {
+          if (styleLayer.type !== 'symbol' && styleLayer.type !== 'heatmap') flush();
           return;
         }
 
@@ -4413,15 +4533,13 @@ function createGeometrySubLayer({
   const baseProps = getSubLayerBaseProps(props);
   // The tile's content keys the batches of its features.
   const tileFeatures = getTileFeatures(props.data) as any[];
-  // A batch is named after all of its style layers (see `getStyleSubLayerId`).
-  const styleLayerIds =
-    styles.length === 1 ? first.styleLayer.id : styles.map(style => style.styleLayer.id);
+  const memberIds = styles.map(style => style.styleLayer.id);
   const {data, partIndices} =
     styles.length === 1
       ? {data: first.features, partIndices: []}
       : getFeatureBatch(
           tileFeatures,
-          JSON.stringify(styleLayerIds),
+          JSON.stringify(memberIds),
           styles.map(style => style.features)
         );
   const merge = <T>(get: (style: GeometryStyle) => StyleAccessor<T>) =>
@@ -4576,10 +4694,21 @@ function createGeometrySubLayer({
         )
       : {};
 
+  // A style occurs once in its tile run. Match a solid line group by its final style and
+  // shader options so that a change in membership can update the existing path model.
+  // The full member list still selects features, paint and pick results.
+  const lineShapeKey = props.matchLineGroup && !isFill && !drawsGap && !lineDashArray &&
+    getBatchShapeKey(first);
+  const id = lineShapeKey
+    ? `${props.id}-${JSON.stringify({line: memberIds[memberIds.length - 1], shape: lineShapeKey,
+        zoomPaint: Boolean(zoomPaint), composite: hasComposite, depthTested})}`
+    : getStyleSubLayerId(props.id, memberIds.length === 1 ? memberIds[0] : memberIds);
+
   const layerProps = {
     ...baseProps,
-    id: `${getStyleSubLayerId(props.id, styleLayerIds)}${idSuffix}`,
-    [STYLE_LAYER_IDS]: styles.map(style => style.styleLayer.id),
+    id: `${id}${idSuffix}`,
+    ...(lineShapeKey ? {matchLineGroup: true} : {}),
+    [STYLE_LAYER_IDS]: memberIds,
     [STYLE_LAYER_PARTS]: styles.length === 1 ? null : partIndices,
     data,
     stroked: drawsLines,

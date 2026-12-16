@@ -4,9 +4,11 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {describe, expect, test} from 'vitest';
+import {MapView} from '@deck.gl/core';
 import {PathStyleExtension} from '@deck.gl/extensions';
 import {getBasemapLayers} from '../src/index.ts';
 import {isSameProps} from '../src/globe-layers';
+import {getZoomPaintOffset, ZOOM_PAINT_LINE_COLOR_ROW} from '../src/zoom-paint-extension';
 
 const SOURCES = {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}};
 
@@ -85,10 +87,12 @@ function renderAt(
   state?: any,
   styleLayers: Array<{id: string; type: string; source: string; 'source-layer': string; paint?: Record<string, unknown>; layout?: Record<string, unknown>}> = STYLE_LAYERS,
   minzoom?: number,
-  deviceType: 'webgl' | 'webgpu' = 'webgl'
+  deviceType: 'webgl' | 'webgpu' = 'webgl',
+  mapView = false
 ) {
   const tileLayer = getTileLayer(zoom, styleLayers, minzoom);
-  tileLayer.context = {viewport: {zoom, resolution: 0}, device: {type: deviceType}};
+  tileLayer.context = {viewport: {zoom, resolution: 0}, device: {type: deviceType},
+    ...(mapView ? {deck: {getViews: () => [new MapView({repeat: false})]}} : {})};
   tileLayer.internalState = {};
   tileLayer.state = state ?? {
     tileLayers: new Map(),
@@ -104,6 +108,7 @@ function renderAt(
       }))
     }
   };
+  if (mapView) tileLayer.state.projectionMode = 1;
   // An update of the tile layer's triggers drops every tile's sublayers.
   tileLayer.state.tileLayers.clear();
   const layers: any[] = tileLayer.renderLayers();
@@ -111,6 +116,41 @@ function renderAt(
 }
 
 describe('tile sublayers across a zoom step', () => {
+  test('solid MapView line groups match by their last style and keep the current paint and rows', () => {
+    const line = STYLE_LAYERS[1];
+    const styles = [
+      {...line, id: 'first', paint: {'line-color': '#ff0000'}},
+      {...line, id: 'middle', minzoom: 8.2, paint: {'line-color': '#00ff00'}},
+      {...line, id: 'last', paint: {'line-color': '#0000ff'}}
+    ];
+    const first = renderAt(8.1, undefined, styles, undefined, 'webgl', true);
+    const before = first.state.tileLayers.get('a')[0];
+    const second = renderAt(8.3, first.state, styles, undefined, 'webgl', true);
+    const after = second.state.tileLayers.get('a')[0];
+    expect(after.id).toBe(before.id);
+    expect(second.state.tileLayers.get('b')[0].id).not.toBe(after.id);
+    expect(before.props.styleLayerIds).toEqual(['first', 'last']);
+    expect(after.props.styleLayerIds).toEqual(['first', 'middle', 'last']);
+    expect(after.props.data).toEqual([CONTENT[1], CONTENT[1], CONTENT[1]]);
+    expect(after.props.data).not.toBe(before.props.data);
+    expect([...after.props.styleLayerParts]).toEqual([0, 1, 2]);
+    const rgbaAt = (layer: typeof after, zoom: number, part: number) => {
+      const offset = getZoomPaintOffset(ZOOM_PAINT_LINE_COLOR_ROW, part);
+      return [...layer.props.zoomPaint.getValues(zoom).slice(offset, offset + 4)];
+    };
+    expect(rgbaAt(before, 8.1, 1)).toEqual([0, 0, 1, 1]);
+    expect(rgbaAt(after, 8.3, 1)).toEqual([0, 1, 0, 1]);
+    expect(rgbaAt(after, 8.3, 2)).toEqual([0, 0, 1, 1]);
+
+    const dashed = styles.map(style => style.id === 'middle'
+      ? {...style, paint: {...style.paint, 'line-dasharray': [2, 1]}} : style);
+    const third = renderAt(8.3, second.state, dashed, undefined, 'webgl', true);
+    const rail = third.state.tileLayers.get('a')[0];
+    expect(rail.id).not.toBe(after.id);
+    expect(rail.props.styleLayerIds).toEqual(['first', 'middle', 'last']);
+    expect(rail.props.getDashArray(CONTENT[1], {index: 1, data: rail.props.data})).toEqual([6, -1]);
+  });
+
   test.each(['webgl', 'webgpu'] as const)('keep their instance when their props do not change on %s', deviceType => {
     const first = renderAt(8.1, undefined, STYLE_LAYERS, undefined, deviceType);
     const second = renderAt(8.3, first.state, STYLE_LAYERS, undefined, deviceType);

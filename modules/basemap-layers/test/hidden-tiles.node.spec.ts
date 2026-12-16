@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
+import {MapView, WebMercatorViewport} from '@deck.gl/core';
 import {describe, expect, test, vi} from 'vitest';
 import {getBasemapLayers} from '../src/index.ts';
 
@@ -73,6 +74,74 @@ function createTileLayer(tiles: any[]) {
 }
 
 describe('hidden tiles', () => {
+  test('prepares a loaded tile at the edge of the current zoom level before a higher tile', () => {
+    const zoom = 12.36;
+    let viewport = new WebMercatorViewport({
+      zoom,
+      longitude: 0,
+      latitude: Math.atan(Math.sinh(-0.75 * Math.PI / 2048)) * 180 / Math.PI,
+      width: 800,
+      height: 900
+    });
+    const shown = {...createTile(2048, true), index: {x: 2048, y: 2048, z: 12}};
+    const edge = {...createTile(2047, false), index: {x: 2047, y: 2047, z: 12}};
+    const higher = {...createTile(4096, false), index: {x: 4096, y: 4097, z: 13}};
+    const far = {...createTile(2046, false), index: {x: 2046, y: 2047, z: 12}};
+    const pending = {...createTile(2049, false), index: {x: 2048, y: 2047, z: 12}, isLoaded: false};
+    const tiles = [higher, far, pending, edge, shown];
+    const {layer, renderAfterUpdate, layersOf} = createTileLayer(tiles);
+    layer.context = {viewport, deck: {
+      getViews: () => [new MapView({repeat: false})], getViewports: () => [viewport]
+    }};
+    layer.state.projectionMode = viewport.projectionMode;
+    vi.spyOn(layer, 'isLoaded', 'get').mockReturnValue(true);
+
+    vi.useFakeTimers();
+    const idle = vi.fn<(callback: IdleRequestCallback) => number>(() => 1);
+    vi.stubGlobal('document', {hidden: false});
+    vi.stubGlobal('requestIdleCallback', idle);
+    vi.stubGlobal('cancelIdleCallback', vi.fn());
+    vi.spyOn(layer, 'getCurrentLayer').mockReturnValue(layer);
+    const update = vi.spyOn(layer, 'setNeedsUpdate');
+    try {
+      renderAfterUpdate();
+      expect(layersOf(edge)).toEqual([]);
+      vi.advanceTimersByTime(1000);
+      expect(idle).toHaveBeenCalledTimes(1);
+      idle.mock.calls[0][0]({didTimeout: false, timeRemaining: () => 12});
+      expect(update).toHaveBeenCalledTimes(1);
+      layer.renderLayers();
+      expect(layersOf(edge)).toHaveLength(1);
+      expect(layersOf(edge)[0].props.data).toEqual(FEATURES);
+      expect(layersOf(higher)).toEqual([]);
+      expect(layersOf(pending)).toEqual([]);
+      expect(layersOf(far)).toEqual([]);
+
+      vi.advanceTimersByTime(1000);
+      idle.mock.calls[1][0]({didTimeout: false, timeRemaining: () => 12});
+      layer.renderLayers();
+      expect(layersOf(higher)[0].props.data).toEqual(FEATURES);
+
+      edge.isVisible = true;
+      const prepared = layersOf(edge)[0];
+      layer.renderLayers();
+      expect(layersOf(edge)[0]).toBe(prepared);
+
+      pending.isLoaded = true;
+      layer.renderLayers();
+      vi.advanceTimersByTime(1000);
+      expect(idle).toHaveBeenCalledTimes(3);
+      viewport = new WebMercatorViewport({zoom, bearing: 10});
+      idle.mock.calls[2][0]({didTimeout: false, timeRemaining: () => 12});
+      expect(update).toHaveBeenCalledTimes(2);
+      expect(layersOf(pending)).toEqual([]);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   test('keep their sublayers at a zoom step and regenerate them when shown again', () => {
     const shown = createTile(0, true);
     const hidden = createTile(1, true);

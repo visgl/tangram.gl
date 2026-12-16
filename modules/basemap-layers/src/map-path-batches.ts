@@ -21,6 +21,7 @@ type Input = Layer<{
   stroked: boolean;
   filled: boolean;
   mapFill?: boolean;
+  matchLineGroup?: boolean;
   drawsLineStrings: boolean;
   getLineWidth: unknown;
   getLineColor: unknown;
@@ -328,16 +329,19 @@ function packGroup(id: string, group: Input[], visible: Input[], previous: Batch
 }
 
 /** Split a style at intervening visible passes. Keep hidden tiles in the cache. */
-function consecutiveRuns(group: Input[], positions: Map<Layer, number>, starts: WeakSet<Layer>) {
+function consecutiveRuns(group: Input[], positions: Map<Layer, number>, starts: WeakSet<Layer>,
+  samePaint?: (a: Input, b: Input) => boolean) {
   // A hidden zoom level must not merge its runs and recreate their models on return.
   const hidden = !group.some(layer => positions.has(layer));
   const runs: Input[][] = [];
-  let last: number | undefined;
+  let lastPosition = -1;
+  let lastVisible: Input | undefined;
   let run: Input[] = [];
   for (const layer of group) {
     const position = positions.get(layer);
     const split = hidden ? starts.has(layer) :
-      position !== undefined && last !== undefined && position !== last + 1;
+      position !== undefined && lastVisible !== undefined &&
+        (position !== lastPosition + 1 || (samePaint && !samePaint(lastVisible, layer)));
     if (split && run.length) {
       runs.push(run);
       run = [];
@@ -345,7 +349,10 @@ function consecutiveRuns(group: Input[], positions: Map<Layer, number>, starts: 
     } else {
       starts.delete(layer);
     }
-    if (position !== undefined) last = position;
+    if (position !== undefined) {
+      lastPosition = position;
+      lastVisible = layer;
+    }
     run.push(layer);
   }
   runs.push(run);
@@ -403,16 +410,24 @@ export class MapPathBatches {
     }
     const next = new Map<string, Batch>();
     for (const [key, candidate] of candidates) {
-      // A hidden tile keeps its sublayers until it is shown again, also after a style change.
-      // Compare with a visible tile, and leave out the hidden tiles with older props.
-      const reference = candidate.find(l => positions.has(l)) ?? candidate[0];
-      const shared = comparable(reference);
-      const matches = (l: Input) => l.props.zoomPaint === reference.props.zoomPaint && same(shared, comparable(l));
-      if (candidate.some(l => positions.has(l) && !matches(l))) continue;
-      const group = candidate.filter(matches);
+      const samePaint = (a: Input, b: Input) =>
+        a.props.zoomPaint === b.props.zoomPaint && same(comparable(a), comparable(b));
+      const changesMembers = candidate[0].props.matchLineGroup;
+      let group = candidate;
+      if (!changesMembers) {
+        // A hidden tile keeps its sublayers until it is shown again, also after a style change.
+        // Compare with a visible tile, and leave out the hidden tiles with older props.
+        const reference = candidate.find(l => positions.has(l)) ?? candidate[0];
+        const shared = comparable(reference);
+        const matches = (l: Input) => l.props.zoomPaint === reference.props.zoomPaint && same(shared, comparable(l));
+        if (candidate.some(l => positions.has(l) && !matches(l))) continue;
+        group = candidate.filter(matches);
+      }
       const limit = tileLimit(group[0]);
       if (group.length > limit && group.filter(l => positions.has(l)).length > limit) continue;
-      const runs = consecutiveRuns(group, positions, this.runStarts);
+      // A hidden solid line can retain rows with older paint. Its rows are masked in this
+      // draw. Split the run as soon as two visible tiles need different paint.
+      const runs = consecutiveRuns(group, positions, this.runStarts, changesMembers ? samePaint : undefined);
       for (const [index, run] of runs.entries()) {
         // Keep the batched shader and an independent owner map even for a one-tile run.
         const id = index ? key + '-run-' + index : key;
