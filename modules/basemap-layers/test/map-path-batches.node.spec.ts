@@ -264,3 +264,67 @@ test('An early vacancy cannot move a later visible tile before its neighbour', (
   expect(getPathOwner(reverse, 2)?.layer).toBe(b);
   expect(getPathOwner(next, 0)?.layer).toBe(b);
 });
+
+function implicitTile(x: number, group = 'water') {
+  const ring = [[0, 0], [1, 0], [1, 1], [0, 0]];
+  const hole = [[0.5, 0.25], [0.6, 0.25], [0.6, 0.4], [0.5, 0.25]];
+  const data: Feature[] = [
+    {type: 'Feature', properties: {x}, geometry: {type: 'Polygon', coordinates: [ring, hole]}},
+    {type: 'Feature', properties: {x}, geometry: {type: 'MultiPolygon', coordinates: [[ring], [hole]]}}
+  ];
+  const props = {mapFill: true, filled: true, pickable: false, data};
+  return makeTile(x, group, true).clone(props);
+}
+
+test('Implicit outlines share the fill rings, preserve holes and keep the original pick on eviction', () => {
+  const batches = new MapPathBatches();
+  const a = implicitTile(1), b = implicitTile(2), c = implicitTile(3);
+  const shown = () => true;
+  const group = batches.collect([a, b], shown, isSameProps);
+  expect(group).toHaveLength(1);
+  const [first] = group;
+  const [batch] = batches.current.values();
+  const shape = b.props.data[0].geometry;
+  if (shape.type !== 'Polygon') throw new Error('Expected polygon');
+  expect(batch.rows[2].geometry.coordinates).toBe(shape.coordinates);
+  expect(batch.rows[3].geometry.coordinates).toHaveLength(2);
+  expect(batch.rows[2].paint).toEqual([0, 32, 0, 1]);
+  const [second] = batches.collect([b, c], shown, isSameProps);
+  expect(getPathOwner(second, 0)?.object).toBe(b.props.data[0]);
+  expect(getPathOwner(second, 2)?.layer).toBe(c);
+  expect(getPathOwner(first, 0)?.object).toBe(a.props.data[0]);
+  expect(getPathOwner(first, 3)?.object).toBe(b.props.data[1]);
+});
+
+test('A visible intervening draw splits the outline batch. An explicit outline stays with its fill', () => {
+  const batches = new MapPathBatches();
+  const a = implicitTile(1), b = implicitTile(2);
+  const explicit = implicitTile(3).clone({mapFill: false});
+  const split = batches.collect([a, explicit, b], () => true, isSameProps);
+  expect(split).toHaveLength(3);
+  expect(split[1]).toBe(explicit);
+  expect(getPathOwner(split[0], 0)?.layer).toBe(a);
+  expect(getPathOwner(split[2], 0)?.layer).toBe(b);
+  const [one] = batches.collect([a, explicit, b], t => t.index.x !== 3, isSameProps);
+  expect(getPathOwner(one, 2)?.layer).toBe(b);
+  const other = implicitTile(4, 'park');
+  expect(batches.collect([other], () => true, isSameProps)[0]).toBe(other);
+});
+
+test('The shared outline draws on screen. The original tiles remain in pick order', () => {
+  const batches = new MapPathBatches();
+  const a = implicitTile(1).clone({pickable: true});
+  const b = implicitTile(2).clone({pickable: true});
+  const result = batches.collect([a, b], () => true, isSameProps);
+  expect(result).toHaveLength(3);
+  expect(result[0].props.pickable).toBe(false);
+  expect(getPathDraw(a)).toBe(result[0]);
+  expect(getPathDraw(b)).toBe(result[0]);
+  expect(result[1].props.data).toBe(a.props.data);
+  expect(result[2].props.data).toBe(b.props.data);
+  expect(result[1].props).toMatchObject({mapFillPickOnly: true, pickable: true});
+  expect(result[2].props).toMatchObject({mapFillPickOnly: true, pickable: true});
+  const next = batches.collect([a, b], () => true, isSameProps);
+  expect(next[1]).toBe(result[1]);
+  expect(next[2]).toBe(result[2]);
+});

@@ -17,7 +17,7 @@ import {CompositeLayer, Deck, type Layer, MapView, _GlobeView as GlobeView} from
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {lngLatToWorld} from '@math.gl/geospatial/web-mercator';
-import {afterEach, describe, expect, test} from 'vitest';
+import {afterEach, describe, expect, test, vi} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import {FillOutlineLayer} from '../src/fill-outline-layer';
 import {PersistentFillLayer} from '../src/persistent-fill-layer';
@@ -244,8 +244,48 @@ describe("a fill's outline", () => {
     expect(difference).toBeLessThanOrEqual(2);
   }, 60_000);
 
+  test.runIf(deviceType === 'webgl')('shares one WebGL program for tile outlines and batched outlines', async () => {
+    const layer = new BasemapLayer({
+      id: 'basemap',
+      mode: 'map',
+      pickable: true,
+      fetch: async () => [{
+        type: 'Feature',
+        properties: {layerName: 'land'},
+        geometry: {type: 'Polygon', coordinates: [getRing(0, 0, 1, 1)]}
+      }],
+      style: {
+        version: 8,
+        sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+        layers: [
+          {
+            id: 'park', type: 'fill', source: 'tiles', 'source-layer': 'land',
+            paint: {'fill-color': '#d8e8c8', 'fill-outline-color': '#ff0000'}
+          },
+          {
+            id: 'water', type: 'fill', source: 'tiles', 'source-layer': 'land',
+            paint: {'fill-color': '#9ebdff'}
+          }
+        ]
+      }
+    });
+    await render(layer, new MapView({id: 'map', repeat: false}),
+      {longitude: 0, latitude: 0, zoom: 4.6, pitch: 40, bearing: 20});
+    const outlines = (item: Layer): FillOutlineLayer[] => item instanceof CompositeLayer
+      ? item.getSubLayers().flatMap(outlines)
+      : item instanceof FillOutlineLayer ? [item] : [];
+    const strokes = outlines(layer);
+    expect(strokes.some(item => item.id.includes('"park"-polygons-stroke'))).toBe(true);
+    expect(strokes.some(item => item.id.includes('-map-outline-'))).toBe(true);
+    expect(strokes.some(item => item.id.includes('-pick-polygons-stroke'))).toBe(true);
+    const programs = strokes.flatMap(item => item.getModels().map(model => model.pipeline.handle));
+    expect(programs).toHaveLength(strokes.length);
+    expect(programs[0]).toBeTruthy();
+    expect(new Set(programs).size).toBe(1);
+  }, 60_000);
+
   test('picks the same tile on both sides of a tilted implicit outline', async () => {
-    const draw = async (repeat: boolean) => {
+    const draw = async (repeat: boolean, id: string) => {
       const layer = new BasemapLayer({
         id: 'basemap',
         mode: 'map',
@@ -259,24 +299,61 @@ describe("a fill's outline", () => {
           version: 8,
           sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
           layers: [{
-            id: 'lake', type: 'fill', source: 'tiles', 'source-layer': 'land',
+            id, type: 'fill', source: 'tiles', 'source-layer': 'land',
             paint: {'fill-color': '#9ebdff'}
           }]
         }
       });
-      await render(layer, new MapView({id: 'map', repeat}),
+      const {image} = await render(layer, new MapView({id: 'map', repeat}),
         {longitude: 0, latitude: 0, zoom: 4.6, pitch: 40, bearing: 20});
       const owners: string[] = [];
       for (const x of [64, 126, 127, 128, 129, 192]) {
         const hit = await deck!.pickObjectAsync({x, y: 128});
         owners.push(hit?.object?.properties?.owner);
       }
-      return owners;
+      const count = (item: Layer): number => item instanceof CompositeLayer
+        ? item.getSubLayers().reduce((n, child) => n + count(child), 0)
+        : Number(item instanceof FillOutlineLayer && !item.props.pickable);
+      const shared = count(layer);
+      if (!repeat && id === 'water') {
+        // Move the tile set into the cache and back. The original tile outlines must
+        // still be restricted to the picking pass on return.
+        for (const zoom of [5.6, 4.6]) {
+          deck!.setProps({viewState: {longitude: 0, latitude: 0, zoom, pitch: 40, bearing: 20}});
+          await stableFrames.waitForStableFrame({frames: 4, timeout: 15_000});
+        }
+        const spy = vi.spyOn(FillOutlineLayer.prototype, 'draw');
+        try {
+          deck!.redraw('check returned outline draws');
+          expect(spy).toHaveBeenCalledTimes(1);
+        } finally {
+          spy.mockRestore();
+        }
+        const again = [];
+        for (const x of [64, 126, 127, 128, 129, 192]) {
+          const hit = await deck!.pickObjectAsync({x, y: 128});
+          again.push(hit?.object?.properties?.owner);
+        }
+        expect(again).toEqual(owners);
+      }
+      return {owners, image, shared};
     };
-    const tile = await draw(true);
-    expect(tile.every(Boolean)).toBe(true);
-    expect(new Set(tile).size).toBeGreaterThan(1);
-    expect(await draw(false)).toEqual(tile);
+    const tile = await draw(true, 'water');
+    const reference = await draw(false, 'lake');
+    const batch = await draw(false, 'water');
+    expect(tile.owners.every(Boolean)).toBe(true);
+    expect(new Set(tile.owners).size).toBeGreaterThan(1);
+    expect(reference.owners).toEqual(tile.owners);
+    expect(batch.owners).toEqual(tile.owners);
+    expect(reference.shared).toBe(0);
+    expect(batch.shared).toBe(1);
+    let difference = 0;
+    for (let i = 0; i < batch.image.data.length; i++) {
+      const value = batch.image.data[i];
+      difference = Math.max(difference, Math.abs(value - tile.image.data[i]),
+        Math.abs(value - reference.image.data[i]));
+    }
+    expect(difference).toBeLessThanOrEqual(2);
   }, 60_000);
 
   test('draws every edge of a ring on a map', async () => {

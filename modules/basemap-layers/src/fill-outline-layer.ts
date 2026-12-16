@@ -43,7 +43,7 @@ import {Model} from '@luma.gl/engine';
  * The vertex shader. The four vertices of a segment are, by their index modulo 4: its start below
  * and above the segment along the minor axis, then its end below and above.
  */
-const FILL_OUTLINE_VS = /* glsl */ `\
+const outlineVS = (tiled: boolean) => /* glsl */ `\
 #version 300 es
 #define SHADER_NAME fill-outline-layer-vertex-shader
 
@@ -70,7 +70,15 @@ const float FILL_OUTLINE_REACH = 1.05;
 /** A position in clip space, as the layer's extensions move it. Sets \`geometry.position\`. */
 vec4 fillOutline_getClipPosition(vec3 position, vec3 position64Low) {
   geometry.worldPosition = position;
-  vec4 clipPosition = project_position_to_clipspace(position, position64Low, vec3(0.0), geometry.position);
+  vec3 tileOffset = ${tiled ? 'vec3(instancePathTile.yz, 0.0)' : 'vec3(0.0)'};
+  // Use the same projection as an ordinary tile for a zero offset. On Metal,
+  // a variable zero offset can move an outline across a tile edge at pitch.
+  vec4 clipPosition;
+  if (all(equal(tileOffset, vec3(0.0)))) {
+    clipPosition = project_position_to_clipspace(position, position64Low, vec3(0.0), geometry.position);
+  } else {
+    clipPosition = project_position_to_clipspace(position, position64Low, tileOffset, geometry.position);
+  }
   DECKGL_FILTER_GL_POSITION(clipPosition, geometry);
   return clipPosition;
 }
@@ -218,7 +226,7 @@ void main(void) {
 `;
 
 /** The WGSL of the same shaders. WGSL interpolates `linear` varyings in screen space. */
-const FILL_OUTLINE_WGSL = /* wgsl */ `\
+const outlineWGSL = (tiled: boolean) => /* wgsl */ `\
 const EPSILON: f32 = 0.001;
 const FILL_OUTLINE_REACH: f32 = 1.05;
 const FILL_OUTLINE_NUDGE = vec2<f32>(1.0 / 32.0, 1.0 / 1024.0);
@@ -244,7 +252,8 @@ struct Varyings {
 
 fn fillOutline_getClipPosition(position: vec3<f32>, position64Low: vec3<f32>) -> vec4<f32> {
   geometry.worldPosition = position;
-  let projection = project_position_to_clipspace_and_commonspace(position, position64Low, vec3<f32>(0.0));
+  let tileOffset = ${tiled ? 'vec3<f32>(instancePathTile.yz, 0.0)' : 'vec3<f32>(0.0)'};
+  let projection = project_position_to_clipspace_and_commonspace(position, position64Low, tileOffset);
   geometry.position = projection.commonPosition;
   var clipPosition = projection.clipPosition;
   DECKGL_FILTER_GL_POSITION(&clipPosition, geometry);
@@ -473,7 +482,8 @@ export class FillOutlineLayer extends PathLayer<any> {
   };
 
   getShaders() {
-    return {...super.getShaders(), vs: FILL_OUTLINE_VS, fs: FILL_OUTLINE_FS, source: FILL_OUTLINE_WGSL};
+    const tiled = 'getPathTile' in this.props;
+    return {...super.getShaders(), vs: outlineVS(tiled), fs: FILL_OUTLINE_FS, source: outlineWGSL(tiled)};
   }
 
   /** The layer's attributes, each of which holds a value per vertex: this layer draws no instances. */
