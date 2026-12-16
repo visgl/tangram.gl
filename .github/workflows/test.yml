@@ -118,8 +118,15 @@ jobs:
       - name: Verify optional projection dependency graphs and report sizes
         run: yarn bundle-size:projections
 
-  test-headless:
+  # The browser tests run in shards in parallel. `test-headless` and `Renderer coverage` are
+  # required check names, so a short job with each name checks the shard results.
+  test-headless-shard:
+    name: Headless browser tests (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -136,15 +143,23 @@ jobs:
       - name: Install Chromium
         run: yarn playwright install --with-deps chromium
       - name: Run dev-tools headless browser tests
-        run: yarn test-headless
+        run: yarn test-headless --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
-  test-coverage:
-    # Preserve the existing check name for branch-protection compatibility.
-    name: Renderer coverage
-    permissions:
-      contents: read
-      checks: write
+  test-headless:
+    needs: test-headless-shard
+    if: always()
     runs-on: ubuntu-22.04
+    steps:
+      - name: Check the headless browser test shards
+        run: test "${{ needs.test-headless-shard.result }}" = success
+
+  test-coverage-shard:
+    name: Browser coverage (${{ matrix.shard }}/${{ strategy.job-total }})
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -160,12 +175,54 @@ jobs:
         run: yarn build
       - name: Install Chromium
         run: yarn playwright install --with-deps chromium
+      - name: Collect browser coverage blob
+        run: >-
+          yarn test-coverage --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+          --reporter=default --reporter=blob
+          --outputFile.blob=.vitest-reports/headless-${{ matrix.shard }}.json
+      - name: Upload browser coverage blob
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-blob-headless-${{ matrix.shard }}
+          path: .vitest-reports/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  test-coverage:
+    # Preserve the existing check name for branch-protection compatibility.
+    name: Renderer coverage
+    needs: test-coverage-shard
+    if: always()
+    permissions:
+      contents: read
+      checks: write
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check the browser coverage shards
+        run: test "${{ needs.test-coverage-shard.result }}" = success
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+      - name: Enable Corepack
+        run: corepack enable
+      - name: Install workspace dependencies
+        run: yarn install --immutable
+      - name: Build packages
+        run: yarn build
       - name: Collect Node coverage blob
         run: |
           mkdir -p .vitest-reports
           yarn test-node --coverage --reporter=default --reporter=blob --outputFile.blob=.vitest-reports/node.json
-      - name: Collect browser coverage blob
-        run: yarn test-coverage --reporter=default --reporter=blob --outputFile.blob=.vitest-reports/headless.json
+      - name: Download browser coverage blobs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-blob-headless-*
+          path: .vitest-reports
+          merge-multiple: true
       - name: Merge coverage and enforce independent module thresholds
         env:
           TANGRAM_COVERAGE_ENFORCE: '1'
