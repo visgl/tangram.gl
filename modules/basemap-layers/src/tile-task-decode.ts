@@ -16,6 +16,8 @@ export type TaskTileFeature = {
   /** The properties, or with `readTaskTile`'s `keys`, only these properties. */
   properties: Record<string, unknown>;
   sourceLayer?: string;
+  /** The index of the feature in the tile, for the worker (the decoder's features do not have it). */
+  index: number;
 };
 
 /** A GeoJSON geometry as the MVT decoder makes it for a feature. */
@@ -648,14 +650,13 @@ function getLineArea(lines: LineBuffer, line: number): number {
 
 /** The polygons of the rings of `lines`, as line indices, as `groupRings` groups them. */
 function groupLineRings(lines: LineBuffer): number[][] {
-  const rings = Array.from({length: lines.count}, (_, line) => line);
   if (lines.count <= 1) {
-    return [rings];
+    return [lines.count === 1 ? [0] : []];
   }
   const polygons: number[][] = [];
   let polygon: number[] | undefined;
   let clockwise: boolean | undefined;
-  for (const ring of rings) {
+  for (let ring = 0; ring < lines.count; ring++) {
     const area = getLineArea(lines, ring);
     if (area === 0) {
       continue;
@@ -801,7 +802,7 @@ export function readTaskTile(
           // The decoder fails on such a feature.
           throw new TaskTileReadError(`A feature has the type ${read.type}`);
         }
-        const feature: TaskTileFeature = {type: read.type, properties: read.properties};
+        const feature: TaskTileFeature = {type: read.type, properties: read.properties, index: features.length};
         if (read.id !== null) {
           feature.id = read.id;
         }

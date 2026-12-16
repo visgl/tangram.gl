@@ -483,8 +483,13 @@ function processTile(
   const {features} = tile;
   const groupFilterList = groups.map(getGroupFilter);
   const pass = workerFilters.forTile(features);
-  const featureIndices = new Map<unknown, number>();
-  features.forEach((feature, index) => featureIndices.set(feature, index));
+  // The index of a feature in the tile: `TaskTileFeature.index`, or by object for the decoder's.
+  let getIndex = (feature: any): number => feature.index;
+  if (tile.decoded) {
+    const featureIndices = new Map<unknown, number>();
+    features.forEach((feature, index) => featureIndices.set(feature, index));
+    getIndex = feature => featureIndices.get(feature)!;
+  }
 
   // The features that each group selects, by their index in the tile.
   const groupSelections = groups.map((group, groupIndex) => {
@@ -494,7 +499,7 @@ function processTile(
       group,
       zooms: readsZoom ? zooms : null,
       selections: groupZooms.map(zoom =>
-        pass.filter(styleLayer, zoom).map(feature => featureIndices.get(feature)!)
+        pass.filter(styleLayer, zoom).map(getIndex)
       )
     };
   });
