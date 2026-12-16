@@ -14,6 +14,7 @@ import {
 } from './fill-triangles';
 import type {FillTaskResult} from './fill-task';
 import {flattenPaths, getTilePaths, setProjectedPaths} from './path-positions';
+import {TileTask, type TileTaskInput, type TileTaskResult} from './tile-task';
 
 /**
  * The fewest and the most workers that triangulate fills (see `getFillWorkerCount`). Tiles arrive
@@ -33,19 +34,19 @@ function getFillWorkerCount(): number {
   return Math.min(MAX_FILL_WORKERS, Math.max(MIN_FILL_WORKERS, cores - 2));
 }
 
-/** Whether fills are triangulated in workers where workers are available. For tests. */
+/** Whether fills are triangulated, and vector tiles decoded, in workers where workers are available. For tests. */
 let workerEnabled = true;
 
 /**
- * Whether tiles loaded from now on have their fills triangulated in workers, where they can start
- * (`true`, the default), or on the main thread by deck.gl. For tests.
+ * Whether tiles loaded from now on are decoded and filtered, and have their fills triangulated, in
+ * workers, where they can start (`true`, the default), or on the main thread. For tests.
  */
 export function setFillWorkerEnabled(enabled: boolean): void {
   workerEnabled = enabled;
 }
 
-/** The task of a pool: tile-local fills, or the fills of projected views. */
-type PoolTask = typeof FillTask | typeof projectedFillWorkerTarget;
+/** The task of a pool: tile-local fills, the fills of projected views, or vector tiles. */
+type PoolTask = typeof FillTask | typeof projectedFillWorkerTarget | typeof TileTask;
 
 type PoolSlot = Promise<InitializedTask<any> | null>;
 
@@ -197,8 +198,9 @@ async function triangulate(
 
 /**
  * The shared pools, once started, by task: the map pool for tile-local fills, the projected pool,
- * which also loads the math.gl projection code, for the fills of projected views. Each starts with
- * the first tile that needs it. `null` where a pool cannot start.
+ * which also loads the math.gl projection code, for the fills of projected views, and the vector
+ * tile pool (see `getTileTaskPool`). Each starts with the first tile that needs it. `null` where a
+ * pool cannot start.
  */
 const taskPools = new Map<PoolTask, TaskPool | null>();
 
@@ -219,6 +221,22 @@ function getTaskPool(task: PoolTask): TaskPool | null {
     taskPools.set(task, pool);
   }
   return pool?.failed ? null : pool;
+}
+
+/**
+ * The pool of workers that decode, filter and triangulate vector tiles (see `TileTask`), or null
+ * where no worker can start, after a worker failed, or with the workers turned off (see
+ * `setFillWorkerEnabled`).
+ */
+export function getTileTaskPool(): {
+  run: (
+    input: () => TileTaskInput,
+    signal?: AbortSignal,
+    getPriority?: () => number
+  ) => Promise<TileTaskResult | null>;
+} | null {
+  const pool = getTaskPool(TileTask);
+  return pool && {run: (input, signal, getPriority) => pool.run<TileTaskResult>(input, signal, getPriority)};
 }
 
 /**

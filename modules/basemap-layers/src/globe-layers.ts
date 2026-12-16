@@ -16,7 +16,8 @@ import {getFillOutlineRows, getFillRings} from './fill-rings';
 import {getFillPolygonData, type FillProjection} from './fill-triangles';
 import {getPathPositionData} from './path-positions';
 import {getFillProjection} from './fill-projection';
-import {triangulateTileFills} from './fill-worker';
+import {getTileTaskPool, triangulateTileFills} from './fill-worker';
+import {isTileBytes, loadTileWithTask} from './tile-task-loader';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getTerrainFilterContext} from './terrain-culling';
@@ -113,7 +114,9 @@ import {
   hasRasterColorAdjustments
 } from './raster-color-extension';
 import {parseProperties} from './map-style';
-import {TileFilters} from './tile-filter';
+import {getTileContentLength, type TileContent, TileFilters} from './tile-filter';
+import {getAllTileFeatures, isTileFeatures} from './tile-features';
+import {isGlobeViewport} from './is-globe-viewport';
 import {
   STYLE_ZOOM_STEP,
   type PaintProperty,
@@ -612,8 +615,8 @@ function isStyleLayerVisibleAtZoom(styleLayer: BasemapStyleLayer, zoom: number):
   return (minzoom === undefined || zoom >= minzoom) && (maxzoom === undefined || zoom < maxzoom);
 }
 
-function getTileFeatures(data: unknown): any[] {
-  if (Array.isArray(data)) {
+function getTileFeatures(data: unknown): TileContent {
+  if (Array.isArray(data) || isTileFeatures(data)) {
     return data;
   }
 
@@ -2133,6 +2136,10 @@ class StyledMVTLayer extends SharedMVTLayer {
     if (isProjectedViewport(this.context.viewport)) {
       return this.renderProjectedSubLayers(styledProps);
     }
+    if (isTileFeatures(props.data) && isGlobeViewport(this.context.viewport)) {
+      // A globe draws all features of the tile in longitude/latitude (see `getMVTDataInWGS84`).
+      styledProps.data = props.data.getAll();
+    }
     // `SharedMVTLayer` turns `autoHighlight` off for the tile sublayers, which it highlights itself.
     const layers = super.renderSubLayers(styledProps);
     if (mapFills) {
@@ -2162,7 +2169,7 @@ class StyledMVTLayer extends SharedMVTLayer {
       SharedTile2DLayer.prototype.renderSubLayers.call(this, {
         ...props,
         autoHighlight: false,
-        data: getTileFeaturesInLngLat(props.data, props.tile.index),
+        data: getTileFeaturesInLngLat(getAllTileFeatures(props.data) || [], props.tile.index),
         modelMatrix: new Matrix4(),
         coordinateOrigin: [0, 0, 0],
         coordinateSystem: 'lnglat'
@@ -2874,8 +2881,9 @@ function createVectorLayerGroup({
       });
     },
     onTileLoad: (tile: Parameters<NonNullable<SharedMVTLayer['props']['onTileLoad']>>[0]) => {
-      const features = Array.isArray(tile.content) ? tile.content : [];
-      if (features.length === 0) {
+      const content = tile.content;
+      const count = Array.isArray(content) || isTileFeatures(content) ? getTileContentLength(content) : 0;
+      if (count === 0) {
         logBasemapRuntimeEvent('Loaded empty vector tile', {
           sourceId,
           tileIndex: tile.index
@@ -3011,7 +3019,7 @@ function createVectorLayerGroup({
 
         const filteredData = tileFilter.filter(styleLayer, zoom);
 
-        if (features.length > 0 && filteredData.length === 0) {
+        if (getTileContentLength(features) > 0 && filteredData.length === 0) {
           logBasemapRuntimeEvent('Vector tile rendered no matching features', {
             sourceId,
             layerId: styleLayer.id,
@@ -4403,7 +4411,8 @@ function createGeometrySubLayer({
     return null;
   }
   const baseProps = getSubLayerBaseProps(props);
-  const tileFeatures = getTileFeatures(props.data);
+  // The tile's content keys the batches of its features.
+  const tileFeatures = getTileFeatures(props.data) as any[];
   // A batch is named after all of its style layers (see `getStyleSubLayerId`).
   const styleLayerIds =
     styles.length === 1 ? first.styleLayer.id : styles.map(style => style.styleLayer.id);
@@ -5132,19 +5141,39 @@ export function getVectorTileLoader(
   source: BasemapSource,
   loader: SharedMVTLayer,
   geoJson?: GeoJsonTileOptions,
-  fills?: VectorTileFillOptions
+  fills?: VectorTileFillOptions,
+  tileTask?: VectorTileTaskOptions
 ): (tile: Parameters<SharedMVTLayer['getTileData']>[0]) => Promise<any> {
   if (source.type === 'geojson') {
     return tile => getGeoJsonTileFeatures(source, tile.index, geoJson);
   }
-  if (!fills) {
+  if (!fills && !tileTask) {
     return tile => loader.getTileData(tile);
   }
   return async tile => {
-    const features = await loader.getTileData(tile);
+    const getPriority =
+      fills?.getPriority && tile.index ? () => fills.getPriority!(tile.index) : undefined;
+    let features: any;
+    // In a map view, the tile worker decodes the tile, runs its filters and triangulates its
+    // fills, where it can start (see `TileTask`).
+    if (tileTask?.enabled() && fills?.target()?.projection === null && getTileTaskPool()) {
+      const data = await tileTask.loader.getTileData(tile);
+      if (!isTileBytes(data)) {
+        // A `fetch` of the app's that decodes the tile itself.
+        features = data;
+      } else {
+        const content = await loadTileWithTask(data, tileTask.styleLayers(), tile.signal, getPriority);
+        if (!Array.isArray(content)) {
+          return content;
+        }
+        features = content;
+      }
+    } else {
+      features = await loader.getTileData(tile);
+    }
     // In a map view and a projected view, the fills of the tile are triangulated in a worker
     // before it is drawn.
-    const target = tile.signal?.aborted ? null : fills.target();
+    const target = !fills || tile.signal?.aborted ? null : fills.target();
     if (target) {
       const {projection} = target;
       // A projected view draws the densified longitude/latitude features of the tile.
@@ -5153,19 +5182,33 @@ export function getVectorTileLoader(
           ? getTileFeaturesInLngLat(features, tile.index)
           : features;
       // A projected view also converts the tile's lines and rings in the worker.
-      const pathSourceLayers = projection && fills.pathSourceLayers ? fills.pathSourceLayers() : undefined;
+      const pathSourceLayers = projection && fills!.pathSourceLayers ? fills!.pathSourceLayers() : undefined;
       await triangulateTileFills(
         fillFeatures,
-        fills.sourceLayers(),
+        fills!.sourceLayers(),
         projection,
         pathSourceLayers,
         tile.signal,
-        fills.getPriority && tile.index ? () => fills.getPriority!(tile.index) : undefined
+        getPriority
       );
     }
     return features;
   };
 }
+
+/**
+ * Whether a vector source's tiles are decoded and filtered in the tile worker (see `TileTask`),
+ * read when each tile starts to load. It is used in a map view only, where `fills.target()` has no
+ * projection.
+ */
+export type VectorTileTaskOptions = {
+  /** Whether the tile worker can make the tile's content: false when the app reads it. */
+  enabled: () => boolean;
+  /** A loader of the source that keeps the tile's bytes (see `TileBytesLoader`). */
+  loader: SharedMVTLayer;
+  /** The style layers of the source, whose filters the worker runs. */
+  styleLayers: () => readonly BasemapStyleLayer[];
+};
 
 /**
  * Whether a vector source's tiles have their fills triangulated in a worker (see
@@ -5268,6 +5311,27 @@ export function getStyleSourceLayers(
     SUPPORTED_TYPES.has(layer.type)
   );
   return getRunSourceLayers(getStyleLayerRuns(styleLayers, styleDefinition, config));
+}
+
+/**
+ * The style layers drawn from each vector source of a style, over all of its runs, in style
+ * order: the tile worker runs their filters (see `VectorTileTaskOptions`).
+ */
+export function getStyleSourceStyleLayers(
+  styleDefinition: ResolvedBasemapStyle,
+  globe?: {config?: BasemapGlobeConfig}
+): Map<BasemapSource, BasemapStyleLayer[]> {
+  const config = getConfig(globe);
+  const styleLayers = (styleDefinition.layers || []).filter(layer =>
+    SUPPORTED_TYPES.has(layer.type)
+  );
+  const bySource = new Map<BasemapSource, BasemapStyleLayer[]>();
+  for (const run of getStyleLayerRuns(styleLayers, styleDefinition, config)) {
+    if (run.type === 'vector') {
+      bySource.set(run.source!, [...(bySource.get(run.source!) || []), ...run.styleLayers]);
+    }
+  }
+  return bySource;
 }
 
 /**

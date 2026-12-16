@@ -470,3 +470,175 @@ describe('getFillSourceLayers', () => {
     ).toBeNull();
   });
 });
+
+describe('getVectorTileLoader with the tile worker', () => {
+  const source = {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']} as any;
+  const index = {x: 0, y: 0, z: 0};
+  const shapes = {id: 'shapes', type: 'fill', source: 'tiles', 'source-layer': 'shapes'} as any;
+  const outline = {
+    id: 'outline',
+    type: 'line',
+    source: 'tiles',
+    'source-layer': 'shapes',
+    filter: ['==', ['geometry-type'], 'Polygon']
+  } as any;
+
+  /** The bytes of a tile with one box, as `TileBytesLoader` keeps them, and a loader for them. */
+  async function getTileLoaders(box: [number, number, number, number] = [-40, -20, 40, 20]) {
+    const {encodeBoxTile} = await import('./fixtures/mvt-test-tile');
+    const {TileBytesLoader} = await import('../src/tile-task-loader');
+    const {MVTLoader} = await import('@loaders.gl/tiles/mvt');
+    const encoded = encodeBoxTile(box);
+    const getBytes = () => encoded.slice().buffer;
+    const mvt = {...MVTLoader.options.mvt, shape: 'geojson-table', coordinates: 'local', tileIndex: index};
+    const bytesLoader = {
+      getTileData: vi.fn(async () => TileBytesLoader.parse(getBytes(), {mvt, core: {worker: false}}))
+    };
+    const {parse} = await import('@loaders.gl/core');
+    const features = ((await parse(getBytes(), MVTLoader, {mvt, core: {worker: false}} as any)) as any)
+      .features;
+    const loader = {getTileData: vi.fn(async () => features)};
+    return {bytesLoader, loader, features};
+  }
+
+  /** The loader options; on a globe (`'globe'`), the tile has no fill target. */
+  function getOptions(bytesLoader: unknown, enabled = true, projection: unknown = null) {
+    return [
+      {target: () => (projection === 'globe' ? null : {projection}), sourceLayers: () => null} as any,
+      {enabled: () => enabled, loader: bytesLoader, styleLayers: () => [shapes, outline]}
+    ] as const;
+  }
+
+  test('decodes, filters and triangulates a tile of a map view in the tile worker', async () => {
+    const {layers, triangles, workers} = await loadWithFakeWorker('run');
+    const {TileFeatures} = await import('../src/tile-features');
+    const {TileFilters} = await import('../src/tile-filter');
+    const {bytesLoader, loader, features} = await getTileLoaders();
+    const [fills, tileTask] = getOptions(bytesLoader);
+    const content = await layers.getVectorTileLoader(source, loader as any, undefined, fills, tileTask as any)(
+      {index} as any
+    );
+    expect(content).toBeInstanceOf(TileFeatures);
+    expect(loader.getTileData).not.toHaveBeenCalled();
+    expect(workers.map(worker => worker.url.split('/').pop())).toEqual([
+      'tile-task-worker.js',
+      'tile-task-worker.js'
+    ]);
+    expect(workers.map(worker => worker.options)).toEqual([{type: 'module'}, {type: 'module'}]);
+    const pass = new TileFilters().forTile(content);
+    const drawn = pass.filter(shapes, 1);
+    expect(drawn).toEqual(features);
+    expect(pass.filter(outline, 1)[0]).toBe(drawn[0]);
+    expect(triangles.getFillPolygonData(getRows(drawn))?.attributes.indices).toHaveLength(6);
+  });
+
+  test.each([
+    ['the app reads tile content', false, null],
+    ['a projected view', true, UTM_PROJECTION],
+    ['a globe', true, 'globe']
+  ])('decodes the tile as before when %s', async (_, enabled, projection) => {
+    const {layers, workers} = await loadWithFakeWorker('run');
+    const {bytesLoader, loader, features} = await getTileLoaders();
+    const [fills, tileTask] = getOptions(bytesLoader, enabled, projection);
+    const content = await layers.getVectorTileLoader(source, loader as any, undefined, fills, tileTask as any)(
+      {index} as any
+    );
+    expect(content).toBe(features);
+    expect(bytesLoader.getTileData).not.toHaveBeenCalled();
+    expect(workers.some(worker => worker.url.endsWith('tile-task-worker.js'))).toBe(false);
+  });
+
+  test('decodes the tile as before without workers, or with the workers turned off', async () => {
+    for (const run of [
+      async () => {
+        vi.resetModules();
+        return import('../src/globe-layers');
+      },
+      async () => {
+        const {client, layers} = await loadWithFakeWorker('run');
+        client.setFillWorkerEnabled(false);
+        return layers;
+      }
+    ]) {
+      const layers = await run();
+      const {bytesLoader, loader, features} = await getTileLoaders();
+      const [fills, tileTask] = getOptions(bytesLoader);
+      const content = await layers.getVectorTileLoader(source, loader as any, undefined, fills, tileTask as any)(
+        {index} as any
+      );
+      expect(content).toBe(features);
+      expect(bytesLoader.getTileData).not.toHaveBeenCalled();
+    }
+  });
+
+  test('decodes the tile on the main thread when the worker fails, and later tiles too', async () => {
+    const {layers, triangles, getTerminated} = await loadWithFakeWorker('fail');
+    const {bytesLoader, loader, features} = await getTileLoaders();
+    const [fills, tileTask] = getOptions(bytesLoader);
+    const load = layers.getVectorTileLoader(source, loader as any, undefined, fills, tileTask as any);
+    const content = await load({index} as any);
+    expect(Array.isArray(content)).toBe(true);
+    expect(content).toEqual(features);
+    // The tile pool stopped, and then the fill pool, which the main-thread path uses, failed too.
+    expect(getTerminated()).toBe(2);
+    expect(triangles.getFillPolygonData(getRows(content))).toBeNull();
+    // The failed pool is not used again: the next tile loads as before.
+    expect(await load({index} as any)).toBe(features);
+    expect(bytesLoader.getTileData).toHaveBeenCalledTimes(1);
+  });
+
+  test('reports a tile that the decoder cannot read as before', async () => {
+    const {layers} = await loadWithFakeWorker('run');
+    const {TileBytesLoader} = await import('../src/tile-task-loader');
+    const bad = new Uint8Array([0x1a, 0xff, 0xff, 0xff]).buffer;
+    const bytesLoader = {
+      getTileData: async () => TileBytesLoader.parse(bad, {mvt: {coordinates: 'local'}, core: {worker: false}})
+    };
+    const [fills, tileTask] = getOptions(bytesLoader);
+    await expect(
+      layers.getVectorTileLoader(source, {} as any, undefined, fills, tileTask as any)({index} as any)
+    ).rejects.toThrow();
+  });
+
+  test('keeps the content of an app fetch that decodes the tile itself', async () => {
+    const {layers} = await loadWithFakeWorker('run');
+    const {loader, features} = await getTileLoaders();
+    const [fills, tileTask] = getOptions({getTileData: async () => features});
+    expect(
+      await layers.getVectorTileLoader(source, loader as any, undefined, fills, tileTask as any)({index} as any)
+    ).toBe(features);
+  });
+
+  test('removes cancelled tiles from the queue and drops the results of active ones', async () => {
+    let release!: () => void;
+    const result = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const waitForResult = vi.fn(() => result);
+    const {layers, workers, getTerminated} = await loadWithFakeWorker('run', 4, undefined, waitForResult);
+    const {TileFeatures} = await import('../src/tile-features');
+    const {bytesLoader, loader} = await getTileLoaders();
+    const [fills, tileTask] = getOptions(bytesLoader);
+    const load = (signal?: AbortSignal) =>
+      layers.getVectorTileLoader(source, loader as any, undefined, fills, tileTask as any)({index, signal} as any);
+    const active = new AbortController();
+    const queued = new AbortController();
+    const requests = [load(active.signal), load(), load(queued.signal), load()];
+    try {
+      await vi.waitFor(() => expect(waitForResult).toHaveBeenCalledTimes(2));
+      queued.abort();
+      // A tile still in the queue leaves it at once.
+      expect(await requests[2]).toBeNull();
+      active.abort();
+    } finally {
+      release();
+    }
+    const contents = await Promise.all(requests);
+    expect(contents[0]).toBeNull();
+    expect(contents[1]).toBeInstanceOf(TileFeatures);
+    expect(contents[3]).toBeInstanceOf(TileFeatures);
+    expect(workers.flatMap(worker => worker.inputs)).toHaveLength(3);
+    // The workers stay valid.
+    expect(getTerminated()).toBe(0);
+  });
+});
