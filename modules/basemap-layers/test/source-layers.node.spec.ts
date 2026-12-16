@@ -10,6 +10,7 @@ import {afterEach, describe, expect, test, vi} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import {getBasemapLayers, getRunSourceLayers, getStyleLayerRuns} from '../src/globe-layers';
 import {getBasemapTilesetAdapter} from '../src/projected-tileset';
+import {TileCenterPriority} from '../src/tile-center-priority';
 import {ZoomLoadGate} from '../src/zoom-load-gate';
 
 const SOURCES = {
@@ -57,7 +58,12 @@ function getTileLayers(layers: unknown[], zoom: number, config?: Record<string, 
 
 /** The tileset state of a new `BasemapLayer`. */
 function getEmptyState() {
-  return {tilesets: new Map(), tilesetSourceLayers: new Map(), zoomLoadGate: new ZoomLoadGate()};
+  return {
+    tilesets: new Map(),
+    tilesetSourceLayers: new Map(),
+    zoomLoadGate: new ZoomLoadGate(),
+    tileCenterPriority: new TileCenterPriority()
+  };
 }
 
 /** The MVT options that a shared tileset loads a tile with. */

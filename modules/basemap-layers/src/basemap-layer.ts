@@ -14,6 +14,7 @@ import type {RequestScheduler} from '@loaders.gl/core/loader-utils';
 import {TileLayer, type _Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
 import {pickTerrainSurface, type TerrainSurface, type TerrainSurfaceHit} from './terrain-query';
 import {isGlobeViewport} from './is-globe-viewport';
+import {TileCenterPriority} from './tile-center-priority';
 import {ZoomLoadGate} from './zoom-load-gate';
 import {getStyleZoom, isProjectedViewport} from './projected-viewport';
 import {getFillProjection} from './fill-projection';
@@ -456,6 +457,8 @@ type BasemapLayerState = {
   tileFetch: unknown;
   /** Holds the vector tile loads while a view zooms (see `zoomLoadDelay`). */
   zoomLoadGate: ZoomLoadGate;
+  /** Orders the vector tile loads from the view center outward. */
+  tileCenterPriority: TileCenterPriority;
   /** The `loadToken` of the last style load that ended. */
   loadedToken: number;
   /** The resolved style that the current sublayers were generated from. */
@@ -583,6 +586,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       styleLoadOptions: undefined,
       glyphs: null,
       zoomLoadGate: new ZoomLoadGate(),
+      tileCenterPriority: new TileCenterPriority(),
       loadedToken: 0,
       renderedStyle: null,
       reportedTiles: new WeakMap(),
@@ -1255,6 +1259,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         });
         loader.context = this.context;
         const gate = this.state.zoomLoadGate;
+        const priority = this.state.tileCenterPriority;
         const loadTile = getVectorTileLoader(source, loader, geoJson, {
           // Read when each tile has loaded: a tile loaded in a map view or a projected view draws
           // the worker's triangles, and one loaded on a globe does not need them.
@@ -1270,12 +1275,14 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
               : null;
           },
           sourceLayers: () => this.state.fillSourceLayers.get(source) ?? null,
-          pathSourceLayers: () => this.state.pathSourceLayers.get(source) ?? null
+          pathSourceLayers: () => this.state.pathSourceLayers.get(source) ?? null,
+          getPriority: index => priority.getPriority(index)
         });
         const tileset: SharedTileset2D = new SharedTileset2D({
           ...loader._getTilesetOptions(),
           adapter: getZoomGatedAdapter(
             gate,
+            priority,
             getBasemapTilesetAdapter(this.props.projectedMaxStretch, getSourceTileBounds(source))
           ),
           ...getTilePyramidProps(source),
@@ -1283,7 +1290,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
           zoomOffset: VECTOR_TILE_ZOOM_OFFSET,
           getTileData: tile => (tile.signal?.aborted ? null : loadTile(tile))
         });
-        holdBeforeRequestSlot(tileset, gate);
+        holdBeforeRequestSlot(tileset, gate, priority);
         this.state.tilesets.set(source, tileset);
         this.state.tilesetSourceLayers.set(source, sourceLayerKeys.get(source)!);
       }
@@ -1746,8 +1753,14 @@ const NO_SLOT = {done: () => {}};
  * tiles do not keep a tile with no placeholder from loading. Only a tile that a loaded ancestor
  * draws, enlarged, meanwhile is held: in a zoom out the new tiles cover more than the old, and
  * load at once. `SharedTileset2D` has no option for its request scheduler, so this wraps its own.
+ * The requests that wait for a slot start from the view center outward (see `TileCenterPriority`);
+ * a request whose tile was cancelled while it waited leaves the queue without a slot.
  */
-function holdBeforeRequestSlot(tileset: SharedTileset2D, gate: ZoomLoadGate): void {
+function holdBeforeRequestSlot(
+  tileset: SharedTileset2D,
+  gate: ZoomLoadGate,
+  priority: TileCenterPriority
+): void {
   const internals = tileset as unknown as {_requestScheduler: RequestScheduler};
   const scheduler = internals._requestScheduler;
   if (!scheduler) {
@@ -1755,7 +1768,7 @@ function holdBeforeRequestSlot(tileset: SharedTileset2D, gate: ZoomLoadGate): vo
   }
   const requests = new WeakMap<SharedTile2DHeader, number>();
   internals._requestScheduler = {
-    async scheduleRequest(tile: SharedTile2DHeader, getPriority?: () => number) {
+    async scheduleRequest(tile: SharedTile2DHeader) {
       const request = (requests.get(tile) ?? 0) + 1;
       requests.set(tile, request);
       const isCurrent = () => requests.get(tile) === request;
@@ -1773,24 +1786,31 @@ function holdBeforeRequestSlot(tileset: SharedTileset2D, gate: ZoomLoadGate): vo
           return null;
         }
       }
-      return scheduler.scheduleRequest(tile, getPriority);
+      // `SharedTile2DHeader` gives every request the same priority. The scheduler reads this one
+      // each time a slot opens, from the latest view centers. Equal priorities keep their order.
+      return scheduler.scheduleRequest(tile, () =>
+        tile.isLoading ? priority.getPriority(tile.index) : -1
+      );
     }
   } as RequestScheduler;
 }
 
 /**
- * The basemap tile traversal `adapter`, which also records each view's zoom in `gate` at each tile
- * selection. This is the view's own zoom: in a projected view the Web Mercator zoom of the same
- * scale changes with the latitude, so a pan would hold loads as a zoom does.
+ * The basemap tile traversal `adapter`, which also records each view's zoom in `gate` and each
+ * view's center in `priority` at each tile selection. This is the view's own zoom: in a projected
+ * view the Web Mercator zoom of the same scale changes with the latitude, so a pan would hold
+ * loads as a zoom does.
  */
 function getZoomGatedAdapter(
   gate: ZoomLoadGate,
+  priority: TileCenterPriority,
   adapter: ReturnType<typeof getBasemapTilesetAdapter>
 ): SharedTileset2DAdapter<unknown> {
   return {
     getTileIndices(context) {
       const viewport = context.viewState as Viewport;
       gate.noteZoom(viewport.id, viewport.zoom);
+      priority.noteViewport(viewport);
       return adapter.getTileIndices(context);
     },
     getTileBoundingBox: (context, index) => adapter.getTileBoundingBox(context, index)

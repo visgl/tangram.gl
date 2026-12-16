@@ -5271,7 +5271,8 @@ export function getVectorTileLoader(
         fills.sourceLayers(),
         projection,
         pathSourceLayers,
-        tile.signal
+        tile.signal,
+        fills.getPriority && tile.index ? () => fills.getPriority!(tile.index) : undefined
       );
     }
     return features;
@@ -5296,6 +5297,12 @@ export type VectorTileFillOptions = {
    * (see `getPathSourceLayers`). In a projected view, the worker converts their positions too.
    */
   pathSourceLayers?: () => ReadonlySet<string> | null;
+  /**
+   * The priority of a tile among the tiles that wait for a fill worker, read when a worker is
+   * free: the lowest starts first (see `TileCenterPriority`). Without it, tiles start in the
+   * order they arrive.
+   */
+  getPriority?: (index: {x: number; y: number; z: number}) => number;
 };
 
 /**

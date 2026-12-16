@@ -223,6 +223,45 @@ describe('triangulateTileFills', () => {
     expect(workers.map(worker => worker.inputs.length)).toEqual([1, 1]);
   });
 
+  test('gives a free worker to the waiting tile of the lowest priority, read when it frees', async () => {
+    let release!: () => void;
+    const result = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    // The left edge of each tile's square, in the order the workers start the tiles.
+    const started: number[] = [];
+    const seen = new Set<FillPolygons>();
+    const {client, workers} = await loadWithFakeWorker('run', 4, undefined, () => {
+      for (const input of workers.flatMap(worker => worker.inputs)) {
+        if (!seen.has(input)) {
+          seen.add(input);
+          const xs = input.positions.filter((_, i) => i % 2 === 0);
+          started.push(Math.round(Math.min(...xs) * 10) / 10);
+        }
+      }
+      return result;
+    });
+    const busy = [0, 0.1].map(x => client.triangulateTileFills([squareFeature('wood', x)], null));
+    // Two workers are busy. Four tiles wait, with these priorities; two have the same priority.
+    const priorities = [3, 1, 2, 1];
+    const waiting = priorities.map((_, i) =>
+      client.triangulateTileFills(
+        [squareFeature('wood', 0.2 + i / 10)],
+        null,
+        null,
+        undefined,
+        undefined,
+        () => priorities[i]
+      )
+    );
+    await vi.waitFor(() => expect(started).toHaveLength(2));
+    // The view moves before a worker frees: the first tile is now the nearest.
+    priorities[0] = 0.5;
+    release();
+    await Promise.all([...busy, ...waiting]);
+    expect(started).toEqual([0, 0.1, 0.2, 0.3, 0.5, 0.4]);
+  });
+
   test('settles all tiles when several worker initializers reject', async () => {
     const {client, triangles, workers, getTerminated} = await loadWithFakeWorker('fail-start');
     const features = Array.from({length: 5}, (_, i) => squareFeature('wood', i / 10));
