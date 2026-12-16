@@ -402,9 +402,14 @@ export class MapPathBatches {
       list.push(layer);
     }
     const next = new Map<string, Batch>();
-    for (const [key, group] of candidates) {
-      const shared = comparable(group[0]);
-      if (!group.every(l => l.props.zoomPaint === group[0].props.zoomPaint && same(shared, comparable(l)))) continue;
+    for (const [key, candidate] of candidates) {
+      // A hidden tile keeps its sublayers until it is shown again, also after a style change.
+      // Compare with a visible tile, and leave out the hidden tiles with older props.
+      const reference = candidate.find(l => positions.has(l)) ?? candidate[0];
+      const shared = comparable(reference);
+      const matches = (l: Input) => l.props.zoomPaint === reference.props.zoomPaint && same(shared, comparable(l));
+      if (candidate.some(l => positions.has(l) && !matches(l))) continue;
+      const group = candidate.filter(matches);
       const limit = tileLimit(group[0]);
       if (group.length > limit && group.filter(l => positions.has(l)).length > limit) continue;
       const runs = consecutiveRuns(group, positions, this.runStarts);
