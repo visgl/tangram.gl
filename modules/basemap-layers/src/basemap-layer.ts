@@ -15,6 +15,7 @@ import {TileLayer, type _Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers
 import {pickTerrainSurface, type TerrainSurface, type TerrainSurfaceHit} from './terrain-query';
 import {isGlobeViewport} from './is-globe-viewport';
 import {TileCenterPriority} from './tile-center-priority';
+import {TileResultQueue} from './tile-result-queue';
 import {ZoomLoadGate} from './zoom-load-gate';
 import {getStyleZoom, isProjectedViewport} from './projected-viewport';
 import {getFillProjection} from './fill-projection';
@@ -1288,7 +1289,17 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
           ...getTilePyramidProps(source),
           tileSize: source.tileSize || 512,
           zoomOffset: VECTOR_TILE_ZOOM_OFFSET,
-          getTileData: tile => (tile.signal?.aborted ? null : loadTile(tile))
+          getTileData: tile =>
+            tile.signal?.aborted
+              ? null
+              : Promise.resolve(loadTile(tile)).then(async content =>
+                  // The loaded tiles go to the tileset from the view center outward.
+                  content && !(await results.wait(tile)) ? null : content
+                )
+        });
+        const results = new TileResultQueue({
+          getPriority: index => priority.getPriority(index),
+          getVisibleTiles: () => tileset.visibleTiles
         });
         holdBeforeRequestSlot(tileset, gate, priority);
         this.state.tilesets.set(source, tileset);
