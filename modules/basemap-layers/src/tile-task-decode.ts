@@ -126,6 +126,19 @@ class FieldReader {
 
   /** A zigzag varint. */
   svarint(): number {
+    const {bytes} = this;
+    // One or two bytes, the most common in geometry: integer arithmetic.
+    const first = bytes[this.pos];
+    if (first < 0x80) {
+      this.pos++;
+      return (first >>> 1) ^ -(first & 1);
+    }
+    const second = bytes[this.pos + 1];
+    if (second < 0x80) {
+      this.pos += 2;
+      const value = (first & 0x7f) | (second << 7);
+      return (value >>> 1) ^ -(value & 1);
+    }
     const value = this.varint();
     return value % 2 === 1 ? (value + 1) / -2 : value / 2;
   }
