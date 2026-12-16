@@ -71,9 +71,10 @@ describe('center-first tile loads', () => {
     const requested: string[] = [];
     const loaded: string[] = [];
     let firstDrawn: string[] | null = null;
-    // The view center is near the bottom right of the tiles that the view shows: the tile
-    // traversal, by rows from the top left, gives its tile late.
-    const viewState = {longitude: 30, latitude: -20, zoom: 4.6};
+    // The view center is near the top left corner of tile 4/9/8, so the view also shows the
+    // tiles above it and to its left: the tile traversal, by rows from the top left, gives the
+    // center tile last.
+    const viewState = {longitude: 23.625, latitude: -1.125, zoom: 4.6};
     parent = document.createElement('div');
     document.body.append(parent);
     deck = new FixtureDeck({
@@ -117,7 +118,13 @@ describe('center-first tile loads', () => {
         throw error;
       }
     });
-    await vi.waitFor(() => expect(loaded.length).toBeGreaterThan(3), {timeout: 30_000});
+    await vi.waitFor(
+      () => {
+        expect(requested.length).toBeGreaterThan(1);
+        expect(loaded).toHaveLength(requested.length);
+      },
+      {timeout: 30_000}
+    );
     await vi.waitFor(() => expect(firstDrawn).not.toBeNull(), {timeout: 30_000});
     const z = Number(requested[0].split('/')[0]);
     const center = getTileAt(viewState.longitude, viewState.latitude, z);
