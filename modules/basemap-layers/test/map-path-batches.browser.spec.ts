@@ -71,45 +71,56 @@ test('a shared path returns the original feature in each of four tiles', async (
   }
 }, 60_000);
 
-/** Lines across each tile and its edges, and a water polygon with an implicit outline. */
-function panLayer() {
-  return new BasemapLayer({
-    id: 'basemap',
-    mode: 'map',
-    pickable: true,
-    fetch: async (url: string) => [
-      ...[0.25, 0.5].map((v, row) => ({
-        type: 'Feature',
-        properties: {layerName: 'road', owner: url, row},
-        geometry: {type: 'LineString', coordinates: [[-0.1, v], [1.1, v + 0.2]]}
-      })),
-      {
-        type: 'Feature',
-        properties: {layerName: 'road', owner: url, row: 2},
-        geometry: {type: 'LineString', coordinates: [[0, 0], [1, 1]]}
-      },
-      {
-        type: 'Feature',
-        properties: {layerName: 'water', owner: url, row: 3},
-        geometry: {type: 'Polygon', coordinates: [[[0.6, 0.6], [0.95, 0.6], [0.95, 0.95], [0.6, 0.95], [0.6, 0.6]]]}
-      }
-    ],
-    style: {
-      version: 8,
-      sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
-      layers: [
-        {id: 'water', type: 'fill', source: 'tiles', 'source-layer': 'water',
-          paint: {'fill-color': '#2266cc', 'fill-opacity': 0.5}},
-        {id: 'street', type: 'line', source: 'tiles', 'source-layer': 'road',
-          paint: {'line-color': '#cc2233', 'line-opacity': 0.6,
-            'line-width': ['interpolate', ['linear'], ['zoom'], 3, 6, 5, 10]}}
-      ]
+/** Lines across each tile and its edges, a water polygon with an implicit outline and a building. */
+async function panFeatures(url: string) {
+  return [
+    ...[0.25, 0.5].map((v, row) => ({
+      type: 'Feature',
+      properties: {layerName: 'road', owner: url, row},
+      geometry: {type: 'LineString', coordinates: [[-0.1, v], [1.1, v + 0.2]]}
+    })),
+    {
+      type: 'Feature',
+      properties: {layerName: 'road', owner: url, row: 2},
+      geometry: {type: 'LineString', coordinates: [[0, 0], [1, 1]]}
+    },
+    {
+      type: 'Feature',
+      properties: {layerName: 'water', owner: url, row: 3},
+      geometry: {type: 'Polygon', coordinates: [[[0.6, 0.6], [0.95, 0.6], [0.95, 0.95], [0.6, 0.95], [0.6, 0.6]]]}
+    },
+    {
+      type: 'Feature',
+      properties: {layerName: 'building', owner: url, row: 4},
+      geometry: {type: 'Polygon', coordinates: [[[0.1, 0.6], [0.3, 0.6], [0.3, 0.8], [0.1, 0.8], [0.1, 0.6]]]}
     }
-  });
+  ];
+}
+
+/** The style of the pan tests. The layers in `hidden` have `visibility: none`. */
+function panStyle(hidden: string[] = []) {
+  const layers = [
+    {id: 'water', type: 'fill', source: 'tiles', 'source-layer': 'water',
+      paint: {'fill-color': '#2266cc', 'fill-opacity': 0.5}},
+    {id: 'street', type: 'line', source: 'tiles', 'source-layer': 'road',
+      paint: {'line-color': '#cc2233', 'line-opacity': 0.6,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 3, 6, 5, 10]}},
+    {id: 'building-3d', type: 'fill-extrusion', source: 'tiles', 'source-layer': 'building',
+      paint: {'fill-extrusion-color': '#888844', 'fill-extrusion-height': 150_000}}
+  ];
+  return {
+    version: 8,
+    sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+    layers: layers.map(layer => hidden.includes(layer.id) ? {...layer, layout: {visibility: 'none'}} : layer)
+  };
+}
+
+function panLayer(style = panStyle()) {
+  return new BasemapLayer({id: 'basemap', mode: 'map', pickable: true, fetch: panFeatures, style});
 }
 
 /** A deck of 512 by 256 pixels at zoom 4: it shows two tiles across. */
-async function openDeck(longitude: number) {
+async function openDeck(longitude: number, pitch = 0) {
   const parent = document.createElement('div');
   document.body.append(parent);
   let deck: Deck<MapView> | undefined;
@@ -119,7 +130,7 @@ async function openDeck(longitude: number) {
     parent, width: 512, height: 256, useDevicePixels: false,
     deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
     views: new MapView({id: 'map', repeat: false}),
-    viewState: {longitude, latitude: 0, zoom: 4},
+    viewState: {longitude, latitude: 0, zoom: 4, pitch},
     layers: [layer], ...wait.deckProps, onError: error => wait.fail(error)
   });
   const close = () => {
@@ -186,6 +197,42 @@ test('a pan that adds and removes tiles draws and picks as a new deck at the sam
       } finally {
         fresh.close();
       }
+    }
+  } finally {
+    panned.close();
+  }
+}, 120_000);
+
+test('a tilted view draws and picks as a new deck after its layers are hidden and restored', async () => {
+  const panned = await openDeck(20, 40);
+  try {
+    await panned.wait.waitForStableFrame({frames: 4, timeout: 30_000});
+    // The pan keeps old rows in place and appends tile 7 after tile 8.
+    panned.deck.setProps({viewState: {longitude: 0, latitude: 0, zoom: 4, pitch: 40}});
+    await panned.wait.waitForStableFrame({frames: 4, timeout: 30_000});
+    // Skip the building draws for some frames without a layer update, as the TV image test does.
+    panned.deck.setProps({layerFilter: ({layer}) => !layer.id.includes('building')});
+    await panned.wait.waitForStableFrame({frames: 2, timeout: 30_000});
+    panned.deck.setProps({layerFilter: null});
+    // Hide the streets and the buildings in the style, then show them again.
+    for (const hidden of [['street', 'building-3d'], ['building-3d'], []]) {
+      panned.deck.setProps({layers: [panLayer(panStyle(hidden))]});
+      await panned.wait.waitForStableFrame({frames: 4, timeout: 30_000});
+    }
+    const image = await panned.wait.waitForStableFrame({frames: 4, timeout: 30_000});
+    const pannedPicks = await picks(panned.deck);
+    const fresh = await openDeck(0, 40);
+    try {
+      const expected = await fresh.wait.waitForStableFrame({frames: 4, timeout: 30_000});
+      expect(countDifferences(image, expected)).toBe(0);
+      const expectedPicks = await picks(fresh.deck);
+      expect(expectedPicks.filter(Boolean).length).toBeGreaterThan(10);
+      // The restored streets and buildings draw again.
+      const styles = new Set(expectedPicks.map(hit => (hit as unknown[] | null)?.[4]));
+      expect([styles.has('street'), styles.has('building-3d')]).toEqual([true, true]);
+      expect(pannedPicks).toEqual(expectedPicks);
+    } finally {
+      fresh.close();
     }
   } finally {
     panned.close();
