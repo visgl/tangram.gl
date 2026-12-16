@@ -118,43 +118,19 @@ jobs:
       - name: Verify optional projection dependency graphs and report sizes
         run: yarn bundle-size:projections
 
-  # The browser tests run in shards in parallel. `test-headless` and `Renderer coverage` are
-  # required check names, so a short job with each name checks the shard results.
-  test-headless-shard:
-    name: Headless browser tests (${{ matrix.shard }}/${{ strategy.job-total }})
-    runs-on: ubuntu-22.04
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version-file: .nvmrc
-      - name: Enable Corepack
-        run: corepack enable
-      - name: Install workspace dependencies
-        run: yarn install --immutable
-      - name: Build packages
-        run: yarn build
-      - name: Install Chromium
-        run: yarn playwright install --with-deps chromium
-      - name: Run dev-tools headless browser tests
-        run: yarn test-headless --shard=${{ matrix.shard }}/${{ strategy.job-total }}
-
+  # The browser tests run once, in coverage shards in parallel. A failed test fails its shard.
+  # `test-headless` and `Renderer coverage` are required check names, so a short job with each
+  # name checks the shard results.
   test-headless:
-    needs: test-headless-shard
+    needs: test-coverage-shard
     if: always()
     runs-on: ubuntu-22.04
     steps:
-      - name: Check the headless browser test shards
-        run: test "${{ needs.test-headless-shard.result }}" = success
+      - name: Check the browser test shards
+        run: test "${{ needs.test-coverage-shard.result }}" = success
 
   test-coverage-shard:
-    name: Browser coverage (${{ matrix.shard }}/${{ strategy.job-total }})
+    name: Browser tests and coverage (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -261,14 +237,17 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
 
-  test-rendering:
-    name: Rendering (${{ matrix.device }})
+  # `Rendering (webgl)` and `Rendering (webgpu)` are required check names, so a short job
+  # with each name checks the shard results. A failed shard fails both checks.
+  test-rendering-shard:
+    name: Rendering shard (${{ matrix.device }}, ${{ matrix.shard }}/2)
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         device: [webgl, webgpu]
+        shard: [1, 2]
     env:
       TANGRAM_TEST_DEVICE: ${{ matrix.device }}
     steps:
@@ -288,15 +267,28 @@ jobs:
         run: yarn playwright install --with-deps chromium
       - name: Run hermetic GPU and interaction regressions
         run: >-
-          xvfb-run -a yarn test-rendering:run --reporter=default --reporter=junit
-          --outputFile.junit=screenshots/rendering/results.xml
+          xvfb-run -a yarn test-rendering:run --shard=${{ matrix.shard }}/2
+          --reporter=default --reporter=junit
+          --outputFile.junit=screenshots/rendering/results-${{ matrix.shard }}.xml
       - name: Upload screenshots and test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: rendering-${{ matrix.device }}
+          name: rendering-${{ matrix.device }}-${{ matrix.shard }}
           path: screenshots/rendering/
           if-no-files-found: warn
+
+  test-rendering:
+    name: Rendering (${{ matrix.device }})
+    needs: test-rendering-shard
+    if: always()
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        device: [webgl, webgpu]
+    steps:
+      - name: Check the rendering shards
+        run: test "${{ needs.test-rendering-shard.result }}" = success
 
   test-website:
     runs-on: ubuntu-22.04
