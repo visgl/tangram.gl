@@ -80,28 +80,82 @@ test('Hiding a tile preserves rows and eviction clears its pick owner', () => {
   expect(batches.current.size).toBe(0);
 });
 
-test('line groups with the same last style split at different visible paint', () => {
+/** A tile of a solid line group: `paint` names the members, and tiles with one name share paint. */
+const groupPaints = new Map<string, object>();
+function makeGroupTile(x: number, paint: 'both' | 'secondary') {
+  const tile = makeTile(x).clone({matchLineGroup: true});
+  if (paint === 'both') return tile;
+  if (!groupPaints.has(paint)) groupPaints.set(paint, {});
+  return tile.clone({styleLayerIds: ['road-secondary'], styleLayerParts: null, zoomPaint: groupPaints.get(paint)});
+}
+
+test('line groups with the same last style draw each visible paint in its own part', () => {
   const batches = new MapPathBatches();
-  const first = makeTile(1).clone({matchLineGroup: true});
+  const first = makeGroupTile(1, 'both');
   const middle = makeTile(2).clone({
     matchLineGroup: true, styleLayerIds: ['road-secondary'], styleLayerParts: null, zoomPaint: {}
   });
-  const last = makeTile(3).clone({matchLineGroup: true});
+  const last = makeGroupTile(3, 'both');
   const paths = [first, middle, last];
   const [shared] = batches.collect(paths, tile => tile.index.x !== 2, isSameProps);
   expect(getPathDraw(last)).toBe(shared);
   expect(getPathOwner(shared, 2)).toBeNull();
   expect(getPathOwner(shared, 4)?.object).toBe(last.props.data[0]);
 
+  // The tiles do not overlap. The two tiles with the same paint stay in one draw.
   const draws = batches.collect(paths, () => true, isSameProps);
-  expect(draws).toHaveLength(3);
+  expect(draws).toHaveLength(2);
   expect(draws[0].id).toBe(shared.id);
-  for (let i = 0; i < paths.length; i++) {
-    const draw = draws[i];
-    const source = paths[i];
-    expect(draw.props).toHaveProperty('zoomPaint', source.props.zoomPaint);
-    expect(getPathOwner(draw, 0)?.object).toBe(source.props.data[0]);
-  }
+  expect(draws[0].props).toHaveProperty('zoomPaint', first.props.zoomPaint);
+  expect(getPathOwner(draws[0], 0)?.object).toBe(first.props.data[0]);
+  expect(getPathOwner(draws[0], 2)).toBeNull();
+  expect(getPathOwner(draws[0], 4)?.object).toBe(last.props.data[0]);
+  expect(draws[1].props).toHaveProperty('zoomPaint', middle.props.zoomPaint);
+  expect(getPathOwner(draws[1], 0)?.object).toBe(middle.props.data[0]);
+  expect(getPathDraw(last)).toBe(draws[0]);
+});
+
+test('a tile that arrives between tiles of another paint does not move rows of other draws', () => {
+  const batches = new MapPathBatches();
+  const shown = () => true;
+  const a1 = makeGroupTile(1, 'both');
+  const b2 = makeGroupTile(2, 'secondary');
+  const a3 = makeGroupTile(3, 'both');
+  const b4 = makeGroupTile(4, 'secondary');
+  const before = batches.collect([a1, b2, b4], shown, isSameProps);
+  expect(before).toHaveLength(2);
+  const [both, secondary] = before;
+
+  const after = batches.collect([a1, b2, a3, b4], shown, isSameProps);
+  expect(after).toHaveLength(2);
+  expect(after[0].id).toBe(both.id);
+  // The other paint keeps its draw instance, and the arrival appends only its own rows.
+  expect(after[1]).toBe(secondary);
+  expect(after[0].props._dataDiff?.(after[0].props.data, both.props.data)).toEqual([{startRow: 2, endRow: 4}]);
+  expect(getPathOwner(after[0], 2)?.layer).toBe(a3);
+  expect(batches.current.size).toBe(2);
+});
+
+test('a line group draw keeps its id for the members that it showed last', () => {
+  const batches = new MapPathBatches();
+  const shown = () => true;
+  const b2 = makeGroupTile(2, 'secondary');
+  const [only] = batches.collect([b2], shown, isSameProps);
+  // An earlier tile with other members arrives. The existing draw keeps its id and rows.
+  const a1 = makeGroupTile(1, 'both');
+  const draws = batches.collect([a1, b2], shown, isSameProps);
+  expect(draws).toHaveLength(2);
+  expect(draws[1]).toBe(only);
+  expect(draws[0].id).not.toBe(only.id);
+
+  // All tiles change their members, as at a zoom step: one draw with the first id.
+  const stepPaint = {};
+  const zoomed = [1, 2].map(x => makeGroupTile(x, 'both').clone({
+    styleLayerIds: ['road-third', 'road-secondary'], zoomPaint: stepPaint
+  }));
+  const [step] = batches.collect(zoomed, shown, isSameProps);
+  expect(batches.collect(zoomed, shown, isSameProps)).toEqual([step]);
+  expect(step.id).toBe(only.id);
 });
 
 test('Styles stay separate and incompatible paint and excess tiles keep their original draws', () => {

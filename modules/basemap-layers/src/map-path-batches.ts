@@ -329,19 +329,16 @@ function packGroup(id: string, group: Input[], visible: Input[], previous: Batch
 }
 
 /** Split a style at intervening visible passes. Keep hidden tiles in the cache. */
-function consecutiveRuns(group: Input[], positions: Map<Layer, number>, starts: WeakSet<Layer>,
-  samePaint?: (a: Input, b: Input) => boolean) {
+function consecutiveRuns(group: Input[], positions: Map<Layer, number>, starts: WeakSet<Layer>) {
   // A hidden zoom level must not merge its runs and recreate their models on return.
   const hidden = !group.some(layer => positions.has(layer));
   const runs: Input[][] = [];
-  let lastPosition = -1;
-  let lastVisible: Input | undefined;
+  let last: number | undefined;
   let run: Input[] = [];
   for (const layer of group) {
     const position = positions.get(layer);
     const split = hidden ? starts.has(layer) :
-      position !== undefined && lastVisible !== undefined &&
-        (position !== lastPosition + 1 || (samePaint && !samePaint(lastVisible, layer)));
+      position !== undefined && last !== undefined && position !== last + 1;
     if (split && run.length) {
       runs.push(run);
       run = [];
@@ -349,20 +346,56 @@ function consecutiveRuns(group: Input[], positions: Map<Layer, number>, starts: 
     } else {
       starts.delete(layer);
     }
-    if (position !== undefined) {
-      lastPosition = position;
-      lastVisible = layer;
-    }
+    if (position !== undefined) last = position;
     run.push(layer);
   }
   runs.push(run);
   return runs;
 }
 
+const membersOf = (layer: Input) => JSON.stringify(layer.props.styleLayerIds);
+
+/**
+ * Divide one run of a solid line group into one part for each visible paint. The tiles of a
+ * run do not overlap, so their order in the run does not change the image. The part with the
+ * members of the last draw keeps the run's id: a tile arrival with other members then makes a
+ * separate part and does not move rows. When all members change, as at a zoom step, the one
+ * part keeps the id and updates the same model. A hidden tile stays in the part with its paint,
+ * or in the first part, where its rows are masked.
+ */
+function paintParts(id: string, run: Input[], positions: Map<Layer, number>,
+  samePaint: (a: Input, b: Input) => boolean, previousMembers: string | undefined): [string, Input[]][] {
+  const samples: Input[] = [];
+  const indices = run.map(layer => {
+    if (!positions.has(layer)) return -1;
+    let index = samples.findIndex(sample => samePaint(sample, layer));
+    if (index < 0) index = samples.push(layer) - 1;
+    return index;
+  });
+  if (samples.length < 2) return [[id, run]];
+  const kept = Math.max(0, samples.findIndex(sample => membersOf(sample) === previousMembers));
+  const parts = samples.map(() => [] as Input[]);
+  run.forEach((layer, i) => {
+    const index = indices[i] >= 0 ? indices[i] : samples.findIndex(sample => samePaint(sample, layer));
+    parts[index >= 0 ? index : kept].push(layer);
+  });
+  const ids = new Set([id]);
+  return parts.map((part, index) => {
+    if (index === kept) return [id, part];
+    let partId = id + '-paint-' + membersOf(samples[index]);
+    // Two paints can have the same members.
+    for (let n = 1; ids.has(partId); n++) partId = id + '-paint-' + membersOf(samples[index]) + '-' + n;
+    ids.add(partId);
+    return [partId, part];
+  });
+}
+
 /** Combine only consecutive visible passes at the first visible position. */
 export class MapPathBatches {
   current = new Map<string, Batch>();
   private readonly runStarts = new WeakSet<Layer>();
+  /** The members of the tiles that each solid line group draw showed last, by draw id. */
+  private members = new Map<string, string>();
   private last: {layers: Layer[]; visible: boolean[]; same: unknown; result: Layer[]} | null = null;
 
   collect(layers: Layer[], shown: (tile: Tile) => boolean,
@@ -409,6 +442,7 @@ export class MapPathBatches {
       list.push(layer);
     }
     const next = new Map<string, Batch>();
+    const members = new Map<string, string>();
     for (const [key, candidate] of candidates) {
       const samePaint = (a: Input, b: Input) =>
         a.props.zoomPaint === b.props.zoomPaint && same(comparable(a), comparable(b));
@@ -425,20 +459,27 @@ export class MapPathBatches {
       }
       const limit = tileLimit(group[0]);
       if (group.length > limit && group.filter(l => positions.has(l)).length > limit) continue;
-      // A hidden solid line can retain rows with older paint. Its rows are masked in this
-      // draw. Split the run as soon as two visible tiles need different paint.
-      const runs = consecutiveRuns(group, positions, this.runStarts, changesMembers ? samePaint : undefined);
+      const runs = consecutiveRuns(group, positions, this.runStarts);
       for (const [index, run] of runs.entries()) {
         // Keep the batched shader and an independent owner map even for a one-tile run.
-        const id = index ? key + '-run-' + index : key;
-        const visible = run.filter(layer => positions.has(layer));
-        const first = visible[0] ?? run[0];
-        const batch = packGroup(id, run, visible, this.current.get(id), shown);
-        if (!batch) continue;
-        next.set(id, batch);
-        for (const layer of run) {
-          draws.set(layer, batch.layer);
-          replacements.set(layer, layer === first ? batch.layer : null);
+        const runId = index ? key + '-run-' + index : key;
+        // A hidden solid line can retain rows with older paint. Its rows are masked in this
+        // draw. Visible tiles with different paint draw in separate parts.
+        const parts = changesMembers
+          ? paintParts(runId, run, positions, samePaint, this.members.get(runId))
+          : [[runId, run] as [string, Input[]]];
+        for (const [id, part] of parts) {
+          const visible = part.filter(layer => positions.has(layer));
+          const first = visible[0] ?? part[0];
+          const batch = packGroup(id, part, visible, this.current.get(id), shown);
+          if (!batch) continue;
+          next.set(id, batch);
+          if (changesMembers && visible.length) members.set(id, membersOf(visible[0]));
+          else if (changesMembers && this.members.has(id)) members.set(id, this.members.get(id)!);
+          for (const layer of part) {
+            draws.set(layer, batch.layer);
+            replacements.set(layer, layer === first ? batch.layer : null);
+          }
         }
       }
     }
@@ -451,6 +492,7 @@ export class MapPathBatches {
       }
     }
     this.current = next;
+    this.members = members;
     return layers.flatMap(layer => {
       if (!replacements.has(layer)) return layer;
       const replacement = replacements.get(layer);
