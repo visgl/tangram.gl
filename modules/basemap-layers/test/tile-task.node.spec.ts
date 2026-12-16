@@ -85,17 +85,30 @@ async function decodeOnMainThread(tile: FixtureTile, sourceLayers: string[]): Pr
 /** The content that the tile worker gives a tile, through a structured clone as a worker does. */
 function loadWithTask(tile: FixtureTile, style: FixtureStyle): TileFeatures {
   const mvt = getDecodeOptions(tile, style.sourceLayers);
+  const zooms = [tile.index.z, tile.index.z + 1, tile.index.z + 2];
   const input: TileTaskInput = {
     bytes: tile.bytes.slice(0),
     mvt,
-    groups: getTileTaskGroups(style.layers),
-    zooms: [tile.index.z, tile.index.z + 1, tile.index.z + 2]
+    // As `loadTileWithTask` does: without the style layers that do not draw at these zooms.
+    groups: getTileTaskGroups(style.layers, zooms),
+    zooms
   };
   const result = structuredClone(TileTask.process(structuredClone(input)));
   if ('error' in result) {
     throw new Error(result.error);
   }
   return new TileFeatures(tile.bytes.slice(0), mvt, result);
+}
+
+function isDrawnAtZoom(styleLayer: any, zoom: number): boolean {
+  return (styleLayer.minzoom ?? 0) <= zoom && zoom < (styleLayer.maxzoom ?? Infinity);
+}
+
+/** A JSON text of features that keeps `-0`, `undefined` and the key order. */
+function serialize(features: unknown[]): string {
+  return JSON.stringify(features, (_, value) =>
+    Object.is(value, -0) ? '-0' : value === undefined ? 'undefined' : value
+  );
 }
 
 /** The zooms at which a tile of `tileZoom` draws, with the tile layer's zoom offset. */
@@ -136,10 +149,17 @@ describe('TileTask on the fixture tiles and styles', () => {
           const expectedPass = new TileFilters().forTile(features);
           const pass = new TileFilters().forTile(content);
           for (const styleLayer of style.layers) {
+            // The renderer filters only the style layers that draw at the zoom.
+            if (!isDrawnAtZoom(styleLayer, zoom)) {
+              continue;
+            }
             const expected = expectedPass.filter(styleLayer, zoom);
             const actual = pass.filter(styleLayer, zoom);
-            // The same features in the same order, with the same geometry, properties and ids.
-            expect(actual, `${style.name} ${styleLayer.id} ${tile.name} z${zoom}`).toEqual(expected);
+            // The same features in the same order, with the same geometry, properties and ids,
+            // and the same keys in the same order. (Faster than a deep `toEqual` of all lists.)
+            expect(serialize(actual), `${style.name} ${styleLayer.id} ${tile.name} z${zoom}`).toBe(
+              serialize(expected)
+            );
             compared++;
             selected += actual.length;
           }
@@ -201,7 +221,7 @@ describe('TileTask on the fixture tiles and styles', () => {
       const zoom = tile.index.z + 1;
       const expectedPass = new TileFilters().forTile(features);
       const pass = new TileFilters().forTile(content);
-      for (const styleLayer of style.layers.filter(layer => layer.type === 'fill')) {
+      for (const styleLayer of style.layers.filter(layer => layer.type === 'fill' && isDrawnAtZoom(layer, zoom))) {
         // The polygon rows of `GeoJsonLayer`: one for each polygon of a feature.
         const rows = pass
           .filter(styleLayer, zoom)
@@ -259,6 +279,30 @@ describe('TileTask filters that the worker did not run', () => {
       expect(new TileFilters().forTile(content).filter(zoomLayer as any, zoom)).toEqual(expected);
     }
     // The zoom 4 levels up was filtered on the main thread.
+    expect((content as any).all).not.toBeNull();
+  });
+
+  test('leaves the style layers that do not draw at the tile zooms to the main thread', async () => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-liberty')!;
+    const tile = style.tiles.find(({index}) => index.z >= 12)!;
+    const features = await decodeOnMainThread(tile, style.sourceLayers);
+    const late = {
+      id: 'late-roads',
+      type: 'line',
+      source: 'openmaptiles',
+      'source-layer': 'transportation',
+      minzoom: tile.index.z + 3,
+      filter: ['has', 'class']
+    };
+    const zooms = [tile.index.z, tile.index.z + 1, tile.index.z + 2];
+    expect(getTileTaskGroups([late], zooms)).toEqual([]);
+    expect(getTileTaskGroups([{...late, minzoom: tile.index.z + 2.5}], zooms)).toHaveLength(1);
+    expect(getTileTaskGroups([{...late, minzoom: undefined, maxzoom: tile.index.z}], zooms)).toEqual([]);
+    const content = loadWithTask(tile, {...style, layers: [...style.layers, late]});
+    const zoom = tile.index.z + 3.5;
+    const expected = new TileFilters().forTile(features).filter(late as any, zoom);
+    expect(expected.length).toBeGreaterThan(0);
+    expect(new TileFilters().forTile(content).filter(late as any, zoom)).toEqual(expected);
     expect((content as any).all).not.toBeNull();
   });
 

@@ -55,12 +55,19 @@ export function isTileBytes(data: unknown): data is TileBytes {
 /**
  * The filter groups of the style layers of a source (see `TileTaskFilterGroup`): one for each
  * source layer, filter and global state. A filter whose global state cannot be sent to a worker
- * is left out; such a style layer is filtered on the main thread.
+ * is left out; such a style layer is filtered on the main thread. With `zooms`, so are the style
+ * layers that do not draw at these filter zooms (see `isDrawnAtFilterZooms`).
  */
-export function getTileTaskGroups(styleLayers: readonly BasemapStyleLayer[]): TileTaskFilterGroup[] {
+export function getTileTaskGroups(
+  styleLayers: readonly BasemapStyleLayer[],
+  zooms?: readonly number[]
+): TileTaskFilterGroup[] {
   const filters = new TileFilters();
   const groups = new Map<string, TileTaskFilterGroup>();
   for (const styleLayer of styleLayers) {
+    if (zooms && !isDrawnAtFilterZooms(styleLayer, zooms)) {
+      continue;
+    }
     const snapshot = filters.getSnapshot(styleLayer);
     const key = getTileFilterKey(styleLayer, snapshot);
     if (key === undefined) {
@@ -88,6 +95,17 @@ export function getTileTaskGroups(styleLayers: readonly BasemapStyleLayer[]): Ti
 }
 
 /**
+ * Whether a style layer draws at a view zoom whose filter zoom (the integer part, see
+ * `getFilterZoom`) is one of `zooms`. The worker does not run the filters of the other layers: if
+ * the tile draws at such a zoom, the main thread runs them (see `TileFilterPass`).
+ */
+function isDrawnAtFilterZooms(styleLayer: BasemapStyleLayer, zooms: readonly number[]): boolean {
+  const minZoom = Math.min(...zooms);
+  const maxZoom = Math.max(...zooms) + 1;
+  return (styleLayer.minzoom ?? 0) < maxZoom && (styleLayer.maxzoom ?? Infinity) > minZoom;
+}
+
+/**
  * The integer zooms at which the worker evaluates the filters that read `["zoom"]` for a tile of
  * zoom `z`: a tile draws at its zoom, at the next zoom, and enlarged at the zoom after that. At
  * other zooms such a filter runs on the main thread.
@@ -111,8 +129,8 @@ export async function loadTileWithTask(
   const mvt = (data.options.mvt || {}) as TileDecodeOptions;
   const pool = data.bytes.byteLength > 0 ? getTileTaskPool() : null;
   if (pool) {
-    const groups = getTileTaskGroups(styleLayers);
     const zooms = getTileFilterZooms(mvt.tileIndex?.z ?? 0);
+    const groups = getTileTaskGroups(styleLayers, zooms);
     // The main thread keeps the bytes; the worker gets a copy.
     const result = await pool.run(
       () => ({bytes: data.bytes.slice(0), mvt, groups, zooms}),
