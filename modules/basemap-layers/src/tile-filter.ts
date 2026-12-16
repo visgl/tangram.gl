@@ -130,6 +130,11 @@ export class TileFilterPass {
   private evaluationFeatures: Map<any[], (StyleEvaluationFeature | undefined)[]> | null = null;
   /** The results of this pass by source layer, filter zoom and filter contents. */
   private results: Map<string, any[]> | null = null;
+  /**
+   * Per source layer group, per condition key (see `StyleFilterCondition`): the indices of the
+   * features by the value that a condition compares, in tile order. Made when first read.
+   */
+  private conditionIndices: Map<any[], Map<string | null, Map<unknown, number[]>>> | null = null;
 
   constructor(filters: TileFilters, content: TileContent) {
     this.filters = filters;
@@ -222,6 +227,66 @@ export class TileFilterPass {
     return filtered;
   }
 
+  /**
+   * The indices of the features of `sourceFeatures` that meet the condition of `conditions` that
+   * the fewest features meet, in tile order. A feature that a condition does not list a value of
+   * does not meet it (`values.includes` and a map compare values in the same way).
+   */
+  private getCandidates(sourceFeatures: any[], conditions: readonly StyleFilterCondition[]): ArrayLike<number> {
+    let best: number[][] = [];
+    let bestCount = Infinity;
+    for (const {key, values} of conditions) {
+      const index = this.getConditionIndex(sourceFeatures, key);
+      const lists: number[][] = [];
+      let count = 0;
+      for (const value of new Set(values)) {
+        const list = index.get(value);
+        if (list) {
+          lists.push(list);
+          count += list.length;
+        }
+      }
+      if (count < bestCount) {
+        best = lists;
+        bestCount = count;
+      }
+    }
+    if (best.length <= 1) {
+      return best[0] ?? [];
+    }
+    const candidates = new Uint32Array(bestCount);
+    let offset = 0;
+    for (const list of best) {
+      candidates.set(list, offset);
+      offset += list.length;
+    }
+    return candidates.sort();
+  }
+
+  /** The indices of the features of `sourceFeatures` by their value for `key`, in tile order. */
+  private getConditionIndex(sourceFeatures: any[], key: string | null): Map<unknown, number[]> {
+    let byKey = this.conditionIndices?.get(sourceFeatures);
+    if (!byKey) {
+      byKey = new Map();
+      (this.conditionIndices ||= new Map()).set(sourceFeatures, byKey);
+    }
+    let index = byKey.get(key);
+    if (!index) {
+      index = new Map();
+      for (let i = 0; i < sourceFeatures.length; i++) {
+        const value = getConditionValue(sourceFeatures[i], key);
+        const list = index.get(value);
+        if (list) {
+          list.push(i);
+        } else {
+          index.set(value, [i]);
+        }
+      }
+      byKey.set(key, index);
+    }
+    return index;
+  }
+
   /** The features that `evaluator` selects, in order. */
   private evaluate(
     sourceFeatures: any[],
@@ -235,7 +300,11 @@ export class TileFilterPass {
       (this.evaluationFeatures ||= new Map()).set(sourceFeatures, evaluationFeatures);
     }
     const filtered: any[] = [];
-    for (let index = 0; index < sourceFeatures.length; index++) {
+    // Only the features that meet the condition with the fewest features can be selected.
+    const candidates = conditions.length > 0 ? this.getCandidates(sourceFeatures, conditions) : null;
+    const count = candidates ? candidates.length : sourceFeatures.length;
+    for (let candidate = 0; candidate < count; candidate++) {
+      const index = candidates ? candidates[candidate] : candidate;
       const feature = sourceFeatures[index];
       if (conditions.length > 0 && !meetsConditions(feature, conditions)) {
         continue;
@@ -253,11 +322,16 @@ export class TileFilterPass {
   }
 }
 
+/** The value of `feature` that a condition with `key` compares (see `StyleFilterCondition`). */
+function getConditionValue(feature: any, key: string | null): unknown {
+  return key === null ? getStyleGeometryTypeName(feature) : feature.properties?.[key];
+}
+
 /** Whether `feature` meets each of `conditions` (see `StyleFilterCondition`). */
 function meetsConditions(feature: any, conditions: readonly StyleFilterCondition[]): boolean {
   for (let index = 0; index < conditions.length; index++) {
     const {key, values} = conditions[index];
-    const value = key === null ? getStyleGeometryTypeName(feature) : feature.properties?.[key];
+    const value = getConditionValue(feature, key);
     if (!values.includes(value)) {
       return false;
     }
