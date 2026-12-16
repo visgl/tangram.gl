@@ -7,6 +7,7 @@ import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
+import {getPathOwner} from '../src/map-path-batches';
 import {createStableFrameWait} from './stable-frame';
 
 declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
@@ -69,3 +70,124 @@ test('a shared path returns the original feature in each of four tiles', async (
     parent.remove();
   }
 }, 60_000);
+
+/** Lines across each tile and its edges, and a water polygon with an implicit outline. */
+function panLayer() {
+  return new BasemapLayer({
+    id: 'basemap',
+    mode: 'map',
+    pickable: true,
+    fetch: async (url: string) => [
+      ...[0.25, 0.5].map((v, row) => ({
+        type: 'Feature',
+        properties: {layerName: 'road', owner: url, row},
+        geometry: {type: 'LineString', coordinates: [[-0.1, v], [1.1, v + 0.2]]}
+      })),
+      {
+        type: 'Feature',
+        properties: {layerName: 'road', owner: url, row: 2},
+        geometry: {type: 'LineString', coordinates: [[0, 0], [1, 1]]}
+      },
+      {
+        type: 'Feature',
+        properties: {layerName: 'water', owner: url, row: 3},
+        geometry: {type: 'Polygon', coordinates: [[[0.6, 0.6], [0.95, 0.6], [0.95, 0.95], [0.6, 0.95], [0.6, 0.6]]]}
+      }
+    ],
+    style: {
+      version: 8,
+      sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+      layers: [
+        {id: 'water', type: 'fill', source: 'tiles', 'source-layer': 'water',
+          paint: {'fill-color': '#2266cc', 'fill-opacity': 0.5}},
+        {id: 'street', type: 'line', source: 'tiles', 'source-layer': 'road',
+          paint: {'line-color': '#cc2233', 'line-opacity': 0.6,
+            'line-width': ['interpolate', ['linear'], ['zoom'], 3, 6, 5, 10]}}
+      ]
+    }
+  });
+}
+
+/** A deck of 512 by 256 pixels at zoom 4: it shows two tiles across. */
+async function openDeck(longitude: number) {
+  const parent = document.createElement('div');
+  document.body.append(parent);
+  let deck: Deck<MapView> | undefined;
+  const wait = createStableFrameWait({getDeck: () => deck ?? null, width: 512, height: 256, minLayers: 2});
+  const layer = panLayer();
+  deck = new Deck({
+    parent, width: 512, height: 256, useDevicePixels: false,
+    deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+    views: new MapView({id: 'map', repeat: false}),
+    viewState: {longitude, latitude: 0, zoom: 4},
+    layers: [layer], ...wait.deckProps, onError: error => wait.fail(error)
+  });
+  const close = () => {
+    wait.cancel();
+    deck?.finalize();
+    parent.remove();
+  };
+  return {deck, layer, wait, close};
+}
+
+/** The picked owner, row and style at points on the lines and in the polygons of each tile. */
+async function picks(deck: Deck<MapView>) {
+  const result: unknown[] = [];
+  for (let x = 16; x < 512; x += 32) {
+    for (let y = 8; y < 256; y += 16) {
+      const hit = await deck.pickObjectAsync({x, y});
+      result.push(hit && [x, y, hit.object?.properties?.owner, hit.object?.properties?.row,
+        (hit as {basemapFeature?: {styleLayerId?: string}}).basemapFeature?.styleLayerId]);
+    }
+  }
+  return result;
+}
+
+/** The tile that owns each row of the shared street paths. */
+function rowOwners(deck: Deck<MapView>) {
+  const layers: Layer[] = (deck as unknown as {layerManager: {getLayers: () => Layer[]}}).layerManager.getLayers();
+  const batch = layers.find(layer => layer.id.endsWith('-map-path-4-"street"'));
+  return (batch?.props.data as unknown[] | undefined)?.map((_, i) =>
+    (getPathOwner(batch!, i)?.layer.props as {tile?: {id: string}} | undefined)?.tile?.id ?? null);
+}
+
+function countDifferences(a: ImageData, b: ImageData) {
+  let count = 0;
+  for (let i = 0; i < a.data.length; i += 4) {
+    for (let c = 0; c < 4; c++) {
+      if (Math.abs(a.data[i + c] - b.data[i + c]) > 2) {
+        count++;
+        break;
+      }
+    }
+  }
+  return count;
+}
+
+test('a pan that adds and removes tiles draws and picks as a new deck at the same view', async () => {
+  const panned = await openDeck(20);
+  try {
+    await panned.wait.waitForStableFrame({frames: 4, timeout: 30_000});
+    expect(countBatches(panned.layer)).toBeGreaterThan(0);
+    // Tile 7 sorts before tile 8, which stays. Then tile 6 sorts before tile 7.
+    for (const longitude of [0, -20]) {
+      panned.deck.setProps({viewState: {longitude, latitude: 0, zoom: 4}});
+      const image = await panned.wait.waitForStableFrame({frames: 4, timeout: 30_000});
+      const pannedPicks = await picks(panned.deck);
+      const fresh = await openDeck(longitude);
+      try {
+        const expected = await fresh.wait.waitForStableFrame({frames: 4, timeout: 30_000});
+        expect(countDifferences(image, expected)).toBe(0);
+        const expectedPicks = await picks(fresh.deck);
+        expect(expectedPicks.filter(Boolean).length).toBeGreaterThan(10);
+        expect(pannedPicks).toEqual(expectedPicks);
+        // The panned deck appends tile 6 after tile 7. A new deck packs tile 6 first.
+        if (longitude === -20) expect(rowOwners(panned.deck)).not.toEqual(rowOwners(fresh.deck));
+      } finally {
+        fresh.close();
+      }
+    }
+  } finally {
+    panned.close();
+  }
+}, 120_000);

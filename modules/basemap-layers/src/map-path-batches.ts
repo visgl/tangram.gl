@@ -295,13 +295,34 @@ function makeBatch(id: string, group: Input[], previous: Batch | undefined,
   return {origin, rows, slots, layer, hidden};
 }
 
-/** Keep a range only while its visible rows follow the source draw order. */
+/** Whether the clip boxes of two tiles of one group share a fragment. */
+function overlaps(a: Input, b: Input) {
+  // The sources of a group have the same model matrix, so their boxes have the same size.
+  // The box of a tile moves with its coordinate origin.
+  const {modelMatrix} = a.props;
+  const [ax, ay] = a.props.coordinateOrigin, [bx, by] = b.props.coordinateOrigin;
+  return Math.abs(ax - bx) < Math.abs(modelMatrix[0]) && Math.abs(ay - by) < Math.abs(modelMatrix[5]);
+}
+
+/**
+ * Keep the row ranges in place when the visible tiles are the same set. The half-open clip
+ * boxes of different tiles of one zoom share no fragment, so their rows can draw in any
+ * order, as the ranges of a persistent fill do. Only tiles whose boxes overlap must keep
+ * the source draw order.
+ */
 function inOrder(batch: Batch, visible: Input[]) {
-  let i = 0;
-  for (const slot of batch.slots) {
-    if (slot.visible && slot.source !== visible[i++]) return false;
+  const order = new Map(visible.map((layer, i) => [layer, i]));
+  const drawn: {source: Input; position: number}[] = [];
+  for (const {source, visible: shown} of batch.slots) {
+    if (!shown) continue;
+    const position = source ? order.get(source) : undefined;
+    if (!source || position === undefined) return false;
+    for (const earlier of drawn) {
+      if (earlier.position > position && overlaps(earlier.source, source)) return false;
+    }
+    drawn.push({source, position});
   }
-  return i === visible.length;
+  return drawn.length === visible.length;
 }
 
 function packGroup(id: string, group: Input[], visible: Input[], previous: Batch | undefined,
@@ -311,7 +332,7 @@ function packGroup(id: string, group: Input[], visible: Input[], previous: Batch
   if (group.length <= limit) {
     const batch = makeBatch(id, group, previous, shown);
     if (batch && inOrder(batch, visible)) return batch;
-    // A vacant slot can precede an earlier visible tile or exhaust the slot budget.
+    // A new tile can exhaust the slot budget, or follow an overlapping tile that draws after it.
     return previous ? makeBatch(id, group, undefined, shown) : null;
   }
   const keep = new Set(previous?.slots.map(slot => slot.source));
@@ -319,7 +340,7 @@ function packGroup(id: string, group: Input[], visible: Input[], previous: Batch
   const resident = group.filter(layer => keep.has(layer));
   if (resident.length && resident.length <= limit) {
     const batch = makeBatch(id, resident, previous, shown);
-    // Re-entering the viewport can expose earlier appends in a different order.
+    // Overlapping tiles can return to the viewport in a different order.
     if (batch && inOrder(batch, visible)) return batch;
   }
   // Start a fresh layout in the original draw order. Keep one hidden representative

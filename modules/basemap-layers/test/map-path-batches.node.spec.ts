@@ -4,6 +4,7 @@
 
 import {Matrix4} from '@math.gl/core/matrix';
 import type {Feature} from 'geojson';
+import type {Layer} from '@deck.gl/core';
 import {expect, test} from 'vitest';
 import {GeoJsonLayer} from '@deck.gl/layers';
 import {ClipExtension} from '@deck.gl/extensions';
@@ -14,7 +15,7 @@ import {MapPathBatches, getPathDraw, getPathOwner} from '../src/map-path-batches
 const paint = {};
 const extensions = [new ClipExtension(),new ZoomPaintExtension()];
 
-function makeTile(x: number, group = 'road', single = false) {
+function makeTile(x: number, group = 'road', single = false, extra: object = {}) {
   const id = x + '-1-4';
   const data: Feature[] = [
     {type: 'Feature', geometry: {type: 'LineString', coordinates: [[0, 0], [0.5, 0.5]]}, properties: {x}},
@@ -29,7 +30,8 @@ function makeTile(x: number, group = 'road', single = false) {
     clipBounds: [0, 0, 1, 1], drawsLineStrings: true, pickable: true,
     modelMatrix: new Matrix4().scale([32, -32, 1]),
     getLineColor: [0, 0, 0, 0] as [number, number, number, number],
-    coordinateSystem: 'cartesian' as const, coordinateOrigin: [32 * x, 0, 0] as [number, number, number]
+    coordinateSystem: 'cartesian' as const, coordinateOrigin: [32 * x, 0, 0] as [number, number, number],
+    ...extra
   };
   return new GeoJsonLayer(options);
 }
@@ -194,9 +196,11 @@ test('A full group compacts in draw order without changing old pick owners', () 
   expect(getPathOwner(compact, 6)).toBeNull();
   expect(batches.collect(layers, shown, isSameProps)[1]).toBe(compact);
   for (const layer of tiles) expect(getPathDraw(layer)).toBe(compact);
+  // An earlier tile that returns takes new rows after the others. Disjoint tiles need no order.
   const [back] = batches.collect(tiles, t => [0, 2, 6].includes(t.index.x), isSameProps);
-  expect(back.props._dataDiff).toBeNull();
-  expect([0, 2, 4].map(i => getPathOwner(back, i)?.layer)).toEqual([tiles[0], tiles[2], tiles[6]]);
+  expect(back.props._dataDiff?.(back.props.data, compact.props.data)).toEqual([{startRow: 6, endRow: 8}]);
+  expect([0, 2, 4, 6].map(i => getPathOwner(back, i)?.layer ?? null))
+    .toEqual([tiles[2], tiles[6], null, tiles[0]]);
   expect(getPathOwner(compact, 5)?.layer).toBe(tiles[9]);
 });
 
@@ -248,21 +252,39 @@ test('Cached hidden tiles cannot move a visible style ahead of another pass', ()
   expect(getPathOwner(separate[2], 0)?.layer).toBe(road);
 });
 
-test('An early vacancy cannot move a later visible tile before its neighbour', () => {
+test('An early vacancy takes a later tile in place and the other tile keeps its rows', () => {
   const batches = new MapPathBatches();
   const a = makeTile(1), b = makeTile(2), c = makeTile(3);
   const shown = () => true;
   const [original] = batches.collect([a, b], shown, isSameProps);
+  const before = [...batches.current.values()][0];
   const [next] = batches.collect([b, c], shown, isSameProps);
-  expect(next.props._dataDiff).toBeNull();
-  expect(getPathOwner(next, 0)?.layer).toBe(b);
-  expect(getPathOwner(next, 2)?.layer).toBe(c);
+  const after = [...batches.current.values()][0];
+  expect(next.props._dataDiff?.(after.rows, before.rows)).toEqual([{startRow: 0, endRow: 2}]);
+  expect(after.rows.slice(2)).toEqual(before.rows.slice(2));
+  expect(after.rows[2]).toBe(before.rows[2]);
+  expect(getPathOwner(next, 0)?.layer).toBe(c);
+  expect(getPathOwner(next, 2)?.layer).toBe(b);
   expect(getPathOwner(original, 0)?.layer).toBe(a);
   expect(batches.collect([b, c], shown, isSameProps)[0]).toBe(next);
   const [reverse] = batches.collect([c, b], shown, isSameProps);
-  expect(getPathOwner(reverse, 0)?.layer).toBe(c);
-  expect(getPathOwner(reverse, 2)?.layer).toBe(b);
-  expect(getPathOwner(next, 0)?.layer).toBe(b);
+  expect(reverse).toBe(next);
+});
+
+test('Tiles with overlapping clip boxes keep the source draw order', () => {
+  const batches = new MapPathBatches();
+  const a = makeTile(1), b = makeTile(2);
+  // The same box as tile 1, for example an overzoomed copy with its own id.
+  const copy = makeTile(5).clone({coordinateOrigin: [32, 0, 0]});
+  const shown = () => true;
+  batches.collect([b, copy], shown, isSameProps);
+  const [next] = batches.collect([a, b, copy], shown, isSameProps);
+  expect(next.props._dataDiff).toBeNull();
+  expect([0, 2, 4].map(i => getPathOwner(next, i)?.layer)).toEqual([a, b, copy]);
+  // A tile after the overlapping pair can append.
+  const d = makeTile(3);
+  const [appended] = batches.collect([a, b, copy, d], shown, isSameProps);
+  expect(appended.props._dataDiff?.(appended.props.data, next.props.data)).toEqual([{startRow: 6, endRow: 8}]);
 });
 
 function implicitTile(x: number, group = 'water') {
@@ -290,8 +312,9 @@ test('Implicit outlines share the fill rings, preserve holes and keep the origin
   expect(batch.rows[3].geometry.coordinates).toHaveLength(2);
   expect(batch.rows[2].paint).toEqual([0, 32, 0, 1]);
   const [second] = batches.collect([b, c], shown, isSameProps);
-  expect(getPathOwner(second, 0)?.object).toBe(b.props.data[0]);
-  expect(getPathOwner(second, 2)?.layer).toBe(c);
+  // Tile c takes the vacant range of tile a. Tile b keeps its rows.
+  expect(getPathOwner(second, 0)?.object).toBe(c.props.data[0]);
+  expect(getPathOwner(second, 2)?.object).toBe(b.props.data[0]);
   expect(getPathOwner(first, 0)?.object).toBe(a.props.data[0]);
   expect(getPathOwner(first, 3)?.object).toBe(b.props.data[1]);
 });
@@ -428,3 +451,105 @@ test('A hidden tile with the props of an older style does not stop the batch of 
   // A shown tile with different props still draws by itself.
   expect(batches.collect([a, b, stale], () => true, isSameProps)).toEqual([a, b, stale]);
 });
+
+type Drawn = {
+  index: number; object: unknown; box: number[]; part: number; dash?: number[]; coordinates: unknown;
+};
+
+/**
+ * What each returned layer draws, independent of the row order and of the batch origin:
+ * for each owner tile its rows in source order, in absolute coordinates.
+ */
+function drawnTiles(layers: Layer[]) {
+  return layers.map(layer => {
+    const props = layer.props as Layer['props'] & {getPathTile?: unknown; coordinateOrigin: number[];
+      modelMatrix: number[]; mapFill?: boolean};
+    const rows = props.data as {geometry: {coordinates: unknown}; paint: number[]; dash?: number[]}[];
+    if (typeof props.getPathTile !== 'function') return {id: layer.id, layer};
+    const paintOf = props.getPathTile as (row: unknown) => number[];
+    const [ox, oy] = props.coordinateOrigin, scale = props.modelMatrix[0];
+    const tiles = new Map<string, Drawn[]>();
+    rows.forEach((row, i) => {
+      const owner = getPathOwner(layer, i);
+      const paint = paintOf(row);
+      // A row without an owner is a vacant or hidden range: it must not draw.
+      if (!owner) {
+        expect(paint[3]).toBe(0);
+        return;
+      }
+      expect(paint[3]).toBe(1);
+      const box = [ox + paint[1], oy + paint[2]];
+      // A path is translated to the batch origin. An outline moves with the box offset.
+      const [dx, dy] = props.mapFill ? box : [ox, oy];
+      const place = (value: unknown): unknown => Array.isArray(value) && typeof value[0] === 'number'
+        ? [value[0] * scale + dx, value[1] * -scale + dy, ...value.slice(2)] : (value as unknown[]).map(place);
+      let list = tiles.get(owner.layer.id);
+      if (!list) tiles.set(owner.layer.id, list = []);
+      list.push({index: owner.index, object: owner.object, box, part: paint[0], dash: row.dash,
+        coordinates: place(row.geometry.coordinates)});
+    });
+    for (const list of tiles.values()) expect(list.map(row => row.index)).toEqual(list.map((_, i) => i));
+    return {id: layer.id, visible: props.visible, tiles: [...tiles].sort(([a], [b]) => a < b ? -1 : 1)};
+  });
+}
+
+/** The rows of the unchanged tiles that the last update wrote. */
+function rewrittenRows(batches: MapPathBatches, before: Map<string, unknown>, unchanged: Layer[]) {
+  let count = 0;
+  for (const [id, batch] of batches.current) {
+    const ranges = batch.layer.props._dataDiff?.(batch.rows, []) ?? [{startRow: 0, endRow: batch.rows.length}];
+    const old = before.get(id) as {rows: unknown[]} | undefined;
+    for (const slot of batch.slots) {
+      if (!slot.source || !unchanged.includes(slot.source)) continue;
+      for (let row = slot.start; row < slot.end; row++) {
+        if (ranges.some(r => row >= r.startRow && row < (r.endRow ?? Infinity)) || old?.rows[row] !== batch.rows[row]) count++;
+      }
+    }
+  }
+  return count;
+}
+
+const dashCalls = new Map<unknown, number>();
+function countedDash(_: unknown, {data}: {data: unknown}) {
+  dashCalls.set(data, (dashCalls.get(data) ?? 0) + 1);
+  return [2, 1];
+}
+
+const changes: {name: string; before: number[]; after: number[]; changed?: number}[] = [
+  {name: 'adds a tile at the end', before: [1, 2], after: [1, 2, 3]},
+  {name: 'removes a tile', before: [1, 2, 3], after: [1, 3]},
+  {name: 'adds a tile that sorts between two tiles', before: [1, 3], after: [1, 2, 3]},
+  {name: 'adds a tile that sorts first', before: [2, 3], after: [1, 2, 3]},
+  {name: 'changes the data of a tile', before: [1, 2, 3], after: [1, 2, 3], changed: 2}
+];
+
+for (const [kind, make] of [
+  // A dash accessor runs once for each row that a tile writes.
+  ['A path', (x: number) => makeTile(x, 'road', false, {getDashArray: countedDash})],
+  ['An implicit outline', (x: number) => implicitTile(x)]
+] as const) {
+  for (const {name, before, after, changed} of changes) {
+    test(`${kind} batch that ${name} draws the same rows as a new pack and rewrites no other tile`, () => {
+      const tiles = new Map([1, 2, 3].map(x => [x, make(x)]));
+      if (changed) {
+        const data = (tiles.get(changed)!.props.data as Feature[]).slice(0, 1);
+        tiles.set(-changed, tiles.get(changed)!.clone({data}));
+      }
+      const shown = () => true;
+      const batches = new MapPathBatches();
+      batches.collect(before.map(x => tiles.get(x)!), shown, isSameProps);
+      const previous = new Map(batches.current);
+      const input = after.map(x => tiles.get(x === changed ? -x : x)!);
+      dashCalls.clear();
+      const result = batches.collect(input, shown, isSameProps);
+      const unchanged = input.filter(layer => before.some(x => tiles.get(x) === layer));
+      expect(rewrittenRows(batches, previous, unchanged)).toBe(0);
+      for (const layer of unchanged) expect(dashCalls.get(layer.props.data) ?? 0).toBe(0);
+      const added = after.some(x => x === changed || !before.includes(x));
+      if (kind === 'A path' && added) expect(dashCalls.size).toBeGreaterThan(0);
+      const fresh = new MapPathBatches().collect(input, shown, isSameProps);
+      expect(result.map(layer => layer.id)).toEqual(fresh.map(layer => layer.id));
+      expect(drawnTiles(result)).toEqual(drawnTiles(fresh));
+    });
+  }
+}
