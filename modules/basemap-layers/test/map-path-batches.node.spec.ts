@@ -412,3 +412,19 @@ test('A changed frame checks the eligibility of each layer instance only once', 
   expect(reads).toBe(once + once / 3);
   expect(getPathOwner(next[0], 4)?.layer).toBe(replaced[2]);
 });
+
+test('A hidden tile with the props of an older style does not stop the batch of the shown tiles', () => {
+  const batches = new MapPathBatches();
+  const a = makeTile(1), b = makeTile(2);
+  // A hidden tile keeps its sublayers. A style change since then gave the shown tiles new props.
+  const stale = makeTile(3).clone({zoomPaint: {}});
+  const result = batches.collect([a, b, stale], tile => tile.index.x !== 3, isSameProps);
+  expect(result).toHaveLength(2);
+  expect(result[0].id).toContain('-map-path-');
+  expect(result[1]).toBe(stale);
+  expect(getPathDraw(a)).toBe(result[0]);
+  expect(getPathDraw(stale)).toBeUndefined();
+  expect(getPathOwner(result[0], 2)?.layer).toBe(b);
+  // A shown tile with different props still draws by itself.
+  expect(batches.collect([a, b, stale], () => true, isSameProps)).toEqual([a, b, stale]);
+});
