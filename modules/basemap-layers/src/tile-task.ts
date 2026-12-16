@@ -16,6 +16,7 @@ import {
   GEOMETRY_TYPES,
   type TileDecodeOptions
 } from './tile-decode';
+import type {ResolvedBasemapStyleLayer as BasemapStyleLayer} from './style-resolver';
 import {TileFilters} from './tile-filter';
 
 /**
@@ -254,26 +255,59 @@ function writeFeatures(
  * `TileTask`), or in tests. The filters run with the same code as on the main thread (see
  * `TileFilterPass`), so they select the same features.
  */
-export function processTileTask({bytes, mvt, groups, zooms}: TileTaskInput): TileTaskResult {
-  const features = decodeTileFeatures(bytes, mvt);
-  const pass = new TileFilters().forTile(features);
-  const featureIndices = new Map<unknown, number>();
-  features.forEach((feature, index) => featureIndices.set(feature, index));
+/** A filter group as the filters of a worker run it, kept for the next tiles. */
+type GroupFilter = {styleLayer: BasemapStyleLayer; readsZoom: boolean};
 
-  // The features that each group selects, by their index in the tile.
-  const groupSelections = groups.map(group => {
+/**
+ * The most filter groups that a worker keeps (see `getGroupFilter`). A style has some hundred; a
+ * new style adds its own. When the count is past it, the worker starts again with an empty cache.
+ */
+const MAX_GROUP_FILTERS = 2000;
+
+/**
+ * The filters of the groups, by group key, and the filters that run them, for all tiles of this
+ * worker. A group's filter arrives as a new array with each tile; the compiled filters are kept by
+ * filter array (see `compileStyleFilterEvaluator`), so the worker keeps the first array of a key.
+ */
+let groupFilters = new Map<string, GroupFilter>();
+let workerFilters = new TileFilters();
+
+function getGroupFilter(group: TileTaskFilterGroup): GroupFilter {
+  let groupFilter = groupFilters.get(group.key);
+  if (!groupFilter) {
+    if (groupFilters.size >= MAX_GROUP_FILTERS) {
+      groupFilters = new Map();
+      workerFilters = new TileFilters();
+    }
     const filter = group.filter;
     if (group.globalState && filter && typeof filter === 'object') {
       bindStyleGlobalState(filter, group.globalState);
     }
-    const styleLayer = {id: group.key, type: 'line', 'source-layer': group.sourceLayer, filter};
-    const readsZoom = filter !== undefined && JSON.stringify(filter).includes('["zoom"]');
+    groupFilter = {
+      styleLayer: {id: group.key, type: 'line', 'source-layer': group.sourceLayer, filter} as BasemapStyleLayer,
+      readsZoom: filter !== undefined && JSON.stringify(filter).includes('["zoom"]')
+    };
+    groupFilters.set(group.key, groupFilter);
+  }
+  return groupFilter;
+}
+
+export function processTileTask({bytes, mvt, groups, zooms}: TileTaskInput): TileTaskResult {
+  const features = decodeTileFeatures(bytes, mvt);
+  const groupFilterList = groups.map(getGroupFilter);
+  const pass = workerFilters.forTile(features);
+  const featureIndices = new Map<unknown, number>();
+  features.forEach((feature, index) => featureIndices.set(feature, index));
+
+  // The features that each group selects, by their index in the tile.
+  const groupSelections = groups.map((group, groupIndex) => {
+    const {styleLayer, readsZoom} = groupFilterList[groupIndex];
     const groupZooms = readsZoom ? zooms : [mvt.tileIndex?.z ?? 0];
     return {
       group,
       zooms: readsZoom ? zooms : null,
       selections: groupZooms.map(zoom =>
-        pass.filter(styleLayer as any, zoom).map(feature => featureIndices.get(feature)!)
+        pass.filter(styleLayer, zoom).map(feature => featureIndices.get(feature)!)
       )
     };
   });

@@ -5162,7 +5162,13 @@ export function getVectorTileLoader(
         // A `fetch` of the app's that decodes the tile itself.
         features = data;
       } else {
-        const content = await loadTileWithTask(data, tileTask.styleLayers(), tile.signal, getPriority);
+        const content = await loadTileWithTask(
+          data,
+          tileTask.styleLayers(),
+          tile.signal,
+          getPriority,
+          tileTask.zoom?.()
+        );
         if (!Array.isArray(content)) {
           return content;
         }
@@ -5208,6 +5214,8 @@ export type VectorTileTaskOptions = {
   loader: SharedMVTLayer;
   /** The style layers of the source, whose filters the worker runs. */
   styleLayers: () => readonly BasemapStyleLayer[];
+  /** The style zoom of the view (see `getTileFilterZooms`), if there is a view. */
+  zoom?: () => number | undefined;
 };
 
 /**

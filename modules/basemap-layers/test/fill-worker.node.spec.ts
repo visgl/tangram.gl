@@ -532,6 +532,22 @@ describe('getVectorTileLoader with the tile worker', () => {
     expect(triangles.getFillPolygonData(getRows(drawn))?.attributes.indices).toHaveLength(6);
   });
 
+  test('runs the filters at the zoom of the view and the next one', async () => {
+    const {layers, workers} = await loadWithFakeWorker('run');
+    const {bytesLoader, loader} = await getTileLoaders();
+    const [fills, tileTask] = getOptions(bytesLoader);
+    for (const zoom of [3.7, undefined]) {
+      await layers.getVectorTileLoader(source, loader as any, undefined, fills, {
+        ...tileTask,
+        zoom: () => zoom
+      } as any)({index} as any);
+    }
+    expect(workers.flatMap(worker => worker.inputs.map((input: any) => input.zooms))).toEqual([
+      [3, 4],
+      [0, 1, 2]
+    ]);
+  });
+
   test.each([
     ['the app reads tile content', false, null],
     ['a projected view', true, UTM_PROJECTION],

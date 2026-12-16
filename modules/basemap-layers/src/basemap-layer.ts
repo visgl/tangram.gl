@@ -1306,7 +1306,11 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
               // The callbacks of the current props, as when the tileset was made.
               enabled: () => this.isTileTaskEnabled(),
               loader: bytesLoader,
-              styleLayers: () => this.state.sourceStyleLayers.get(source) ?? []
+              styleLayers: () => this.state.sourceStyleLayers.get(source) ?? [],
+              zoom: () => {
+                const viewport = ((this.getCurrentLayer() ?? this) as BasemapLayer).context?.viewport;
+                return viewport ? getStyleZoom(viewport) : undefined;
+              }
             }
           : undefined);
         const tileset: SharedTileset2D = new SharedTileset2D({

@@ -5,6 +5,7 @@
 import {parse} from '@loaders.gl/core';
 import {MVTLoader} from '@loaders.gl/tiles/mvt';
 import {getTileTaskPool} from './fill-worker';
+import {getFilterZoom} from './style-accessor';
 import type {ResolvedBasemapStyleLayer as BasemapStyleLayer} from './style-resolver';
 import {getBoundGlobalState} from './style-expression';
 import type {TileDecodeOptions} from './tile-decode';
@@ -106,11 +107,16 @@ function isDrawnAtFilterZooms(styleLayer: BasemapStyleLayer, zooms: readonly num
 }
 
 /**
- * The integer zooms at which the worker evaluates the filters that read `["zoom"]` for a tile of
- * zoom `z`: a tile draws at its zoom, at the next zoom, and enlarged at the zoom after that. At
- * other zooms such a filter runs on the main thread.
+ * The integer zooms at which the worker runs the filters for a tile of zoom `z`. With the style
+ * zoom of the view when the tile was requested (`viewZoom`), the filter zoom of that view and the
+ * next one: the tile draws first at that zoom, and then perhaps after a zoom in. Without it, the
+ * tile's zoom and the next two. At other zooms the filters run on the main thread.
  */
-function getTileFilterZooms(z: number): number[] {
+export function getTileFilterZooms(z: number, viewZoom?: number): number[] {
+  if (viewZoom !== undefined && Number.isFinite(viewZoom)) {
+    const zoom = getFilterZoom(viewZoom);
+    return [zoom, zoom + 1];
+  }
   return [z, z + 1, z + 2];
 }
 
@@ -124,12 +130,13 @@ export async function loadTileWithTask(
   data: TileBytes,
   styleLayers: readonly BasemapStyleLayer[],
   signal?: AbortSignal,
-  getPriority?: () => number
+  getPriority?: () => number,
+  viewZoom?: number
 ): Promise<TileFeatures | any[] | null> {
   const mvt = (data.options.mvt || {}) as TileDecodeOptions;
   const pool = data.bytes.byteLength > 0 ? getTileTaskPool() : null;
   if (pool) {
-    const zooms = getTileFilterZooms(mvt.tileIndex?.z ?? 0);
+    const zooms = getTileFilterZooms(mvt.tileIndex?.z ?? 0, viewZoom);
     const groups = getTileTaskGroups(styleLayers, zooms);
     // The main thread keeps the bytes; the worker gets a copy.
     const result = await pool.run(
