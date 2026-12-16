@@ -197,6 +197,67 @@ test.each(['failed', 'empty', 'populated'])('a %s vector request settles before 
   }
 });
 
+test('the callback header follows the live state of its shared tile', async () => {
+  const features = [{
+    type: 'Feature', id: 0, properties: {layerName: 'water'},
+    geometry: {type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]]}
+  }];
+  const onTileLoad = vi.fn();
+  const basemap = new BasemapLayer({id: 'test', style, onTileLoad});
+  basemap.initializeState();
+  basemap.state.resolvedStyle = style;
+  basemap.context = {viewport} as any;
+  const [layer]: any[] = basemap.renderLayers();
+  vi.spyOn(basemap, 'getCurrentLayer').mockReturnValue(basemap);
+  vi.spyOn(basemap, 'getSubLayers').mockReturnValue([layer]);
+  const cache = layer.props.data;
+  let release: (value: unknown) => void = () => {};
+  const load = vi.fn(async () => {
+    if (load.mock.calls.length > 1) await new Promise(resolve => { release = resolve; });
+    return features;
+  });
+  cache.setOptions({getTileData: load});
+  layer.context = {viewport};
+  layer.initializeState();
+  layer.setState = (state: object) => Object.assign(layer.state, state);
+  const update = () => layer.updateState({changeFlags: {}});
+  try {
+    update();
+    const [tile] = cache.tiles;
+    await tile.whenReady();
+    update();
+    const header = onTileLoad.mock.calls[0][0];
+    expect(header.id).toBe(tile.id);
+    expect(header.index).toEqual(tile.index);
+    // A loaded tile gives its content, as a classic deck.gl header does.
+    expect(header.data).toBe(tile.content);
+    expect(header.isLoading).toBe(false);
+    expect(header.needsReload).toBe(false);
+    // The root tile has no parent and, at the source maxzoom, no children.
+    expect(header.parent).toBeFalsy();
+    expect(header.children).toEqual([]);
+    // Abort does nothing to a tile that has loaded.
+    header.abort();
+    expect(tile.contentState).not.toBe('expired');
+    expect(header.isLoaded).toBe(true);
+    // A reload makes the header report the new request.
+    header.setNeedsReload();
+    expect(header.needsReload).toBe(true);
+    // The next traversal of the shared cache requests the tile again.
+    cache.getTile(tile.index, true);
+    expect(header.isLoading).toBe(true);
+    expect(header.data).toBeInstanceOf(Promise);
+    // Abort while the tile loads gives the request back to the cache.
+    header.abort();
+    expect(header.isLoading).toBe(false);
+    expect(header.needsReload).toBe(true);
+    release(null);
+  } finally {
+    layer.finalizeState();
+    basemap.finalizeState();
+  }
+});
+
 test('map and globe picks keep their source and feature ID across a view switch', () => {
   const basemap = createBasemap(vi.fn());
   const [layer]: any[] = basemap.renderLayers();
