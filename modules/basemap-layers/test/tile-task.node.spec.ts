@@ -24,7 +24,7 @@ import {bindStyleGlobalState} from '../src/style-expression';
 import {querySourceFeaturesInTiles} from '../src/source-features';
 import {TileFeatures} from '../src/tile-features';
 import {TileFilters} from '../src/tile-filter';
-import {processTileTask, TileTask, type TileTaskInput} from '../src/tile-task';
+import {getFilterPropertyKeys, processTileTask, TileTask, type TileTaskInput} from '../src/tile-task';
 import {GEOMETRY_TYPES} from '../src/tile-decode';
 import {readTaskTile} from '../src/tile-task-decode';
 import {getTileTaskGroups} from '../src/tile-task-loader';
@@ -299,6 +299,44 @@ describe('readTaskTile', () => {
       }
     }
     expect(checked).toBeGreaterThan(10000);
+  });
+
+  test('reads only the keys that the filters read, and writes all properties', async () => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-liberty')!;
+    const keys = getFilterPropertyKeys(getTileTaskGroups(style.layers));
+    expect(keys).not.toBeNull();
+    expect(keys!.has('class')).toBe(true);
+    for (const tile of style.tiles) {
+      const expected = await decodeOnMainThread(tile, style.sourceLayers);
+      const read = readTaskTile(tile.bytes.slice(0), getDecodeOptions(tile, style.sourceLayers), keys)!;
+      read.features.forEach((feature, index) => {
+        const all = expected[index].properties;
+        // The filters read the same values.
+        for (const key of [...keys!, 'layerName']) {
+          expect(feature.properties[key]).toBe(all[key]);
+        }
+        const pairs: number[] = [];
+        read.writeProperties(index, pairs);
+        const {keys: keyTable, values} = read.getTables();
+        const properties: Record<string, unknown> = {};
+        for (let i = 0; i < pairs.length; i += 2) {
+          properties[keyTable[pairs[i]]] = values[pairs[i + 1]];
+        }
+        expect(serialize([properties])).toBe(serialize([all]));
+      });
+    }
+  });
+
+  test('reads all properties for a filter that can read any key', () => {
+    const group = (filter: unknown) => ({key: JSON.stringify(filter), filter, fill: false});
+    expect(getFilterPropertyKeys([group(['==', 'class', 'a']), group(['has', 'b'])])).toEqual(
+      new Set(['==', 'class', 'a', 'has', 'b'])
+    );
+    expect(getFilterPropertyKeys([group(['==', ['get', 'class'], 'a'])])).toEqual(new Set(['==', 'get', 'class', 'a']));
+    expect(getFilterPropertyKeys([group(['==', ['get', ['concat', 'na', 'me']], 'a'])])).toBeNull();
+    expect(getFilterPropertyKeys([group(['has', ['global-state', 'key']])])).toBeNull();
+    expect(getFilterPropertyKeys([group(['==', ['get', 'class', ['properties']], 'a'])])).toBeNull();
+    expect(getFilterPropertyKeys([group(undefined)])).toEqual(new Set());
   });
 
   test('leaves other coordinates and data that it does not read to the decoder', () => {

@@ -197,7 +197,7 @@ function writeDecodedGeometry(
 function writeFeatures(
   features: any[],
   indices: Uint32Array,
-  writeGeometry: TaskTile['writeGeometry'],
+  {writeGeometry, writeProperties, getTables}: TaskTile,
   layerNames: ValueTable,
   layerProperty: string | number | null | undefined,
   checkFields: boolean
@@ -213,8 +213,6 @@ function writeFeatures(
   const lengths = new List(Uint32Array);
   const positions = new List(Float64Array);
   const properties = new List(Uint32Array);
-  const keys = new ValueTable();
-  const values = new ValueTable();
   for (let i = 0; i < count; i++) {
     const feature = features[indices[i]];
     if (checkFields) {
@@ -234,12 +232,9 @@ function writeFeatures(
       hasIds[i] = 1;
       ids[i] = feature.id;
     }
-    const featureProperties = feature.properties || {};
-    for (const key of Object.keys(featureProperties)) {
-      properties.push(keys.get(key));
-      properties.push(values.get(featureProperties[key]));
-    }
+    writeProperties(indices[i], properties);
     propertyStarts[i + 1] = properties.length / 2;
+    const featureProperties = feature.properties || {};
     // The decoder names the source layer in `sourceLayer`, or in the `layerProperty` property.
     layers[i] = layerNames.get(
       feature.sourceLayer ??
@@ -260,8 +255,7 @@ function writeFeatures(
     ids,
     propertyStarts,
     properties: properties.toArray(),
-    keys: keys.values as string[],
-    values: values.values
+    ...getTables()
   };
 }
 
@@ -373,19 +367,53 @@ class FillPolygonWriter {
 }
 
 /**
+ * The property keys that the filters of `groups` can read: each string in a filter (a superset
+ * of the keys of `get`, `has` and the legacy filters). Null when a filter can read a key that is
+ * not a string of the filter: `["properties"]`, or `get` or `has` of a computed key.
+ */
+export function getFilterPropertyKeys(groups: readonly TileTaskFilterGroup[]): Set<string> | null {
+  const keys = new Set<string>();
+  const add = (value: unknown): boolean => {
+    if (typeof value === 'string') {
+      keys.add(value);
+      return true;
+    }
+    if (Array.isArray(value)) {
+      const [operator, key] = value;
+      if (operator === 'properties') {
+        return false;
+      }
+      if ((operator === 'get' || operator === 'has') && typeof key !== 'string') {
+        return false;
+      }
+      return value.every(add);
+    }
+    if (value && typeof value === 'object') {
+      return Object.values(value).every(add);
+    }
+    return true;
+  };
+  return groups.every(group => add(group.filter)) ? keys : null;
+}
+
+/**
  * The features of the tile for the filters, and the geometry of each one on demand: from
  * `readTaskTile`, which decodes the geometry only of the selected features, or from the MVT
  * decoder for a tile that `readTaskTile` does not read.
  */
-function readTile(bytes: ArrayBuffer, mvt: TileDecodeOptions): TaskTile & {decoded: boolean} {
+function readTile(
+  bytes: ArrayBuffer,
+  mvt: TileDecodeOptions,
+  keys: ReadonlySet<string> | null
+): TaskTile & {decoded: boolean} {
   let tile: TaskTile | null = null;
   try {
-    tile = readTaskTile(bytes, mvt);
+    tile = readTaskTile(bytes, mvt, keys);
   } catch {
     // The decoder reads the tile below, or reports why it cannot.
   }
   if (tile) {
-    const {features, getGeometry, writeGeometry} = tile;
+    const {features, getGeometry, writeGeometry, writeProperties, getTables} = tile;
     const read =
       <ArgsT extends unknown[], ResultT>(get: (...args: ArgsT) => ResultT) =>
       (...args: ArgsT): ResultT => {
@@ -399,6 +427,8 @@ function readTile(bytes: ArrayBuffer, mvt: TileDecodeOptions): TaskTile & {decod
       features,
       getGeometry: read(getGeometry),
       writeGeometry: read(writeGeometry),
+      writeProperties: read(writeProperties),
+      getTables,
       decoded: false
     };
   }
@@ -407,11 +437,21 @@ function readTile(bytes: ArrayBuffer, mvt: TileDecodeOptions): TaskTile & {decod
 
 /** The features of the MVT decoder as a `TaskTile`. */
 function getDecodedTile(features: any[]): TaskTile & {decoded: boolean} {
+  const keys = new ValueTable();
+  const values = new ValueTable();
   return {
     features,
     getGeometry: index => features[index].geometry,
     writeGeometry: (index, lengths, positions) =>
       writeDecodedGeometry(features, index, lengths as List<Uint32Array>, positions as List<Float64Array>),
+    writeProperties: (index, pairs) => {
+      const properties = features[index].properties || {};
+      for (const key of Object.keys(properties)) {
+        pairs.push(keys.get(key));
+        pairs.push(values.get(properties[key]));
+      }
+    },
+    getTables: () => ({keys: keys.values as string[], values: values.values}),
     decoded: true
   };
 }
@@ -425,7 +465,8 @@ function getDecodedTile(features: any[]): TaskTile & {decoded: boolean} {
  */
 export function processTileTask(input: TileTaskInput): TileTaskResult {
   try {
-    return processTile(input, readTile(input.bytes, input.mvt));
+    const keys = getFilterPropertyKeys(input.groups);
+    return processTile(input, readTile(input.bytes, input.mvt, keys));
   } catch (error) {
     if (!(error instanceof TaskTileReadError)) {
       throw error;
@@ -437,8 +478,9 @@ export function processTileTask(input: TileTaskInput): TileTaskResult {
 
 function processTile(
   {mvt, groups, zooms}: TileTaskInput,
-  {features, writeGeometry, decoded}: TaskTile & {decoded: boolean}
+  tile: TaskTile & {decoded: boolean}
 ): TileTaskResult {
+  const {features} = tile;
   const groupFilterList = groups.map(getGroupFilter);
   const pass = workerFilters.forTile(features);
   const featureIndices = new Map<unknown, number>();
@@ -481,7 +523,7 @@ function processTile(
 
   const layerNames = new ValueTable();
   const indices = Uint32Array.from(selected);
-  const columns = writeFeatures(features, indices, writeGeometry, layerNames, mvt.layerProperty, decoded);
+  const columns = writeFeatures(features, indices, tile, layerNames, mvt.layerProperty, tile.decoded);
 
   let fills: {triangles: FillTriangles; fillPolygonStarts: Uint32Array} | null = null;
   const polygons = new FillPolygonWriter();

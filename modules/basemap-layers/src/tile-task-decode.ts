@@ -13,6 +13,7 @@ import type {TileDecodeOptions} from './tile-decode';
 export type TaskTileFeature = {
   type: 1 | 2 | 3;
   id?: number;
+  /** The properties, or with `readTaskTile`'s `keys`, only these properties. */
   properties: Record<string, unknown>;
   sourceLayer?: string;
 };
@@ -35,6 +36,14 @@ export type TaskTile = {
    * the index of the geometry type in `GEOMETRY_TYPES`.
    */
   writeGeometry: (index: number, lengths: NumberSink, positions: NumberSink) => number;
+  /**
+   * Writes all properties of feature `index`, as the MVT decoder gives them, as pairs of a key
+   * index and a value index into `getTables()`: in the order of the tile, with a later pair of a
+   * key in place of an earlier one, as an object gets them in this order.
+   */
+  writeProperties: (index: number, pairs: NumberSink) => void;
+  /** The keys and the values that `writeProperties` wrote the indices of. */
+  getTables: () => {keys: string[]; values: unknown[]};
 };
 
 /** A list that numbers are added to. */
@@ -283,11 +292,26 @@ function setProperty(properties: Record<string, unknown>, key: string, value: un
  * Reads the feature message at `position` of `layer`: its id, type and properties. Returns the
  * position of the geometry's length, or -1 for a feature without geometry.
  */
+/** The fields of a feature message (see `readFeature`). */
+type FeatureFields = {
+  type: number;
+  id: number | null;
+  properties: Record<string, unknown>;
+  /** The position of the length of the tags, -1 for none, -2 for more than one tags field. */
+  tags: number;
+};
+
+/**
+ * Reads the feature message at `position` of `layer`: its id, type and the properties whose key
+ * index has `keep` set (all with no `keep`). Returns the position of the geometry's length, or -1
+ * for a feature without geometry.
+ */
 function readFeature(
   reader: FieldReader,
   layer: TaskTileLayer,
+  keep: Uint8Array | null,
   position: number,
-  feature: {type: number; id: number | null; properties: Record<string, unknown>}
+  feature: FeatureFields
 ): number {
   reader.pos = position;
   const end = reader.end();
@@ -299,14 +323,17 @@ function readFeature(
     if (tag === 1 && wireType === 0) {
       feature.id = reader.varint();
     } else if (tag === 2 && wireType === 2) {
+      feature.tags = feature.tags === -1 ? reader.pos : -2;
       const tagsEnd = reader.end();
       while (reader.pos < tagsEnd) {
-        const key = layer.keys[reader.varint()];
+        const keyIndex = reader.varint();
         const valueIndex = reader.varint();
-        if (key === undefined || valueIndex >= layer.values.length) {
+        if (keyIndex >= layer.keys.length || valueIndex >= layer.values.length) {
           throw new TaskTileReadError('A feature tag is out of range');
         }
-        setProperty(feature.properties, key, layer.values[valueIndex]);
+        if (keep === null || keep[keyIndex] === 1) {
+          setProperty(feature.properties, layer.keys[keyIndex], layer.values[valueIndex]);
+        }
       }
     } else if (tag === 3 && wireType === 0) {
       feature.type = reader.varint();
@@ -451,6 +478,72 @@ function readGeometry(reader: FieldReader, position: number, type: number, exten
     return {type: name, coordinates: coordinates[0] as unknown[]};
   }
   return {type: `Multi${name}`, coordinates};
+}
+
+/** The index of each key and value of a layer in the tables of `PropertyTables`, -1 for none. */
+type LayerTableIndices = {keys: Int32Array; values: Int32Array; name: number};
+
+/**
+ * The keys and the values of the properties of the selected features, each layer's key and value
+ * once, without the keys and values that no selected feature has.
+ */
+class PropertyTables {
+  readonly keys: string[] = [];
+  readonly values: unknown[] = [];
+  private readonly layers = new Map<TaskTileLayer, LayerTableIndices>();
+  private readonly layerProperty: string | null;
+  private layerPropertyIndex = -1;
+
+  constructor(layerProperty: string | number | null | undefined) {
+    this.layerProperty = layerProperty ? String(layerProperty) : null;
+  }
+
+  /** Writes the pairs of the tags at `tags` of a feature of `layer` (see `writeProperties`). */
+  write(reader: FieldReader, layer: TaskTileLayer, tags: number, pairs: NumberSink): void {
+    if (tags === -2) {
+      throw new TaskTileReadError('A feature has more than one tags field');
+    }
+    let indices = this.layers.get(layer);
+    if (!indices) {
+      indices = {
+        keys: new Int32Array(layer.keys.length).fill(-1),
+        values: new Int32Array(layer.values.length).fill(-1),
+        name: -1
+      };
+      this.layers.set(layer, indices);
+    }
+    if (tags >= 0) {
+      reader.pos = tags;
+      const end = reader.end();
+      while (reader.pos < end) {
+        const keyIndex = reader.varint();
+        const valueIndex = reader.varint();
+        let key = indices.keys[keyIndex];
+        if (key < 0) {
+          key = this.keys.push(layer.keys[keyIndex]) - 1;
+          indices.keys[keyIndex] = key;
+        }
+        let value = indices.values[valueIndex];
+        if (value < 0) {
+          value = this.values.push(layer.values[valueIndex]) - 1;
+          indices.values[valueIndex] = value;
+        }
+        pairs.push(key);
+        pairs.push(value);
+      }
+    }
+    if (this.layerProperty !== null) {
+      // The decoder sets the layer name last.
+      if (this.layerPropertyIndex < 0) {
+        this.layerPropertyIndex = this.keys.push(this.layerProperty) - 1;
+      }
+      if (indices.name < 0) {
+        indices.name = this.values.push(layer.name) - 1;
+      }
+      pairs.push(this.layerPropertyIndex);
+      pairs.push(indices.name);
+    }
+  }
 }
 
 /**
@@ -659,16 +752,23 @@ function writeGeometry(
 
 /**
  * Reads the features of a vector tile as the MVT decoder does with local coordinates (see
- * `decodeTileFeatures`), but decodes the geometry of a feature only when `getGeometry` asks for
- * it. Null when the options ask for other coordinates. Throws `TaskTileReadError` for data that
- * it does not read as the decoder does.
+ * `decodeTileFeatures`), but decodes the geometry of a feature only when `getGeometry` or
+ * `writeGeometry` asks for it. With `keys`, the features have only the properties of these keys
+ * and of `mvt.layerProperty`, which is all that the filters read: `writeProperties` writes all of
+ * them. Null when the options ask for other coordinates. Throws `TaskTileReadError` for data
+ * that it does not read as the decoder does.
  */
-export function readTaskTile(bytes: ArrayBuffer, mvt: TileDecodeOptions): TaskTile | null {
+export function readTaskTile(
+  bytes: ArrayBuffer,
+  mvt: TileDecodeOptions,
+  keys: ReadonlySet<string> | null = null
+): TaskTile | null {
   if ((mvt.coordinates || 'local') !== 'local') {
     return null;
   }
   const features: TaskTileFeature[] = [];
   const geometries: number[] = [];
+  const tagPositions: number[] = [];
   const featureLayers: TaskTileLayer[] = [];
   const reader = new FieldReader(new Uint8Array(bytes));
   if (bytes.byteLength > 0) {
@@ -679,9 +779,11 @@ export function readTaskTile(bytes: ArrayBuffer, mvt: TileDecodeOptions): TaskTi
       if (!layer) {
         continue;
       }
+      const keep = keys ? Uint8Array.from(layer.keys, key => (keys.has(key) ? 1 : 0)) : null;
       for (const position of layer.features) {
-        const read = {type: 0, id: null as number | null, properties: {} as Record<string, unknown>};
-        geometries.push(readFeature(reader, layer, position, read));
+        const read: FeatureFields = {type: 0, id: null, properties: {}, tags: -1};
+        geometries.push(readFeature(reader, layer, keep, position, read));
+        tagPositions.push(read.tags);
         if (read.type !== 1 && read.type !== 2 && read.type !== 3) {
           // The decoder fails on such a feature.
           throw new TaskTileReadError(`A feature has the type ${read.type}`);
@@ -701,6 +803,7 @@ export function readTaskTile(bytes: ArrayBuffer, mvt: TileDecodeOptions): TaskTi
       }
     }
   }
+  const tables = new PropertyTables(mvt.layerProperty);
   return {
     features,
     getGeometry: index =>
@@ -713,6 +816,9 @@ export function readTaskTile(bytes: ArrayBuffer, mvt: TileDecodeOptions): TaskTi
         featureLayers[index].extent,
         lengths,
         positions
-      )
+      ),
+    writeProperties: (index, pairs) =>
+      tables.write(reader, featureLayers[index], tagPositions[index], pairs),
+    getTables: () => ({keys: tables.keys, values: tables.values})
   };
 }
