@@ -85,14 +85,11 @@ function addGeometryVertices(type: string, coordinates: any, budget: VertexBudge
 const geographicTiles = new WeakMap<object, Map<string, any[]>>();
 
 /**
- * The features of a vector tile with longitude/latitude geometry, for a projected view, from the
- * tile-local features a shared tileset holds. Lines and rings get vertices along their long
- * steps (see `MAX_STEP`). The tileset's features are not changed: views of other kinds draw them
- * too. The result is kept per feature array and tile, so that a tile's sublayers get the same
- * data at each update.
+ * Convert local features to longitude and latitude. Only projected views need extra
+ * vertices on long edges. Keep the two results separate for each tile.
  */
-export function getTileFeaturesInLngLat(features: any[], index: TileIndex): any[] {
-  const key = `${index.x}/${index.y}/${index.z}`;
+export function getTileFeaturesInLngLat(features: any[], index: TileIndex, densify = true): any[] {
+  const key = `${densify}/${index.x}/${index.y}/${index.z}`;
   let cache = geographicTiles.get(features);
   if (!cache) {
     cache = new Map();
@@ -122,7 +119,7 @@ export function getTileFeaturesInLngLat(features: any[], index: TileIndex): any[
         : {
             ...geometry,
             coordinates: convertCoordinates(
-              addGeometryVertices(geometry.type, geometry.coordinates, budget)
+              densify ? addGeometryVertices(geometry.type, geometry.coordinates, budget) : geometry.coordinates
             )
           });
     converted = features.map(feature => ({...feature, geometry: convertGeometry(feature.geometry)}));

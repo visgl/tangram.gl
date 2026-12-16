@@ -40,7 +40,7 @@ export type BasemapSourceFeature = {
 /** The part of a loaded tile that the query reads. */
 export type QueriedTile = {
   index: {x: number; y: number; z: number};
-  isLoaded: boolean;
+  contentReady: boolean;
   content: unknown;
 };
 
@@ -68,7 +68,7 @@ export function querySourceFeaturesInTiles(
 
   const tilesByKey = new Map<string, {index: QueriedTile['index']; features: any[]}>();
   for (const tile of tiles) {
-    if (!tile.isLoaded || !Array.isArray(tile.content)) {
+    if (!tile.contentReady || !Array.isArray(tile.content)) {
       continue;
     }
     const {z, y} = tile.index;

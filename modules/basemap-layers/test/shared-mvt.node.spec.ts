@@ -4,7 +4,8 @@
 
 import {describe, expect, test, vi} from 'vitest';
 import {WebMercatorViewport} from '@deck.gl/core';
-import {SharedMVTLayer, SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
+import {StyledMVTLayer} from '../src/globe-layers';
+import {Tileset2D} from '@loaders.gl/tiles/tileset-2d';
 import {BasemapLayer} from '../src/basemap-layer';
 
 const source = {type: 'vector', maxzoom: 0, tiles: ['https://example.com/{z}/{x}/{y}.pbf']};
@@ -30,14 +31,12 @@ function createBasemap(fetch: any) {
 }
 
 describe('basemap shared MVT tiles', () => {
-  // One fetch and decode across consumers, retention and per-consumer detach are covered
-  // against SharedMVTLayer and SharedTileset2D in the geo-layers tests.
   test('style runs of one source share its cache and keep it through rerenders', () => {
     const basemap = createBasemap(vi.fn());
     const [first, raster, second]: any[] = basemap.renderLayers();
-    expect(first).toBeInstanceOf(SharedMVTLayer);
-    expect(raster).not.toBeInstanceOf(SharedMVTLayer);
-    expect(first.props.data).toBeInstanceOf(SharedTileset2D);
+    expect(first).toBeInstanceOf(StyledMVTLayer);
+    expect(raster).not.toBeInstanceOf(StyledMVTLayer);
+    expect(first.props.data).toBeInstanceOf(Tileset2D);
     expect(second.props.data).toBe(first.props.data);
     expect((basemap.renderLayers()[0] as any).props.data).toBe(first.props.data);
     basemap.finalizeState();
@@ -95,7 +94,7 @@ test('direct helper callers share decoded tiles and release the cache with the l
   const {getBasemapLayers} = await import('../src/globe-layers');
   const [first, , second]: any[] = getBasemapLayers({styleDefinition: style});
   const cache = first.props.data;
-  expect(cache).toBeInstanceOf(SharedTileset2D);
+  expect(cache).toBeInstanceOf(Tileset2D);
   expect(second.props.data).toBe(cache);
   const decoded: any[] = [];
   const load = vi.fn(async () => decoded);
@@ -113,4 +112,180 @@ test('direct helper callers share decoded tiles and release the cache with the l
   expect(finalize).not.toHaveBeenCalled();
   second.finalizeState();
   expect(finalize).toHaveBeenCalledTimes(1);
+});
+
+test.each(['failed', 'empty', 'populated'])('a %s vector request settles before drawing', async result => {
+  const error = new Error('vector fixture');
+  const features = [{
+    type: 'Feature', id: 0, properties: {layerName: 'water'},
+    geometry: {type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]]}
+  }];
+  const onError = vi.fn();
+  const onTileLoad = vi.fn();
+  const viewportCallback = vi.fn();
+  const basemap = new BasemapLayer({id: 'test', style, onError, onTileLoad, onViewportLoad: viewportCallback});
+  basemap.initializeState();
+  basemap.state.resolvedStyle = style;
+  basemap.context = {viewport} as any;
+  const [run]: any[] = basemap.renderLayers();
+  const onViewportLoad = vi.fn(run.props.onViewportLoad);
+  const onTileError = vi.fn(run.props.onTileError);
+  const layer = run.clone({onTileError, onViewportLoad});
+  basemap.state.spriteAtlases = [];
+  basemap.state.loadedToken = basemap.state.loadToken;
+  vi.spyOn(basemap, 'getCurrentLayer').mockReturnValue(basemap);
+  vi.spyOn(basemap, 'getSubLayers').mockReturnValue([layer]);
+  const cache = layer.props.data;
+  cache.setOptions({getTileData: async () => {
+    if (result === 'failed') throw error;
+    return result === 'empty' ? null : features;
+  }});
+  layer.context = {viewport};
+  layer.initializeState();
+  layer.setState = (state: object) => Object.assign(layer.state, state);
+  const update = () => layer.updateState({changeFlags: {}});
+  try {
+    update();
+    expect(layer.props._maxNewTilesPerFrame).toBe(Number.MAX_SAFE_INTEGER);
+    expect(layer.isLoaded).toBe(false);
+    expect(onViewportLoad).not.toHaveBeenCalled();
+    const [tile] = cache.tiles;
+    await tile.whenReady();
+    update();
+    expect(onViewportLoad).toHaveBeenCalledExactlyOnceWith([tile], viewport);
+    await Promise.resolve();
+    expect(viewportCallback).toHaveBeenCalledTimes(1);
+    const [callbackTile] = viewportCallback.mock.calls[0][0];
+    expect(callbackTile.id).toBe(tile.id);
+    expect(callbackTile.isLoaded).toBe(result !== 'failed');
+    expect(layer.getTileLoadingState()).toEqual({
+      loaded: result === 'failed' ? 0 : 1, failed: result === 'failed' ? 1 : 0, pending: 0
+    });
+    expect(layer.isLoaded).toBe(result !== 'populated');
+    const drawn = layer.renderLayers();
+    expect(drawn).toHaveLength(result === 'populated' ? 1 : 0);
+    if (result === 'failed') {
+      expect(tile.contentState).toBe('failed');
+      expect(tile.contentReady).toBe(false);
+      expect(tile.error).toBe(error);
+      expect(onTileError).toHaveBeenCalledExactlyOnceWith(error, tile);
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError.mock.calls[0][0]).toMatchObject({
+        cause: error, kind: 'tile', sourceId: 'tiles', tile: {x: 0, y: 0, z: 0}
+      });
+      expect(onTileLoad).not.toHaveBeenCalled();
+    } else {
+      expect(tile.contentReady).toBe(true);
+      expect(onTileError).not.toHaveBeenCalled();
+      expect(onTileLoad).toHaveBeenCalledTimes(1);
+      const header = onTileLoad.mock.calls[0][0];
+      expect(header).toBe(callbackTile);
+      expect(header.isLoaded).toBe(true);
+      expect(header.content).toBe(tile.content);
+      if (result === 'populated') {
+        expect(drawn[0].props.data[0].id).toBe(0);
+        vi.spyOn(drawn[0], 'isLoaded', 'get').mockReturnValue(true);
+        expect(layer.isLoaded).toBe(true);
+      }
+      header.setNeedsReload();
+      expect(tile.contentState).toBe('expired');
+      expect(header.isLoaded).toBe(false);
+    }
+  } finally {
+    layer.finalizeState();
+    basemap.finalizeState();
+  }
+});
+
+test('map and globe picks keep their source and feature ID across a view switch', () => {
+  const basemap = createBasemap(vi.fn());
+  const [layer]: any[] = basemap.renderLayers();
+  const tile = {id: '1-0-1', index: {x: 1, y: 0, z: 1}};
+  const local = {id: 0, properties: {layerName: 'water'}, geometry: {type: 'Point', coordinates: [0.5, 0.5]}};
+  const geographic = {...local, geometry: {type: 'Point', coordinates: [90, 66.51326044311186]}};
+  const styleLayer = {id: 'water'};
+  try {
+    for (const projectionMode of [1, 2, 3]) {
+      layer.context = {viewport: {projectionMode}};
+      for (const label of [true, false]) {
+        // A tile sublayer can still be drawn in the other half of a split view.
+        const cartesian = label ? projectionMode === 1 : projectionMode !== 1;
+        const sourceLayer = {props: label ? {styleLayer} : {
+          styleLayer, tile, coordinateSystem: cartesian ? 'cartesian' : 'lnglat'
+        }};
+        const info = layer.getPickingInfo({
+          info: {picked: true, index: 0, object: cartesian ? local : geographic, tile: label ? tile : undefined},
+          mode: 'hover', sourceLayer
+        });
+        expect(info.tile).toBe(tile);
+        expect(info.sourceTile).toBe(tile);
+        expect(info.sourceTileSubLayer).toBe(sourceLayer);
+        expect(info.basemapFeature).toMatchObject({id: 0, source: 'tiles', sourceLayer: 'water', styleLayerId: 'water'});
+        expect(info.object.geometry.coordinates[0]).toBeCloseTo(90, 8);
+        expect(info.object.geometry.coordinates[1]).toBeCloseTo(66.51326044311186, 8);
+        expect(local.geometry.coordinates).toEqual([0.5, 0.5]);
+      }
+    }
+  } finally {
+    basemap.finalizeState();
+  }
+});
+
+test('the current style run receives load and unload events from the shared cache', async () => {
+  const basemap = createBasemap(vi.fn());
+  const [run]: any[] = basemap.renderLayers();
+  const firstLoad = vi.fn();
+  const first = run.clone({onTileLoad: firstLoad});
+  const cache = first.props.data;
+  cache.setOptions({getTileData: async () => []});
+  first.context = {viewport};
+  first.initializeState();
+  first.setState = (state: object) => Object.assign(first.state, state);
+  first.updateState({changeFlags: {}});
+  const onTileLoad = vi.fn();
+  const onTileUnload = vi.fn();
+  const current = first.clone({onTileLoad, onTileUnload});
+  current.state = first.state;
+  current.context = first.context;
+  vi.spyOn(first, 'getCurrentLayer').mockReturnValue(current);
+  try {
+    const [selected] = cache.tiles;
+    await selected.whenReady();
+    expect(firstLoad).not.toHaveBeenCalled();
+    expect(onTileLoad).toHaveBeenCalledExactlyOnceWith(selected);
+    const unused = cache.getTile({x: 0, y: 0, z: 1}, true);
+    await unused.whenReady();
+    cache.prepareTiles();
+    current.renderLayers();
+    expect(current.state.keptTiles.get(unused.id)).toBe(unused);
+    cache.reloadAll();
+    expect(onTileUnload).toHaveBeenCalledExactlyOnceWith(unused);
+    expect(current.state.keptTiles.has(unused.id)).toBe(false);
+    expect(current.state.tileLayers.has(unused.id)).toBe(false);
+    expect(selected.needsReload).toBe(true);
+  } finally {
+    current.finalizeState();
+    basemap.finalizeState();
+  }
+});
+
+test('hover matches the same ID and source layer across tiles', () => {
+  const basemap = createBasemap(vi.fn());
+  const [layer]: any[] = basemap.renderLayers();
+  layer.context = {viewport};
+  layer.initializeState();
+  layer.setState = (state: object) => Object.assign(layer.state, state);
+  const water = {id: 0, properties: {layerName: 'water'}};
+  const roads = {id: 0, properties: {layerName: 'roads'}};
+  const tile = {content: [roads, water]};
+  try {
+    layer._updateAutoHighlight({object: water});
+    expect(layer.getSubLayerPropsByTile(tile).highlightedObjectIndex).toBe(1);
+    expect(layer.getSubLayerPropsByTile(tile, {props: {data: [water]}}).highlightedObjectIndex).toBe(0);
+    layer._updateAutoHighlight({object: null});
+    expect(layer.getSubLayerPropsByTile(tile).highlightedObjectIndex).toBe(-1);
+  } finally {
+    layer.finalizeState();
+    basemap.finalizeState();
+  }
 });
