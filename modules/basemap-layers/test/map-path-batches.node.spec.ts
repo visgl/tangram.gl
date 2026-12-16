@@ -328,3 +328,87 @@ test('The shared outline draws on screen. The original tiles remain in pick orde
   expect(next[1]).toBe(result[1]);
   expect(next[2]).toBe(result[2]);
 });
+
+test('An unchanged pan frame reuses the previous groups without comparing props again', () => {
+  const batches = new MapPathBatches();
+  const tiles = [makeTile(1), makeTile(2), makeTile(3)];
+  let visible = new Set(tiles);
+  const shown = (tile: {id: string}) => [...visible].some(layer => layer.props.tile.id === tile.id);
+  let comparisons = 0;
+  const same = (a: Record<string, unknown>, b: Record<string, unknown>) => (comparisons++, isSameProps(a, b));
+  const first = batches.collect(tiles, shown, same);
+  expect(comparisons).toBeGreaterThan(0);
+
+  // A new array with the same layers and the same visibility: no work and the same result.
+  comparisons = 0;
+  const again = batches.collect([...tiles], shown, same);
+  expect(comparisons).toBe(0);
+  expect(again).toBe(first);
+  for (const tile of tiles) expect(getPathDraw(tile)).toBe(first[0]);
+
+  // A visibility change recomputes the groups.
+  visible = new Set([tiles[0], tiles[1]]);
+  const hidden = batches.collect(tiles, shown, same);
+  expect(comparisons).toBeGreaterThan(0);
+  expect(hidden).not.toBe(first);
+  expect(getPathOwner(hidden[0], 4)).toBeNull();
+
+  // A new layer instance for a tile recomputes the groups.
+  comparisons = 0;
+  const replaced = [tiles[0], tiles[1], makeTile(3)];
+  visible = new Set(replaced);
+  const next = batches.collect(replaced, shown, same);
+  expect(comparisons).toBeGreaterThan(0);
+  expect(getPathOwner(next[0], 4)?.layer).toBe(replaced[2]);
+
+  // A different comparison function recomputes the groups.
+  comparisons = 0;
+  batches.collect(replaced, shown, isSameProps);
+  const other = batches.collect(replaced, shown, same);
+  expect(comparisons).toBeGreaterThan(0);
+  expect(other).toHaveLength(1);
+});
+
+test('A changed frame checks the eligibility of each layer instance only once', () => {
+  const batches = new MapPathBatches();
+  // Count the reads of the extension options. Only the eligibility check reads them
+  // here: the layers share one extension array, so the prop comparison stops at identity.
+  let reads = 0;
+  const counted = new ZoomPaintExtension();
+  const opts = counted.opts;
+  Object.defineProperty(counted, 'opts', {configurable: true, get: () => (reads++, opts)});
+  const withCount = [new ClipExtension(), counted];
+  const tiles = [1, 2, 3].map(x => makeTile(x).clone({extensions: withCount}));
+  let visible = new Set(tiles);
+  const shown = (tile: {id: string}) => [...visible].some(layer => layer.props.tile.id === tile.id);
+  // Record the compared prop objects. A cached comparison object keeps its identity.
+  let compared: unknown[] = [];
+  const same = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+    (compared.push(a, b), isSameProps(a, b));
+  const first = batches.collect(tiles, shown, same);
+  const props = new Set(compared);
+  expect(props.size).toBe(3);
+  const once = reads;
+  expect(once).toBeGreaterThan(0);
+  expect(first).toHaveLength(1);
+
+  visible = new Set([tiles[0], tiles[2]]);
+  compared = [];
+  const hidden = batches.collect(tiles, shown, same);
+  expect(reads).toBe(once);
+  expect(compared.length).toBeGreaterThan(0);
+  for (const value of compared) expect(props.has(value)).toBe(true);
+  expect(hidden).not.toBe(first);
+  expect(hidden).toHaveLength(1);
+  expect(getPathOwner(hidden[0], 0)?.layer).toBe(tiles[0]);
+  expect(getPathOwner(hidden[0], 2)).toBeNull();
+  expect(getPathOwner(hidden[0], 4)?.layer).toBe(tiles[2]);
+  for (const tile of tiles) expect(getPathDraw(tile)).toBe(hidden[0]);
+
+  // A new layer instance gets its own check. The other two stay cached.
+  const replaced = [tiles[0], tiles[1], makeTile(3).clone({extensions: withCount})];
+  visible = new Set(replaced);
+  const next = batches.collect(replaced, shown, same);
+  expect(reads).toBe(once + once / 3);
+  expect(getPathOwner(next[0], 4)?.layer).toBe(replaced[2]);
+});

@@ -62,8 +62,19 @@ function outlineRows(features: Feature[]): Line[] | null {
   return lines;
 }
 
-/** Only flat, untranslated lines and implicit fill outlines with layer-constant zoom paint. */
+// Layer props are immutable for each instance, and the extensions keep their options.
+// Check each layer and build its comparison props once, not on each changed frame.
+const eligibility = new WeakMap<Layer, boolean>();
+const comparisons = new WeakMap<Layer, Record<string, unknown>>();
+
 function eligible(layer: Layer): layer is Input {
+  let result = eligibility.get(layer);
+  if (result === undefined) eligibility.set(layer, result = checkEligible(layer));
+  return result;
+}
+
+/** Only flat, untranslated lines and implicit fill outlines with layer-constant zoom paint. */
+function checkEligible(layer: Layer): boolean {
   const p = layer.props as Partial<Input['props']>;
   return Boolean(p.tile && !p.wrapLongitude && p.styleLayerIds && p.stroked && p.drawsLineStrings &&
     (!p.filled || (p.mapFill && p.styleLayerIds.length === 1 && outlineStyles.has(p.styleLayerIds[0]))) &&
@@ -78,9 +89,13 @@ function eligible(layer: Layer): layer is Input {
     Array.isArray(p.data) && p.data.length && !p.transitions);
 }
 
-function comparable(layer: Input) {
-  const {id, tile, data, coordinateOrigin, styleLayerParts, zoomPaintGeneration, ...shared} =
-    layer.props as Input['props'] & {zoomPaintGeneration?: unknown};
+function comparable(layer: Input): Record<string, unknown> {
+  let shared = comparisons.get(layer);
+  if (!shared) {
+    const {id, tile, data, coordinateOrigin, styleLayerParts, zoomPaintGeneration, ...rest} =
+      layer.props as Input['props'] & {zoomPaintGeneration?: unknown};
+    comparisons.set(layer, shared = rest);
+  }
   return shared;
 }
 
@@ -341,17 +356,35 @@ function consecutiveRuns(group: Input[], positions: Map<Layer, number>, starts: 
 export class MapPathBatches {
   current = new Map<string, Batch>();
   private readonly runStarts = new WeakSet<Layer>();
+  private last: {layers: Layer[]; visible: boolean[]; same: unknown; result: Layer[]} | null = null;
 
   collect(layers: Layer[], shown: (tile: Tile) => boolean,
+    same: (a: Record<string, unknown>, b: Record<string, unknown>) => boolean): Layer[] {
+    // A pan frame often has the same layer instances and the same visible tiles.
+    // Layer props are immutable, so the previous groups and draws still apply.
+    const visible = layers.map(layer => {
+      const tile = (layer.props as {tile?: Tile}).tile;
+      return !tile || shown(tile);
+    });
+    const last = this.last;
+    if (last && last.same === same && last.layers.length === layers.length &&
+      layers.every((layer, i) => layer === last.layers[i] && visible[i] === last.visible[i])) {
+      return last.result;
+    }
+    const result = this.group(layers, visible, shown, same);
+    this.last = {layers: layers.slice(), visible, same, result};
+    return result;
+  }
+
+  private group(layers: Layer[], visible: boolean[], shown: (tile: Tile) => boolean,
     same: (a: Record<string, unknown>, b: Record<string, unknown>) => boolean): Layer[] {
     // Start with the first tile. Switching between two shader layouts as tiles
     // arrive compiles extra WebGL programs for each style.
     const replacements = new Map<Layer, Layer | null>();
     const candidates = new Map<string, Input[]>();
     const positions = new Map<Layer, number>();
-    for (const layer of layers) {
-      const tile = (layer.props as {tile?: Tile}).tile;
-      if (!tile || shown(tile)) positions.set(layer, positions.size);
+    for (const [i, layer] of layers.entries()) {
+      if (visible[i]) positions.set(layer, positions.size);
       draws.delete(layer);
       if (!eligible(layer)) continue;
       const stroke = layer.props.mapFill ? null : singleStroke(layer);
