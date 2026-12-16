@@ -29,8 +29,22 @@ type Entry = {
   index: TileIndex;
   signal?: AbortSignal | null;
   resolve: (handOver: boolean) => void;
-  /** Whether the entry was in the queue at an earlier step that handed results over. */
-  passed: boolean;
+};
+
+/**
+ * A view load: the loads of the tiles that one tile selection of the views needs. It starts at the
+ * first step with a waiting result when no view load runs. It ends at a step that finds no waiting
+ * result and no visible tile that still loads. A new view load replaces it when the views select a
+ * tile that loads and is not one of its tiles (a view change), or when a result comes again for a
+ * tile whose result it already handed over or dropped (a reload).
+ */
+type ViewLoad = {
+  /** The ids of the tiles of the view load: the visible tiles that load, and the waiting results. */
+  tiles: Set<string>;
+  /** The ids of the tiles whose results the view load handed over or dropped. */
+  done: Set<string>;
+  /** Whether a step of the view load handed results over to be drawn: only the first may go alone. */
+  handedOver: boolean;
 };
 
 /**
@@ -44,8 +58,11 @@ export const MAX_CENTER_HOLD_MS = 500;
 const FRAME_FALLBACK_MS = 100;
 
 /**
- * Calls `step` at the next animation frame, or after `FRAME_FALLBACK_MS` in a hidden page. Where
- * there are no animation frames (in Node), it calls `step` after the pending tasks.
+ * Calls `step` in a task after the next animation frame, or after `FRAME_FALLBACK_MS` in a hidden
+ * page. After a long task the browser runs the animation frame before the tasks that wait, such as
+ * the worker replies that came during the long task. In a later task, the step also gets the
+ * results of those replies, and they go to the tileset in the same frame. Where there are no
+ * animation frames (in Node), it calls `step` after the pending tasks.
  */
 function requestFrameStep(step: () => void): void {
   if (typeof requestAnimationFrame !== 'function') {
@@ -57,7 +74,7 @@ function requestFrameStep(step: () => void): void {
     if (!called) {
       called = true;
       clearTimeout(timer);
-      step();
+      setTimeout(step, 0);
     }
   };
   const timer = setTimeout(once, FRAME_FALLBACK_MS);
@@ -73,9 +90,14 @@ function requestFrameStep(step: () => void): void {
  *
  * - While a tile that a view shows still loads and is nearer the view center than every waiting
  *   result, the results wait for it, for at most `maxHoldMs` after the first result of a burst.
- * - A step hands over the nearest result alone, and with it the results that an earlier step
- *   passed over. So the nearest tile draws one frame before the others, and no result waits for
- *   more than one step after the hold.
+ * - The first step of a view load (see `ViewLoad`) that hands results over hands over the nearest
+ *   result alone when no nearer visible tile still loads: the center tile draws one frame before
+ *   the others.
+ * - Every other step hands over all waiting results together. On a slow device each frame that
+ *   builds tiles has a fixed cost of seconds, so the results that come during a long frame go in
+ *   one frame. When the hold ends while a nearer tile still loads, the waiting results also go
+ *   together: the nearer tile can then no longer draw first, and a frame alone for it would only
+ *   add a frame.
  * - A result whose tile was cancelled is dropped, and one that no view shows is handed over at
  *   once: it builds nothing.
  *
@@ -91,6 +113,8 @@ export class TileResultQueue {
   /** The time of the first result after the queue was empty, or null while it is empty. */
   private burstStart: number | null = null;
   private stepRequested = false;
+  /** The current view load, or null when none runs. */
+  private viewLoad: ViewLoad | null = null;
 
   constructor(options: TileResultQueueOptions) {
     this.getPriority = options.getPriority;
@@ -115,7 +139,7 @@ export class TileResultQueue {
     }
     return new Promise(resolve => {
       this.burstStart ??= this.now();
-      this.entries.push({id: tile.id, index: tile.index, signal: tile.signal, resolve, passed: false});
+      this.entries.push({id: tile.id, index: tile.index, signal: tile.signal, resolve});
       this.scheduleStep();
     });
   }
@@ -127,19 +151,32 @@ export class TileResultQueue {
     for (const tile of this.getVisibleTiles()) {
       visible.set(tile.id, tile);
     }
+    const loading = new Set<string>();
+    for (const tile of visible.values()) {
+      if (tile.isLoading) {
+        loading.add(tile.id);
+      }
+    }
+    this.updateViewLoad(loading);
+
     // Cancelled results are dropped, and those that no view shows build nothing: hand them over.
     for (let i = this.entries.length - 1; i >= 0; i--) {
       const entry = this.entries[i];
       if (entry.signal?.aborted) {
         this.entries.splice(i, 1);
+        this.viewLoad?.done.add(entry.id);
         entry.resolve(false);
       } else if (!visible.has(entry.id)) {
         this.entries.splice(i, 1);
+        this.viewLoad?.done.add(entry.id);
         entry.resolve(true);
       }
     }
     if (this.entries.length === 0) {
       this.burstStart = null;
+      if (loading.size === 0) {
+        this.viewLoad = null;
+      }
       return;
     }
 
@@ -153,29 +190,60 @@ export class TileResultQueue {
       }
     }
 
-    if (this.now() - (this.burstStart ?? 0) < this.maxHoldMs) {
-      const waiting = new Set(this.entries.map(entry => entry.id));
-      for (const tile of visible.values()) {
-        if (tile.isLoading && !waiting.has(tile.id) && this.getPriority(tile.index) < lowest) {
-          // A nearer tile still loads: wait for it.
-          this.scheduleStep();
-          return;
-        }
-      }
+    const waiting = new Set(this.entries.map(entry => entry.id));
+    const nearerLoads = [...visible.values()].some(
+      tile => tile.isLoading && !waiting.has(tile.id) && this.getPriority(tile.index) < lowest
+    );
+    if (nearerLoads && this.now() - (this.burstStart ?? 0) < this.maxHoldMs) {
+      // A nearer tile still loads: wait for it.
+      this.scheduleStep();
+      return;
     }
 
-    const handOver = this.entries.filter(entry => entry === nearest || entry.passed);
-    for (const entry of this.entries) {
-      entry.passed = true;
+    const viewLoad = this.viewLoad!;
+    let handOver: Entry[];
+    if (!nearerLoads && !viewLoad.handedOver) {
+      // The nearest tile of the view load comes first: it goes alone, the others at the next step.
+      handOver = [nearest];
+    } else {
+      handOver = [...this.entries];
     }
+    viewLoad.handedOver = true;
     this.entries.splice(0, this.entries.length, ...this.entries.filter(entry => !handOver.includes(entry)));
     for (const entry of handOver) {
+      viewLoad.done.add(entry.id);
       entry.resolve(true);
     }
     if (this.entries.length > 0) {
       this.scheduleStep();
     } else {
       this.burstStart = null;
+      // The tiles just handed over still load until their tileset takes the content.
+      if (![...loading].some(tileId => !viewLoad.done.has(tileId))) {
+        this.viewLoad = null;
+      }
+    }
+  }
+
+  /**
+   * Starts a view load at the first step with waiting results, and replaces the current one when
+   * the views select a new tile that loads or a result comes again for a tile that it handed over.
+   */
+  private updateViewLoad(loading: Set<string>): void {
+    const {viewLoad} = this;
+    if (
+      viewLoad &&
+      ([...loading].some(tileId => !viewLoad.tiles.has(tileId)) ||
+        this.entries.some(entry => viewLoad.done.has(entry.id)))
+    ) {
+      this.viewLoad = null;
+    }
+    if (!this.viewLoad && this.entries.length > 0) {
+      this.viewLoad = {
+        tiles: new Set([...loading, ...this.entries.map(entry => entry.id)]),
+        done: new Set(),
+        handedOver: false
+      };
     }
   }
 
