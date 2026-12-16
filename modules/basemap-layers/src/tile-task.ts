@@ -3,12 +3,8 @@
 // Copyright (c) vis.gl contributors
 
 import type {Task} from '@math.gl/tasks';
-import {
-  flattenFillPolygons,
-  getFeatureFillPolygons,
-  triangulateFillPolygons,
-  type FillTriangles
-} from './fill-triangles';
+import {getFillRings, MAX_FILL_RINGS} from './fill-rings';
+import {triangulateFillPolygons, type FillPolygons, type FillTriangles} from './fill-triangles';
 import {bindStyleGlobalState} from './style-expression';
 import {
   decodeTileFeatures,
@@ -177,15 +173,31 @@ class ValueTable {
   }
 }
 
+/** Writes the geometry of the MVT decoder's feature `index` (see `TaskTile.writeGeometry`). */
+function writeDecodedGeometry(
+  features: readonly any[],
+  index: number,
+  lengths: List<Uint32Array>,
+  positions: List<Float64Array>
+): number {
+  const geometry = features[index].geometry;
+  const type = GEOMETRY_TYPES.indexOf(geometry?.type);
+  if (type < 0) {
+    throw new Error(`A tile feature has the geometry type ${geometry?.type}`);
+  }
+  writeCoordinates(geometry.coordinates, GEOMETRY_DEPTHS[type], lengths, positions);
+  return type;
+}
+
 /**
  * Writes the features at `indices` of `features` in columns (see `TileTaskFeatures`), with the
- * geometry `geometries[i]` of feature `indices[i]`. With `checkFields`, the features are those of
- * the MVT decoder, and a feature with another field fails the task.
+ * geometry that `writeGeometry` writes for each one. With `checkFields`, the features are those
+ * of the MVT decoder, and a feature with another field fails the task.
  */
 function writeFeatures(
   features: any[],
   indices: Uint32Array,
-  geometries: readonly any[],
+  writeGeometry: TaskTile['writeGeometry'],
   layerNames: ValueTable,
   layerProperty: string | number | null | undefined,
   checkFields: boolean
@@ -212,13 +224,7 @@ function writeFeatures(
         }
       }
     }
-    const geometry = geometries[i];
-    const type = GEOMETRY_TYPES.indexOf(geometry?.type);
-    if (type < 0) {
-      throw new Error(`A tile feature has the geometry type ${geometry?.type}`);
-    }
-    geometryTypes[i] = type;
-    writeCoordinates(geometry.coordinates, GEOMETRY_DEPTHS[type], lengths, positions);
+    geometryTypes[i] = writeGeometry(indices[i], lengths, positions);
     lengthStarts[i + 1] = lengths.length;
     positionStarts[i + 1] = positions.length;
     if (feature.id !== undefined) {
@@ -297,6 +303,76 @@ function getGroupFilter(group: TileTaskFilterGroup): GroupFilter {
 }
 
 /**
+ * The polygons that the fills of the selected features draw, flat, from the columns of the
+ * features: the same `FillPolygons` as `flattenFillPolygons` makes from the polygons of
+ * `getFeatureFillPolygons`, without nested arrays.
+ */
+class FillPolygonWriter {
+  private readonly positions = new List(Float64Array);
+  private readonly ringStarts = new List(Uint32Array);
+  private readonly polygonStarts = new List(Uint32Array);
+
+  constructor() {
+    this.polygonStarts.push(0);
+  }
+
+  get polygonCount(): number {
+    return this.polygonStarts.length - 1;
+  }
+
+  /** Adds the polygons of feature `local` of `columns`, if it is a polygon or multipolygon. */
+  addFeature(columns: TileTaskFeatures, local: number): void {
+    const type = GEOMETRY_TYPES[columns.geometryTypes[local]];
+    if (type !== 'Polygon' && type !== 'MultiPolygon') {
+      return;
+    }
+    const {lengths, positions} = columns;
+    let lengthIndex = columns.lengthStarts[local];
+    let position = columns.positionStarts[local] / 2;
+    const polygonCount = type === 'Polygon' ? 1 : lengths[lengthIndex++];
+    for (let polygon = 0; polygon < polygonCount; polygon++) {
+      const ringCount = lengths[lengthIndex++];
+      const rings: {start: number; length: number}[] = [];
+      for (let ring = 0; ring < ringCount; ring++) {
+        const length = lengths[lengthIndex++];
+        rings.push({start: position, length});
+        position += length;
+      }
+      this.addPolygon(positions, rings);
+    }
+  }
+
+  private addPolygon(positions: Float64Array, rings: {start: number; length: number}[]): void {
+    let kept = rings;
+    if (rings.length > MAX_FILL_RINGS) {
+      // The rings that `getFillRings` keeps of the same rings as nested arrays.
+      const nested = rings.map(({start, length}) =>
+        Array.from({length}, (_, i) => [positions[(start + i) * 2], positions[(start + i) * 2 + 1]])
+      );
+      const keptRings = new Set(getFillRings(nested));
+      kept = rings.filter((_, index) => keptRings.has(nested[index]));
+    }
+    for (const {start, length} of kept) {
+      this.ringStarts.push(this.positions.length / 2);
+      for (let i = start * 2; i < (start + length) * 2; i++) {
+        // A coordinate that is not a number is 0, as in `flattenFillPolygons`.
+        this.positions.push(positions[i] || 0);
+      }
+    }
+    this.polygonStarts.push(this.ringStarts.length);
+  }
+
+  toFillPolygons(): FillPolygons {
+    this.ringStarts.push(this.positions.length / 2);
+    return {
+      positions: this.positions.toArray(),
+      ringStarts: this.ringStarts.toArray(),
+      polygonStarts: this.polygonStarts.toArray()
+    };
+  }
+}
+
+/**
  * The features of the tile for the filters, and the geometry of each one on demand: from
  * `readTaskTile`, which decodes the geometry only of the selected features, or from the MVT
  * decoder for a tile that `readTaskTile` does not read.
@@ -309,21 +385,35 @@ function readTile(bytes: ArrayBuffer, mvt: TileDecodeOptions): TaskTile & {decod
     // The decoder reads the tile below, or reports why it cannot.
   }
   if (tile) {
-    const {features, getGeometry} = tile;
-    return {
-      features,
-      getGeometry: index => {
+    const {features, getGeometry, writeGeometry} = tile;
+    const read =
+      <ArgsT extends unknown[], ResultT>(get: (...args: ArgsT) => ResultT) =>
+      (...args: ArgsT): ResultT => {
         try {
-          return getGeometry(index);
+          return get(...args);
         } catch (error) {
           throw error instanceof TaskTileReadError ? error : new TaskTileReadError(String(error));
         }
-      },
+      };
+    return {
+      features,
+      getGeometry: read(getGeometry),
+      writeGeometry: read(writeGeometry),
       decoded: false
     };
   }
-  const features = decodeTileFeatures(bytes, mvt);
-  return {features, getGeometry: index => features[index].geometry, decoded: true};
+  return getDecodedTile(decodeTileFeatures(bytes, mvt));
+}
+
+/** The features of the MVT decoder as a `TaskTile`. */
+function getDecodedTile(features: any[]): TaskTile & {decoded: boolean} {
+  return {
+    features,
+    getGeometry: index => features[index].geometry,
+    writeGeometry: (index, lengths, positions) =>
+      writeDecodedGeometry(features, index, lengths as List<Uint32Array>, positions as List<Float64Array>),
+    decoded: true
+  };
 }
 
 /**
@@ -341,18 +431,13 @@ export function processTileTask(input: TileTaskInput): TileTaskResult {
       throw error;
     }
     // A selected feature has geometry that `readTaskTile` does not read as the decoder does.
-    const features = decodeTileFeatures(input.bytes, input.mvt);
-    return processTile(input, {
-      features,
-      getGeometry: index => features[index].geometry,
-      decoded: true
-    });
+    return processTile(input, getDecodedTile(decodeTileFeatures(input.bytes, input.mvt)));
   }
 }
 
 function processTile(
   {mvt, groups, zooms}: TileTaskInput,
-  {features, getGeometry, decoded}: TaskTile & {decoded: boolean}
+  {features, writeGeometry, decoded}: TaskTile & {decoded: boolean}
 ): TileTaskResult {
   const groupFilterList = groups.map(getGroupFilter);
   const pass = workerFilters.forTile(features);
@@ -396,20 +481,19 @@ function processTile(
 
   const layerNames = new ValueTable();
   const indices = Uint32Array.from(selected);
-  const geometries = selected.map(getGeometry);
-  const columns = writeFeatures(features, indices, geometries, layerNames, mvt.layerProperty, decoded);
+  const columns = writeFeatures(features, indices, writeGeometry, layerNames, mvt.layerProperty, decoded);
 
   let fills: {triangles: FillTriangles; fillPolygonStarts: Uint32Array} | null = null;
-  const polygons: number[][][][] = [];
+  const polygons = new FillPolygonWriter();
   const fillPolygonStarts = new Uint32Array(selected.length + 1);
   selected.forEach((index, local) => {
     if (isFilled[index]) {
-      polygons.push(...getFeatureFillPolygons({geometry: geometries[local]}));
+      polygons.addFeature(columns, local);
     }
-    fillPolygonStarts[local + 1] = polygons.length;
+    fillPolygonStarts[local + 1] = polygons.polygonCount;
   });
-  if (polygons.length > 0) {
-    fills = {triangles: triangulateFillPolygons(flattenFillPolygons(polygons)), fillPolygonStarts};
+  if (polygons.polygonCount > 0) {
+    fills = {triangles: triangulateFillPolygons(polygons.toFillPolygons()), fillPolygonStarts};
   }
 
   return {

@@ -25,6 +25,7 @@ import {querySourceFeaturesInTiles} from '../src/source-features';
 import {TileFeatures} from '../src/tile-features';
 import {TileFilters} from '../src/tile-filter';
 import {processTileTask, TileTask, type TileTaskInput} from '../src/tile-task';
+import {GEOMETRY_TYPES} from '../src/tile-decode';
 import {readTaskTile} from '../src/tile-task-decode';
 import {getTileTaskGroups} from '../src/tile-task-loader';
 
@@ -269,6 +270,30 @@ describe('readTaskTile', () => {
             return result;
           });
           expect(serialize(actual), `${style.name} ${tile.name}`).toBe(serialize(expected));
+          // The same geometry without nested arrays: lengths depth first, then the positions.
+          const lengths: number[] = [];
+          const positions: number[] = [];
+          const types = read.features.map((_, index) => read.writeGeometry(index, lengths, positions));
+          const expectedLengths: number[] = [];
+          const expectedPositions: number[] = [];
+          const flatten = (value: any): void => {
+            if (typeof value[0] === 'number') {
+              expectedPositions.push(value[0], value[1]);
+              return;
+            }
+            expectedLengths.push(value.length);
+            value.forEach(flatten);
+          };
+          for (const {geometry} of expected) {
+            if (geometry.type === 'Point') {
+              expectedPositions.push(...geometry.coordinates);
+            } else {
+              flatten(geometry.coordinates);
+            }
+          }
+          expect(types.map(type => GEOMETRY_TYPES[type])).toEqual(expected.map(({geometry}: any) => geometry.type));
+          expect(lengths).toEqual(expectedLengths);
+          expect(positions).toEqual(expectedPositions);
           checked += actual.length;
         }
       }

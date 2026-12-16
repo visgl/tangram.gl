@@ -28,7 +28,17 @@ export type TaskTile = {
   features: TaskTileFeature[];
   /** The geometry of feature `index`, as the MVT decoder makes it. */
   getGeometry: (index: number) => TaskTileGeometry;
+  /**
+   * Writes the geometry of feature `index` without nested arrays, as the tile worker writes
+   * that of `getGeometry` in its columns (see `TileTaskFeatures`): the length of each nested
+   * array, depth first, to `lengths`, and the x and y of each position to `positions`. Returns
+   * the index of the geometry type in `GEOMETRY_TYPES`.
+   */
+  writeGeometry: (index: number, lengths: NumberSink, positions: NumberSink) => number;
 };
+
+/** A list that numbers are added to. */
+export type NumberSink = {push: (value: number) => void};
 
 /**
  * Thrown when the tile has data that this reader does not read as the MVT decoder does (an
@@ -444,6 +454,210 @@ function readGeometry(reader: FieldReader, position: number, type: number, exten
 }
 
 /**
+ * The positions of the lines of one geometry message in tile units, kept between features: line
+ * `i` has the positions `starts[i]` to `starts[i + 1]` (`starts[count]` is the end).
+ */
+class LineBuffer {
+  positions = new Float64Array(1024);
+  starts = new Uint32Array(64);
+  /** The count of lines. */
+  count = 0;
+  /** The count of positions. */
+  length = 0;
+
+  addPosition(x: number, y: number): void {
+    if (this.length * 2 + 2 > this.positions.length) {
+      const positions = new Float64Array(this.positions.length * 2);
+      positions.set(this.positions);
+      this.positions = positions;
+    }
+    this.positions[this.length * 2] = x;
+    this.positions[this.length * 2 + 1] = y;
+    this.length++;
+  }
+
+  addLine(): void {
+    if (this.count + 2 > this.starts.length) {
+      const starts = new Uint32Array(this.starts.length * 2);
+      starts.set(this.starts);
+      this.starts = starts;
+    }
+    this.starts[this.count++] = this.length;
+  }
+}
+
+const lineBuffer = new LineBuffer();
+
+/** Reads the lines of a geometry message into `lineBuffer`, as `readLines` reads them. */
+function readLineBuffer(reader: FieldReader, position: number): LineBuffer {
+  const lines = lineBuffer;
+  lines.count = 0;
+  lines.length = 0;
+  reader.pos = position;
+  const end = reader.end();
+  let command = 1;
+  let count = 0;
+  let x = 0;
+  let y = 0;
+  while (reader.pos < end) {
+    if (count <= 0) {
+      const commandAndCount = reader.varint();
+      command = commandAndCount & 0x7;
+      count = commandAndCount >> 3;
+    }
+    count--;
+    if (command === 1 || command === 2) {
+      x += reader.svarint();
+      y += reader.svarint();
+      if (command === 1) {
+        lines.addLine();
+      }
+      if (lines.count > 0) {
+        lines.addPosition(x, y);
+      }
+    } else if (command === 7) {
+      if (lines.count > 0) {
+        const first = lines.starts[lines.count - 1] * 2;
+        lines.addPosition(lines.positions[first], lines.positions[first + 1]);
+      }
+    } else {
+      throw new TaskTileReadError(`unknown command ${command}`);
+    }
+  }
+  lines.starts[lines.count] = lines.length;
+  return lines;
+}
+
+/** The signed area of line `line` of `lines`, as `getRingArea` gives it for its ring. */
+function getLineArea(lines: LineBuffer, line: number): number {
+  const {positions} = lines;
+  const start = lines.starts[line];
+  const end = lines.starts[line + 1];
+  let sum = 0;
+  for (let i = start, j = end - 1; i < end; j = i++) {
+    sum += (positions[j * 2] - positions[i * 2]) * (positions[i * 2 + 1] + positions[j * 2 + 1]);
+  }
+  return sum;
+}
+
+/** The polygons of the rings of `lines`, as line indices, as `groupRings` groups them. */
+function groupLineRings(lines: LineBuffer): number[][] {
+  const rings = Array.from({length: lines.count}, (_, line) => line);
+  if (lines.count <= 1) {
+    return [rings];
+  }
+  const polygons: number[][] = [];
+  let polygon: number[] | undefined;
+  let clockwise: boolean | undefined;
+  for (const ring of rings) {
+    const area = getLineArea(lines, ring);
+    if (area === 0) {
+      continue;
+    }
+    if (clockwise === undefined) {
+      clockwise = area < 0;
+    }
+    if (clockwise === area < 0) {
+      if (polygon) {
+        polygons.push(polygon);
+      }
+      polygon = [ring];
+    } else if (polygon) {
+      polygon.push(ring);
+    }
+  }
+  if (polygon) {
+    polygons.push(polygon);
+  }
+  return polygons;
+}
+
+/** Writes position `index` of `lines`, in local coordinates. */
+function writePosition(lines: LineBuffer, index: number, extent: number, positions: NumberSink): void {
+  positions.push(lines.positions[index * 2] / extent);
+  positions.push(lines.positions[index * 2 + 1] / extent);
+}
+
+/** Writes line `line` of `lines`: its length, then its positions. */
+function writeLine(
+  lines: LineBuffer,
+  line: number,
+  extent: number,
+  lengths: NumberSink,
+  positions: NumberSink
+): void {
+  const start = lines.starts[line];
+  const end = lines.starts[line + 1];
+  lengths.push(end - start);
+  for (let i = start; i < end; i++) {
+    writePosition(lines, i, extent, positions);
+  }
+}
+
+/** Writes the rings of a polygon: their count, then each ring. */
+function writeRings(
+  lines: LineBuffer,
+  rings: readonly number[],
+  extent: number,
+  lengths: NumberSink,
+  positions: NumberSink
+): void {
+  lengths.push(rings.length);
+  for (const ring of rings) {
+    writeLine(lines, ring, extent, lengths, positions);
+  }
+}
+
+/**
+ * Writes the geometry of a feature as `readGeometry` makes it, without nested arrays (see
+ * `TaskTile.writeGeometry`). Returns the index of its type in `GEOMETRY_TYPES`.
+ */
+function writeGeometry(
+  reader: FieldReader,
+  position: number,
+  type: number,
+  extent: number,
+  lengths: NumberSink,
+  positions: NumberSink
+): number {
+  if (position < 0) {
+    throw new TaskTileReadError('A feature has no geometry');
+  }
+  const lines = readLineBuffer(reader, position);
+  if (type === 1) {
+    if (lines.count === 0) {
+      throw new TaskTileReadError('A point feature has no positions');
+    }
+    if (lines.count > 1) {
+      lengths.push(lines.count);
+    }
+    for (let line = 0; line < lines.count; line++) {
+      writePosition(lines, lines.starts[line], extent, positions);
+    }
+    return lines.count === 1 ? 0 : 1;
+  }
+  if (type === 2) {
+    if (lines.count !== 1) {
+      lengths.push(lines.count);
+    }
+    for (let line = 0; line < lines.count; line++) {
+      writeLine(lines, line, extent, lengths, positions);
+    }
+    return lines.count === 1 ? 2 : 3;
+  }
+  const polygons = groupLineRings(lines);
+  if (polygons.length === 1) {
+    writeRings(lines, polygons[0], extent, lengths, positions);
+    return 4;
+  }
+  lengths.push(polygons.length);
+  for (const polygon of polygons) {
+    writeRings(lines, polygon, extent, lengths, positions);
+  }
+  return 5;
+}
+
+/**
  * Reads the features of a vector tile as the MVT decoder does with local coordinates (see
  * `decodeTileFeatures`), but decodes the geometry of a feature only when `getGeometry` asks for
  * it. Null when the options ask for other coordinates. Throws `TaskTileReadError` for data that
@@ -490,6 +704,15 @@ export function readTaskTile(bytes: ArrayBuffer, mvt: TileDecodeOptions): TaskTi
   return {
     features,
     getGeometry: index =>
-      readGeometry(reader, geometries[index], features[index].type, featureLayers[index].extent)
+      readGeometry(reader, geometries[index], features[index].type, featureLayers[index].extent),
+    writeGeometry: (index, lengths, positions) =>
+      writeGeometry(
+        reader,
+        geometries[index],
+        features[index].type,
+        featureLayers[index].extent,
+        lengths,
+        positions
+      )
   };
 }
