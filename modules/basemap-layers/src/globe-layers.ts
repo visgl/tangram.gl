@@ -159,6 +159,7 @@ import {type RejectRasterTile, getRasterTileLoader} from './raster-tile-loader';
 import {getTileLoadOptions} from './pmtiles-source';
 import {type BasemapLoadErrorHandler, getBasemapLoadError} from './basemap-error';
 import {DEFAULT_LAYER_FETCH, DEFAULT_MVT_FETCH} from './basemap-protocol';
+import {getVectorTileLoaders, getVectorTileLoadOptions, isMLTSource} from './vector-tile-format';
 import {getBasemapTileFetch, type BasemapTransformRequest} from './basemap-request';
 import type {SpriteAtlas} from './sprite';
 import type {LabelFontFamily} from './text-font';
@@ -2857,13 +2858,16 @@ function createVectorLayerGroup({
     paintStyle: styleDefinition?.layers,
     tileSize: source.tileSize || 512,
     zoomOffset: VECTOR_TILE_ZOOM_OFFSET,
-    loadOptions: {
-      ...(loadOptions || {}),
-      mvt: {
-        ...((loadOptions?.mvt as Record<string, unknown> | undefined) || {}),
-        shape: 'geojson-table'
-      }
-    },
+    ...getVectorTileLoaders(source),
+    loadOptions: isMLTSource(source)
+      ? getVectorTileLoadOptions(source, loadOptions)
+      : {
+          ...(loadOptions || {}),
+          mvt: {
+            ...((loadOptions?.mvt as Record<string, unknown> | undefined) || {}),
+            shape: 'geojson-table'
+          }
+        },
     onTileError: (error: unknown, tile?: {index?: unknown}) => {
       reportTileError(onError, error, tile, {
         source,
@@ -5272,12 +5276,17 @@ export function getStyleSourceLayers(
 
 /**
  * `loadOptions` for a vector source's tiles, decoding only `sourceLayers` when given. Source
- * layers set in `loadOptions.mvt.layers` are left as they are.
+ * layers set in `loadOptions.mvt.layers` are left as they are. For an MLT `source`, the options
+ * go to the MLT loader (see `getVectorTileLoadOptions`).
  */
 export function getSourceLoadOptions(
   loadOptions: BasemapLoadOptions | undefined,
-  sourceLayers: string[] | null | undefined
+  sourceLayers: string[] | null | undefined,
+  source?: BasemapSource
 ): BasemapLoadOptions | undefined {
+  if (source && isMLTSource(source)) {
+    return getVectorTileLoadOptions(source, loadOptions, sourceLayers);
+  }
   const mvt = (loadOptions as {mvt?: Record<string, unknown>} | undefined)?.mvt;
   if (!sourceLayers || mvt?.layers) {
     return loadOptions;
@@ -5577,9 +5586,14 @@ function getStyleLayers({
         const loader = new SharedMVTLayer({
           data: getSourceTileTemplates(run.source!)!,
           fetch: getBasemapTileFetch(DEFAULT_MVT_FETCH, 'arrayBuffer', transformRequest),
+          ...getVectorTileLoaders(run.source!),
           loadOptions: getTileLoadOptions(
             run.source!,
-            getSourceLoadOptions(withTransformRequest(loadOptions, transformRequest), sourceLayers.get(run.source!))
+            getSourceLoadOptions(
+              withTransformRequest(loadOptions, transformRequest),
+              sourceLayers.get(run.source!),
+              run.source!
+            )
           )
         });
         const ownedTileset: SharedTileset2D = new SharedTileset2D({
