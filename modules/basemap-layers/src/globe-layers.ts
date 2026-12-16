@@ -112,13 +112,13 @@ import {
   RasterColorExtension,
   hasRasterColorAdjustments
 } from './raster-color-extension';
-import {filterFeatures, parseProperties} from './map-style';
+import {parseProperties} from './map-style';
+import {TileFilters} from './tile-filter';
 import {
   STYLE_ZOOM_STEP,
   type PaintProperty,
   type StyleAccessor,
   compileZoomPaintProperty,
-  getFilterZoom,
   getStyleAccessor,
   getStyleZoomKey,
   getZoomBucket,
@@ -591,120 +591,6 @@ function getPaint(layer: BasemapStyleLayer, zoom: number): Record<string, any> {
   );
   paintCache.set(layer, {zoomBucket, input: layer.paint, paint});
   return paint;
-}
-
-type FilteredFeatures = {
-  /** The filter's contents when the entry was made, so an in-place edit is detected. */
-  filterSnapshot: string;
-  sourceLayer: string | undefined;
-  filterZoom: number | null;
-  /** The tile content's length when it was filtered: content edited in place is filtered again. */
-  length: number;
-  features: any[];
-};
-
-/**
- * The latest filtered features per tile content and style layer. Tile sublayers regenerate at
- * every style zoom step; handing them the same array keeps deck.gl from seeing a data change, so
- * only zoom-dependent accessors recompute instead of every feature being re-tessellated. The
- * entry is reused while the contents of the style layer's `filter`, its `source-layer` and (for
- * filters that read `["zoom"]`) the integer zoom are unchanged, so a filter edited in place is
- * re-applied, as `compileStyleFilter` recompiles it.
- */
-const filteredFeatureCache = new WeakMap<any[], WeakMap<BasemapStyleLayer, FilteredFeatures>>();
-
-/**
- * The features of each tile content by source layer, in tile order, and the content's length when
- * they were split: content whose length changes, edited in place, is split again.
- */
-const sourceLayerFeatureCache = new WeakMap<
-  any[],
-  {length: number; bySourceLayer: Map<unknown, any[]>}
->();
-
-function getSourceLayerFeatures(features: any[], sourceLayer: string): any[] {
-  const cached = sourceLayerFeatureCache.get(features);
-  let bySourceLayer = cached?.length === features.length ? cached.bySourceLayer : undefined;
-  if (!bySourceLayer) {
-    bySourceLayer = new Map();
-    for (const feature of features) {
-      const layerName = feature.properties?.layerName;
-      let group = bySourceLayer.get(layerName);
-      if (!group) {
-        group = [];
-        bySourceLayer.set(layerName, group);
-      }
-      group.push(feature);
-    }
-    sourceLayerFeatureCache.set(features, {length: features.length, bySourceLayer});
-  }
-  return bySourceLayer.get(sourceLayer) || [];
-}
-
-/**
- * The contents of style layers' filters, as `filterTileFeatures` compares them. Taken once per
- * style layer each time the tile layers are generated, rather than once per tile.
- */
-class FilterSnapshots {
-  private snapshots = new Map<BasemapStyleLayer, string>();
-
-  get(styleLayer: BasemapStyleLayer): string {
-    let snapshot = this.snapshots.get(styleLayer);
-    if (snapshot === undefined) {
-      snapshot = styleLayer.filter === undefined ? '' : JSON.stringify(styleLayer.filter);
-      this.snapshots.set(styleLayer, snapshot);
-    }
-    return snapshot;
-  }
-}
-
-function filterTileFeatures(
-  features: any[],
-  styleLayer: BasemapStyleLayer,
-  zoom: number,
-  filterSnapshots: FilterSnapshots = new FilterSnapshots()
-): any[] {
-  const sourceLayer = styleLayer['source-layer'];
-  const {filter} = styleLayer;
-  if (!sourceLayer && !filter) {
-    return features;
-  }
-
-  const filterSnapshot = filterSnapshots.get(styleLayer);
-  // MapLibre evaluates `["zoom"]` in filters at integer zooms.
-  const filterZoom = filterSnapshot.includes('["zoom"]') ? getFilterZoom(zoom) : null;
-  let byStyleLayer = filteredFeatureCache.get(features);
-  if (!byStyleLayer) {
-    byStyleLayer = new WeakMap();
-    filteredFeatureCache.set(features, byStyleLayer);
-  }
-  const cached = byStyleLayer.get(styleLayer);
-  if (
-    cached &&
-    cached.filterSnapshot === filterSnapshot &&
-    cached.sourceLayer === sourceLayer &&
-    cached.filterZoom === filterZoom &&
-    cached.length === features.length
-  ) {
-    return cached.features;
-  }
-
-  const sourceFeatures = sourceLayer ? getSourceLayerFeatures(features, sourceLayer) : features;
-  const filtered = filter
-    ? filterFeatures({
-        features: sourceFeatures,
-        filter: filter as unknown[],
-        globalProperties: {zoom: getFilterZoom(zoom)}
-      })
-    : sourceFeatures;
-  byStyleLayer.set(styleLayer, {
-    filterSnapshot,
-    sourceLayer,
-    filterZoom,
-    length: features.length,
-    features: filtered
-  });
-  return filtered;
 }
 
 /** The `minzoom`/`maxzoom` limits that `isStyleLayerVisibleAtZoom` compares against. */
@@ -2949,7 +2835,7 @@ function createVectorLayerGroup({
   /** Which lights shade the extrusions; tile sublayers read it in `getSubLayerBaseProps`. */
   extrusionLighting?: ExtrusionLighting;
 }) {
-  const filterSnapshots = new FilterSnapshots();
+  const tileFilters = new TileFilters();
   // The feature states each style layer's paint reads, by style layer index.
   const featureStates = styleLayers.map(styleLayer =>
     getFeatureStateLookup(featureState, sourceId, source, styleLayer)
@@ -3074,6 +2960,8 @@ function createVectorLayerGroup({
         webgpuDevice?: boolean;
       };
       const features = getTileFeatures(props.data);
+      // All style layers of the tile share one filter pass (see `TileFilterPass`).
+      const tileFilter = tileFilters.forTile(features);
       const layers: any[] = [];
       // Where the tile layer collects them, a tile's labels are drawn with the other tiles'.
       const labelFeatures = (props as any)[TILE_LABEL_FEATURES] as Map<number, any[]> | undefined;
@@ -3121,7 +3009,7 @@ function createVectorLayerGroup({
           return;
         }
 
-        const filteredData = filterTileFeatures(features, styleLayer, zoom, filterSnapshots);
+        const filteredData = tileFilter.filter(styleLayer, zoom);
 
         if (features.length > 0 && filteredData.length === 0) {
           logBasemapRuntimeEvent('Vector tile rendered no matching features', {
