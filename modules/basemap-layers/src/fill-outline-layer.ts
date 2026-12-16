@@ -407,6 +407,17 @@ type OutlineGeometry = {
   indices: Uint32Array;
   /** The first vertex of each object's segments, and their end. */
   vertexStarts: number[];
+  /** The first index of each object's segments, and their end. */
+  indexStarts: number[];
+};
+
+/** The positions of a path tesselator, by object. */
+type TesselatedPaths = {
+  positions: ArrayLike<number>;
+  segmentTypes: ArrayLike<number>;
+  instanceCount: number;
+  objectStarts: ArrayLike<number>;
+  objectCount: number;
 };
 
 /** The `segmentTypes` of a path tesselator that marks no segment: the gap between two paths. */
@@ -414,49 +425,136 @@ const INVALID_SEGMENT = 4;
 /** The two triangles of a segment's strip, by corner: start below, start above, end below, end above. */
 const STRIP_INDICES = [0, 1, 2, 2, 1, 3];
 
+/** The tesselated positions of an object, from its first to the start of its last segment. */
+function objectSpan({instanceCount, objectStarts}: TesselatedPaths, object: number): [number, number] {
+  return [objectStarts[object], Math.min(objectStarts[object + 1] ?? instanceCount, instanceCount - 1)];
+}
+
+/** The number of segments of an object: each joins one of its positions to the next. */
+function countSegments(paths: TesselatedPaths, object: number): number {
+  const [start, end] = objectSpan(paths, object);
+  let count = 0;
+  for (let index = start; index < end; index++) {
+    if (paths.segmentTypes[index] < INVALID_SEGMENT) {
+      count++;
+    }
+  }
+  return count;
+}
+
+/** Writes the strips of an object's segments from `segment` on. Returns the segment after them. */
+function writeSegments(outline: OutlineGeometry, paths: TesselatedPaths, object: number, segment: number) {
+  const {startPositions, endPositions, indices} = outline;
+  const {positions, segmentTypes} = paths;
+  const [start, end] = objectSpan(paths, object);
+  for (let index = start; index < end; index++) {
+    if (segmentTypes[index] >= INVALID_SEGMENT) {
+      continue;
+    }
+    for (let corner = 0; corner < 4; corner++) {
+      for (let axis = 0; axis < 3; axis++) {
+        startPositions[segment * 12 + corner * 3 + axis] = positions[index * 3 + axis];
+        endPositions[segment * 12 + corner * 3 + axis] = positions[index * 3 + 3 + axis];
+      }
+    }
+    for (let corner = 0; corner < 6; corner++) {
+      indices[segment * 6 + corner] = segment * 4 + STRIP_INDICES[corner];
+    }
+    segment++;
+  }
+  return segment;
+}
+
+/** Strip arrays for `segmentCount` segments, with the strips of `previous` copied in. */
+function allocateOutline(segmentCount: number, previous?: OutlineGeometry): OutlineGeometry {
+  const outline = {
+    startPositions: new Float64Array(segmentCount * 12),
+    endPositions: new Float64Array(segmentCount * 12),
+    indices: new Uint32Array(segmentCount * 6),
+    vertexStarts: previous ? previous.vertexStarts.slice() : [0],
+    indexStarts: previous ? previous.indexStarts.slice() : [0]
+  };
+  if (previous) {
+    outline.startPositions.set(previous.startPositions);
+    outline.endPositions.set(previous.endPositions);
+    outline.indices.set(previous.indices);
+  }
+  return outline;
+}
+
+/** Appends the end of the next object's strips, at the end of segment `segment`. */
+function pushObjectEnd(outline: OutlineGeometry, segment: number) {
+  outline.vertexStarts.push(segment * 4);
+  outline.indexStarts.push(segment * 6);
+}
+
 /**
  * Lays out the segments of a path tesselator as strips: four vertices per segment, with the
  * segment's ends, in the order of the tesselator's objects. Each segment of the tesselator joins
  * one of its positions to the next; the segments between two paths are left out.
  */
-function getOutlineGeometry(
-  positions: ArrayLike<number>,
-  segmentTypes: ArrayLike<number>,
-  instanceCount: number,
-  objectStarts: ArrayLike<number>,
-  objectCount: number
-): OutlineGeometry {
+function getOutlineGeometry(paths: TesselatedPaths): OutlineGeometry {
   let segmentCount = 0;
-  for (let index = 0; index + 1 < instanceCount; index++) {
-    if (segmentTypes[index] < INVALID_SEGMENT) {
+  for (let index = 0; index + 1 < paths.instanceCount; index++) {
+    if (paths.segmentTypes[index] < INVALID_SEGMENT) {
       segmentCount++;
     }
   }
-  const startPositions = new Float64Array(segmentCount * 12);
-  const endPositions = new Float64Array(segmentCount * 12);
-  const indices = new Uint32Array(segmentCount * 6);
-  const vertexStarts: number[] = [0];
+  const outline = allocateOutline(segmentCount);
   let segment = 0;
-  for (let object = 0; object < objectCount; object++) {
-    const end = Math.min(objectStarts[object + 1] ?? instanceCount, instanceCount - 1);
-    for (let index = objectStarts[object]; index < end; index++) {
-      if (segmentTypes[index] >= INVALID_SEGMENT) {
-        continue;
-      }
-      for (let corner = 0; corner < 4; corner++) {
-        for (let axis = 0; axis < 3; axis++) {
-          startPositions[segment * 12 + corner * 3 + axis] = positions[index * 3 + axis];
-          endPositions[segment * 12 + corner * 3 + axis] = positions[index * 3 + 3 + axis];
-        }
-      }
-      for (let corner = 0; corner < 6; corner++) {
-        indices[segment * 6 + corner] = segment * 4 + STRIP_INDICES[corner];
-      }
-      segment++;
-    }
-    vertexStarts.push(segment * 4);
+  for (let object = 0; object < paths.objectCount; object++) {
+    segment = writeSegments(outline, paths, object, segment);
+    pushObjectEnd(outline, segment);
   }
-  return {startPositions, endPositions, indices, vertexStarts};
+  return outline;
+}
+
+/**
+ * Lays out only the objects of a partial update, as a persistent fill packs only its new ranges.
+ * A changed object keeps its strips in place: it must have as many segments as before. New
+ * objects follow the old ones. Returns null when the layout must start again: when objects were
+ * removed, or a changed object has another number of segments.
+ */
+function updateOutlineGeometry(
+  previous: OutlineGeometry,
+  paths: TesselatedPaths,
+  ranges: readonly {startRow: number; endRow?: number}[]
+): OutlineGeometry | null {
+  const oldCount = previous.vertexStarts.length - 1;
+  if (paths.objectCount < oldCount) {
+    return null;
+  }
+  const segmentsOf = (object: number) =>
+    (previous.vertexStarts[object + 1] - previous.vertexStarts[object]) / 4;
+  const changed: number[] = [];
+  for (const {startRow, endRow = Infinity} of ranges) {
+    for (let object = Math.max(startRow, 0); object < Math.min(endRow, oldCount); object++) {
+      if (countSegments(paths, object) !== segmentsOf(object)) {
+        return null;
+      }
+      changed.push(object);
+    }
+  }
+  // The last old object ends before the first new one: its last position starts no segment.
+  if (oldCount && paths.objectCount > oldCount && countSegments(paths, oldCount - 1) !== segmentsOf(oldCount - 1)) {
+    return null;
+  }
+  let segmentCount = previous.vertexStarts[oldCount] / 4;
+  const added: number[] = [];
+  for (let object = oldCount; object < paths.objectCount; object++) {
+    segmentCount += countSegments(paths, object);
+    added.push(segmentCount);
+  }
+  const outline = allocateOutline(segmentCount, previous);
+  for (const object of changed) {
+    writeSegments(outline, paths, object, outline.vertexStarts[object] / 4);
+  }
+  let segment = previous.vertexStarts[oldCount] / 4;
+  for (let object = oldCount; object < paths.objectCount; object++) {
+    segment = writeSegments(outline, paths, object, segment);
+    pushObjectEnd(outline, added[object - oldCount]);
+  }
+  return outline;
 }
 
 /**
@@ -477,8 +575,11 @@ export class FillOutlineLayer extends PathLayer<any> {
   declare state: PathLayer['state'] & {
     /** The strips of the segments, laid out at the last change of the tesselated paths. */
     outline?: OutlineGeometry;
-    /** Whether the tesselated paths changed since the strips were laid out. */
-    outlineChanged?: boolean;
+    /**
+     * Whether the tesselated paths changed since the strips were laid out: `true` for all
+     * objects, or the object ranges of a partial update.
+     */
+    outlineChanged?: boolean | {startRow: number; endRow?: number}[];
   };
 
   getShaders() {
@@ -526,26 +627,33 @@ export class FillOutlineLayer extends PathLayer<any> {
         update: this.calculateOutlineEndPositions
       }
     });
-    // Lays the strips out again whenever `PathLayer` tesselates its paths again.
+    // Lays the strips out again whenever `PathLayer` tesselates its paths again: only the
+    // changed objects for a partial update of its data.
     const {pathTesselator} = this.state;
     const updateGeometry = pathTesselator.updateGeometry;
     pathTesselator.updateGeometry = options => {
       updateGeometry.call(pathTesselator, options);
-      this.state.outlineChanged = true;
+      const pending = this.state.outlineChanged;
+      const {dataChanged} = options;
+      this.state.outlineChanged =
+        Array.isArray(dataChanged) && pending !== true ? [...(pending || []), ...dataChanged] : true;
     };
   }
 
   updateState(params: UpdateParameters<this>) {
     super.updateState(params);
-    if (this.state.outlineChanged) {
-      const {pathTesselator} = this.state;
-      const outline = getOutlineGeometry(
-        pathTesselator.get('positions') ?? [],
-        pathTesselator.get('segmentTypes') ?? [],
-        pathTesselator.instanceCount,
-        pathTesselator.vertexStarts,
-        pathTesselator.vertexStarts.length - 1
-      );
+    const changed = this.state.outlineChanged;
+    if (changed) {
+      const {pathTesselator, outline: previous} = this.state;
+      const paths: TesselatedPaths = {
+        positions: pathTesselator.get('positions') ?? [],
+        segmentTypes: pathTesselator.get('segmentTypes') ?? [],
+        instanceCount: pathTesselator.instanceCount,
+        objectStarts: pathTesselator.vertexStarts,
+        objectCount: pathTesselator.vertexStarts.length - 1
+      };
+      const partial = changed !== true && previous ? updateOutlineGeometry(previous, paths, changed) : null;
+      const outline = partial ?? getOutlineGeometry(paths);
       // Accessors fill each object's range of vertices.
       this.setState({
         outline,
@@ -553,7 +661,14 @@ export class FillOutlineLayer extends PathLayer<any> {
         numInstances: outline.vertexStarts[outline.vertexStarts.length - 1],
         startIndices: outline.vertexStarts
       });
-      this.getAttributeManager()!.invalidateAll();
+      // `Layer.updateState` has invalidated the rows of a partial update in every attribute.
+      // New objects get their values also when the data diff leaves them out.
+      const oldCount = (previous?.vertexStarts.length ?? 1) - 1;
+      if (!partial) {
+        this.getAttributeManager()!.invalidateAll();
+      } else if (paths.objectCount > oldCount) {
+        this.getAttributeManager()!.invalidateAll({startRow: oldCount, endRow: paths.objectCount});
+      }
     }
   }
 
@@ -583,6 +698,8 @@ export class FillOutlineLayer extends PathLayer<any> {
   }
 
   protected calculateOutlineIndices(attribute: Attribute) {
+    // A partial update writes the indices of its objects' segments.
+    attribute.startIndices = this.state.outline?.indexStarts ?? null;
     attribute.value = this.state.outline?.indices ?? new Uint32Array(0);
   }
 
