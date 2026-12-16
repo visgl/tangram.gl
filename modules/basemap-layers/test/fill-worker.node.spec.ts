@@ -301,9 +301,87 @@ describe('triangulateTileFills', () => {
     expect(workers).toHaveLength(0);
     expect(triangles.getFillPolygonData(getRows([wood]))).toBeNull();
   });
+
+  test('starts no worker for a cancelled tile or a content that is not features', async () => {
+    const {client, workers} = await loadWithFakeWorker('run');
+    const cancelled = new AbortController();
+    cancelled.abort();
+    await client.triangulateTileFills([squareFeature('wood', 0)], null, null, undefined, cancelled.signal);
+    await client.triangulateTileFills({features: []}, null);
+    expect(workers).toHaveLength(0);
+  });
+
+  test('stops a failed pool when its workers do not terminate', async () => {
+    vi.resetModules();
+    vi.stubGlobal('navigator', {hardwareConcurrency: 4});
+    vi.stubGlobal('Worker', class {});
+    // Not a `vi.fn`: a spy handles the rejections of the promises that it returns.
+    let terminated = 0;
+    vi.doMock('@math.gl/tasks', () => ({
+      TaskRunner: class {
+        async terminate() {
+          terminated++;
+          throw new Error('terminate failed');
+        }
+        async initializeTask() {
+          return {
+            runTask: async () => {
+              throw new Error('worker failed');
+            }
+          };
+        }
+      }
+    }));
+    const client = await import('../src/fill-worker');
+    const triangles = await import('../src/fill-triangles');
+    const unhandled: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandledRejection);
+    try {
+      const wood = squareFeature('wood', 0);
+      await client.triangulateTileFills([wood], null);
+      await client.triangulateTileFills([squareFeature('wood', 0.3)], null);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      // The failed pool is not used again, and the rejection of `terminate` is handled.
+      expect(terminated).toBe(1);
+      expect(unhandled).toEqual([]);
+      expect(triangles.getFillPolygonData(getRows([wood]))).toBeNull();
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+    }
+  });
+
+  test('leaves the fills and the tiles to the main thread where no task runner can start', async () => {
+    vi.resetModules();
+    vi.stubGlobal('Worker', class {});
+    vi.doMock('@math.gl/tasks', () => ({
+      TaskRunner: class {
+        constructor() {
+          throw new Error('no worker URL');
+        }
+      }
+    }));
+    const client = await import('../src/fill-worker');
+    const triangles = await import('../src/fill-triangles');
+    const wood = squareFeature('wood', 0);
+    await client.triangulateTileFills([wood], null);
+    expect(triangles.getFillPolygonData(getRows([wood]))).toBeNull();
+    expect(client.getTileTaskPool()).toBeNull();
+  });
 });
 
 describe('getVectorTileLoader', () => {
+  test('loads the tile with the source loader without fills or a tile task', async () => {
+    vi.resetModules();
+    const layers = await import('../src/globe-layers');
+    const features = [squareFeature('wood', 0)];
+    const loader = {getTileData: vi.fn(async () => features)};
+    const tile = {index: {x: 0, y: 0, z: 0}};
+    const source = {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']} as any;
+    expect(await layers.getVectorTileLoader(source, loader as any)(tile as any)).toBe(features);
+    expect(loader.getTileData).toHaveBeenCalledWith(tile);
+  });
+
   const source = {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']} as any;
 
   test('triangulates the fills of a tile loaded in a map view', async () => {
