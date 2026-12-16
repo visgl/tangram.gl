@@ -189,4 +189,25 @@ describe('tile sublayer ids', () => {
     expect(new Set(ids).size).toBe(ids.length);
     expect(getExtendedIds(tile)).toEqual([]);
   });
+
+  test('MapView line groups keep the rule with their JSON object ids', () => {
+    // A tile with map fills names a solid line group by a JSON object (see `createGeometrySubLayer`).
+    const tile = renderTile(STYLE_LAYERS, {mapFills: []});
+    const ids = tile.flat().map(layer => layer.id);
+    expect(ids.some(id => id.includes('-{"line":'))).toBe(true);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(getExtendedIds(tile)).toEqual([]);
+
+    const styleLayerIds = ['a', 'a"', 'a"-gap', 'a\\', 'a\\"', '{"line":"a"}', '"a"', 'a b', ''];
+    // A circle layer after each line keeps the solid lines in separate groups.
+    const quoted = renderTile(
+      styleLayerIds.flatMap((id, index) => [{...RAIL, paint: {}, id}, {...CIRCLE, id: `poi-${index}`}]),
+      {mapFills: []}
+    );
+    const lineGroups = quoted.filter(layers => layers.some(layer => layer.id.includes('-{"line":')));
+    expect(lineGroups).toHaveLength(styleLayerIds.length);
+    const quotedIds = quoted.flat().map(layer => layer.id);
+    expect(new Set(quotedIds).size).toBe(quotedIds.length);
+    expect(getExtendedIds(quoted)).toEqual([]);
+  });
 });
