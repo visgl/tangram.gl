@@ -145,7 +145,18 @@ export class TileFeatures {
     const {keys, values} = columns;
     const pairs = columns.properties;
     for (let i = columns.propertyStarts[local] * 2; i < columns.propertyStarts[local + 1] * 2; i += 2) {
-      properties[keys[pairs[i]]] = values[pairs[i + 1]];
+      const key = keys[pairs[i]];
+      if (key === '__proto__') {
+        // An own property, as the MVT decoder sets it, not the prototype.
+        Object.defineProperty(properties, key, {
+          value: values[pairs[i + 1]],
+          enumerable: true,
+          configurable: true,
+          writable: true
+        });
+      } else {
+        properties[key] = values[pairs[i + 1]];
+      }
     }
     const feature: Record<string, unknown> = {
       type: 'Feature',
