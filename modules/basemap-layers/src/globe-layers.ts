@@ -17,7 +17,7 @@ import {getFillPolygonData, type FillProjection} from './fill-triangles';
 import {getPathPositionData} from './path-positions';
 import {getFillProjection} from './fill-projection';
 import {triangulateTileFills} from './fill-worker';
-import {getBasemapTilesetAdapter} from './projected-tileset';
+import {createDemAdapter, getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getTerrainFilterContext} from './terrain-culling';
 import {getSourceTileBounds, getSourceTileTemplates, WORLD_TILE_EXTENT} from './source-tiles';
@@ -100,7 +100,7 @@ import {
   createSharedDemTileset,
   getDemUnpackVector,
   getHillshadeParameters,
-  type DemTile,
+  type DemTileset,
   type DemTilesetOwner
 } from './hillshade-layer';
 import {ColorReliefTileLayer, createColorRamp, isColorRampVisible} from './color-relief-layer';
@@ -219,7 +219,7 @@ type BasemapLayerGroup = {
   /** Which lights shade the extrusions (see `BasemapLayerProps.extrusionLighting`). */
   extrusionLighting?: ExtrusionLighting;
   /** Externally owned source caches; BasemapLayer supplies and finalizes these. */
-  tilesets?: Map<BasemapSource, SharedTileset2D>;
+  tilesets?: Map<BasemapSource, SharedTileset2D | DemTileset>;
   /**
    * Whether the layers are drawn in a projected view (deck.gl's `_CustomProjectionView`), where a
    * `background` layer fills the screen around the view (see `ProjectedBackgroundLayer`).
@@ -1292,10 +1292,10 @@ export function createDemTileset(
   source: BasemapSource,
   loadOptions?: BasemapLoadOptions,
   projectedMaxStretch?: number
-): SharedTileset2D<DemTile | null> {
+): DemTileset {
   return createSharedDemTileset(source, getTileLoadOptions(source, loadOptions), {
     ...getTilePyramidProps(source),
-    adapter: getBasemapTilesetAdapter(projectedMaxStretch, getSourceTileBounds(source))
+    adapter: createDemAdapter(projectedMaxStretch, getSourceTileBounds(source))
   });
 }
 
@@ -1505,7 +1505,7 @@ function createHillshadeLayer({
   layer: BasemapStyleLayer;
   onError?: BasemapLoadErrorHandler | null;
   /** The source's decoded tiles (see `createDemTileset`). */
-  tileset: SharedTileset2D;
+  tileset: DemTileset;
   /** Set when the layer shares a tileset that no `BasemapLayer` owns. */
   demTilesetOwner?: DemTilesetOwner;
   source: BasemapSource;
@@ -1562,7 +1562,7 @@ function createColorReliefLayer({
   idPrefix: string;
   layer: BasemapStyleLayer;
   /** The source's decoded tiles (see `createDemTileset`). */
-  tileset: SharedTileset2D;
+  tileset: DemTileset;
   /** Set when the layer shares a tileset that no `BasemapLayer` owns. */
   demTilesetOwner?: DemTilesetOwner;
   source: BasemapSource;
@@ -5572,7 +5572,7 @@ function getStyleLayers({
   glyphs?: GlyphStore | null;
   /** The label placement shared by the map's label layers (see `LabelPlacement`). */
   labelPlacement?: LabelPlacement | null;
-  tilesets?: Map<BasemapSource, SharedTileset2D>;
+  tilesets?: Map<BasemapSource, SharedTileset2D | DemTileset>;
 }) {
   const labelPriorityRanges = getLabelPriorityRanges(
     styleLayers.filter(layer => isVectorStyleLayer(layer, config))
@@ -5646,7 +5646,8 @@ function getStyleLayers({
     if (run.type === 'hillshade' || run.type === 'color-relief') {
       // One tileset per raster-dem source, shared by its hillshade and color-relief layers.
       let owner: DemTilesetOwner | undefined;
-      let tileset = tilesets?.get(run.source!);
+      const cached = tilesets?.get(run.source!);
+      let tileset = cached && 'invalidateTile' in cached ? cached : undefined;
       if (!tileset) {
         owner = ownedDemTilesets.get(run.source!);
         if (!owner) {
@@ -5674,7 +5675,8 @@ function getStyleLayers({
         onError
       });
     }
-    let tileset = tilesets?.get(run.source!);
+    const cached = tilesets?.get(run.source!);
+    let tileset = cached && 'invalidateTile' in cached ? undefined : cached;
     let owner: SourceTilesetOwner | undefined;
     if (!tileset) {
       owner = ownedTilesets.get(run.source!);

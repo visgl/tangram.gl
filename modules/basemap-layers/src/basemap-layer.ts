@@ -7,7 +7,7 @@ import {
   SharedMVTLayer,
   SharedTile2DLayer,
   SharedTileset2D,
-  type SharedTile2DHeader,
+  SharedTile2DHeader,
   type SharedTileset2DAdapter
 } from '@deck.gl-community/layers/geo-layers';
 import type {RequestScheduler} from '@loaders.gl/core/loader-utils';
@@ -76,7 +76,7 @@ import {
 } from './label-placement';
 import {MapStyleLoader, type MapStyleLoaderOptions} from './map-style-loader';
 import {BasemapStyleSchema, ResolvedBasemapStyleSchema} from './map-style-schema';
-import {getDemUnpackVector} from './hillshade-layer';
+import {DemTileLayer, type DemTileHeader, type DemTileset, getDemUnpackVector} from './hillshade-layer';
 import {addTerrainExtension, getStyleTerrain, TerrainTileLayer} from './terrain-layer';
 import {getTileLoadOptions} from './pmtiles-source';
 import {getStyleZoomKey} from './style-accessor';
@@ -439,7 +439,7 @@ type BasemapLayerState = {
   /** The glyphs of the resolved style's `glyphs` URL, or null without one. */
   glyphs: GlyphStore | null;
   /** Decoded data caches owned by this basemap, shared across style runs. */
-  tilesets: Map<BasemapSource, SharedTileset2D>;
+  tilesets: Map<BasemapSource, SharedTileset2D | DemTileset>;
   /**
    * What each tileset decodes: for a vector source its source layers, as JSON (see
    * `getStyleSourceLayers`), for a raster-dem source its encoding.
@@ -1124,7 +1124,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     const style = this.state?.styleWithSourceData?.style || this.state?.resolvedStyle;
     const source = style?.sources?.[sourceId];
     const tileset = source && isVectorTileSource(source) && this.state.tilesets.get(source);
-    if (!tileset) {
+    if (!tileset || 'invalidateTile' in tileset) {
       return [];
     }
     const filter = options?.filter;
@@ -1386,10 +1386,24 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
    */
   private addTileCallbacks(layers: Layer[]): Layer[] {
     return layers.map(layer => {
-      if (
-        this.state.insertedLayers.has(layer) ||
-        !(layer instanceof TileLayer || layer instanceof SharedTile2DLayer)
-      ) {
+      if (this.state.insertedLayers.has(layer)) return layer;
+      if (layer instanceof DemTileLayer) {
+        const {data, onTileLoad, onViewportLoad} = layer.props;
+        if (!data || typeof data !== 'object' || !('invalidateTile' in data)) return layer;
+        return layer.clone({
+          onTileLoad: (tile: DemTileHeader) => {
+            onTileLoad?.(tile);
+            this.reportTileLoad(getDemCallbackTile(data, tile));
+          },
+          onViewportLoad: (tiles: DemTileHeader[], viewport: Viewport) => {
+            onViewportLoad?.(tiles, viewport);
+            Promise.resolve().then(() =>
+              (this.getCurrentLayer() as this | null)?.checkViewportLoad()
+            );
+          }
+        });
+      }
+      if (!(layer instanceof TileLayer || layer instanceof SharedTile2DLayer)) {
         return layer;
       }
       const {onTileLoad, onViewportLoad} = layer.props as {
@@ -1512,7 +1526,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
   private getTerrainLayer(style: ResolvedBasemapStyle): Layer | null {
     const terrain = isProjectedViewport(this.context.viewport) ? null : getStyleTerrain(style);
     const tileset = terrain && this.state.tilesets.get(terrain.source);
-    if (!terrain || !tileset) {
+    if (!terrain || !tileset || !('invalidateTile' in tileset)) {
       return null;
     }
     const {source, sourceId, exaggeration} = terrain;
@@ -1524,7 +1538,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       tileSize: source.tileSize || 512,
       exaggeration,
       sourceBounds: getSourceTileBounds(source),
-      onTileError: (error: unknown, tile: any) => {
+      onTileError: (error: unknown, tile?: DemTileHeader) => {
         reportTileError(error => this.reportError(error), error, tile, {
           source,
           sourceId,
@@ -1817,6 +1831,35 @@ function getZoomGatedAdapter(
   };
 }
 
+// Keep the public callback type and identity until the vector layers move to Tile2D.
+const demCallbackTiles = new WeakMap<DemTileHeader, SharedTile2DHeader>();
+
+function getDemCallbackTile(tileset: DemTileset, tile: DemTileHeader): SharedTile2DHeader {
+  let header = demCallbackTiles.get(tile);
+  if (!header) {
+    header = new SharedTile2DHeader(tile.index);
+    header.id = tile.id;
+    header.zoom = tile.zoom;
+    header.bbox = tile.bbox;
+    header.userData = tile.userData;
+    Object.defineProperties(header, {
+      content: {get: () => tile.content},
+      data: {get: () => tile.contentState === 'loading' ? tile.whenReady() : tile.content},
+      isLoaded: {get: () => tile.contentReady},
+      isLoading: {get: () => tile.contentState === 'loading'},
+      needsReload: {get: () => tile.needsReload},
+      parent: {get: () => tile.parent && getDemCallbackTile(tileset, tile.parent)},
+      children: {get: () => tile.children.map(child => getDemCallbackTile(tileset, child))}
+    });
+    header.setNeedsReload = () => tileset.invalidateTile(tile);
+    header.abort = () => {
+      if (tile.contentState === 'loading') tileset.invalidateTile(tile);
+    };
+    demCallbackTiles.set(tile, header);
+  }
+  return header;
+}
+
 /**
  * The selected tiles of a tile sublayer, once they have all loaded; null while one loads. A layer
  * that is not a tile layer selects no tiles.
@@ -1825,6 +1868,12 @@ function getLoadedSelectedTiles(layer: Layer): BasemapTile[] | null {
   if (layer instanceof TileLayer) {
     const tileset = layer.state?.tileset;
     return tileset?.isLoaded ? tileset.selectedTiles! : null;
+  }
+  if (layer instanceof DemTileLayer) {
+    const tileset = layer.state?.tileset;
+    const views = Array.from(layer.state?.tilesetViews?.values() ?? []);
+    if (!tileset || !views.length || !views.every(view => view.isLoaded)) return null;
+    return views.flatMap(view => view.selectedTiles?.map(tile => getDemCallbackTile(tileset, tile)) ?? []);
   }
   if (layer instanceof SharedTile2DLayer) {
     const views = [...((layer.state as any)?.tilesetViews?.values() ?? [])];

@@ -4,7 +4,8 @@
 
 import {sharedTile2DDeckAdapter} from '@deck.gl-community/layers/geo-layers';
 import type {FilterContext, Viewport} from '@deck.gl/core';
-import {TileLayer, _Tileset2D as Tileset2D} from '@deck.gl/geo-layers';
+import type {Tileset2DAdapter} from '@loaders.gl/tiles/tileset-2d';
+import {tile2DDeckAdapter, TileLayer, _Tileset2D as Tileset2D} from '@deck.gl/geo-layers';
 import {
   DEFAULT_MAX_STRETCH,
   getProjectedTileIndices,
@@ -18,6 +19,24 @@ type DeckAdapter = typeof sharedTile2DDeckAdapter;
 type TraversalContext = Parameters<DeckAdapter['getTileIndices']>[0];
 type TileContext = Parameters<DeckAdapter['getTileBoundingBox']>[0];
 type TileIndex = ReturnType<DeckAdapter['getTileIndices']>[number];
+
+/** Use deck.gl traversal for DEM tiles. Keep the basemap's projected selection and bounds. */
+export function createDemAdapter(
+  maxStretch = DEFAULT_MAX_STRETCH,
+  tileBounds: SourceTileBounds | null = null
+): Tileset2DAdapter<Viewport> {
+  const projected = getBasemapTilesetAdapter(maxStretch, tileBounds);
+  return {
+    ...tile2DDeckAdapter,
+    getTileIndices(context) {
+      const {viewState, tileSize, extent, minZoom, maxZoom, zoomOffset} = context;
+      if (isProjectedViewport(viewState)) {
+        return projected.getTileIndices({viewState, tileSize, extent, minZoom, maxZoom, zoomOffset});
+      }
+      return filterTileIndicesByBounds(tile2DDeckAdapter.getTileIndices(context), tileBounds);
+    }
+  };
+}
 
 function createBasemapTilesetAdapter(maxStretch: number, tileBounds: SourceTileBounds | null) {
   /** The tiles that cover the view, before the source's `bounds` are applied. */
@@ -100,6 +119,9 @@ export function getBasemapTilesetAdapter(
 
 /** `getBasemapTilesetAdapter` with the default stretch limit. */
 export const basemapTilesetAdapter = getBasemapTilesetAdapter();
+
+/** Default traversal for layers that own their DEM or flat tiles. */
+export const demAdapter = createDemAdapter();
 
 /**
  * A deck.gl `Tileset2D` that also selects Web Mercator tiles in a projected view. Pass it to a
