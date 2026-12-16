@@ -408,6 +408,10 @@ const LABEL_PARAMETERS = {
   depthCompare: 'always',
   // Without this, the deck.gl default writes depth, and a label quad can hide a later map layer.
   depthWriteEnabled: false,
+  // Without a depth test or depth write, the bias changes only `@builtin(position).z`, which the
+  // label shaders do not read. One bias lets all label draws share a WebGPU pipeline; the deck.gl
+  // default bias changes with the layer index.
+  depthBias: 0,
   cullMode: 'none'
 } as const;
 

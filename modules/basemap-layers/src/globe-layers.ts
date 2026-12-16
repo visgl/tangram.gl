@@ -374,7 +374,8 @@ function getBackgroundParameters(mode: BasemapMode) {
   return (
     mode === 'globe'
       ? {depthWriteEnabled: true, depthCompare: 'less-equal', cullMode: 'back'}
-      : {depthCompare: 'always', depthWriteEnabled: false, cullMode: 'none'}
+      : // No depth test or write: one bias lets the backgrounds share a WebGPU pipeline.
+        {depthCompare: 'always', depthWriteEnabled: false, cullMode: 'none', depthBias: 0}
   ) as any;
 }
 
@@ -389,7 +390,16 @@ function getBackgroundParameters(mode: BasemapMode) {
  * that the buildings hide it. It is tested against the extrusions and the globe background only,
  * never against other flat layers, and extrusions draw at high zoom, where tiles lie close enough
  * to the sphere to pass the test against the background.
+ *
+ * On a map, a layer drawn after a deck.gl layer of `insertLayers` is `depthTested` too: the inserted
+ * layer can write depth, with the deck.gl default bias of its layer index. The layer keeps that
+ * default bias, which follows the draw order, so that it draws over the inserted layer.
  */
+/** The deck.gl depth bias step between two layers (`LAYER_DEPTH_BIAS_STEP` in deck.gl). */
+const MAP_FLAT_DEPTH_BIAS = -100;
+/** On a map, all extrusions share one depth bias (see `getTileParameters`). */
+const MAP_EXTRUSION_DEPTH_BIAS = 0;
+
 function getTileParameters(mode: BasemapMode, depthTested = false) {
   if (mode === 'globe' && !depthTested) {
     return {depthCompare: 'always', depthWriteEnabled: false, cullMode: 'back'} as any;
@@ -397,7 +407,13 @@ function getTileParameters(mode: BasemapMode, depthTested = false) {
   return {
     depthWriteEnabled: false,
     depthCompare: 'less-equal',
-    cullMode: mode === 'globe' ? 'back' : 'none'
+    cullMode: mode === 'globe' ? 'back' : 'none',
+    // On a map, only extrusions write depth, and flat layers draw in style order. The deck.gl
+    // default bias changes with the layer index, and on WebGPU the bias is part of the render
+    // pipeline, so each layer compiled its own pipeline. All flat layers share one bias, one step
+    // nearer than the shared extrusion bias, so a flat layer still draws over the roof of an
+    // earlier zero-height extrusion. A layer after an inserted deck.gl layer keeps the default.
+    ...(mode === 'map' && !depthTested && {depthBias: MAP_FLAT_DEPTH_BIAS})
   } as any;
 }
 
@@ -2786,7 +2802,7 @@ function createStyledVectorSubLayer({
       // Back-face culling hides the circles that lie on the globe past its horizon. Billboards face
       // the viewer, so ScatterplotLayer's shader hides those.
       parameters: {
-        ...getTileParameters(mode),
+        ...getTileParameters(mode, depthTested),
         depthCompare: 'less-equal',
         depthWriteEnabled: false
       }
@@ -2796,6 +2812,8 @@ function createStyledVectorSubLayer({
   if (styleLayer.type === 'fill-extrusion') {
     return createExtrusionSubLayers({
       props,
+      mode,
+      depthTested,
       styleLayer,
       features,
       zoom,
@@ -2978,7 +2996,8 @@ function createVectorLayerGroup({
         });
       }
     },
-    parameters: getTileParameters(mode),
+    // On a map, a run is either all before or all after the first inserted layer.
+    parameters: getTileParameters(mode, mode === 'map' && depthTestedFrom === 0),
     // `renderSubLayers` reads `zoom` and the style: regenerate tile sublayers at each style zoom
     // step (evaluation and filters), at fractional layer limits (visibility), and when the style
     // changes. Two styles can share a source id and so this layer's id; deck.gl compares the
@@ -4932,6 +4951,10 @@ function getExtrusionBounds(height: unknown, base: unknown): [number, number] {
 
 type ExtrusionSubLayerOptions = {
   props: any;
+  /** On a map, extrusions share one depth bias. */
+  mode?: BasemapMode;
+  /** On a map, drawn after an inserted deck.gl layer: keeps the default bias (see `getTileParameters`). */
+  depthTested?: boolean;
   styleLayer: BasemapStyleLayer;
   features: any[];
   zoom: number;
@@ -4981,6 +5004,8 @@ function createExtrusionSubLayers(options: ExtrusionSubLayerOptions) {
 function createExtrusionSubLayer(
   {
     props,
+    mode,
+    depthTested,
     styleLayer,
     features,
     zoom,
@@ -5035,6 +5060,9 @@ function createExtrusionSubLayer(
       : mirrored
         ? MIRRORED_PATTERN_EXTRUSION_PARAMETERS
         : PATTERN_EXTRUSION_PARAMETERS;
+  }
+  if (mode === 'map' && !depthTested) {
+    parameters = {...parameters, depthBias: MAP_EXTRUSION_DEPTH_BIAS};
   }
 
   return getTileGeoJsonLayer(props, {
@@ -5554,14 +5582,20 @@ function getStyleLayers({
   );
   const styleLayerIndex = new Map(styleLayers.map((layer, index) => [layer, index]));
 
-  // On a globe, flat layers drawn after an extrusion are depth-tested against the buildings.
+  // On a globe, flat layers drawn after an extrusion are depth-tested against the buildings. On a
+  // map, layers drawn after an inserted deck.gl layer are depth-tested against it with the deck.gl
+  // default bias (see `getTileParameters`).
   const extrusionIndex =
     mode === 'globe'
       ? styleLayers.findIndex(
           layer => layer.type === 'fill-extrusion' && isStyleLayerVisibleAtZoom(layer, zoom)
         )
       : -1;
-  const depthTested = new Set(extrusionIndex >= 0 ? styleLayers.slice(extrusionIndex + 1) : []);
+  const depthTestedFrom =
+    mode === 'globe'
+      ? extrusionIndex >= 0 ? extrusionIndex + 1 : -1
+      : insertions.length > 0 ? insertions[0].index : -1;
+  const depthTested = new Set(depthTestedFrom >= 0 ? styleLayers.slice(depthTestedFrom) : []);
 
   const ownedTilesets = new Map<BasemapSource, SourceTilesetOwner>();
   const ownedDemTilesets = new Map<BasemapSource, DemTilesetOwner>();

@@ -402,7 +402,9 @@ describe('globe draw order', () => {
     }).find((layer: any) => layer.id === 'test-background');
     expect(background.props.parameters).toMatchObject({
       depthCompare: 'always',
-      depthWriteEnabled: false
+      depthWriteEnabled: false,
+      // One bias for all backgrounds, so that they share a WebGPU pipeline.
+      depthBias: 0
     });
   });
 
@@ -539,6 +541,21 @@ describe('globe draw order', () => {
     const {water, boundary, relief, roads} = getExtrusionLayers('map', 15);
     for (const parameters of [water, boundary, relief, roads]) {
       expect(parameters).toMatchObject({depthCompare: 'less-equal', depthWriteEnabled: false});
+    }
+  });
+
+  test('on a map, flat layers share one depth bias nearer than the shared extrusion bias; the globe keeps the deck.gl bias', () => {
+    // On WebGPU the bias is part of the render pipeline. A bias for each layer index gave each
+    // flat layer its own pipeline and shader compile.
+    const map = getExtrusionLayers('map', 15);
+    for (const parameters of [map.water, map.boundary, map.relief, map.reliefTile, map.roads]) {
+      expect(parameters).toMatchObject({depthBias: -100});
+    }
+    // One step farther than the flat layers, so a later road draws over a zero-height roof.
+    expect(map.building).toMatchObject({depthBias: 0});
+    const globe = getExtrusionLayers('globe', 15);
+    for (const parameters of [globe.water, globe.boundary, globe.relief, globe.roads, globe.building]) {
+      expect(parameters).not.toHaveProperty('depthBias');
     }
   });
 });
