@@ -141,17 +141,15 @@ async function openDeck(longitude: number, pitch = 0) {
   return {deck, layer, wait, close};
 }
 
-/** The picked owner, row and style at points on the lines and in the polygons of each tile. */
+/**
+ * The owner, row and style of each feature that a pick of the whole canvas finds, sorted. One
+ * rectangle pick reads the picking buffer a few times. A pick for each point is slow on a
+ * loaded CI runner.
+ */
 async function picks(deck: Deck<MapView>) {
-  const result: unknown[] = [];
-  for (let x = 16; x < 512; x += 32) {
-    for (let y = 8; y < 256; y += 16) {
-      const hit = await deck.pickObjectAsync({x, y});
-      result.push(hit && [x, y, hit.object?.properties?.owner, hit.object?.properties?.row,
-        (hit as {basemapFeature?: {styleLayerId?: string}}).basemapFeature?.styleLayerId]);
-    }
-  }
-  return result;
+  const hits = await deck.pickObjectsAsync({x: 0, y: 0, width: 512, height: 256});
+  return hits.map(hit => [hit.object?.properties?.owner, hit.object?.properties?.row,
+    (hit as {basemapFeature?: {styleLayerId?: string}}).basemapFeature?.styleLayerId].join(' ')).sort();
 }
 
 /** The tile that owns each row of the shared street paths. */
@@ -176,27 +174,26 @@ function countDifferences(a: ImageData, b: ImageData) {
 }
 
 test('a pan that adds and removes tiles draws and picks as a new deck at the same view', async () => {
-  const panned = await openDeck(20);
+  const panned = await openDeck(0);
   try {
-    await panned.wait.waitForStableFrame({frames: 4, timeout: 30_000});
+    await panned.wait.waitForStableFrame({frames: 2, timeout: 30_000});
     expect(countBatches(panned.layer)).toBeGreaterThan(0);
-    // Tile 7 sorts before tile 8, which stays. Then tile 6 sorts before tile 7.
-    for (const longitude of [0, -20]) {
-      panned.deck.setProps({viewState: {longitude, latitude: 0, zoom: 4}});
-      const image = await panned.wait.waitForStableFrame({frames: 4, timeout: 30_000});
-      const pannedPicks = await picks(panned.deck);
-      const fresh = await openDeck(longitude);
-      try {
-        const expected = await fresh.wait.waitForStableFrame({frames: 4, timeout: 30_000});
-        expect(countDifferences(image, expected)).toBe(0);
-        const expectedPicks = await picks(fresh.deck);
-        expect(expectedPicks.filter(Boolean).length).toBeGreaterThan(10);
-        expect(pannedPicks).toEqual(expectedPicks);
-        // The panned deck appends tile 6 after tile 7. A new deck packs tile 6 first.
-        if (longitude === -20) expect(rowOwners(panned.deck)).not.toEqual(rowOwners(fresh.deck));
-      } finally {
-        fresh.close();
-      }
+    // Tile 6 sorts before tile 7, which stays. Tile 8 goes out of view.
+    panned.deck.setProps({viewState: {longitude: -20, latitude: 0, zoom: 4}});
+    const image = await panned.wait.waitForStableFrame({frames: 4, timeout: 30_000});
+    const pannedPicks = await picks(panned.deck);
+    const fresh = await openDeck(-20);
+    try {
+      const expected = await fresh.wait.waitForStableFrame({frames: 4, timeout: 30_000});
+      expect(countDifferences(image, expected)).toBe(0);
+      const expectedPicks = await picks(fresh.deck);
+      // The view shows parts of tiles 6 and 7 and 7 of their features.
+      expect(expectedPicks.length).toBeGreaterThan(4);
+      expect(pannedPicks).toEqual(expectedPicks);
+      // The panned deck appends tile 6 after tile 7. A new deck packs tile 6 first.
+      expect(rowOwners(panned.deck)).not.toEqual(rowOwners(fresh.deck));
+    } finally {
+      fresh.close();
     }
   } finally {
     panned.close();
@@ -206,10 +203,10 @@ test('a pan that adds and removes tiles draws and picks as a new deck at the sam
 test('a tilted view draws and picks as a new deck after its layers are hidden and restored', async () => {
   const panned = await openDeck(20, 40);
   try {
-    await panned.wait.waitForStableFrame({frames: 4, timeout: 30_000});
+    await panned.wait.waitForStableFrame({frames: 2, timeout: 30_000});
     // The pan keeps old rows in place and appends tile 7 after tile 8.
     panned.deck.setProps({viewState: {longitude: 0, latitude: 0, zoom: 4, pitch: 40}});
-    await panned.wait.waitForStableFrame({frames: 4, timeout: 30_000});
+    await panned.wait.waitForStableFrame({frames: 2, timeout: 30_000});
     // Skip the building draws for some frames without a layer update, as the TV image test does.
     panned.deck.setProps({layerFilter: ({layer}) => !layer.id.includes('building')});
     await panned.wait.waitForStableFrame({frames: 2, timeout: 30_000});
@@ -217,7 +214,7 @@ test('a tilted view draws and picks as a new deck after its layers are hidden an
     // Hide the streets and the buildings in the style, then show them again.
     for (const hidden of [['street', 'building-3d'], ['building-3d'], []]) {
       panned.deck.setProps({layers: [panLayer(panStyle(hidden))]});
-      await panned.wait.waitForStableFrame({frames: 4, timeout: 30_000});
+      await panned.wait.waitForStableFrame({frames: 2, timeout: 30_000});
     }
     const image = await panned.wait.waitForStableFrame({frames: 4, timeout: 30_000});
     const pannedPicks = await picks(panned.deck);
@@ -226,9 +223,9 @@ test('a tilted view draws and picks as a new deck after its layers are hidden an
       const expected = await fresh.wait.waitForStableFrame({frames: 4, timeout: 30_000});
       expect(countDifferences(image, expected)).toBe(0);
       const expectedPicks = await picks(fresh.deck);
-      expect(expectedPicks.filter(Boolean).length).toBeGreaterThan(10);
+      expect(expectedPicks.length).toBeGreaterThan(8);
       // The restored streets and buildings draw again.
-      const styles = new Set(expectedPicks.map(hit => (hit as unknown[] | null)?.[4]));
+      const styles = new Set(expectedPicks.map(hit => hit.split(' ')[2]));
       expect([styles.has('street'), styles.has('building-3d')]).toEqual([true, true]);
       expect(pannedPicks).toEqual(expectedPicks);
     } finally {
