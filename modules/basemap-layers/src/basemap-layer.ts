@@ -55,6 +55,7 @@ import {
   getSourceLoadOptions,
   getStyleDefinitionZoomLimits,
   getStyleSourceLayers,
+  getStyleSourceStyleLayers,
   getStyleLayerPropsMap,
   getTilePyramidProps,
   getVectorTileLoader,
@@ -89,6 +90,7 @@ import type {
   ResolvedBasemapStyleLayer
 } from './style-resolver';
 import {GlyphStore} from './glyph-store';
+import {TileBytesLoader} from './tile-task-loader';
 import {getSpriteSources, loadSpriteAtlases} from './sprite';
 import type {SpriteAtlas} from './sprite';
 import type {LabelFontFamily} from './text-font';
@@ -449,6 +451,13 @@ type BasemapLayerState = {
   fillSourceLayers: Map<BasemapSource, Set<string> | null>;
   /** The source layers whose paths line layers and fill outlines draw (see `getPathSourceLayers`). */
   pathSourceLayers: Map<BasemapSource, Set<string> | null>;
+  /** The style layers of each vector source, whose filters the tile worker runs. */
+  sourceStyleLayers: Map<BasemapSource, ResolvedBasemapStyleLayer[]>;
+  /**
+   * Whether the current source caches make their tiles with the tile worker: not while the app
+   * reads tile content with `onTileLoad` or `onViewportLoad` (see `TileFeatures`).
+   */
+  tileTaskEnabled: boolean;
   /** Loading configuration used to construct the current source caches. */
   tileLoadOptions: unknown;
   /** The `projectedMaxStretch` the current source caches select tiles with. */
@@ -574,6 +583,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       tilesetSourceLayers: new Map(),
       fillSourceLayers: new Map(),
       pathSourceLayers: new Map(),
+      sourceStyleLayers: new Map(),
+      tileTaskEnabled: false,
       tileLoadOptions: null,
       tileMaxStretch: null,
       tileFetch: null,
@@ -1199,7 +1210,10 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       this.state.tileLoadOptions !== this.props.loadOptions ||
       this.state.tileFetch !== this.props.fetch ||
       this.state.tileTransformRequest !== transformRequest ||
-      this.state.tileMaxStretch !== this.props.projectedMaxStretch;
+      this.state.tileMaxStretch !== this.props.projectedMaxStretch ||
+      // The tiles of the app's callbacks are arrays of features: a callback added or removed
+      // loads the tiles again.
+      this.state.tileTaskEnabled !== this.isTileTaskEnabled();
     // Tiles decode only the source layers the style draws: a style edit or a labels toggle that
     // changes the layers the loader decodes reloads the source's tiles.
     const sourceLayers = getStyleSourceLayers(style, this.getStyleConfig());
@@ -1246,6 +1260,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     this.state.tileFetch = this.props.fetch;
     this.state.tileTransformRequest = transformRequest;
     this.state.tileMaxStretch = this.props.projectedMaxStretch ?? null;
+    this.state.tileTaskEnabled = this.isTileTaskEnabled();
+    this.state.sourceStyleLayers = getStyleSourceStyleLayers(style, this.getStyleConfig());
     for (const source of sources) {
       if (!this.state.tilesets.has(source)) {
         const loader = new SharedMVTLayer({
@@ -1258,6 +1274,14 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
           )
         });
         loader.context = this.context;
+        // The same requests, with a loader that keeps the tile's bytes for the tile worker.
+        const bytesLoader =
+          source.type === 'vector'
+            ? new SharedMVTLayer({...loader.props, loaders: [TileBytesLoader]} as any)
+            : null;
+        if (bytesLoader) {
+          bytesLoader.context = this.context;
+        }
         const gate = this.state.zoomLoadGate;
         const priority = this.state.tileCenterPriority;
         const loadTile = getVectorTileLoader(source, loader, geoJson, {
@@ -1277,7 +1301,18 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
           sourceLayers: () => this.state.fillSourceLayers.get(source) ?? null,
           pathSourceLayers: () => this.state.pathSourceLayers.get(source) ?? null,
           getPriority: index => priority.getPriority(index)
-        });
+        }, bytesLoader && this.state.tileTaskEnabled
+          ? {
+              // The callbacks of the current props, as when the tileset was made.
+              enabled: () => this.isTileTaskEnabled(),
+              loader: bytesLoader,
+              styleLayers: () => this.state.sourceStyleLayers.get(source) ?? [],
+              zoom: () => {
+                const viewport = ((this.getCurrentLayer() ?? this) as BasemapLayer).context?.viewport;
+                return viewport ? getStyleZoom(viewport) : undefined;
+              }
+            }
+          : undefined);
         const tileset: SharedTileset2D = new SharedTileset2D({
           ...loader._getTilesetOptions(),
           adapter: getZoomGatedAdapter(
@@ -1306,6 +1341,15 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         this.state.tilesetSourceLayers.set(source, sourceLayerKeys.get(source)!);
       }
     }
+  }
+
+  /**
+   * Whether vector tiles are decoded and filtered by the tile worker (see `TileTask`): not when
+   * the app reads tile content, whose features are then arrays, as before.
+   */
+  private isTileTaskEnabled(): boolean {
+    const {onTileLoad, onViewportLoad} = this.getCurrentProps();
+    return !onTileLoad && !onViewportLoad;
   }
 
   /** The label placement, with the interval of the current props. */

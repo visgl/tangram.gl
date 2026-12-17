@@ -134,6 +134,13 @@ export function bindStyleGlobalState(
   boundGlobalStateIds.set(target, ++lastGlobalStateId);
 }
 
+/** The global state bound to `target` (see `bindStyleGlobalState`), if any. */
+export function getBoundGlobalState(
+  target: unknown
+): Readonly<Record<string, unknown>> | undefined {
+  return target && typeof target === 'object' ? boundGlobalStates.get(target) : undefined;
+}
+
 /**
  * A number that changes each time a global state is bound to `target` (see
  * `bindStyleGlobalState`), or 0 without one. Accessors that read `["global-state", ...]` take it

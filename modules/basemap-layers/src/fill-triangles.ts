@@ -86,9 +86,24 @@ function isRings(value: unknown): value is number[][][] {
 }
 
 /**
+ * The polygons of a feature that fills draw: each polygon of a `Polygon` or `MultiPolygon`
+ * geometry. These are the arrays that `GeoJsonLayer` gives its polygon rows as
+ * `geometry.coordinates`.
+ */
+export function getFeatureFillPolygons(feature: any): number[][][][] {
+  const geometry = feature?.geometry;
+  if (geometry?.type === 'Polygon' && isRings(geometry.coordinates)) {
+    return [geometry.coordinates];
+  }
+  if (geometry?.type === 'MultiPolygon' && Array.isArray(geometry.coordinates)) {
+    return geometry.coordinates.filter(isRings);
+  }
+  return [];
+}
+
+/**
  * The polygons of the features of a tile that fills draw: of the features in `sourceLayers`, or of
- * all features when it is null, each polygon of a `Polygon` or `MultiPolygon` geometry. These are
- * the arrays that `GeoJsonLayer` gives its polygon rows as `geometry.coordinates`.
+ * all features when it is null (see `getFeatureFillPolygons`).
  */
 export function getTileFillPolygons(
   features: readonly any[],
@@ -96,19 +111,10 @@ export function getTileFillPolygons(
 ): number[][][][] {
   const polygons: number[][][][] = [];
   for (const feature of features) {
-    const geometry = feature?.geometry;
     if (sourceLayers && !sourceLayers.has(feature?.properties?.layerName)) {
       continue;
     }
-    if (geometry?.type === 'Polygon' && isRings(geometry.coordinates)) {
-      polygons.push(geometry.coordinates);
-    } else if (geometry?.type === 'MultiPolygon' && Array.isArray(geometry.coordinates)) {
-      for (const polygon of geometry.coordinates) {
-        if (isRings(polygon)) {
-          polygons.push(polygon);
-        }
-      }
-    }
+    polygons.push(...getFeatureFillPolygons(feature));
   }
   return polygons;
 }
@@ -301,11 +307,16 @@ const fillTriangles = new WeakMap<object, FillTrianglesEntry>();
 
 /**
  * Keeps the worker's triangles of `polygons`, in the order `flattenFillPolygons` was given them,
- * for the fill sublayers that draw them (see `getFillPolygonData`).
+ * for the fill sublayers that draw them (see `getFillPolygonData`). The triangles of `polygons[i]`
+ * are those of polygon `start + i` of `triangles`.
  */
-export function setFillTriangles(polygons: readonly number[][][][], triangles: FillTriangles): void {
+export function setFillTriangles(
+  polygons: readonly number[][][][],
+  triangles: FillTriangles,
+  start = 0
+): void {
   polygons.forEach((polygon, index) => {
-    fillTriangles.set(polygon, {triangles, index});
+    fillTriangles.set(polygon, {triangles, index: start + index});
   });
 }
 

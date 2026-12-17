@@ -4,6 +4,7 @@
 
 import {getFilterZoom} from './style-accessor';
 import {
+  getBoundGlobalState,
   type StyleEvaluationFeature,
   type StyleFilterCondition,
   type StyleFilterEvaluator,
@@ -12,6 +13,34 @@ import {
   toStyleEvaluationFeature
 } from './style-expression';
 import type {ResolvedBasemapStyleLayer as BasemapStyleLayer} from './style-resolver';
+import {isTileFeatures, type TileFeatures} from './tile-features';
+
+/** A vector tile's content: its features, or the features that the tile worker decoded. */
+export type TileContent = any[] | TileFeatures;
+
+/** The count of features in a tile's content. */
+export function getTileContentLength(content: TileContent): number {
+  return isTileFeatures(content) ? content.featureCount : content.length;
+}
+
+/**
+ * The key of the features that a style layer's filter selects in a tile: style layers with the
+ * same source layer, filter contents (`snapshot`, see `TileFilters.getSnapshot`) and global state
+ * select the same features. The tile worker returns its selections by this key (see `TileTask`).
+ * Undefined for a filter whose global state cannot be sent to a worker.
+ */
+export function getTileFilterKey(styleLayer: BasemapStyleLayer, snapshot: string): string | undefined {
+  let state = '';
+  if (snapshot.includes('"global-state"')) {
+    const globalState = getBoundGlobalState(styleLayer.filter);
+    try {
+      state = JSON.stringify(globalState ?? null);
+    } catch {
+      return undefined;
+    }
+  }
+  return `${styleLayer['source-layer'] ?? ''}\u0000${snapshot}\u0000${state}`;
+}
 
 type FilteredFeatures = {
   /** The filter's contents when the entry was made, so an in-place edit is detected. */
@@ -31,7 +60,7 @@ type FilteredFeatures = {
  * filters that read `["zoom"]`) the integer zoom are unchanged, so a filter edited in place is
  * re-applied, as `compileStyleFilter` recompiles it.
  */
-const filteredFeatureCache = new WeakMap<any[], WeakMap<BasemapStyleLayer, FilteredFeatures>>();
+const filteredFeatureCache = new WeakMap<TileContent, WeakMap<BasemapStyleLayer, FilteredFeatures>>();
 
 /**
  * The features of each tile content by source layer, in tile order, and the content's length when
@@ -83,7 +112,7 @@ export class TileFilters {
    * Starts to filter the content of one tile. Use the returned pass for all style layers of the
    * tile in one render, and do not keep it: it holds data made from the features as they are now.
    */
-  forTile(features: any[]): TileFilterPass {
+  forTile(features: TileContent): TileFilterPass {
     return new TileFilterPass(this, features);
   }
 }
@@ -96,33 +125,43 @@ export class TileFilters {
  */
 export class TileFilterPass {
   private readonly filters: TileFilters;
-  private readonly features: any[];
+  private readonly content: TileContent;
   /** The evaluation features per source layer group, by feature index, made when first read. */
   private evaluationFeatures: Map<any[], (StyleEvaluationFeature | undefined)[]> | null = null;
   /** The results of this pass by source layer, filter zoom and filter contents. */
   private results: Map<string, any[]> | null = null;
+  /**
+   * Per source layer group, per condition key (see `StyleFilterCondition`): the indices of the
+   * features by the value that a condition compares, in tile order. Made when first read.
+   */
+  private conditionIndices: Map<any[], Map<string | null, Map<unknown, number[]>>> | null = null;
 
-  constructor(filters: TileFilters, features: any[]) {
+  constructor(filters: TileFilters, content: TileContent) {
     this.filters = filters;
-    this.features = features;
+    this.content = content;
   }
 
-  /** The features of the tile that `styleLayer` draws at `zoom`, in tile order. */
+  /**
+   * The features of the tile that `styleLayer` draws at `zoom`, in tile order. For a tile that the
+   * tile worker filtered, the worker's selection, else the features that the filter selects here.
+   */
   filter(styleLayer: BasemapStyleLayer, zoom: number): any[] {
-    const {features} = this;
+    const {content} = this;
+    const tileFeatures = isTileFeatures(content) ? content : null;
     const sourceLayer = styleLayer['source-layer'];
     const {filter} = styleLayer;
     if (!sourceLayer && !filter) {
-      return features;
+      return tileFeatures ? tileFeatures.getAll() : (content as any[]);
     }
 
     const filterSnapshot = this.filters.getSnapshot(styleLayer);
     // MapLibre evaluates `["zoom"]` in filters at integer zooms.
     const filterZoom = filterSnapshot.includes('["zoom"]') ? getFilterZoom(zoom) : null;
-    let byStyleLayer = filteredFeatureCache.get(features);
+    const length = getTileContentLength(content);
+    let byStyleLayer = filteredFeatureCache.get(content);
     if (!byStyleLayer) {
       byStyleLayer = new WeakMap();
-      filteredFeatureCache.set(features, byStyleLayer);
+      filteredFeatureCache.set(content, byStyleLayer);
     }
     const cached = byStyleLayer.get(styleLayer);
     if (
@@ -130,20 +169,30 @@ export class TileFilterPass {
       cached.filterSnapshot === filterSnapshot &&
       cached.sourceLayer === sourceLayer &&
       cached.filterZoom === filterZoom &&
-      cached.length === features.length
+      cached.length === length
     ) {
       return cached.features;
     }
 
-    const sourceFeatures = sourceLayer ? getSourceLayerFeatures(features, sourceLayer) : features;
-    const filtered = filter
-      ? this.filterSourceFeatures(sourceFeatures, sourceLayer, filter, filterSnapshot, zoom)
-      : sourceFeatures;
+    let filtered: any[] | null = null;
+    if (tileFeatures) {
+      const key = getTileFilterKey(styleLayer, filterSnapshot);
+      filtered = key === undefined ? null : tileFeatures.getSelection(key, getFilterZoom(zoom));
+    }
+    if (!filtered) {
+      // The worker did not run this filter (a style changed since the tile loaded, or a zoom
+      // outside those it ran): filter all features of the tile here.
+      const features = tileFeatures ? tileFeatures.getAll() : (content as any[]);
+      const sourceFeatures = sourceLayer ? getSourceLayerFeatures(features, sourceLayer) : features;
+      filtered = filter
+        ? this.filterSourceFeatures(sourceFeatures, sourceLayer, filter, filterSnapshot, zoom)
+        : sourceFeatures;
+    }
     byStyleLayer.set(styleLayer, {
       filterSnapshot,
       sourceLayer,
       filterZoom,
-      length: features.length,
+      length,
       features: filtered
     });
     return filtered;
@@ -178,6 +227,66 @@ export class TileFilterPass {
     return filtered;
   }
 
+  /**
+   * The indices of the features of `sourceFeatures` that meet the condition of `conditions` that
+   * the fewest features meet, in tile order. A feature that a condition does not list a value of
+   * does not meet it (`values.includes` and a map compare values in the same way).
+   */
+  private getCandidates(sourceFeatures: any[], conditions: readonly StyleFilterCondition[]): ArrayLike<number> {
+    let best: number[][] = [];
+    let bestCount = Infinity;
+    for (const {key, values} of conditions) {
+      const index = this.getConditionIndex(sourceFeatures, key);
+      const lists: number[][] = [];
+      let count = 0;
+      for (const value of new Set(values)) {
+        const list = index.get(value);
+        if (list) {
+          lists.push(list);
+          count += list.length;
+        }
+      }
+      if (count < bestCount) {
+        best = lists;
+        bestCount = count;
+      }
+    }
+    if (best.length <= 1) {
+      return best[0] ?? [];
+    }
+    const candidates = new Uint32Array(bestCount);
+    let offset = 0;
+    for (const list of best) {
+      candidates.set(list, offset);
+      offset += list.length;
+    }
+    return candidates.sort();
+  }
+
+  /** The indices of the features of `sourceFeatures` by their value for `key`, in tile order. */
+  private getConditionIndex(sourceFeatures: any[], key: string | null): Map<unknown, number[]> {
+    let byKey = this.conditionIndices?.get(sourceFeatures);
+    if (!byKey) {
+      byKey = new Map();
+      (this.conditionIndices ||= new Map()).set(sourceFeatures, byKey);
+    }
+    let index = byKey.get(key);
+    if (!index) {
+      index = new Map();
+      for (let i = 0; i < sourceFeatures.length; i++) {
+        const value = getConditionValue(sourceFeatures[i], key);
+        const list = index.get(value);
+        if (list) {
+          list.push(i);
+        } else {
+          index.set(value, [i]);
+        }
+      }
+      byKey.set(key, index);
+    }
+    return index;
+  }
+
   /** The features that `evaluator` selects, in order. */
   private evaluate(
     sourceFeatures: any[],
@@ -191,7 +300,11 @@ export class TileFilterPass {
       (this.evaluationFeatures ||= new Map()).set(sourceFeatures, evaluationFeatures);
     }
     const filtered: any[] = [];
-    for (let index = 0; index < sourceFeatures.length; index++) {
+    // Only the features that meet the condition with the fewest features can be selected.
+    const candidates = conditions.length > 0 ? this.getCandidates(sourceFeatures, conditions) : null;
+    const count = candidates ? candidates.length : sourceFeatures.length;
+    for (let candidate = 0; candidate < count; candidate++) {
+      const index = candidates ? candidates[candidate] : candidate;
       const feature = sourceFeatures[index];
       if (conditions.length > 0 && !meetsConditions(feature, conditions)) {
         continue;
@@ -209,11 +322,16 @@ export class TileFilterPass {
   }
 }
 
+/** The value of `feature` that a condition with `key` compares (see `StyleFilterCondition`). */
+function getConditionValue(feature: any, key: string | null): unknown {
+  return key === null ? getStyleGeometryTypeName(feature) : feature.properties?.[key];
+}
+
 /** Whether `feature` meets each of `conditions` (see `StyleFilterCondition`). */
 function meetsConditions(feature: any, conditions: readonly StyleFilterCondition[]): boolean {
   for (let index = 0; index < conditions.length; index++) {
     const {key, values} = conditions[index];
-    const value = key === null ? getStyleGeometryTypeName(feature) : feature.properties?.[key];
+    const value = getConditionValue(feature, key);
     if (!values.includes(value)) {
       return false;
     }

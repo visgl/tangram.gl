@@ -64,11 +64,14 @@ not separate worker threads.
 
 The basemap layer packages a stateful GeoJSON task worker next to its entry bundle;
 it keeps source indexes in the worker and falls back to main-thread tiling when
-the worker cannot be used. It also packages two stateless fill task workers.
+the worker cannot be used. It also packages three stateless vector tile task workers.
 In a map view, `fill-task-worker.js` triangulates the fill polygons of vector tiles.
 In a projected view, `projected-fill-task-worker.js` also converts them, and the lines and
 fill outlines, to the view's coordinate reference system; only a projected view starts it, because it includes the
-math.gl projection code. When a worker cannot be used, deck.gl triangulates the fills on the main thread. The terrain examples package a task worker and retain
+math.gl projection code. In a map view, `tile-task-worker.js` also decodes the vector tiles and runs
+the style filters on their features; the main thread makes the objects of the features that the
+style layers draw, when it first uses them. It is not used when the app sets `onTileLoad` or
+`onViewportLoad`, because these callbacks read the decoded features of the tiles. When a worker cannot be used, the tiles are decoded on the main thread and deck.gl triangulates the fills there. The terrain examples package a task worker and retain
 their older worker URL for compatibility. Monaco workers use Monaco's own protocol.
 
 ## Minimal application shape

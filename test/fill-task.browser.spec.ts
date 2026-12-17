@@ -73,3 +73,34 @@ test('the packaged projected worker returns UTM triangles and path positions', a
     await runner.close();
   }
 });
+
+test('the packaged vector tile worker decodes, filters and triangulates a tile', async () => {
+  const {encodeBoxTile} = await import('../modules/basemap-layers/test/fixtures/mvt-test-tile');
+  const {TileTask} = await import('../modules/basemap-layers/src/tile-task');
+  const {MVTLoader} = await import('@loaders.gl/tiles/mvt');
+  const runner = new TaskRunner();
+  try {
+    const resource = await runner.initializeTask({
+      ...TileTask,
+      worker: {
+        url: new URL('/modules/basemap-layers/dist/tile-task-worker.js', location.origin).href,
+        capabilities: TileTask.worker.capabilities
+      }
+    }, {}, {execution: 'worker'});
+    const bytes = encodeBoxTile([-40, -20, 40, 20]).slice().buffer;
+    const result = await resource.runTask({
+      bytes,
+      mvt: {...MVTLoader.options.mvt, coordinates: 'local', tileIndex: {x: 0, y: 0, z: 0}},
+      groups: [{key: 'shapes', sourceLayer: 'shapes', fill: true}],
+      zooms: [0]
+    } as any, transfer);
+    expect(bytes.byteLength).toBe(0);
+    if ('error' in result) throw new Error(result.error);
+    expect(result.count).toBe(1);
+    expect(result.layerNames).toEqual(['shapes']);
+    expect(Array.from(result.selections[0].selections[0])).toEqual([0]);
+    expect(result.fills?.triangles.indices).toHaveLength(6);
+  } finally {
+    await runner.close();
+  }
+});
