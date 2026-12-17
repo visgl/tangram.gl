@@ -44,7 +44,9 @@ test('A tile arrival appends only its rows and keeps the coordinate origin and p
   expect(first).toHaveLength(1);
   expect(getPathDraw(a)).toBe(first[0]);
   const batch = [...batches.current.values()][0];
-  expect(batch.rows[3].geometry.coordinates).toEqual([[[1,0],[2,1]]]);
+  // The origin is the corner of the block of 16 x 16 tiles, at x = 0. Tile 2 moves by 2 tiles.
+  expect(batch.origin).toEqual([0, 0, 0]);
+  expect(batch.rows[3].geometry.coordinates).toEqual([[[2,0],[3,1]]]);
   expect(batch.rows[3].paint[0]).toBe(1);
   const next = batches.collect([a,b,c], shown, isSameProps);
   expect(next).toHaveLength(1);
@@ -113,7 +115,7 @@ test('A replacement changes only the vacant range and leaves the old pick owner 
   const after = [...batches.current.values()][0];
   expect(after.rows).toHaveLength(6);
   expect(after.rows[4]).toBe(before.rows[4]);
-  expect(after.rows[2].geometry.coordinates).toEqual([[3, 0], [3.5, 0.5]]);
+  expect(after.rows[2].geometry.coordinates).toEqual([[4, 0], [4.5, 0.5]]);
   expect(next.props._dataDiff?.(after.rows, cleared.rows)).toEqual([{startRow: 2, endRow: 4}]);
   expect(getPathOwner(first, 3)?.layer).toBe(b);
   expect(getPathOwner(off, 3)).toBeNull();
@@ -310,7 +312,8 @@ test('Implicit outlines share the fill rings, preserve holes and keep the origin
   if (shape.type !== 'Polygon') throw new Error('Expected polygon');
   expect(batch.rows[2].geometry.coordinates).toBe(shape.coordinates);
   expect(batch.rows[3].geometry.coordinates).toHaveLength(2);
-  expect(batch.rows[2].paint).toEqual([0, 32, 0, 1]);
+  // An outline keeps the tile geometry. The paint moves the box from the origin, at x = 0.
+  expect(batch.rows[2].paint).toEqual([0, 64, 0, 1]);
   const [second] = batches.collect([b, c], shown, isSameProps);
   // Tile c takes the vacant range of tile a. Tile b keeps its rows.
   expect(getPathOwner(second, 0)?.object).toBe(c.props.data[0]);
@@ -552,4 +555,49 @@ for (const [kind, make] of [
       expect(drawnTiles(result)).toEqual(drawnTiles(fresh));
     });
   }
+}
+
+/** The rows of each visible tile of a batch, relative to the batch origin, in source order. */
+function rowsByTile(batch: {rows: {geometry: {coordinates: unknown}; paint: number[]}[];
+  slots: {start: number; end: number; source: Layer | null; visible: boolean}[]}) {
+  return batch.slots.filter(slot => slot.source && slot.visible)
+    .map(slot => ({id: slot.source!.id, rows: batch.rows.slice(slot.start, slot.end)
+      .map(row => ({coordinates: row.geometry.coordinates, paint: row.paint}))}))
+    .sort((a, b) => a.id < b.id ? -1 : 1);
+}
+
+for (const [kind, make] of [
+  ['A path', (x: number) => makeTile(x)],
+  ['An implicit outline', (x: number) => implicitTile(x)]
+] as const) {
+  test(`${kind} batch takes its origin from the visible tiles only, as a new pack does`, () => {
+    // The origin changes the float32 rounding of the projected positions. A batch that keeps
+    // the origin of an earlier frame can draw pixels that differ from a new pack.
+    const tiles = new Map([1, 2, 3, 16, 17].map(x => [x, make(x)]));
+    const input = (xs: number[]) => xs.map(x => tiles.get(x)!);
+    const pack = (xs: number[]) => {
+      const fresh = new MapPathBatches();
+      fresh.collect(input(xs), () => true, isSameProps);
+      return [...fresh.current.values()][0];
+    };
+    const batches = new MapPathBatches();
+    batches.collect(input([2, 3]), () => true, isSameProps);
+    const [before] = batches.current.values();
+    // Tile 1 sorts first and changes the first tile. The origin and the rows of tiles 2 and 3 stay.
+    batches.collect(input([1, 2, 3]), () => true, isSameProps);
+    const [after] = batches.current.values();
+    expect(after.origin).toEqual(pack([1, 2, 3]).origin);
+    expect(after.rows.slice(0, 4)).toEqual(before.rows.slice(0, 4));
+    expect(after.rows[0]).toBe(before.rows[0]);
+    expect(rowsByTile(after)).toEqual(rowsByTile(pack([1, 2, 3])));
+    // Hide tile 1. The tiles of the next block of 16 tiles come into view.
+    batches.collect(input([1, 2, 3, 16, 17]), t => t.index.x !== 1, isSameProps);
+    batches.collect(input([1, 3, 16, 17]), t => t.index.x !== 1, isSameProps);
+    expect([...batches.current.values()][0].origin).toEqual(pack([3, 16, 17]).origin);
+    // Tiles 2 and 3 go out of view. The batch moves to the origin of the next block.
+    batches.collect(input([1, 16, 17]), t => t.index.x !== 1, isSameProps);
+    const [moved] = batches.current.values();
+    expect(moved.origin).toEqual([512, 0, 0]);
+    expect(rowsByTile(moved)).toEqual(rowsByTile(pack([16, 17])));
+  });
 }
