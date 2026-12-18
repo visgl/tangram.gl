@@ -155,7 +155,11 @@ async function picks(deck: Deck<MapView>) {
 /** The tile that owns each row of the shared street paths. */
 function rowOwners(deck: Deck<MapView>) {
   const layers: Layer[] = (deck as unknown as {layerManager: {getLayers: () => Layer[]}}).layerManager.getLayers();
-  const batch = layers.find(layer => layer.id.endsWith('-map-path-4-"street"'));
+  // A batch with one drawing layer is not in the tree: its drawing layer is, with the batch as parent.
+  const batch = layers
+    .flatMap(layer => [layer, layer.parent as Layer | null])
+    .find(layer => layer?.id.endsWith('-map-path-4-"street"'));
+  expect(batch).toBeDefined();
   return (batch?.props.data as unknown[] | undefined)?.map((_, i) =>
     (getPathOwner(batch!, i)?.layer.props as {tile?: {id: string}} | undefined)?.tile?.id ?? null);
 }

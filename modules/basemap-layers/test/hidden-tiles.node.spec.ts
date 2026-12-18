@@ -4,6 +4,7 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {describe, expect, test, vi} from 'vitest';
+import {getStyleSubLayers} from './geometry-layers';
 import {getBasemapLayers} from '../src/index.ts';
 
 const STYLE: any = {
@@ -67,7 +68,7 @@ function createTileLayer(tiles: any[]) {
   /** Renders after a `renderSubLayers` update, which clears every tile's sublayers. */
   const renderAfterUpdate = () => {
     tileLayers.clear();
-    return layer.renderLayers();
+    return getStyleSubLayers(layer.renderLayers());
   };
   return {layer, renderSubLayers, renderAfterUpdate, layersOf};
 }
@@ -249,7 +250,7 @@ describe('hidden tiles', () => {
     for (const projectionMode of [WEB_MERCATOR_AUTO_OFFSET, WEB_MERCATOR, WEB_MERCATOR_AUTO_OFFSET]) {
       renderSubLayers.mockClear();
       updateForProjectionMode(layer, projectionMode);
-      const drawn = layer.renderLayers();
+      const drawn = getStyleSubLayers(layer.renderLayers());
       // No tile is regenerated, and both tiles keep their sublayer instances in the layer tree:
       // deck.gl neither finalizes nor initializes a sublayer.
       expect(renderSubLayers.calls).toBe(0);

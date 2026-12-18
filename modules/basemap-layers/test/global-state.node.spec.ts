@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {describe, expect, test} from 'vitest';
+import {getStyleSubLayers} from './geometry-layers';
 import {BasemapLayer} from '../src/basemap-layer';
 import {
   createGlobalStateCache,
@@ -221,7 +222,7 @@ function render(tileLayer: any, state?: any) {
     }
   };
   tileLayer.state.tileLayers.clear();
-  const layers: any[] = tileLayer.renderLayers();
+  const layers: any[] = getStyleSubLayers(tileLayer.renderLayers());
   return {state: tileLayer.state, layers};
 }
 
@@ -354,7 +355,7 @@ describe('a change of global state without a filter that reads it', () => {
     if (!state) {
       result.state.tileset.tiles[0].content = content;
       result.state.tileLayers.clear();
-      return {state: result.state, layers: tileLayer.renderLayers()};
+      return {state: result.state, layers: getStyleSubLayers(tileLayer.renderLayers())};
     }
     return result;
   }

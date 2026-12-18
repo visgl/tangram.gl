@@ -1593,6 +1593,11 @@ class StyledMVTLayer extends SharedMVTLayer {
     tileMapFills?: Map<string, MapTileFills>;
     mapFillLayers?: Map<string, PersistentFillLayer>;
     mapPaths?: MapPathBatches;
+    /**
+     * The last detached `StyledGeoJsonLayer` of each id, which holds the state for the next
+     * layer of that id, as deck.gl moves a matched layer's state (see `detachGeometryLayers`).
+     */
+    geometrySlots?: Map<string, StyledGeoJsonLayer>;
     /** Hidden tiles whose sublayers were kept rather than regenerated, by tile id. */
     staleTiles?: Set<string>;
     /** The tile object each id stood for at the last render (see `forgetRemovedTiles`). */
@@ -1736,11 +1741,70 @@ class StyledMVTLayer extends SharedMVTLayer {
     }
     const sorted = sortTileSubLayers([this.collectMapFills(tiles), ...(layers as (Layer[] | null)[])]);
     const paths = useMapFills ? (this.state.mapPaths ??= new MapPathBatches()) : null;
+    const geometry = paths ? paths.collect(sorted, tile => this.isTileShown(tile), isSameProps) : sorted;
     return [
-      ...(paths ? paths.collect(sorted, tile => this.isTileShown(tile), isSameProps) : sorted),
+      ...this.detachGeometryLayers(geometry),
       ...this.renderHeatmapLayers(tiles),
       ...this.renderLabelLayers(tiles)
     ];
+  }
+
+  /**
+   * Puts the one drawing layer of a `StyledGeoJsonLayer` in the tree in place of that layer. A
+   * composite layer with one child adds a layer that deck.gl matches and updates at each update
+   * and walks at each draw and pick. The `StyledGeoJsonLayer` stays the parent of its drawing
+   * layer, outside the tree: the draw filter and the picking info pass through it as before (see
+   * `_postUpdate`). A layer with more than one drawing layer, or none, stays in the tree.
+   */
+  private detachGeometryLayers(layers: Layer[]): Layer[] {
+    if (!detachesGeometryLayers) {
+      return layers;
+    }
+    const slots = this.state.geometrySlots;
+    const next = new Map<string, StyledGeoJsonLayer>();
+    const result: Layer[] = [];
+    for (const layer of layers) {
+      if (!(layer instanceof StyledGeoJsonLayer) || attachedGeometryLayers.has(layer)) {
+        result.push(layer);
+        continue;
+      }
+      const previous = slots?.get(layer.id);
+      // The same instance has the same props, as in deck.gl, which then renders no new sublayers.
+      let drawn = previous === layer ? detachedGeometryLayers.get(layer) : undefined;
+      if (!drawn) {
+        const rendered = keepsParent(layer) ? [] : tryRenderDetachedGeometryLayers(layer, this, previous);
+        if (rendered.length !== 1) {
+          // deck.gl initializes it, or moves the state of the layer of this id in the tree.
+          attachedGeometryLayers.add(layer);
+          detachedGeometryLayers.delete(layer);
+          result.push(layer);
+          continue;
+        }
+        drawn = [getDetachedDrawingLayer(layer, rendered[0])];
+        detachedGeometryLayers.set(layer, drawn);
+        detachedGeometryParents.set(drawn[0], layer);
+      }
+      next.set(layer.id, layer);
+      result.push(...drawn);
+    }
+    this.state.geometrySlots = next;
+    return result;
+  }
+
+  /**
+   * deck.gl makes this layer the parent of each sublayer. A detached drawing layer keeps its
+   * `StyledGeoJsonLayer` as parent, and that layer gets this one, as in the tree.
+   */
+  protected _postUpdate(updateParams: UpdateParameters<this>, forceUpdate: boolean): void {
+    super._postUpdate(updateParams, forceUpdate);
+    for (const layer of this.getSubLayers()) {
+      const parent = detachedGeometryParents.get(layer);
+      if (parent) {
+        parent.context = this.context;
+        parent.parent = this;
+        layer.parent = parent;
+      }
+    }
   }
 
   /** A map fill has a single clip rectangle per tile. Other views can select different tiles. */
@@ -2304,7 +2368,18 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   static layerName = 'StyledGeoJsonLayer';
 
   get isLoaded(): boolean {
-    return getPathDraw(this)?.isLoaded ?? super.isLoaded;
+    const draw = getPathDraw(this);
+    if (draw) {
+      return draw.isLoaded;
+    }
+    // A detached layer has no deck.gl state. Its drawing layer is in the tree.
+    const detached = detachedGeometryLayers.get(this);
+    return detached ? detached.every(layer => layer.isLoaded) : super.isLoaded;
+  }
+
+  /** The drawing layers, also when they are in the tree in place of this layer. */
+  getSubLayers(): Layer[] {
+    return detachedGeometryLayers.get(this) ?? super.getSubLayers();
   }
 
   static defaultProps = {...GeoJsonLayer.defaultProps, drawsLineStrings: true};
@@ -2489,6 +2564,163 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     }
     return super.shouldRenderSubLayer(subLayerId, data);
   }
+}
+
+/**
+ * The drawing layer of each `StyledGeoJsonLayer` that is not in the deck.gl tree (see
+ * `StyledMVTLayer.detachGeometryLayers`). Only a layer with exactly one drawing layer is detached.
+ */
+const detachedGeometryLayers = new WeakMap<StyledGeoJsonLayer, Layer[]>();
+/** The detached `StyledGeoJsonLayer` that made each drawing layer in this map. */
+const detachedGeometryParents = new WeakMap<Layer, StyledGeoJsonLayer>();
+/** The `StyledGeoJsonLayer` instances with more than one drawing layer, or none. */
+const attachedGeometryLayers = new WeakSet<StyledGeoJsonLayer>();
+/** Whether `StyledMVTLayer` detaches one-child geometry layers (see `setGeometryLayerDetach`). */
+let detachesGeometryLayers = true;
+
+/**
+ * Internal, for tests and measurements: keep every `StyledGeoJsonLayer` in the deck.gl tree, as
+ * before the drawing layers were detached. Set it before the layers are created.
+ */
+export function setGeometryLayerDetach(enabled: boolean): void {
+  detachesGeometryLayers = enabled;
+}
+
+/**
+ * deck.gl keeps an async prop that is given as a URL, a Promise or an async iterable here, until
+ * the internal state of a layer in the tree loads it (see `createProps` in `@deck.gl/core`). Until
+ * then, the prop reads as its default value.
+ */
+const ASYNC_ORIGINAL_PROPS = Symbol.for('asyncPropOriginal');
+
+/**
+ * Whether `layer` must stay in the tree:
+ * - deck.gl resolves some props in the internal state that only a layer in the tree has: an async
+ *   prop given as a URL, a Promise or an async iterable (data, or the sprite URL of a line
+ *   pattern), and the image of an extension (a line pattern or gradient), which the internal state
+ *   makes into a texture for the drawing layers.
+ * - A layer draped on terrain picks fewer pixels of its lines without its parent in the tree (see
+ *   the terrain picking test in `style-terrain.browser.spec.ts`).
+ */
+function keepsParent(layer: StyledGeoJsonLayer): boolean {
+  const props = layer.props as Record<string | symbol, unknown>;
+  const originals = props[ASYNC_ORIGINAL_PROPS] as Record<string, unknown> | undefined;
+  if (originals && Object.keys(originals).length > 0) {
+    return true;
+  }
+  for (const extension of layer.props.extensions) {
+    if ((extension.constructor as {extensionName?: string}).extensionName === 'TerrainExtension') {
+      return true;
+    }
+    const defaults = (extension.constructor as {defaultProps?: Record<string, any>}).defaultProps;
+    for (const name in defaults) {
+      if (defaults[name]?.async && defaults[name].type === 'image' && props[name]) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** deck.gl's data comparison for a matched layer (see `diffDataProps` in `@deck.gl/core`). */
+function getDataChange(
+  props: StyledGeoJsonLayer['props'],
+  oldProps: StyledGeoJsonLayer['props']
+): UpdateParameters<StyledGeoJsonLayer>['changeFlags']['dataChanged'] {
+  const {dataComparator, _dataDiff} = props;
+  const changed = dataComparator
+    ? !dataComparator(props.data, oldProps.data)
+    : props.data !== oldProps.data;
+  if (!changed) {
+    return false;
+  }
+  return (_dataDiff?.(props.data, oldProps.data) as {startRow: number; endRow?: number}[]) ||
+    'A new data container was supplied';
+}
+
+/**
+ * `renderDetachedGeometryLayers`, or no layers if it throws. Then `layer` stays in the tree, where
+ * deck.gl catches the same error for this layer only and reports it with this layer, as before.
+ * An error outside the tree would stop the update of the whole tile layer.
+ */
+function tryRenderDetachedGeometryLayers(
+  layer: StyledGeoJsonLayer,
+  owner: Layer,
+  previous: StyledGeoJsonLayer | undefined
+): Layer[] {
+  try {
+    return renderDetachedGeometryLayers(layer, owner, previous);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The drawing layers of `layer`, made outside the deck.gl tree with the same `GeoJsonLayer`
+ * methods that deck.gl calls: `initializeState`, or the state of `previous`, the last layer of
+ * the same id, then `updateState` and `renderLayers`. The drawing layers get the same props,
+ * extensions, accessors, update triggers and data as in the tree. A composite layer has no
+ * attributes or models, so its extensions have no state to keep.
+ */
+function renderDetachedGeometryLayers(
+  layer: StyledGeoJsonLayer,
+  owner: Layer,
+  previous: StyledGeoJsonLayer | undefined
+): Layer[] {
+  layer.context = owner.context;
+  // `usesNormalizedColors` and the picking chain read the parent.
+  layer.parent = owner;
+  let oldProps: StyledGeoJsonLayer['props'];
+  let dataChanged: UpdateParameters<StyledGeoJsonLayer>['changeFlags']['dataChanged'];
+  if (previous && previous !== layer) {
+    layer.state = previous.state;
+    oldProps = previous.props;
+    dataChanged = getDataChange(layer.props, oldProps);
+  } else {
+    layer.initializeState();
+    oldProps = {} as StyledGeoJsonLayer['props'];
+    dataChanged = 'init';
+  }
+  layer.updateState({
+    props: layer.props,
+    oldProps,
+    context: owner.context,
+    changeFlags: {
+      dataChanged,
+      propsChanged: 'detached',
+      updateTriggersChanged: false,
+      viewportChanged: false,
+      projectionChanged: false,
+      stateChanged: false,
+      extensionsChanged: false,
+      propsOrDataChanged: true,
+      somethingChanged: true
+    }
+  });
+  const rendered = [layer.renderLayers()].flat(Infinity as 1) as (Layer | null | false)[];
+  const layers = rendered.filter((sublayer): sublayer is Layer => Boolean(sublayer));
+  for (const sublayer of layers) {
+    sublayer.parent = layer;
+  }
+  return layers;
+}
+
+/**
+ * The drawing layer of a detached `StyledGeoJsonLayer`, with the draw index that it had in the
+ * tree. deck.gl gives each drawn layer an index (see `layerIndexResolver` in `@deck.gl/core`),
+ * which sets the default depth bias that a globe and an inserted layer use. A drawn composite
+ * layer takes an index too, and its first sublayer takes the next one. Outside the tree, the
+ * parent takes its index without being drawn: `_offset` gives the drawing layer the next index,
+ * as before. A parent with its own `_offset` gave its first sublayer its own index.
+ */
+function getDetachedDrawingLayer(parent: StyledGeoJsonLayer, layer: Layer): Layer {
+  if ((layer.props as {_offset?: number})._offset !== undefined) {
+    return layer;
+  }
+  const offset = Number.isFinite((parent.props as {_offset?: number})._offset) ? 0 : 1;
+  const drawing = layer.clone({_offset: offset} as Partial<Layer['props']>);
+  drawing.parent = parent;
+  return drawing;
 }
 
 /** The prop that hands a tile's previous sublayers, by id, to `renderSubLayers`. */

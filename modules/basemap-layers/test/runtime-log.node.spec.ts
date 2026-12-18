@@ -5,6 +5,7 @@
 /* eslint-disable import/no-extraneous-dependencies */
 import {log} from '@deck.gl/core';
 import {afterEach, describe, expect, test, vi} from 'vitest';
+import {getStyleSubLayers} from './geometry-layers';
 import {getBasemapLayers} from '../src/index.ts';
 
 // A tile of the source has features of `roads` only, so the `water` style layer matches none of
@@ -53,7 +54,7 @@ function renderTile(): unknown[][] {
     tilesetViews: new Map([['default', {isTileVisible: () => true}]])
   };
   const probe = vi.spyOn(log, 'probe');
-  const sublayers = layer.renderLayers().flat().filter(Boolean);
+  const sublayers = getStyleSubLayers(layer.renderLayers().flat().filter(Boolean));
   // The roads draw; the water has no sublayer in this tile.
   expect(sublayers.map((sublayer: any) => sublayer.id)).toEqual(['test-tiles-0-0-12-"roads"']);
   return probe.mock.calls.filter(([, message]) => String(message).startsWith('[BasemapLayer]'));
