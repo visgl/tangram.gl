@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {CompositeLayer} from '@deck.gl/core';
+import {CompositeLayer, WebMercatorViewport} from '@deck.gl/core';
 import {withShadowEnabled} from './shadow-props';
 import {isGlobeViewport} from './is-globe-viewport';
 import {
@@ -788,6 +788,11 @@ type MVTLabelLayerState = {
   /** In a `tiles` layer: each tile's anchors, by tile index, and the tiles they were combined for. */
   tileRows?: Map<string, TileRows>;
   rowTiles?: LabelTile[];
+  /**
+   * In a `tiles` layer: the world box its rows were kept in (see `getLabelRowArea`), or null when
+   * it keeps all rows.
+   */
+  rowArea?: number[] | null;
   iconData?: {rows: LabelRow[]; trigger: string; atlas: SpriteAtlas; data: LabelRow[]};
 };
 
@@ -1162,6 +1167,72 @@ function lngLatToWorld([lng, lat]: number[]): number[] {
 function worldToLngLat([x, y]: number[]): number[] {
   const latitude = (360 / Math.PI) * Math.atan(Math.exp((0.5 - y) * 2 * Math.PI)) - 90;
   return [x * 360 - 180, latitude];
+}
+
+/**
+ * Screen pixels around a map view within which a `tiles` layer keeps its label rows. Placement
+ * places only the symbols that reach within `PLACEMENT_VIEWPORT_PADDING` of the view, so a row
+ * further out can neither draw a label in the view nor hide one: it only costs attribute and
+ * layout work. A label would have to reach over 540 pixels from its anchor to be lost.
+ */
+export const LABEL_ROW_MARGIN = 640;
+
+/**
+ * The layer keeps its rows again when the view with this margin leaves the area kept, or when the
+ * area is larger than the view with twice `LABEL_ROW_MARGIN`, as after a zoom in.
+ */
+const LABEL_ROW_REFRESH_MARGIN = 320;
+
+/**
+ * The Web Mercator world box (`[minX, minY, maxX, maxY]`, `[0, 1]` across the world) of the screen
+ * of a single flat map view with `margin` pixels around it, or null when rows are not filtered: in
+ * a globe, projected or first-person view, with several views, when the margin reaches the horizon
+ * of a pitched view, or when the box crosses the antimeridian.
+ */
+export function getLabelRowArea(
+  viewport: Viewport | undefined,
+  margin: number,
+  viewCount = 1
+): number[] | null {
+  if (
+    viewCount !== 1 ||
+    !(viewport instanceof WebMercatorViewport) ||
+    isGlobeViewport(viewport) ||
+    isProjectedViewport(viewport) ||
+    isGeographicFirstPersonViewport(viewport)
+  ) {
+    return null;
+  }
+  const {width, height, pitch} = viewport;
+  if (pitch > 0) {
+    // Pixels from the center up to the horizon.
+    const horizon =
+      ((height / 2) * viewport.projectionMatrix[5]) / Math.tan((pitch * Math.PI) / 180);
+    if (!(height / 2 + margin < horizon)) {
+      return null;
+    }
+  }
+  const box = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const corner of [
+    [-margin, -margin],
+    [width + margin, -margin],
+    [-margin, height + margin],
+    [width + margin, height + margin]
+  ]) {
+    const [x, y] = lngLatToWorld(viewport.unproject(corner));
+    box[0] = Math.min(box[0], x);
+    box[1] = Math.min(box[1], y);
+    box[2] = Math.max(box[2], x);
+    box[3] = Math.max(box[3], y);
+  }
+  return box.every(Number.isFinite) && box[0] >= 0 && box[2] <= 1 ? box : null;
+}
+
+/** Whether box `outer` holds box `inner`. */
+function containsBox(outer: number[], inner: number[]): boolean {
+  return (
+    outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3]
+  );
 }
 
 /**
@@ -3039,7 +3110,38 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       super.shouldUpdateState(params) ||
       (params.changeFlags.viewportChanged &&
         (isGeographicFirstPersonViewport(params.context.viewport) !== Boolean(this.state.firstPersonText) ||
-          (this.turnsWithLines() && this.getBearingStep(params.context.viewport) !== this.state.bearingStep)))
+          (this.turnsWithLines() && this.getBearingStep(params.context.viewport) !== this.state.bearingStep) ||
+          this.needsRowArea(params.context.viewport)))
+    );
+  }
+
+  /** The number of views of the deck, to which a `tiles` layer's row area applies only when 1. */
+  getViewCount(): number {
+    return this.context?.deck?.getViewports().length ?? 1;
+  }
+
+  /**
+   * Whether a `tiles` layer must keep its rows again for `viewport`: the view with
+   * `LABEL_ROW_REFRESH_MARGIN` leaves the area of the rows kept, the area is larger than the view
+   * with twice `LABEL_ROW_MARGIN`, or the view starts or stops filtering rows.
+   */
+  needsRowArea(viewport: Viewport | undefined = this.context?.viewport): boolean {
+    // A hidden layer keeps its rows until it is shown again, when its props change.
+    if (!this.props.tiles || !this.props.visible || this.state.rowArea === undefined) {
+      return false;
+    }
+    const area = this.state.rowArea;
+    const views = this.getViewCount();
+    const inner = getLabelRowArea(viewport, LABEL_ROW_REFRESH_MARGIN, views);
+    if (!area || !inner) {
+      return Boolean(area) !== Boolean(inner);
+    }
+    const outer = getLabelRowArea(viewport, 2 * LABEL_ROW_MARGIN, views);
+    return (
+      !containsBox(area, inner) ||
+      !outer ||
+      area[2] - area[0] > outer[2] - outer[0] ||
+      area[3] - area[1] > outer[3] - outer[1]
     );
   }
 
@@ -3612,7 +3714,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    */
   updateTileRows(tiles: LabelTile[], geographic: boolean): void {
     const previous = this.state.tileRows || new Map<string, TileRows>();
-    let changed = tiles !== this.state.rowTiles;
+    let changed = tiles !== this.state.rowTiles || this.needsRowArea();
     const next = new Map<string, TileRows>();
     // The font stacks of tiles that wait for their glyphs.
     const waiting = new Set<string>();
@@ -3814,6 +3916,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       if (geographic && isProjectedViewport(this.context?.viewport)) {
         combined = filterRowsOnDrawnTiles(tiles, combined);
       }
+      // Rows far outside the view do no attribute or layout work (see `LABEL_ROW_MARGIN`).
+      const rowArea = geographic
+        ? null
+        : getLabelRowArea(this.context?.viewport, LABEL_ROW_MARGIN, this.getViewCount());
+      if (rowArea) {
+        combined = combined.filter(row => {
+          const [x, y] = (row as {world?: number[]}).world ?? lngLatToWorld(row.position);
+          return x >= rowArea[0] && x <= rowArea[2] && y >= rowArea[1] && y <= rowArea[3];
+        });
+      }
       // A tile shown or hidden without rows of this layer leaves the rows as they are: the same
       // array keeps the sublayers' data, which deck.gl would otherwise update for every row.
       const previousRows = this.state.labelData;
@@ -3822,6 +3934,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         labelData,
         tileRows: next,
         rowTiles: tiles,
+        rowArea,
         anchorKey: undefined
       });
     }
