@@ -3132,16 +3132,20 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     }
     const area = this.state.rowArea;
     const views = this.getViewCount();
-    const inner = getLabelRowArea(viewport, LABEL_ROW_REFRESH_MARGIN, views);
-    if (!area || !inner) {
-      return Boolean(area) !== Boolean(inner);
+    // The same test as `updateTileRows`, so that a view the filter does not apply to keeps its rows.
+    const filters = Boolean(getLabelRowArea(viewport, LABEL_ROW_MARGIN, views));
+    if (!area || !filters) {
+      return Boolean(area) !== filters;
     }
+    const inner = getLabelRowArea(viewport, LABEL_ROW_REFRESH_MARGIN, views);
+    // In a pitched view the wider box can reach the horizon; the area is then not too large.
     const outer = getLabelRowArea(viewport, 2 * LABEL_ROW_MARGIN, views);
     return (
+      !inner ||
       !containsBox(area, inner) ||
-      !outer ||
-      area[2] - area[0] > outer[2] - outer[0] ||
-      area[3] - area[1] > outer[3] - outer[1]
+      Boolean(
+        outer && (area[2] - area[0] > outer[2] - outer[0] || area[3] - area[1] > outer[3] - outer[1])
+      )
     );
   }
 

@@ -148,6 +148,23 @@ describe('label rows of a tiles layer near the view', () => {
     expect(layer.needsRowArea(viewAt())).toBe(true);
   });
 
+  test('a pitched view near the horizon does not keep its rows again at each frame', () => {
+    // At pitch 50 the box with 320 pixels exists and the box with 640 pixels reaches the horizon.
+    const near = viewAt(0, 14, {pitch: 50});
+    expect(getLabelRowArea(near, 320)).not.toBeNull();
+    expect(getLabelRowArea(near, LABEL_ROW_MARGIN)).toBeNull();
+    const {layer: a, state: stateA} = update(near);
+    expect(stateA.rowArea).toBeNull();
+    expect(a.needsRowArea(near)).toBe(false);
+    // At pitch 30 the box with 640 pixels exists and the box with 1,280 pixels does not.
+    const pitched = viewAt(0, 14, {pitch: 30});
+    expect(getLabelRowArea(pitched, 2 * LABEL_ROW_MARGIN)).toBeNull();
+    const {layer: b, state: stateB} = update(pitched);
+    expect(stateB.rowArea).toHaveLength(4);
+    expect(b.needsRowArea(pitched)).toBe(false);
+    expect(b.needsRowArea(viewAt(100, 14, {pitch: 30}))).toBe(false);
+  });
+
   test('a pitched view below the horizon keeps the rows of the box of its screen', () => {
     const pitched = viewAt(0, 14, {pitch: 30, bearing: 20});
     const area = getLabelRowArea(pitched, LABEL_ROW_MARGIN)!;
