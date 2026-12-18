@@ -793,6 +793,11 @@ type MVTLabelLayerState = {
    * it keeps all rows.
    */
   rowArea?: number[] | null;
+  /**
+   * In a `tiles` layer: the first row of the tiles before `rowArea` filters them, whose feature
+   * gives a data-driven `text-font` (see `getFont`), so that a pan does not change the font.
+   */
+  fontRow?: LabelRow;
   iconData?: {rows: LabelRow[]; trigger: string; atlas: SpriteAtlas; data: LabelRow[]};
 };
 
@@ -2069,7 +2074,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    */
   getFont(): LabelFont {
     const textFont = this.getStyleProperty('text-font');
-    const row = this.state?.labelData?.[0] as
+    const row = (this.state?.fontRow ?? this.state?.labelData?.[0]) as
       | (LabelRow & {__source?: {object: FeatureLike}})
       | undefined;
     const value = textFont?.evaluate(getZoomBucket(this.props.zoom || 0), row?.__source?.object);
@@ -2083,7 +2088,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    */
   getFontStack(feature?: FeatureLike): string {
     const textFont = this.getStyleProperty('text-font');
-    const row = this.state?.labelData?.[0] as
+    const row = (this.state?.fontRow ?? this.state?.labelData?.[0]) as
       | (LabelRow & {__source?: {object: FeatureLike}})
       | undefined;
     const value = textFont?.evaluate(
@@ -3920,6 +3925,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       if (geographic && isProjectedViewport(this.context?.viewport)) {
         combined = filterRowsOnDrawnTiles(tiles, combined);
       }
+      const fontRow = combined[0];
       // Rows far outside the view do no attribute or layout work (see `LABEL_ROW_MARGIN`).
       const rowArea = geographic
         ? null
@@ -3939,6 +3945,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         tileRows: next,
         rowTiles: tiles,
         rowArea,
+        fontRow,
         anchorKey: undefined
       });
     }

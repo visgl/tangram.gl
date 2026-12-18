@@ -204,4 +204,33 @@ describe('label rows of a tiles layer near the view', () => {
     // Without padding the same pitch filters, and every corner of the box is in front of the camera.
     expect(getLabelRowArea(padded, LABEL_ROW_MARGIN)).not.toBeNull();
   });
+
+  test('a data-driven text-font keeps the font of the first row of the tiles, also when the filter drops it', () => {
+    const fonts = (dx: number) => (dx === 0 ? 'Font A' : 'Font B');
+    const fontTiles = [
+      {
+        index: TILE,
+        features: OFFSETS.map(dx => ({
+          geometry: {type: 'Point', coordinates: [0.5 + dx / TILE_PIXELS, 0.5]},
+          properties: {name: `p${dx}`, font: fonts(dx)}
+        })),
+        tile: {id: '544-355-10'}
+      }
+    ];
+    const styleLayer = {
+      layout: {
+        'text-field': '{name}',
+        'text-font': ['case', ['==', ['get', 'font'], 'Font A'], ['literal', ['Font A']], ['literal', ['Font B']]]
+      }
+    };
+    const props = {tiles: fontTiles, styleLayer};
+    const state: Record<string, any> = {};
+    const at0 = update(viewAt(), state, props);
+    expect(at0.layer.getFontStack()).toBe('Font A');
+    // At 1,300 pixels the row of offset 0 is dropped; the font stays that of the tiles' first row.
+    const panned = update(viewAt(1300), state, props);
+    expect(names(state)[0]).toBe('p300');
+    expect(panned.layer.getFontStack()).toBe('Font A');
+    expect(panned.layer.getFont()).toEqual(at0.layer.getFont());
+  });
 });
