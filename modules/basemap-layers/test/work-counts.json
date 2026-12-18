@@ -1,0 +1,72 @@
+{
+  "webgl": {
+    "cold": {
+      "pipelines": 20,
+      "shaders": 20,
+      "activeLayers": 79,
+      "drawsPerFrame": 51,
+      "attributeUpdates": 183
+    },
+    "rest": {
+      "pipelines": 0,
+      "shaders": 0,
+      "activeLayers": 79,
+      "drawsPerFrame": 51
+    },
+    "pan": {
+      "pipelines": 0,
+      "shaders": 0,
+      "activeLayers": 79,
+      "drawsPerFrame": 51
+    },
+    "zoom": {
+      "pipelines": 0,
+      "shaders": 0,
+      "activeLayers": 145,
+      "drawsPerFrame": 51,
+      "attributeUpdates": 179
+    },
+    "tilt": {
+      "pipelines": 0,
+      "shaders": 0,
+      "activeLayers": 145,
+      "drawsPerFrame": 51,
+      "attributeUpdates": 0
+    }
+  },
+  "webgpu": {
+    "cold": {
+      "pipelines": 38,
+      "shaders": 25,
+      "activeLayers": 81,
+      "drawsPerFrame": 52,
+      "attributeUpdates": 200
+    },
+    "rest": {
+      "pipelines": 0,
+      "shaders": 0,
+      "activeLayers": 81,
+      "drawsPerFrame": 52
+    },
+    "pan": {
+      "pipelines": 0,
+      "shaders": 0,
+      "activeLayers": 81,
+      "drawsPerFrame": 52
+    },
+    "zoom": {
+      "pipelines": 2,
+      "shaders": 6,
+      "activeLayers": 149,
+      "drawsPerFrame": 53,
+      "attributeUpdates": 215
+    },
+    "tilt": {
+      "pipelines": 0,
+      "shaders": 0,
+      "activeLayers": 149,
+      "drawsPerFrame": 52,
+      "attributeUpdates": 0
+    }
+  }
+}
