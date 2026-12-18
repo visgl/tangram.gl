@@ -59,10 +59,10 @@
   },
   "devDependencies": {
     "@deck.gl/core": "10.0.0-beta.1",
-    "@loaders.gl/core": "5.0.10",
-    "@loaders.gl/tiles": "5.0.10",
+    "@loaders.gl/core": "5.0.11",
+    "@loaders.gl/tiles": "5.0.11",
     "@maplibre/maplibre-gl-style-spec": "26.4.4",
-    "@math.gl/tasks": "5.0.6",
+    "@math.gl/tasks": "5.0.7",
     "@vis.gl/dev-tools": "2.0.0-alpha.8",
     "@vitest/coverage-v8": "^4.0.18",
     "chai": "^4.5.0",
