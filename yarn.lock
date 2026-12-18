@@ -4596,21 +4596,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@math.gl/core@npm:5.0.6, @math.gl/core@npm:^5.0.5, @math.gl/core@npm:^5.0.6, @math.gl/core@npm:~5.0.6":
-  version: 5.0.6
-  resolution: "@math.gl/core@npm:5.0.6"
-  dependencies:
-    "@math.gl/tasks": "npm:5.0.6"
-  peerDependencies:
-    apache-arrow: ">=17.0.0"
-  peerDependenciesMeta:
-    apache-arrow:
-      optional: true
-  checksum: 10c0/9c8d309c99a80d647aca75b50ae5204f2e34108969bdf08297c86805746969ed5b9f8fbd8c4523ce82d131b77f6ac8a3c2b1ca67341bf4884506872c27ef3a6c
-  languageName: node
-  linkType: hard
-
-"@math.gl/core@npm:5.0.7, @math.gl/core@npm:^5.0.7":
+"@math.gl/core@npm:5.0.7, @math.gl/core@npm:^5.0.5, @math.gl/core@npm:^5.0.6, @math.gl/core@npm:^5.0.7, @math.gl/core@npm:~5.0.6":
   version: 5.0.7
   resolution: "@math.gl/core@npm:5.0.7"
   dependencies:
@@ -4636,7 +4622,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@math.gl/earth@npm:^5.0.7":
+"@math.gl/earth@npm:^5.0.7, @math.gl/earth@npm:~5.0.6":
   version: 5.0.7
   resolution: "@math.gl/earth@npm:5.0.7"
   dependencies:
@@ -4646,34 +4632,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@math.gl/earth@npm:~5.0.6":
-  version: 5.0.6
-  resolution: "@math.gl/earth@npm:5.0.6"
-  dependencies:
-    "@math.gl/core": "npm:5.0.6"
-    astronomy-engine: "npm:2.1.19"
-  checksum: 10c0/d9850d39e7a4d652595f063d64efdeee878d1cec908152271118e65a7819ebc640f455ef6dc9112e6603e9d09779e64eb85308749f7e293de00fd135c0aa38ae
-  languageName: node
-  linkType: hard
-
-"@math.gl/geometry@npm:5.0.6, @math.gl/geometry@npm:^5.0.5, @math.gl/geometry@npm:^5.0.6, @math.gl/geometry@npm:~5.0.6":
-  version: 5.0.6
-  resolution: "@math.gl/geometry@npm:5.0.6"
-  dependencies:
-    "@math.gl/core": "npm:5.0.6"
-    cdt2d: "npm:1.0.0"
-    robust-predicates: "npm:^3.0.2"
-    splaytree: "npm:^3.1.0"
-  peerDependencies:
-    apache-arrow: ">=17.0.0"
-  peerDependenciesMeta:
-    apache-arrow:
-      optional: true
-  checksum: 10c0/f3534d8ee1f742a12746a217788ca803d071e4f6b992a679cefb59b3d29eb2a23b78f20694f61f809dc6f8f02b6d44a4c84617a78ad36be51019d824cfac0770
-  languageName: node
-  linkType: hard
-
-"@math.gl/geometry@npm:5.0.7, @math.gl/geometry@npm:^5.0.7":
+"@math.gl/geometry@npm:5.0.7, @math.gl/geometry@npm:^5.0.5, @math.gl/geometry@npm:^5.0.6, @math.gl/geometry@npm:^5.0.7, @math.gl/geometry@npm:~5.0.6":
   version: 5.0.7
   resolution: "@math.gl/geometry@npm:5.0.7"
   dependencies:
@@ -4690,27 +4649,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@math.gl/geospatial@npm:5.0.6, @math.gl/geospatial@npm:^5.0.5, @math.gl/geospatial@npm:^5.0.6, @math.gl/geospatial@npm:~5.0.6":
-  version: 5.0.6
-  resolution: "@math.gl/geospatial@npm:5.0.6"
-  dependencies:
-    "@mapbox/martini": "npm:0.2.0"
-    "@math.gl/core": "npm:5.0.6"
-    "@math.gl/geometry": "npm:5.0.6"
-    "@math.gl/sql": "npm:5.0.6"
-    "@math.gl/tasks": "npm:5.0.6"
-    cdt2d: "npm:1.0.0"
-    robust-predicates: "npm:^3.0.2"
-  peerDependencies:
-    apache-arrow: ">=17.0.0"
-  peerDependenciesMeta:
-    apache-arrow:
-      optional: true
-  checksum: 10c0/ec1053b41f9e63a68aa1a439ac6474ecc2dd8f35f6c5d185b900f351dafe6b6236b92997c415d2d84737f102e678b26340866dd386763ff88d6fec68233340f4
-  languageName: node
-  linkType: hard
-
-"@math.gl/geospatial@npm:^5.0.7":
+"@math.gl/geospatial@npm:5.0.7, @math.gl/geospatial@npm:^5.0.5, @math.gl/geospatial@npm:^5.0.6, @math.gl/geospatial@npm:^5.0.7, @math.gl/geospatial@npm:~5.0.6":
   version: 5.0.7
   resolution: "@math.gl/geospatial@npm:5.0.7"
   dependencies:
@@ -4730,23 +4669,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@math.gl/sql@npm:5.0.6, @math.gl/sql@npm:^5.0.5, @math.gl/sql@npm:^5.0.6, @math.gl/sql@npm:~5.0.6":
-  version: 5.0.6
-  resolution: "@math.gl/sql@npm:5.0.6"
-  dependencies:
-    "@math.gl/core": "npm:5.0.6"
-    "@math.gl/geometry": "npm:5.0.6"
-    "@math.gl/tasks": "npm:5.0.6"
-  peerDependencies:
-    apache-arrow: ">=17.0.0"
-  peerDependenciesMeta:
-    apache-arrow:
-      optional: true
-  checksum: 10c0/5f16dd69fb0a8c851d742c607b30bd4162077e6e36d530b1cf8d325417268be7bf58fb45c11f0ea60a96b3cb9e7505dfba158865fa983574271acd634973a75c
-  languageName: node
-  linkType: hard
-
-"@math.gl/sql@npm:5.0.7, @math.gl/sql@npm:^5.0.7":
+"@math.gl/sql@npm:5.0.7, @math.gl/sql@npm:^5.0.5, @math.gl/sql@npm:^5.0.6, @math.gl/sql@npm:^5.0.7, @math.gl/sql@npm:~5.0.6":
   version: 5.0.7
   resolution: "@math.gl/sql@npm:5.0.7"
   dependencies:
@@ -4759,13 +4682,6 @@ __metadata:
     apache-arrow:
       optional: true
   checksum: 10c0/4a7642f640f539d3aad62cfa37b55c99ad3aff32a1ee8452a71803ceb72d32a75c458dc21a2613b8a9bfa1d4dfd2deca461f26a48c386c9dce1aa1446f78b878
-  languageName: node
-  linkType: hard
-
-"@math.gl/tasks@npm:5.0.6":
-  version: 5.0.6
-  resolution: "@math.gl/tasks@npm:5.0.6"
-  checksum: 10c0/39f7ac8cdb6377b7a4a9d6e3163ce2c85b4aa9c89fee8d2978192e9099d6fd886b619cdc18929ed1454cbc80f4ec8ab99ed74ff486a3ad2a6530a8ed01c4fe10
   languageName: node
   linkType: hard
 
@@ -6741,10 +6657,10 @@ __metadata:
     "@mapbox/tiny-sdf": "npm:^2.0.5"
     "@maplibre/geojson-vt": "npm:^6.1.2"
     "@maplibre/maplibre-gl-style-spec": "npm:^24.8.1"
-    "@math.gl/core": "npm:5.0.6"
-    "@math.gl/geometry": "npm:5.0.6"
-    "@math.gl/geospatial": "npm:5.0.6"
-    "@math.gl/tasks": "npm:5.0.6"
+    "@math.gl/core": "npm:5.0.7"
+    "@math.gl/geometry": "npm:5.0.7"
+    "@math.gl/geospatial": "npm:5.0.7"
+    "@math.gl/tasks": "npm:5.0.7"
     "@tangram.gl/map-utils": "workspace:*"
     "@turf/polygon-to-line": "npm:^6.0.3"
     "@vis.gl/dev-tools": "npm:2.0.0-alpha.8"
@@ -6779,7 +6695,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@tangram.gl/tangram-layers@workspace:modules/tangram-layers"
   dependencies:
-    "@math.gl/geometry": "npm:5.0.6"
+    "@math.gl/geometry": "npm:5.0.7"
     "@tangram.gl/map-utils": "workspace:*"
     "@tangram.gl/tangram-renderer": "workspace:^"
     "@vis.gl/dev-tools": "npm:2.0.0-alpha.8"
@@ -6790,8 +6706,8 @@ __metadata:
     "@deck.gl/mesh-layers": 10.0.0-beta.1
     "@luma.gl/core": 10.0.6
     "@luma.gl/engine": 10.0.6
-    "@math.gl/core": 5.0.6
-    "@math.gl/geospatial": 5.0.6
+    "@math.gl/core": 5.0.7
+    "@math.gl/geospatial": 5.0.7
     mjolnir.js: ^3.1.0
   peerDependenciesMeta:
     "@deck.gl/mesh-layers":
@@ -6809,10 +6725,10 @@ __metadata:
     "@luma.gl/core": "npm:10.0.6"
     "@luma.gl/shaders": "npm:10.0.6"
     "@mapbox/vector-tile": "npm:1.3.0"
-    "@math.gl/core": "npm:5.0.6"
-    "@math.gl/geometry": "npm:5.0.6"
-    "@math.gl/geospatial": "npm:5.0.6"
-    "@math.gl/tasks": "npm:5.0.6"
+    "@math.gl/core": "npm:5.0.7"
+    "@math.gl/geometry": "npm:5.0.7"
+    "@math.gl/geospatial": "npm:5.0.7"
+    "@math.gl/tasks": "npm:5.0.7"
     "@tangram.gl/map-utils": "workspace:*"
     core-js: "npm:^3.39.0"
     csscolorparser: "npm:1.0.3"
@@ -6828,7 +6744,7 @@ __metadata:
     topojson-client: "https://github.com/tangrams/topojson-client.git#read-only"
     zod: "npm:^4.1.12"
   peerDependencies:
-    "@math.gl/geospatial": 5.0.6
+    "@math.gl/geospatial": 5.0.7
   languageName: unknown
   linkType: soft
 
@@ -7493,7 +7409,7 @@ __metadata:
     "@luma.gl/core": "npm:10.0.6"
     "@luma.gl/engine": "npm:10.0.6"
     "@luma.gl/shaders": "npm:10.0.6"
-    "@math.gl/core": "npm:5.0.6"
+    "@math.gl/core": "npm:5.0.7"
     "@tangram.gl/tangram-layers": "workspace:^"
     "@tangram.gl/tangram-renderer": "workspace:^"
     maplibre-gl: "npm:6.13.0"
@@ -7509,8 +7425,8 @@ __metadata:
     "@luma.gl/core": "npm:10.0.6"
     "@luma.gl/engine": "npm:10.0.6"
     "@luma.gl/shaders": "npm:10.0.6"
-    "@math.gl/core": "npm:5.0.6"
-    "@math.gl/geospatial": "npm:5.0.6"
+    "@math.gl/core": "npm:5.0.7"
+    "@math.gl/geospatial": "npm:5.0.7"
     "@tangram.gl/tangram-layers": "workspace:^"
     "@tangram.gl/tangram-renderer": "workspace:^"
     mjolnir.js: "npm:^3.1.0"
@@ -7532,10 +7448,10 @@ __metadata:
     "@luma.gl/core": "npm:10.0.6"
     "@luma.gl/engine": "npm:10.0.6"
     "@luma.gl/shaders": "npm:10.0.6"
-    "@math.gl/core": "npm:5.0.6"
-    "@math.gl/geometry": "npm:5.0.6"
-    "@math.gl/geospatial": "npm:5.0.6"
-    "@math.gl/tasks": "npm:5.0.6"
+    "@math.gl/core": "npm:5.0.7"
+    "@math.gl/geometry": "npm:5.0.7"
+    "@math.gl/geospatial": "npm:5.0.7"
+    "@math.gl/tasks": "npm:5.0.7"
     "@tangram.gl/tangram-layers": "workspace:^"
     "@tangram.gl/tangram-renderer": "workspace:^"
     "@vis.gl/dev-tools": "npm:2.0.0-alpha.8"
@@ -7560,7 +7476,7 @@ __metadata:
     "@luma.gl/core": "npm:10.0.6"
     "@luma.gl/engine": "npm:10.0.6"
     "@luma.gl/shaders": "npm:10.0.6"
-    "@math.gl/core": "npm:5.0.6"
+    "@math.gl/core": "npm:5.0.7"
     "@mediapipe/tasks-vision": "npm:0.10.22-rc.20250304"
     "@tangram.gl/tangram-layers": "workspace:^"
     "@tangram.gl/tangram-renderer": "workspace:^"
@@ -8474,7 +8390,7 @@ __metadata:
     "@luma.gl/core": "npm:10.0.6"
     "@luma.gl/engine": "npm:10.0.6"
     "@luma.gl/shaders": "npm:10.0.6"
-    "@math.gl/geospatial": "npm:5.0.6"
+    "@math.gl/geospatial": "npm:5.0.7"
     "@tangram.gl/basemap-layers": "workspace:*"
     maplibre-gl: "npm:6.4.1"
     vite: "npm:^7.3.1"
@@ -19305,8 +19221,8 @@ __metadata:
   dependencies:
     "@deck.gl/core": "npm:10.0.0-beta.1"
     "@deck.gl/layers": "npm:10.0.0-beta.1"
-    "@math.gl/core": "npm:5.0.6"
-    "@math.gl/geospatial": "npm:5.0.6"
+    "@math.gl/core": "npm:5.0.7"
+    "@math.gl/geospatial": "npm:5.0.7"
     "@tangram.gl/basemap-layers": "workspace:*"
     vite: "npm:^7.3.1"
   languageName: unknown
@@ -19320,7 +19236,7 @@ __metadata:
     "@loaders.gl/core": "npm:5.0.11"
     "@loaders.gl/tiles": "npm:5.0.11"
     "@maplibre/maplibre-gl-style-spec": "npm:26.4.4"
-    "@math.gl/tasks": "npm:5.0.6"
+    "@math.gl/tasks": "npm:5.0.7"
     "@vis.gl/dev-tools": "npm:2.0.0-alpha.8"
     "@vitest/coverage-v8": "npm:^4.0.18"
     chai: "npm:^4.5.0"

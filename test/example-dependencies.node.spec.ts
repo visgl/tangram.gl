@@ -48,7 +48,7 @@ test.each(globSync(['package.json', 'modules/*/package.json', 'examples/**/packa
     '@deck.gl-community/': '10.0.0-alpha.4',
     '@luma.gl/': '10.0.6',
     '@loaders.gl/': '5.0.11',
-    '@math.gl/': '5.0.6'
+    '@math.gl/': '5.0.7'
   };
   for (const section of ['dependencies', 'devDependencies', 'peerDependencies']) {
     for (const [name, version] of Object.entries(manifest[section] || {})) {

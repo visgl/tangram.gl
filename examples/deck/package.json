@@ -23,7 +23,7 @@
     "@luma.gl/core": "10.0.6",
     "@luma.gl/engine": "10.0.6",
     "@luma.gl/shaders": "10.0.6",
-    "@math.gl/core": "5.0.6",
+    "@math.gl/core": "5.0.7",
     "@tangram.gl/tangram-layers": "workspace:^",
     "@tangram.gl/tangram-renderer": "workspace:^",
     "maplibre-gl": "6.13.0",
