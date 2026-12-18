@@ -194,4 +194,81 @@ describe('flat path dash distances', () => {
       expect(result.value).toBe(false);
     }
   });
+  test('a switch from a globe viewport to Web Mercator calculates the distances again', () => {
+    const globe = new GlobeViewport({width: 512, height: 640, longitude: -122.4267, latitude: 37.7598, zoom: 11.5});
+    const views = [globe, VIEWS[0], VIEWS[2]];
+    const expected = route(views, {}, PathLayer);
+    const actual = route(views);
+    // The first Web Mercator view calculates again. Only the last move is skipped.
+    expect(actual.calls).toBe(expected.calls - 1);
+    expect(actual.values).toEqual(expected.values);
+    expect(actual.values[1]).toEqual(freshValues(VIEWS[0]));
+  });
+
+  // Each prop change goes through the PathLayer update, also when the view moves in the same frame.
+  test.each([
+    ['data', {data: [...PATHS, [[0.2, 0.2], [0.4, 0.7]]]}],
+    ['getDashArray', {getDashArray: [4, 1]}],
+    ['dashJustified', {dashJustified: true}],
+    ['getPath and its update trigger', {getPath: (path: number[][]) => path.slice().reverse(), updateTriggers: {getPath: 1}}],
+    ['coordinateSystem', {coordinateSystem: 'lnglat', coordinateOrigin: [0, 0, 0], modelMatrix: null,
+      data: PATHS.map(path => path.map(([x, y]) => [-122.43 + x * 0.02, 37.75 + y * 0.02]))}],
+    ['modelMatrix', {modelMatrix: MODEL_MATRIX.map((v, i) => (i === 0 || i === 5 ? v * 2 : v))}],
+    ['coordinateOrigin', {coordinateOrigin: [ORIGIN[0] + TILE_SIZE, ORIGIN[1], 0]}],
+    ['wrapLongitude', {wrapLongitude: true}],
+    ['billboard', {billboard: true}],
+    ['widthUnits', {widthUnits: 'meters'}]
+  ] as [string, Record<string, unknown>][])('a change of %s updates as in PathLayer', (_name, change) => {
+    const run = (Layer: unknown) => {
+      const calculate = vi.spyOn(DASH_PROTOTYPE, 'calculateDashMetrics');
+      const values: number[][] = [];
+      testLayer({
+        Layer: Layer as any,
+        device,
+        viewport: VIEWS[0],
+        draw: true,
+        onError: error => {
+          throw error;
+        },
+        testCases: [
+          {title: 'first', props: props()},
+          {title: 'moved', updateProps: {}, viewport: VIEWS[2]},
+          {
+            title: 'changed',
+            updateProps: change,
+            viewport: VIEWS[3],
+            onAfterUpdate: ({layer}: {layer: any}) => {
+              values.push(dashValues(layer));
+            }
+          }
+        ] as any
+      });
+      const calls = calculate.mock.calls.length;
+      calculate.mockRestore();
+      return {calls, values};
+    };
+    const expected = run(PathLayer);
+    const actual = run(DrapedPathLayer);
+    // The branch skips the calculation of the 'moved' case only.
+    expect(actual.calls).toBe(expected.calls - 1);
+    expect(actual.values).toEqual(expected.values);
+  });
+
+  test('a change of the extension list updates as in PathLayer', () => {
+    const shouldUpdate = vi.spyOn(PathLayer.prototype, 'updateState');
+    testLayer({
+      Layer: DrapedPathLayer as any,
+      device,
+      viewport: VIEWS[0],
+      draw: true,
+      onError: error => {
+        throw error;
+      },
+      testCases: [
+        {title: 'first', props: props()},
+        {title: 'no dash', updateProps: {extensions: []}, viewport: VIEWS[2]}
+      ] as any
+    });
+    expect(shouldUpdate).toHaveBeenCalledTimes(2);
+  });
 });

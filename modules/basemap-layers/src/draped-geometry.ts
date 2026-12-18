@@ -11,6 +11,8 @@ type DrawOptions = Parameters<Layer['draw']>[0];
 type FlatPathState = {
   /** Whether every tessellated position has z = 0. Set after each geometry change. */
   flatPaths?: boolean;
+  /** Whether the last update ran in a Web Mercator viewport. Distances from another view differ. */
+  mercatorUpdate?: boolean;
   pathTesselator?: {get(name: string): ArrayLike<number> | null | undefined};
   subdivisionStep?: number;
   pathProjectionScale?: unknown;
@@ -80,6 +82,7 @@ export class DrapedPathLayer extends PathLayer {
     super.updateState(params);
     const {changeFlags} = params;
     const state = this.state as FlatPathState;
+    state.mercatorUpdate = this.context.viewport instanceof WebMercatorViewport;
     if (state.flatPaths === undefined || changeFlags.dataChanged || changeFlags.propsChanged ||
       changeFlags.updateTriggersChanged || changeFlags.extensionsChanged) {
       state.flatPaths = hasFlatPositions(state.pathTesselator?.get('positions'));
@@ -90,7 +93,8 @@ export class DrapedPathLayer extends PathLayer {
   private keepsDashDistances(): boolean {
     const {props} = this;
     const data = props.data as {attributes?: unknown} | null;
-    return Boolean((this.state as FlatPathState).flatPaths) &&
+    const state = this.state as FlatPathState;
+    return Boolean(state.flatPaths && state.mercatorUpdate) &&
       this.context.viewport instanceof WebMercatorViewport &&
       props.coordinateSystem === 'cartesian' && !props.wrapLongitude && !data?.attributes &&
       keepsFlat(props.modelMatrix as ArrayLike<number> | null) &&
