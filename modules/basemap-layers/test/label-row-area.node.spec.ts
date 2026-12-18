@@ -233,4 +233,26 @@ describe('label rows of a tiles layer near the view', () => {
     expect(panned.layer.getFontStack()).toBe('Font A');
     expect(panned.layer.getFont()).toEqual(at0.layer.getFont());
   });
+
+  test('a pan extends the kept area ahead of the view, so that the rows change less often', () => {
+    const {state} = update(viewAt());
+    // A pan east out of the first area: the new area takes two margins on the east side.
+    const {layer} = update(viewAt(400), state);
+    const width = state.rowArea[2] - state.rowArea[0];
+    const plain = getLabelRowArea(viewAt(400), LABEL_ROW_MARGIN)!;
+    expect(state.rowArea[0]).toBeCloseTo(plain[0], 12);
+    expect(state.rowArea[2]).toBeGreaterThan(plain[2]);
+    expect(width).toBeCloseTo(((WIDTH + 3 * LABEL_ROW_MARGIN) / (WIDTH + 2 * LABEL_ROW_MARGIN)) * (plain[2] - plain[0]), 9);
+    // 900 more pixels east still need no new rows; 1,000 do.
+    expect(layer.needsRowArea(viewAt(1300))).toBe(false);
+    expect(layer.needsRowArea(viewAt(1400))).toBe(true);
+  });
+
+  test('a tile change keeps the kept area while it holds the view', () => {
+    const {state} = update(viewAt());
+    const area = state.rowArea;
+    update(viewAt(200), state, {tiles: [...tiles]});
+    expect(state.rowArea).toBe(area);
+    expect(names(state)).toEqual(['p0', 'p300', 'p700']);
+  });
 });

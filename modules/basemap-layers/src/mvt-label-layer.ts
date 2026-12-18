@@ -1208,6 +1208,25 @@ export function getLabelRowArea(
   ) {
     return null;
   }
+  // Every label layer checks the same viewport at each frame: calculate each box once.
+  let boxes = rowAreas.get(viewport);
+  if (!boxes) {
+    boxes = new Map();
+    rowAreas.set(viewport, boxes);
+  }
+  let area = boxes.get(margin);
+  if (area === undefined) {
+    area = getViewportBox(viewport, margin);
+    boxes.set(margin, area);
+  }
+  return area;
+}
+
+/** The label row area boxes of each viewport, by margin (see `getLabelRowArea`). */
+const rowAreas = new WeakMap<Viewport, Map<number, number[] | null>>();
+
+/** `getLabelRowArea` of a flat Web Mercator viewport, not cached. */
+function getViewportBox(viewport: WebMercatorViewport, margin: number): number[] | null {
   const {width, height} = viewport;
   const m = viewport.pixelProjectionMatrix;
   const box = [Infinity, Infinity, -Infinity, -Infinity];
@@ -3120,6 +3139,35 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     );
   }
 
+  /**
+   * The area a `tiles` layer keeps its rows in for the current view: the view with
+   * `LABEL_ROW_MARGIN`. When the view has moved out of the last area, as in a pan, the area also
+   * takes a second margin on each side the view moves to, so that the rows change about every 960
+   * pixels of a pan, not every 320.
+   */
+  getNextRowArea(): number[] | null {
+    const viewport = this.context?.viewport;
+    const views = this.getViewCount();
+    const area = getLabelRowArea(viewport, LABEL_ROW_MARGIN, views);
+    const previous = this.state.rowArea;
+    if (!area || !previous) {
+      return area;
+    }
+    const inner = getLabelRowArea(viewport, LABEL_ROW_REFRESH_MARGIN, views);
+    const ahead = getLabelRowArea(viewport, 2 * LABEL_ROW_MARGIN, views);
+    if (!inner || !ahead || containsBox(previous, inner)) {
+      return area;
+    }
+    const dx = area[0] + area[2] - previous[0] - previous[2];
+    const dy = area[1] + area[3] - previous[1] - previous[3];
+    const box = [...area];
+    if (dx > 0) box[2] = ahead[2];
+    if (dx < 0) box[0] = ahead[0];
+    if (dy > 0) box[3] = ahead[3];
+    if (dy < 0) box[1] = ahead[1];
+    return box;
+  }
+
   /** The number of views of the deck, to which a `tiles` layer's row area applies only when 1. */
   getViewCount(): number {
     return this.context?.deck?.getViewports().length ?? 1;
@@ -3723,7 +3771,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    */
   updateTileRows(tiles: LabelTile[], geographic: boolean): void {
     const previous = this.state.tileRows || new Map<string, TileRows>();
-    let changed = tiles !== this.state.rowTiles || this.needsRowArea();
+    const newRowArea = this.needsRowArea();
+    let changed = tiles !== this.state.rowTiles || newRowArea;
     const next = new Map<string, TileRows>();
     // The font stacks of tiles that wait for their glyphs.
     const waiting = new Set<string>();
@@ -3927,9 +3976,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       }
       const fontRow = combined[0];
       // Rows far outside the view do no attribute or layout work (see `LABEL_ROW_MARGIN`).
+      // A tile change keeps the area while it holds the view (see `needsRowArea`), so that the
+      // rows of the other tiles stay the same.
       const rowArea = geographic
         ? null
-        : getLabelRowArea(this.context?.viewport, LABEL_ROW_MARGIN, this.getViewCount());
+        : newRowArea || this.state.rowArea === undefined
+          ? this.getNextRowArea()
+          : this.state.rowArea;
       if (rowArea) {
         combined = combined.filter(row => {
           const [x, y] = (row as {world?: number[]}).world ?? lngLatToWorld(row.position);
