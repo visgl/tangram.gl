@@ -2,10 +2,37 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {Layer} from '@deck.gl/core';
+import {WebMercatorViewport} from '@deck.gl/core';
+import type {Layer, UpdateParameters} from '@deck.gl/core';
 import {PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
 
 type DrawOptions = Parameters<Layer['draw']>[0];
+
+type FlatPathState = {
+  /** Whether every tessellated position has z = 0. Set after each geometry change. */
+  flatPaths?: boolean;
+  pathTesselator?: {get(name: string): ArrayLike<number> | null | undefined};
+  subdivisionStep?: number;
+  pathProjectionScale?: unknown;
+};
+
+/** Whether all z values of the tessellated positions (x, y, z per vertex) are zero. */
+function hasFlatPositions(positions: ArrayLike<number> | null | undefined): boolean {
+  if (!positions) {
+    return false;
+  }
+  for (let i = 2; i < positions.length; i += 3) {
+    if (positions[i] !== 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Whether a model matrix keeps z = 0 for each position with z = 0. */
+function keepsFlat(modelMatrix: ArrayLike<number> | null | undefined): boolean {
+  return !modelMatrix || (modelMatrix[2] === 0 && modelMatrix[6] === 0 && modelMatrix[14] === 0);
+}
 
 /** A draped vector layer writes its color in the terrain cover pass. */
 export function skipsDrapedGeometry(layer: Layer, options: DrawOptions): boolean {
@@ -22,6 +49,53 @@ export function skipsDrapedGeometry(layer: Layer, options: DrawOptions): boolean
 
 export class DrapedPathLayer extends PathLayer {
   static layerName = 'DrapedPathLayer';
+
+  /**
+   * A path-mode dash (`PathStyleExtension({dashMode: 'path'})`) stores the distance along each
+   * path. In a Web Mercator viewport at zoom 12 and more, deck.gl calculates it again for every
+   * path when the view center or zoom changes. For flat Cartesian paths that is not necessary:
+   * the common space scales x and y by 1, so a translation of the origin keeps each distance,
+   * and the z scale has no effect when all z values are 0. Below zoom 12 deck.gl uses the exact
+   * projection, which also gives the same distances. Keep the distances when only the viewport
+   * changed. Every other change uses the PathLayer update.
+   */
+  shouldUpdateState(params: UpdateParameters<this>): boolean {
+    if (!super.shouldUpdateState(params)) {
+      return false;
+    }
+    const {changeFlags} = params;
+    const state = this.state as FlatPathState;
+    if (changeFlags.propsOrDataChanged || changeFlags.extensionsChanged || !this.keepsDashDistances() ||
+      state.subdivisionStep !== this.getSubdivisionStep()) {
+      return true;
+    }
+    // Record the new viewport key. A later prop update then compares with this viewport and
+    // does not calculate the distances again for a viewport change that it did not see.
+    state.pathProjectionScale = (this as unknown as {getPathProjectionScale(viewport: unknown): unknown})
+      .getPathProjectionScale(this.context.viewport);
+    return false;
+  }
+
+  updateState(params: UpdateParameters<this>) {
+    super.updateState(params);
+    const {changeFlags} = params;
+    const state = this.state as FlatPathState;
+    if (state.flatPaths === undefined || changeFlags.dataChanged || changeFlags.propsChanged ||
+      changeFlags.updateTriggersChanged || changeFlags.extensionsChanged) {
+      state.flatPaths = hasFlatPositions(state.pathTesselator?.get('positions'));
+    }
+  }
+
+  /** Whether the dash distances of this layer stay the same for any Web Mercator viewport. */
+  private keepsDashDistances(): boolean {
+    const {props} = this;
+    const data = props.data as {attributes?: unknown} | null;
+    return Boolean((this.state as FlatPathState).flatPaths) &&
+      this.context.viewport instanceof WebMercatorViewport &&
+      props.coordinateSystem === 'cartesian' && !props.wrapLongitude && !data?.attributes &&
+      keepsFlat(props.modelMatrix as ArrayLike<number> | null) &&
+      Boolean(this.getAttributeManager()?.getAttributes().instanceDashOffsets);
+  }
 
   draw(options: DrawOptions) {
     if (!skipsDrapedGeometry(this, options)) {
