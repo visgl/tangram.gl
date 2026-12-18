@@ -65,9 +65,9 @@
     "test-build-worker": "node scripts/build.mjs --test-worker"
   },
   "devDependencies": {
-    "@loaders.gl/core": "5.0.10",
-    "@loaders.gl/documents": "5.0.10",
-    "@loaders.gl/tiles": "5.0.10",
+    "@loaders.gl/core": "5.0.11",
+    "@loaders.gl/documents": "5.0.11",
+    "@loaders.gl/tiles": "5.0.11",
     "@math.gl/geospatial": "5.0.6",
     "@tangram.gl/map-utils": "workspace:*",
     "esbuild": "^0.28.1"
