@@ -1772,7 +1772,7 @@ class StyledMVTLayer extends SharedMVTLayer {
       // The same instance has the same props, as in deck.gl, which then renders no new sublayers.
       let drawn = previous === layer ? detachedGeometryLayers.get(layer) : undefined;
       if (!drawn) {
-        const rendered = keepsParent(layer) ? [] : renderDetachedGeometryLayers(layer, this, previous);
+        const rendered = keepsParent(layer) ? [] : tryRenderDetachedGeometryLayers(layer, this, previous);
         if (rendered.length !== 1) {
           // deck.gl initializes it, or moves the state of the layer of this id in the tree.
           attachedGeometryLayers.add(layer);
@@ -2587,17 +2587,25 @@ export function setGeometryLayerDetach(enabled: boolean): void {
 }
 
 /**
+ * deck.gl keeps an async prop that is given as a URL, a Promise or an async iterable here, until
+ * the internal state of a layer in the tree loads it (see `createProps` in `@deck.gl/core`). Until
+ * then, the prop reads as its default value.
+ */
+const ASYNC_ORIGINAL_PROPS = Symbol.for('asyncPropOriginal');
+
+/**
  * Whether `layer` must stay in the tree:
- * - deck.gl resolves some props in the internal state that only a layer in the tree has: data
- *   that is not loaded yet, and the image of an extension (a line pattern or gradient), which the
- *   internal state makes into a texture for the drawing layers.
+ * - deck.gl resolves some props in the internal state that only a layer in the tree has: an async
+ *   prop given as a URL, a Promise or an async iterable (data, or the sprite URL of a line
+ *   pattern), and the image of an extension (a line pattern or gradient), which the internal state
+ *   makes into a texture for the drawing layers.
  * - A layer draped on terrain picks fewer pixels of its lines without its parent in the tree (see
  *   the terrain picking test in `style-terrain.browser.spec.ts`).
  */
 function keepsParent(layer: StyledGeoJsonLayer): boolean {
-  const props = layer.props as Record<string, unknown>;
-  const {data} = props;
-  if (typeof data === 'string' || data instanceof Promise) {
+  const props = layer.props as Record<string | symbol, unknown>;
+  const originals = props[ASYNC_ORIGINAL_PROPS] as Record<string, unknown> | undefined;
+  if (originals && Object.keys(originals).length > 0) {
     return true;
   }
   for (const extension of layer.props.extensions) {
@@ -2628,6 +2636,23 @@ function getDataChange(
   }
   return (_dataDiff?.(props.data, oldProps.data) as {startRow: number; endRow?: number}[]) ||
     'A new data container was supplied';
+}
+
+/**
+ * `renderDetachedGeometryLayers`, or no layers if it throws. Then `layer` stays in the tree, where
+ * deck.gl catches the same error for this layer only and reports it with this layer, as before.
+ * An error outside the tree would stop the update of the whole tile layer.
+ */
+function tryRenderDetachedGeometryLayers(
+  layer: StyledGeoJsonLayer,
+  owner: Layer,
+  previous: StyledGeoJsonLayer | undefined
+): Layer[] {
+  try {
+    return renderDetachedGeometryLayers(layer, owner, previous);
+  } catch {
+    return [];
+  }
 }
 
 /**

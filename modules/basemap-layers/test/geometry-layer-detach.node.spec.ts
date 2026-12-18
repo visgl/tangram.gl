@@ -91,15 +91,14 @@ async function mount(
   detach: boolean,
   scene: Scene,
   fetch: (url: string) => Promise<unknown[]> = fetchFixtureTile,
-  layers?: Layer[]
+  layers?: Layer[],
+  onError: (error: Error, layer: Layer) => void = error => {
+    throw error;
+  }
 ) {
   setGeometryLayerDetach(detach);
   manager = new LayerManager(new NullDevice({}), {viewport: scene.viewport()});
-  manager.setProps({
-    onError: (error: Error) => {
-      throw error;
-    }
-  });
+  manager.setProps({onError});
   manager.setLayers(layers ?? [
     new BasemapLayer({
       id: 'basemap',
@@ -423,5 +422,69 @@ describe('one-child geometry layers in the tree', () => {
     expect(counts?.true && counts?.false).toBeTruthy();
     expect(counts.true.layers).toBeLessThan(counts.false.layers);
     expect(counts.true.updates).toBeLessThan(counts.false.updates);
+  });
+});
+
+describe('geometry layers that stay in the tree', () => {
+  /** The layers of a basemap and the layers that reported an error, with each layer in the tree. */
+  async function mountCollectingErrors(detach: boolean, props: Record<string, unknown>) {
+    const errors: string[] = [];
+    const layers = [
+      new BasemapLayer({id: 'basemap', mode: 'map', style: FIXTURE_STYLE as any, fetch: fetchFixtureTile, ...props} as any)
+    ];
+    const mounted = await mount(detach, SCENES['map z14'], fetchFixtureTile, layers, (error, layer) => {
+      errors.push(`${layer.id}: ${error.message}`);
+    });
+    const tree = mounted.getLayers();
+    return {
+      errors: [...new Set(errors)],
+      tree,
+      drawing: tree.filter(layer => !layer.isComposite).map(layer => layer.id)
+    };
+  }
+
+  test('a line pattern from a sprite URL keeps its parent, which loads the URL', async () => {
+    // Without `createImageBitmap`, as in Node, the sprite image stays a URL (see `loadSpriteImage`).
+    vi.stubGlobal('fetch', async (url: string) =>
+      String(url) === 'https://sprites.example.com/sprite.json'
+        ? new Response(JSON.stringify({arrow: {x: 0, y: 0, width: 16, height: 8, pixelRatio: 1}}))
+        : Promise.reject(new Error(`no network: ${url}`))
+    );
+    try {
+      const style = {
+        ...FIXTURE_STYLE,
+        sprite: 'https://sprites.example.com/sprite',
+        layers: [
+          {id: 'road', type: 'line', source: 'tiles', 'source-layer': 'road', paint: {'line-width': 4, 'line-pattern': 'arrow'}}
+        ]
+      };
+      const {tree, errors} = await mountCollectingErrors(true, {style});
+      const roads = tree.filter(layer => !layer.isComposite && layer.id.includes('"road"'));
+      expect(roads.length).toBeGreaterThan(0);
+      for (const road of roads) {
+        // The parent is in the tree: its internal state loads the URL, then makes the texture.
+        expect(tree, road.id).toContain(road.parent);
+      }
+      expect(errors.some(error => error.includes('loading linePatternAtlas'))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test('a geometry layer that throws in its update fails alone, as in the tree', async () => {
+    // deck.gl's GeoJSON parser throws for a GeometryCollection without geometries.
+    const fetch = async (url: string) => [
+      ...((await fetchFixtureTile(url)) as unknown[]),
+      {type: 'Feature', id: 99, properties: {layerName: 'road'}, geometry: {type: 'GeometryCollection'}}
+    ];
+    const before = await mountCollectingErrors(false, {fetch});
+    manager!.setLayers([]);
+    manager!.finalize();
+    const after = await mountCollectingErrors(true, {fetch});
+    expect(before.errors.length).toBeGreaterThan(0);
+    expect(before.errors.every(error => error.includes('StyledGeoJsonLayer'))).toBe(true);
+    expect(after.errors).toEqual(before.errors);
+    expect(after.drawing).toEqual(before.drawing);
+    expect(after.drawing.length).toBeGreaterThan(10);
   });
 });

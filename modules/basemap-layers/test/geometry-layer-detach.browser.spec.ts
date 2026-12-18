@@ -70,7 +70,13 @@ const CENTER = {longitude: 0.0055, latitude: 0.0165};
 const SCENES: Record<string, Scene> = {
   'map z14': {mode: 'map', viewState: {...CENTER, zoom: 14}},
   'map z14 at pitch 40': {mode: 'map', viewState: {...CENTER, zoom: 14, pitch: 40, bearing: 20}},
-  globe: {mode: 'globe', viewState: {longitude: 10, latitude: 20, zoom: 2.5}}
+  globe: {mode: 'globe', viewState: {longitude: 10, latitude: 20, zoom: 2.5}},
+  // An ancestor with `_offset` gives its descendants a draw index resolver of their own.
+  'globe, basemap with _offset 0': {
+    mode: 'globe',
+    viewState: {longitude: 10, latitude: 20, zoom: 2.5},
+    layerProps: {_offset: 0}
+  }
 };
 
 /** The fields of a pick that an app reads. */
