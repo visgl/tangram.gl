@@ -1186,8 +1186,8 @@ const LABEL_ROW_REFRESH_MARGIN = 320;
 /**
  * The Web Mercator world box (`[minX, minY, maxX, maxY]`, `[0, 1]` across the world) of the screen
  * of a single flat map view with `margin` pixels around it, or null when rows are not filtered: in
- * a globe, projected or first-person view, with several views, when the margin reaches the horizon
- * of a pitched view, or when the box crosses the antimeridian.
+ * a globe, projected or first-person view, with several views, when a corner of the screen with the
+ * margin is above the horizon of a pitched view, or when the box crosses the antimeridian.
  */
 export function getLabelRowArea(
   viewport: Viewport | undefined,
@@ -1203,15 +1203,8 @@ export function getLabelRowArea(
   ) {
     return null;
   }
-  const {width, height, pitch} = viewport;
-  if (pitch > 0) {
-    // Pixels from the center up to the horizon.
-    const horizon =
-      ((height / 2) * viewport.projectionMatrix[5]) / Math.tan((pitch * Math.PI) / 180);
-    if (!(height / 2 + margin < horizon)) {
-      return null;
-    }
-  }
+  const {width, height} = viewport;
+  const m = viewport.pixelProjectionMatrix;
   const box = [Infinity, Infinity, -Infinity, -Infinity];
   for (const corner of [
     [-margin, -margin],
@@ -1219,7 +1212,14 @@ export function getLabelRowArea(
     [-margin, height + margin],
     [width + margin, height + margin]
   ]) {
-    const [x, y] = lngLatToWorld(viewport.unproject(corner));
+    const lngLat = viewport.unproject(corner);
+    // A corner above the horizon meets the ground behind the camera (w <= 0). This also holds when
+    // `padding` moves the principal point away from the screen center.
+    const [px, py, pz] = viewport.projectPosition(lngLat);
+    if (!(m[3] * px + m[7] * py + m[11] * (pz || 0) + m[15] > 0)) {
+      return null;
+    }
+    const [x, y] = lngLatToWorld(lngLat);
     box[0] = Math.min(box[0], x);
     box[1] = Math.min(box[1], y);
     box[2] = Math.max(box[2], x);

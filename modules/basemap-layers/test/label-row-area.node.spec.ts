@@ -183,4 +183,25 @@ describe('label rows of a tiles layer near the view', () => {
       expect(y).toBeLessThanOrEqual(area[3]);
     }
   });
+
+  test('a view with top padding keeps all rows when the margin reaches its real horizon', () => {
+    // Padding moves the principal point 150 pixels down. At this pitch the horizon is 1,015
+    // pixels above the principal point: above the margin line measured from the screen center
+    // (940 pixels), below it measured from the principal point (1,090 pixels).
+    const pitch = (Math.atan(900 / 1015) * 180) / Math.PI;
+    const padded = viewAt(0, 14, {pitch});
+    const [longitude, latitude] = tileLngLat([0.5, 0.5]);
+    const viewport = new WebMercatorViewport({
+      width: WIDTH,
+      height: HEIGHT,
+      longitude,
+      latitude,
+      zoom: 14,
+      pitch,
+      padding: {top: 300, bottom: 0, left: 0, right: 0}
+    } as any);
+    expect(getLabelRowArea(viewport, LABEL_ROW_MARGIN)).toBeNull();
+    // Without padding the same pitch filters, and every corner of the box is in front of the camera.
+    expect(getLabelRowArea(padded, LABEL_ROW_MARGIN)).not.toBeNull();
+  });
 });
