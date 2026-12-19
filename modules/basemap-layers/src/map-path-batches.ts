@@ -233,17 +233,16 @@ function changedRanges(ranges: {startRow: number; endRow: number}[]) {
 
 /** Refill a vacant slot with the same layout or append rows without moving the other slots. */
 function makeBatch(id: string, group: Input[], previous: Batch | undefined,
-  shown: (tile: Tile) => boolean): Batch | null {
+  shown: (tile: Tile) => boolean, origin: [number, number, number]): Batch | null {
   const pending = new Set(group);
   const slots = (previous?.slots ?? []).map(old => {
     const source = old.source && pending.delete(old.source) ? old.source : null;
     return {start: old.start, end: old.end, source, visible: Boolean(source && shown(source.props.tile))};
   });
-  if (previous && pending.size === group.length) return makeBatch(id, group, undefined, shown);
+  if (previous && pending.size === group.length) return makeBatch(id, group, undefined, shown, origin);
   if (previous && !pending.size && slots.every((s,i) =>
     s.visible === previous.slots[i].visible && s.source === previous.slots[i].source)) return previous;
   const sample = group.find(l => shown(l.props.tile)) ?? group[0];
-  const origin = previous?.origin ?? sample.props.coordinateOrigin;
   const changed = new Set<number>();
   const retired = slots.some((s, i) => !s.source && previous?.slots[i].source);
   const rows = previous ? (pending.size || retired ? previous.rows.slice() : previous.rows) : [];
@@ -295,36 +294,85 @@ function makeBatch(id: string, group: Input[], previous: Batch | undefined,
   return {origin, rows, slots, layer, hidden};
 }
 
-/** Keep a range only while its visible rows follow the source draw order. */
+/** Whether the clip boxes of two tiles of one group share a fragment. */
+function overlaps(a: Input, b: Input) {
+  // The sources of a group have the same model matrix, so their boxes have the same size.
+  // The box of a tile moves with its coordinate origin.
+  const {modelMatrix} = a.props;
+  const [ax, ay] = a.props.coordinateOrigin, [bx, by] = b.props.coordinateOrigin;
+  return Math.abs(ax - bx) < Math.abs(modelMatrix[0]) && Math.abs(ay - by) < Math.abs(modelMatrix[5]);
+}
+
+/**
+ * Keep the row ranges in place when the visible tiles are the same set. The half-open clip
+ * boxes of different tiles of one zoom share no fragment, so their rows can draw in any
+ * order, as the ranges of a persistent fill do. Only tiles whose boxes overlap must keep
+ * the source draw order.
+ */
 function inOrder(batch: Batch, visible: Input[]) {
-  let i = 0;
-  for (const slot of batch.slots) {
-    if (slot.visible && slot.source !== visible[i++]) return false;
+  const order = new Map(visible.map((layer, i) => [layer, i]));
+  const drawn: {source: Input; position: number}[] = [];
+  for (const {source, visible: shown} of batch.slots) {
+    if (!shown) continue;
+    const position = source ? order.get(source) : undefined;
+    if (!source || position === undefined) return false;
+    for (const earlier of drawn) {
+      if (earlier.position > position && overlaps(earlier.source, source)) return false;
+    }
+    drawn.push({source, position});
   }
-  return i === visible.length;
+  return drawn.length === visible.length;
+}
+
+/**
+ * The width of the square block of tiles that holds the origin of a batch. A batch holds at most
+ * 16 tiles. A larger block changes the origin less often, but adds to the float32 offsets.
+ */
+const ORIGIN_BLOCK = 16;
+
+/**
+ * The origin of a batch, from the set of visible tiles only. The order of the tiles and the
+ * earlier frames have no effect. The origin changes the float32 rounding of the projected
+ * positions, so a batch that keeps an origin from an earlier frame can draw pixels that differ
+ * from a new pack by one level. The origin is the corner of the block of tiles that holds the
+ * lowest tile corner, so most changes of the visible set keep it.
+ */
+function batchOrigin(visible: Input[]): [number, number, number] {
+  const {modelMatrix} = visible[0].props;
+  const width = Math.abs(modelMatrix[0]) * ORIGIN_BLOCK, height = Math.abs(modelMatrix[5]) * ORIGIN_BLOCK;
+  let x = Infinity, y = Infinity, z = Infinity;
+  for (const {props: {coordinateOrigin}} of visible) {
+    x = Math.min(x, coordinateOrigin[0]);
+    y = Math.min(y, coordinateOrigin[1]);
+    z = Math.min(z, coordinateOrigin[2] ?? 0);
+  }
+  return [Math.floor(x / width) * width, Math.floor(y / height) * height, z];
 }
 
 function packGroup(id: string, group: Input[], visible: Input[], previous: Batch | undefined,
   shown: (tile: Tile) => boolean) {
   const limit = tileLimit(group[0]);
   if (visible.length > limit) return null;
+  // A hidden batch keeps its origin. A new visible set can need a new origin and a new layout.
+  const origin = visible.length ? batchOrigin(visible) : previous?.origin ?? batchOrigin([group[0]]);
+  if (previous && String(previous.origin) !== String(origin)) previous = undefined;
   if (group.length <= limit) {
-    const batch = makeBatch(id, group, previous, shown);
+    const batch = makeBatch(id, group, previous, shown, origin);
     if (batch && inOrder(batch, visible)) return batch;
-    // A vacant slot can precede an earlier visible tile or exhaust the slot budget.
-    return previous ? makeBatch(id, group, undefined, shown) : null;
+    // A new tile can exhaust the slot budget, or follow an overlapping tile that draws after it.
+    return previous ? makeBatch(id, group, undefined, shown, origin) : null;
   }
   const keep = new Set(previous?.slots.map(slot => slot.source));
   for (const layer of visible) keep.add(layer);
   const resident = group.filter(layer => keep.has(layer));
   if (resident.length && resident.length <= limit) {
-    const batch = makeBatch(id, resident, previous, shown);
-    // Re-entering the viewport can expose earlier appends in a different order.
+    const batch = makeBatch(id, resident, previous, shown, origin);
+    // Overlapping tiles can return to the viewport in a different order.
     if (batch && inOrder(batch, visible)) return batch;
   }
   // Start a fresh layout in the original draw order. Keep one hidden representative
   // when all tiles are hidden, so the tile cache can still check the draw's load state.
-  return makeBatch(id, visible.length ? visible : [group[0]], undefined, shown);
+  return makeBatch(id, visible.length ? visible : [group[0]], undefined, shown, origin);
 }
 
 /** Split a style at intervening visible passes. Keep hidden tiles in the cache. */
@@ -402,9 +450,14 @@ export class MapPathBatches {
       list.push(layer);
     }
     const next = new Map<string, Batch>();
-    for (const [key, group] of candidates) {
-      const shared = comparable(group[0]);
-      if (!group.every(l => l.props.zoomPaint === group[0].props.zoomPaint && same(shared, comparable(l)))) continue;
+    for (const [key, candidate] of candidates) {
+      // A hidden tile keeps its sublayers until it is shown again, also after a style change.
+      // Compare with a visible tile, and leave out the hidden tiles with older props.
+      const reference = candidate.find(l => positions.has(l)) ?? candidate[0];
+      const shared = comparable(reference);
+      const matches = (l: Input) => l.props.zoomPaint === reference.props.zoomPaint && same(shared, comparable(l));
+      if (candidate.some(l => positions.has(l) && !matches(l))) continue;
+      const group = candidate.filter(matches);
       const limit = tileLimit(group[0]);
       if (group.length > limit && group.filter(l => positions.has(l)).length > limit) continue;
       const runs = consecutiveRuns(group, positions, this.runStarts);

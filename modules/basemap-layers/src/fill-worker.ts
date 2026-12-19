@@ -14,6 +14,7 @@ import {
 } from './fill-triangles';
 import type {FillTaskResult} from './fill-task';
 import {flattenPaths, getTilePaths, setProjectedPaths} from './path-positions';
+import {TileTask, type TileTaskInput, type TileTaskResult} from './tile-task';
 
 /**
  * The fewest and the most workers that triangulate fills (see `getFillWorkerCount`). Tiles arrive
@@ -33,38 +34,39 @@ function getFillWorkerCount(): number {
   return Math.min(MAX_FILL_WORKERS, Math.max(MIN_FILL_WORKERS, cores - 2));
 }
 
-/** Whether fills are triangulated in workers where workers are available. For tests. */
+/** Whether fills are triangulated, and vector tiles decoded, in workers where workers are available. For tests. */
 let workerEnabled = true;
 
 /**
- * Whether tiles loaded from now on have their fills triangulated in workers, where they can start
- * (`true`, the default), or on the main thread by deck.gl. For tests.
+ * Whether tiles loaded from now on are decoded and filtered, and have their fills triangulated, in
+ * workers, where they can start (`true`, the default), or on the main thread. For tests.
  */
 export function setFillWorkerEnabled(enabled: boolean): void {
   workerEnabled = enabled;
 }
 
-/** The task of a pool: tile-local fills, or the fills of projected views. */
-type FillWorkerTask = typeof FillTask | typeof projectedFillWorkerTarget;
+/** The task of a pool: tile-local fills, the fills of projected views, or vector tiles. */
+type PoolTask = typeof FillTask | typeof projectedFillWorkerTarget | typeof TileTask;
 
-type FillWorkerSlot = Promise<InitializedTask<FillWorkerTask> | null>;
+type PoolSlot = Promise<InitializedTask<any> | null>;
 
 /**
- * A pool of workers that triangulate the fills of vector tiles with one task. If one cannot start
- * (a bundle that does not emit it, a content security policy without `worker-src`) or fails, the
- * tiles are drawn as before: deck.gl triangulates their fills on the main thread.
+ * A pool of retained workers that run one stateless task: each worker starts the task once and
+ * runs it for many tiles. If a worker cannot start (a bundle that does not emit it, a content
+ * security policy without `worker-src`) or fails, the pool stops, and its tiles are made on the
+ * main thread, as before.
  */
-class FillWorker {
+class TaskPool {
   failed = false;
   private readonly count = getFillWorkerCount();
   private readonly runner = new TaskRunner({maxConcurrency: this.count});
-  private readonly idle: FillWorkerSlot[];
+  private readonly idle: PoolSlot[];
   /** The tiles that wait for a worker, in the order they arrived, with their priorities. */
-  private readonly waiting = new Map<(slot: FillWorkerSlot) => void, () => number>();
+  private readonly waiting = new Map<(slot: PoolSlot) => void, () => number>();
 
-  constructor(task: FillWorkerTask) {
+  constructor(task: PoolTask) {
     this.idle = Array.from({length: this.count}, () =>
-      this.runner.initializeTask(task, {}, {execution: 'worker'}).catch(() => {
+      this.runner.initializeTask(task as any, {}, {execution: 'worker'}).catch(() => {
         this.fail();
         return null;
       })
@@ -82,8 +84,8 @@ class FillWorker {
    * Gives a free worker to the waiting tile of the lowest priority, read now; of tiles with the
    * same priority, to the one that arrived first.
    */
-  private release(slot: FillWorkerSlot): void {
-    let next: ((slot: FillWorkerSlot) => void) | null = null;
+  private release(slot: PoolSlot): void {
+    let next: ((slot: PoolSlot) => void) | null = null;
     let lowest = Infinity;
     for (const [start, getPriority] of this.waiting) {
       const priority = getPriority();
@@ -101,30 +103,29 @@ class FillWorker {
   }
 
   /**
-   * Triangulates the polygons of a tile's fills in the next available worker, and
-   * keeps their triangles for the fill sublayers (see `getFillPolygonData`). With a projection,
-   * the polygons are longitude/latitude, and the worker converts them to the projection; it also
-   * converts `paths`, and keeps their positions for the path sublayers (see
-   * `getPathPositionData`). While all workers are busy, the tile waits; `getPriority` orders the
-   * waiting tiles (see `release`).
+   * Runs the task in the next available worker with the input that `getInput` makes when the
+   * worker is free; its buffers are transferred both ways. Resolves with the output, or with null
+   * when the tile was cancelled, when no worker can start, or when the worker fails (then the
+   * pool stops). While all workers are busy, the tile waits; `getPriority` orders the waiting
+   * tiles (see `release`).
    */
-  triangulate(
-    polygons: number[][][][],
-    projection: FillProjection | null,
-    paths: number[][][],
+  run<OutputT>(
+    getInput: () => object,
     signal?: AbortSignal,
     getPriority: () => number = () => 0
-  ): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const start = (slot: FillWorkerSlot) => {
-        void this.process(slot, polygons, projection, paths, signal).then(resolve, reject).finally(() => {
-          signal?.removeEventListener('abort', cancel);
-          this.release(slot);
-        });
+  ): Promise<OutputT | null> {
+    return new Promise(resolve => {
+      const start = (slot: PoolSlot) => {
+        void this.process<OutputT>(slot, getInput, signal)
+          .then(resolve, () => resolve(null))
+          .finally(() => {
+            signal?.removeEventListener('abort', cancel);
+            this.release(slot);
+          });
       };
       const cancel = () => {
         this.waiting.delete(start);
-        resolve();
+        resolve(null);
       };
       signal?.addEventListener('abort', cancel, {once: true});
       const slot = this.idle.shift();
@@ -136,17 +137,45 @@ class FillWorker {
     });
   }
 
-  private async process(
-    slot: FillWorkerSlot,
-    polygons: number[][][][],
-    projection: FillProjection | null,
-    paths: number[][][],
+  private async process<OutputT>(
+    slot: PoolSlot,
+    getInput: () => object,
     signal?: AbortSignal
-  ): Promise<void> {
+  ): Promise<OutputT | null> {
     const task = await slot;
-    if (!task || this.failed || signal?.aborted) return;
-    let result: FillTaskResult;
+    if (!task || this.failed || signal?.aborted) return null;
+    let result: OutputT;
     try {
+      // An abort during a task would invalidate this retained worker. Let that task finish
+      // and discard its output. A tile still waiting for a worker can leave the queue at once.
+      result = await task.runTask(getInput(), {
+        inputOwnership: 'transfer',
+        outputOwnership: 'transfer'
+      });
+    } catch {
+      this.fail();
+      return null;
+    }
+    return signal?.aborted ? null : result;
+  }
+}
+
+/**
+ * Triangulates the polygons of a tile's fills in a worker of `pool`, and keeps their triangles for
+ * the fill sublayers (see `getFillPolygonData`). With a projection, the polygons are
+ * longitude/latitude, and the worker converts them to the projection; it also converts `paths`,
+ * and keeps their positions for the path sublayers (see `getPathPositionData`).
+ */
+async function triangulate(
+  pool: TaskPool,
+  polygons: number[][][][],
+  projection: FillProjection | null,
+  paths: number[][][],
+  signal?: AbortSignal,
+  getPriority?: () => number
+): Promise<void> {
+  const result = await pool.run<FillTaskResult>(
+    () => {
       const input: ProjectedFillInput = flattenFillPolygons(polygons);
       if (projection) {
         input.projection = projection;
@@ -154,49 +183,60 @@ class FillWorker {
           input.paths = flattenPaths(paths);
         }
       }
-      // An abort during a task would invalidate this retained worker. Let that task finish
-      // and discard its output. A tile still waiting for a worker can leave the queue at once.
-      result = await task.runTask(input, {
-        inputOwnership: 'transfer',
-        outputOwnership: 'transfer'
-      });
-    } catch {
-      this.fail();
-      return;
-    }
-    if (!signal?.aborted && 'triangles' in result) {
-      setFillTriangles(polygons, result.triangles);
-      if (result.paths) {
-        setProjectedPaths(paths, result.paths);
-      }
+      return input;
+    },
+    signal,
+    getPriority
+  );
+  if (result && 'triangles' in result) {
+    setFillTriangles(polygons, result.triangles);
+    if (result.paths) {
+      setProjectedPaths(paths, result.paths);
     }
   }
 }
 
 /**
- * The shared pools, once started, by task: the map pool for tile-local fills, and the projected
- * pool, which also loads the math.gl projection code, for the fills of projected views. Each
- * starts with the first tile that needs it. `null` where a pool cannot start.
+ * The shared pools, once started, by task: the map pool for tile-local fills, the projected pool,
+ * which also loads the math.gl projection code, for the fills of projected views, and the vector
+ * tile pool (see `getTileTaskPool`). Each starts with the first tile that needs it. `null` where a
+ * pool cannot start.
  */
-const fillWorkers = new Map<FillWorkerTask, FillWorker | null>();
+const taskPools = new Map<PoolTask, TaskPool | null>();
 
-/** The shared pool of a task, or `null` where fills are triangulated on the main thread. */
-function getFillWorker(task: FillWorkerTask): FillWorker | null {
+/** The shared pool of a task, or `null` where its work is done on the main thread. */
+function getTaskPool(task: PoolTask): TaskPool | null {
   if (!workerEnabled || typeof Worker === 'undefined') {
     return null;
   }
-  let fillWorker = fillWorkers.get(task);
-  if (fillWorker === undefined) {
+  let pool = taskPools.get(task);
+  if (pool === undefined) {
     try {
       // Bundlers emit each worker from the literal `new URL` in its task. The CommonJS build has
       // no `import.meta.url` and throws here.
-      fillWorker = new FillWorker(task);
+      pool = new TaskPool(task);
     } catch {
-      fillWorker = null;
+      pool = null;
     }
-    fillWorkers.set(task, fillWorker);
+    taskPools.set(task, pool);
   }
-  return fillWorker?.failed ? null : fillWorker;
+  return pool?.failed ? null : pool;
+}
+
+/**
+ * The pool of workers that decode, filter and triangulate vector tiles (see `TileTask`), or null
+ * where no worker can start, after a worker failed, or with the workers turned off (see
+ * `setFillWorkerEnabled`).
+ */
+export function getTileTaskPool(): {
+  run: (
+    input: () => TileTaskInput,
+    signal?: AbortSignal,
+    getPriority?: () => number
+  ) => Promise<TileTaskResult | null>;
+} | null {
+  const pool = getTaskPool(TileTask);
+  return pool && {run: (input, signal, getPriority) => pool.run<TileTaskResult>(input, signal, getPriority)};
 }
 
 /**
@@ -220,14 +260,14 @@ export async function triangulateTileFills(
   if (signal?.aborted || !Array.isArray(features)) {
     return;
   }
-  const worker = getFillWorker(projection ? projectedFillWorkerTarget : FillTask);
-  if (!worker) {
+  const pool = getTaskPool(projection ? projectedFillWorkerTarget : FillTask);
+  if (!pool) {
     return;
   }
   const polygons = getTileFillPolygons(features, sourceLayers);
   const paths =
     projection && pathSourceLayers !== undefined ? getTilePaths(features, pathSourceLayers) : [];
   if (polygons.length > 0 || paths.length > 0) {
-    await worker.triangulate(polygons, projection, paths, signal, getPriority);
+    await triangulate(pool, polygons, projection, paths, signal, getPriority);
   }
 }

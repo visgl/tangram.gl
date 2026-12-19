@@ -4,6 +4,7 @@
 
 import {compileStyleFilter} from './style-expression';
 import type {BasemapSource} from './style-resolver';
+import {getAllTileFeatures} from './tile-features';
 
 /** The parameters of {@link BasemapLayer.querySourceFeatures}, as MapLibre GL JS's. */
 export type QuerySourceFeaturesOptions = {
@@ -68,14 +69,16 @@ export function querySourceFeaturesInTiles(
 
   const tilesByKey = new Map<string, {index: QueriedTile['index']; features: any[]}>();
   for (const tile of tiles) {
-    if (!tile.contentReady || !Array.isArray(tile.content)) {
+    // A tile that the tile worker decoded gives all of its features, decoded from its bytes.
+    const features = tile.contentReady ? getAllTileFeatures(tile.content) : null;
+    if (!features) {
       continue;
     }
     const {z, y} = tile.index;
     const size = 2 ** z;
     const x = ((tile.index.x % size) + size) % size;
     const key = `${z}/${x}/${y}`;
-    tilesByKey.set(key, {index: {x, y, z}, features: tile.content});
+    tilesByKey.set(key, {index: {x, y, z}, features});
   }
   const sortedTiles = [...tilesByKey.values()].sort(
     (a, b) => a.index.z - b.index.z || a.index.y - b.index.y || a.index.x - b.index.x

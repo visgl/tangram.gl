@@ -66,7 +66,8 @@ for (const packageName of packages) {
       'package/dist/geojson-worker.js',
       'package/dist/geojson-task-worker.js',
       'package/dist/fill-task-worker.js',
-      'package/dist/projected-fill-task-worker.js'
+      'package/dist/projected-fill-task-worker.js',
+      'package/dist/tile-task-worker.js'
     ]) {
       const worker = read(path);
       if (/^\s*import\s/m.test(worker)) {

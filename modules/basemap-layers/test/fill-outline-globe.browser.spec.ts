@@ -114,7 +114,9 @@ async function render(
   cleanup();
   parent = document.createElement('div');
   document.body.append(parent);
-  const frame = stableFrames.waitForStableFrame({frames: 5, timeout: 20_000});
+  // CI runs this file with coverage and other files in parallel. There a render can take more
+  // than 20 s with nothing left to load. Keep the limit below the 60 s test limit.
+  const frame = stableFrames.waitForStableFrame({frames: 5, timeout: 45_000});
   deck = new Deck({
     parent,
     width: SIZE,
