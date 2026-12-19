@@ -30,7 +30,7 @@ function viewAt(dx = 0, zoom = 14, extra: Record<string, number> = {}): WebMerca
 }
 
 /** Point labels at tile-local x, on the tile's middle row, named by their offset in pixels. */
-const OFFSETS = [0, 300, 700, 1100, 2000];
+const OFFSETS = [0, 300, 1100, 1500, 2500];
 const features = OFFSETS.map(dx => ({
   geometry: {type: 'Point', coordinates: [0.5 + dx / TILE_PIXELS, 0.5]},
   properties: {name: `p${dx}`}
@@ -71,8 +71,8 @@ describe('label rows of a tiles layer near the view', () => {
 
   test('keeps the rows in the view and its margin, and drops the rows far outside', () => {
     const {state} = update(viewAt());
-    // Pixels right of the view's right edge: -400, -100, 300, 700 and 1,600.
-    expect(names(state)).toEqual(['p0', 'p300', 'p700']);
+    // Pixels right of the view's right edge: -400, -100, 700, 1,100 and 2,100.
+    expect(names(state)).toEqual(['p0', 'p300', 'p1100']);
     expect(state.rowArea).toHaveLength(4);
     // All anchors are still placed for the tile, so that a pan back needs no new anchors.
     expect(state.tileRows.get('544,355,10').rows).toHaveLength(OFFSETS.length);
@@ -91,24 +91,24 @@ describe('label rows of a tiles layer near the view', () => {
   test('a pan towards far rows brings them in, and a pan back drops them again', () => {
     const {layer, state} = update(viewAt());
     const rowsOfTile = state.tileRows.get('544,355,10').rows;
-    const panned = viewAt(1300);
+    const panned = viewAt(1700);
     expect(layer.needsRowArea(panned)).toBe(true);
     update(panned, state);
-    // View center at 1,300: offset 0 is 900 pixels left of the view, offset 2,000 is 300 right.
-    expect(names(state)).toEqual(['p300', 'p700', 'p1100', 'p2000']);
+    // View center at 1,700: offsets 0 and 300 are 1,300 and 1,000 pixels left of the view.
+    expect(names(state)).toEqual(['p1100', 'p1500', 'p2500']);
     // The rows are the tile's rows, not new ones.
-    expect(state.labelData[2]).toBe(rowsOfTile[3]);
+    expect(state.labelData[1]).toBe(rowsOfTile[3]);
 
     const back = viewAt();
     const {layer: next} = update(back, state);
     expect(next.needsRowArea(back)).toBe(false);
-    expect(names(state)).toEqual(['p0', 'p300', 'p700']);
+    expect(names(state)).toEqual(['p0', 'p300', 'p1100']);
     expect(state.labelData[0]).toBe(rowsOfTile[0]);
   });
 
   test('a zoom in makes the kept area smaller, with the rows of a new layer', () => {
-    const {layer, state} = update(viewAt(0, 13));
-    expect(names(state)).toEqual(['p0', 'p300', 'p700', 'p1100', 'p2000']);
+    const {layer, state} = update(viewAt(0, 12.5));
+    expect(names(state)).toEqual(['p0', 'p300', 'p1100', 'p1500', 'p2500']);
     const zoomed = viewAt(0, 14);
     expect(layer.needsRowArea(zoomed)).toBe(true);
     update(zoomed, state);
@@ -118,7 +118,7 @@ describe('label rows of a tiles layer near the view', () => {
 
   test('a tile change with a moved view leaves no stale rows', () => {
     const {state} = update(viewAt());
-    const panned = viewAt(1300);
+    const panned = viewAt(1700);
     // A new tile list with the same tile: the rows are kept for the view at the update.
     update(panned, state, {tiles: [...tiles]});
     expect(names(state)).toEqual(names(update(panned).state));
@@ -126,12 +126,12 @@ describe('label rows of a tiles layer near the view', () => {
 
   test('a hidden layer keeps its rows until it is shown', () => {
     const {state} = update(viewAt());
-    const panned = viewAt(1300);
+    const panned = viewAt(1700);
     const hidden = update(panned, state, {visible: false});
     expect(hidden.layer.needsRowArea(panned)).toBe(false);
-    expect(names(state)).toEqual(['p0', 'p300', 'p700']);
+    expect(names(state)).toEqual(['p0', 'p300', 'p1100']);
     update(panned, state, {visible: true});
-    expect(names(state)).toEqual(['p300', 'p700', 'p1100', 'p2000']);
+    expect(names(state)).toEqual(['p1100', 'p1500', 'p2500']);
   });
 
   test('keeps all rows with several views, in a globe view and when the margin reaches the horizon', () => {
@@ -185,10 +185,10 @@ describe('label rows of a tiles layer near the view', () => {
   });
 
   test('a view with top padding keeps all rows when the margin reaches its real horizon', () => {
-    // Padding moves the principal point 150 pixels down. At this pitch the horizon is 1,015
+    // Padding moves the principal point 150 pixels down. At this pitch the horizon is 1,175
     // pixels above the principal point: above the margin line measured from the screen center
-    // (940 pixels), below it measured from the principal point (1,090 pixels).
-    const pitch = (Math.atan(900 / 1015) * 180) / Math.PI;
+    // (1,100 pixels), below it measured from the principal point (1,250 pixels).
+    const pitch = (Math.atan(900 / 1175) * 180) / Math.PI;
     const padded = viewAt(0, 14, {pitch});
     const [longitude, latitude] = tileLngLat([0.5, 0.5]);
     const viewport = new WebMercatorViewport({
@@ -227,9 +227,9 @@ describe('label rows of a tiles layer near the view', () => {
     const state: Record<string, any> = {};
     const at0 = update(viewAt(), state, props);
     expect(at0.layer.getFontStack()).toBe('Font A');
-    // At 1,300 pixels the row of offset 0 is dropped; the font stays that of the tiles' first row.
-    const panned = update(viewAt(1300), state, props);
-    expect(names(state)[0]).toBe('p300');
+    // At 1,700 pixels the row of offset 0 is dropped; the font stays that of the tiles' first row.
+    const panned = update(viewAt(1700), state, props);
+    expect(names(state)[0]).toBe('p1100');
     expect(panned.layer.getFontStack()).toBe('Font A');
     expect(panned.layer.getFont()).toEqual(at0.layer.getFont());
   });
@@ -243,9 +243,9 @@ describe('label rows of a tiles layer near the view', () => {
     expect(state.rowArea[0]).toBeCloseTo(plain[0], 12);
     expect(state.rowArea[2]).toBeGreaterThan(plain[2]);
     expect(width).toBeCloseTo(((WIDTH + 3 * LABEL_ROW_MARGIN) / (WIDTH + 2 * LABEL_ROW_MARGIN)) * (plain[2] - plain[0]), 9);
-    // 900 more pixels east still need no new rows; 1,000 do.
-    expect(layer.needsRowArea(viewAt(1300))).toBe(false);
-    expect(layer.needsRowArea(viewAt(1400))).toBe(true);
+    // 1,100 more pixels east still need no new rows; 1,150 do.
+    expect(layer.needsRowArea(viewAt(1500))).toBe(false);
+    expect(layer.needsRowArea(viewAt(1550))).toBe(true);
   });
 
   test('a tile change keeps the kept area while it holds the view', () => {
@@ -253,6 +253,56 @@ describe('label rows of a tiles layer near the view', () => {
     const area = state.rowArea;
     update(viewAt(200), state, {tiles: [...tiles]});
     expect(state.rowArea).toBe(area);
-    expect(names(state)).toEqual(['p0', 'p300', 'p700']);
+    expect(names(state)).toEqual(['p0', 'p300', 'p1100']);
+  });
+
+  test('keeps each row within 480 pixels of the view at each step of a pan and a zoom out', () => {
+    // A row every 50 pixels across the tile's middle row and down its middle column.
+    const steps = Array.from({length: 161}, (_, i) => -4000 + 50 * i);
+    const dense = [
+      {
+        index: TILE,
+        features: [
+          ...steps.map(dx => ({
+            geometry: {type: 'Point', coordinates: [0.5 + dx / TILE_PIXELS, 0.5]},
+            properties: {name: `x${dx}`}
+          })),
+          ...steps.map(dy => ({
+            geometry: {type: 'Point', coordinates: [0.5, 0.5 + dy / TILE_PIXELS]},
+            properties: {name: `y${dy}`}
+          }))
+        ],
+        tile: {id: '544-355-10'}
+      }
+    ];
+    // Placement padding plus 380 pixels of label reach from its anchor.
+    const reach = PLACEMENT_VIEWPORT_PADDING + 380;
+    const check = (center: number, zoom: number, state: Record<string, any>) => {
+      const {layer} = update(viewAt(center, zoom), state, {tiles: dense});
+      const scale = 2 ** (zoom - 14);
+      const kept = new Set(names(state));
+      for (const dx of steps) {
+        const x = (dx - center) * scale;
+        if (Math.abs(x) <= WIDTH / 2 + reach) {
+          expect(kept.has(`x${dx}`), `x${dx} at view ${center}, zoom ${zoom}`).toBe(true);
+        }
+        const y = (dx * scale);
+        if (Math.abs(x) <= WIDTH / 2 && Math.abs(y) <= HEIGHT / 2 + reach && center === 0) {
+          expect(kept.has(`y${dx}`), `y${dx} at zoom ${zoom}`).toBe(true);
+        }
+      }
+      return layer;
+    };
+    const panState: Record<string, any> = {};
+    for (let center = 0; center <= 2500; center += 25) {
+      check(center, 14, panState);
+    }
+    for (let center = 2500; center >= -2500; center -= 25) {
+      check(center, 14, panState);
+    }
+    const zoomState: Record<string, any> = {};
+    for (let zoom = 14; zoom >= 13.4; zoom -= 0.02) {
+      check(0, zoom, zoomState);
+    }
   });
 });

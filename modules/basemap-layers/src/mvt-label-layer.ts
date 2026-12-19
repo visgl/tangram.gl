@@ -1176,17 +1176,19 @@ function worldToLngLat([x, y]: number[]): number[] {
 
 /**
  * Screen pixels around a map view within which a `tiles` layer keeps its label rows. Placement
- * places only the symbols that reach within `PLACEMENT_VIEWPORT_PADDING` of the view, so a row
- * further out can neither draw a label in the view nor hide one: it only costs attribute and
- * layout work. A label would have to reach over 540 pixels from its anchor to be lost.
+ * places only the symbols that reach within `PLACEMENT_VIEWPORT_PADDING` of the view. A row stays
+ * kept while its anchor is within `LABEL_ROW_REFRESH_MARGIN` of the view, so only a label that
+ * reaches more than 380 pixels from its anchor can lose its part in the view, or no longer hide a
+ * label there.
  */
-export const LABEL_ROW_MARGIN = 640;
+export const LABEL_ROW_MARGIN = 800;
 
 /**
  * The layer keeps its rows again when the view with this margin leaves the area kept, or when the
- * area is larger than the view with twice `LABEL_ROW_MARGIN`, as after a zoom in.
+ * area is larger than the view with twice `LABEL_ROW_MARGIN`, as after a zoom in. This margin is
+ * the least margin that kept rows have around the view.
  */
-const LABEL_ROW_REFRESH_MARGIN = 320;
+export const LABEL_ROW_REFRESH_MARGIN = 480;
 
 /**
  * The Web Mercator world box (`[minX, minY, maxX, maxY]`, `[0, 1]` across the world) of the screen
@@ -3142,8 +3144,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   /**
    * The area a `tiles` layer keeps its rows in for the current view: the view with
    * `LABEL_ROW_MARGIN`. When the view has moved out of the last area, as in a pan, the area also
-   * takes a second margin on each side the view moves to, so that the rows change about every 960
-   * pixels of a pan, not every 320.
+   * takes a second margin on each side the view moves to, so that the rows change about every
+   * 1,120 pixels of a pan, not every 320.
    */
   getNextRowArea(): number[] | null {
     const viewport = this.context?.viewport;
@@ -3978,8 +3980,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       // Rows far outside the view do no attribute or layout work (see `LABEL_ROW_MARGIN`).
       // A tile change keeps the area while it holds the view (see `needsRowArea`), so that the
       // rows of the other tiles stay the same.
-      const rowArea = geographic
-        ? null
+      const rowArea =
+        geographic
+          ? null
         : newRowArea || this.state.rowArea === undefined
           ? this.getNextRowArea()
           : this.state.rowArea;
