@@ -1179,7 +1179,7 @@ function worldToLngLat([x, y]: number[]): number[] {
  * places only the symbols that reach within `PLACEMENT_VIEWPORT_PADDING` of the view. A row stays
  * kept while its anchor is within `LABEL_ROW_REFRESH_MARGIN` of the view, so only a label that
  * reaches more than 380 pixels from its anchor can lose its part in the view, or no longer hide a
- * label there.
+ * label there. Labels sized in meters or common units grow with zoom, and keep all rows.
  */
 export const LABEL_ROW_MARGIN = 800;
 
@@ -3170,6 +3170,14 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     return box;
   }
 
+  /**
+   * Whether the labels have a fixed size in pixels. Labels sized in meters or common units grow
+   * with zoom without limit, so no pixel margin holds them: the layer then keeps all rows.
+   */
+  hasPixelSizedLabels(): boolean {
+    return (this.props.labelSizeUnits ?? 'pixels') === 'pixels';
+  }
+
   /** The number of views of the deck, to which a `tiles` layer's row area applies only when 1. */
   getViewCount(): number {
     return this.context?.deck?.getViewports().length ?? 1;
@@ -3188,7 +3196,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const area = this.state.rowArea;
     const views = this.getViewCount();
     // The same test as `updateTileRows`, so that a view the filter does not apply to keeps its rows.
-    const filters = Boolean(getLabelRowArea(viewport, LABEL_ROW_MARGIN, views));
+    const filters =
+      this.hasPixelSizedLabels() && Boolean(getLabelRowArea(viewport, LABEL_ROW_MARGIN, views));
     if (!area || !filters) {
       return Boolean(area) !== filters;
     }
@@ -3981,7 +3990,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       // A tile change keeps the area while it holds the view (see `needsRowArea`), so that the
       // rows of the other tiles stay the same.
       const rowArea =
-        geographic
+        geographic || !this.hasPixelSizedLabels()
           ? null
         : newRowArea || this.state.rowArea === undefined
           ? this.getNextRowArea()

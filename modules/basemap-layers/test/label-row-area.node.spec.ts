@@ -305,4 +305,12 @@ describe('label rows of a tiles layer near the view', () => {
       check(0, zoom, zoomState);
     }
   });
+
+  test('keeps all rows when labels are sized in meters or common units', () => {
+    for (const labelSizeUnits of ['meters', 'common']) {
+      const {state, layer} = update(viewAt(), {}, {labelSizeUnits});
+      expect(names(state)).toHaveLength(OFFSETS.length);
+      expect(layer.needsRowArea(viewAt(5000))).toBe(false);
+    }
+  });
 });
