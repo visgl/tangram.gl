@@ -17,6 +17,8 @@ Replace the retired `@deck.gl-community/geo-layers` dependency with
 `@deck.gl-community/layers`, and import its shared tile APIs from
 `@deck.gl-community/layers/geo-layers`. The consolidated package no longer needs
 Tangram's old dependency resolutions or TerrainLoader import patch.
+`@tangram.gl/basemap-layers` no longer depends on `@deck.gl-community/layers`. It
+draws its tiles with deck.gl `_Tile2DLayer` and the loaders.gl `Tileset2D`.
 
 Standalone examples now require the application build (`yarn build`), rather than
 loading package sources with import maps. Website examples import the same installed

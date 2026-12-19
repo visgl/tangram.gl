@@ -209,23 +209,44 @@ describe('BasemapLayer center-first tile requests', () => {
     const index = {x: 8, y: 8, z: 4};
     const tile = tileset.getTile(index, true);
     const other = tileset.getTile({x: 9, y: 9, z: 4}, true);
-    tile.abort();
+    // The tileset cancels the load of a tile that waits for a slot, as a deselected tile.
+    tileset.invalidateTile(tile);
     finish();
     await vi.waitFor(() => expect(fetched()).toContain('4/9/9'));
     finish();
-    await vi.waitFor(() => expect(other.isLoaded).toBe(true));
+    await vi.waitFor(() => expect(other.contentReady).toBe(true));
     await settle();
     expect(fetched()).not.toContain('4/8/8');
-    expect(tile.isLoaded).toBe(false);
+    expect(tile.contentReady).toBe(false);
     expect(tile.needsReload).toBe(true);
-    expect(busy.every(busyTile => busyTile.isLoaded)).toBe(true);
+    expect(busy.every(busyTile => busyTile.contentReady)).toBe(true);
 
     tileset.updateConsumer(view, [tile], [tile]);
     expect(tileset.getTile(index, true)).toBe(tile);
     await vi.waitFor(() => expect(fetched()).toContain('4/8/8'));
     finish();
-    await vi.waitFor(() => expect(tile.isLoaded).toBe(true));
+    await vi.waitFor(() => expect(tile.contentReady).toBe(true));
     expect(fetch).toHaveBeenCalledTimes(8);
+    basemap.finalizeState();
+  });
+
+  test('a near tile kept only for coverage still waits for the far selected tiles', async () => {
+    const {basemap, fetched, finish, tileset} = createBasemap();
+    const view = Symbol('view');
+    tileset.attachConsumer(view);
+    select(tileset, 11.25, -11.1, 4);
+    const busy = Array.from({length: 6}, (_, i) => tileset.getTile({x: i, y: 0, z: 4}, true));
+    tileset.updateConsumer(view, busy, busy);
+    await vi.waitFor(() => expect(fetched()).toHaveLength(6));
+    // The coverage tile is at the view center. The selected tile is far from it.
+    const near = tileset.getTile({x: 8, y: 8, z: 4}, true);
+    const far = tileset.getTile({x: 15, y: 15, z: 4}, true);
+    tileset.updateConsumer(view, [...busy, far], [...busy, far], {coverageTiles: new Map([[near, 0]])});
+    finish();
+    await vi.waitFor(() => expect(fetched()).toHaveLength(8));
+    // The tileset's request rank comes first: the center order applies only within a rank.
+    expect(fetched().slice(6)).toEqual(['4/15/15', '4/8/8']);
+    finish();
     basemap.finalizeState();
   });
 
@@ -237,7 +258,7 @@ describe('BasemapLayer center-first tile requests', () => {
     const ancestor = tileset.getTile({x: 0, y: 0, z: 1}, true);
     await vi.waitFor(() => expect(fetched()).toHaveLength(1));
     finish();
-    await vi.waitFor(() => expect(ancestor.isLoaded).toBe(true));
+    await vi.waitFor(() => expect(ancestor.contentReady).toBe(true));
     // A zoom gesture, centered on tile 3/2/2, under the loaded tile.
     select(tileset, -67.5, 55.8, 3);
     select(tileset, -67.5, 55.8, 3.2);

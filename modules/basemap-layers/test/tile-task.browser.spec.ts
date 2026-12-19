@@ -95,7 +95,7 @@ function settledFrame(): Promise<ImageData> {
 function getTileContents(): unknown[] {
   const basemap = (deck as any).layerManager.getLayers().find((layer: any) => layer.id === 'basemap');
   return [...basemap.state.tilesets.values()].flatMap((tileset: any) =>
-    tileset.visibleTiles.filter((tile: any) => tile.isLoaded).map((tile: any) => tile.content)
+    tileset.visibleTiles.filter((tile: any) => tile.contentReady).map((tile: any) => tile.content)
   );
 }
 

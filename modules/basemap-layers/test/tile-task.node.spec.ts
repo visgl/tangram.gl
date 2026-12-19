@@ -474,11 +474,11 @@ describe('querySourceFeaturesInTiles', () => {
     const source = {type: 'vector', tiles: ['https://example.com/{z}/{x}/{y}.pbf']} as any;
     const options = {sourceLayer: 'transportation', filter: ['==', ['get', 'class'], 'minor']};
     const expected = querySourceFeaturesInTiles(
-      [{index: tile.index, isLoaded: true, content: features}], 'openmaptiles', source, options
+      [{index: tile.index, contentReady: true, content: features}], 'openmaptiles', source, options
     );
     expect(expected.length).toBeGreaterThan(0);
     expect(
-      querySourceFeaturesInTiles([{index: tile.index, isLoaded: true, content}], 'openmaptiles', source, options)
+      querySourceFeaturesInTiles([{index: tile.index, contentReady: true, content}], 'openmaptiles', source, options)
     ).toEqual(expected);
   });
 });

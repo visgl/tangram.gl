@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {SharedMVTLayer} from '@deck.gl-community/layers/geo-layers';
+import {StyledMVTLayer} from '../src/globe-layers';
 import {FirstPersonViewport, WebMercatorViewport} from '@deck.gl/core';
 import * as fillWorker from '../src/fill-worker';
 import {afterEach, describe, expect, test, vi} from 'vitest';
@@ -69,8 +69,8 @@ function getEmptyState() {
 /** The MVT options that a shared tileset loads a tile with. */
 function getTileLoadOptions(tileset: any): any {
   let options: any;
-  const spy = vi.spyOn(SharedMVTLayer.prototype, 'getTileData').mockImplementation(function (
-    this: SharedMVTLayer
+  const spy = vi.spyOn(StyledMVTLayer.prototype, 'getTileData').mockImplementation(function (
+    this: StyledMVTLayer
   ) {
     options = (this.props.loadOptions as any)?.mvt;
     return Promise.resolve([]);
@@ -159,7 +159,7 @@ describe('basemap source tilesets', () => {
     layer.updateSourceTilesets(style);
     const tile = {index: {x: 0, y: 0, z: 1}};
     const tileset = layer.state.tilesets.get(SOURCES.tiles);
-    vi.spyOn(SharedMVTLayer.prototype, 'getTileData').mockResolvedValue([]);
+    vi.spyOn(StyledMVTLayer.prototype, 'getTileData').mockResolvedValue([]);
     const worker = vi.spyOn(fillWorker, 'triangulateTileFills').mockResolvedValue(undefined);
     await tileset.opts.getTileData(tile);
     expect(worker).toHaveBeenCalledTimes(0);
