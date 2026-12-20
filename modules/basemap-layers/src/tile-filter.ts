@@ -44,8 +44,9 @@ export function getTileFilterKey(styleLayer: BasemapStyleLayer, snapshot: string
 
 /**
  * Whether JSON keeps a value unchanged: null, a boolean, a string, a finite number other than
- * `-0`, or an array or plain object of such values, without cycles. JSON makes `NaN` and
- * `Infinity` null, a `Date` a string, and drops `undefined` and functions.
+ * `-0`, or a plain array or plain object of such values, without cycles and without a `toJSON`
+ * method. JSON makes `NaN`, `Infinity` and array holes null, a `Date` a string, and drops
+ * `undefined` and functions.
  */
 function isJsonValue(value: unknown, parents: unknown[] = []): boolean {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') {
@@ -57,8 +58,15 @@ function isJsonValue(value: unknown, parents: unknown[] = []): boolean {
   if (typeof value !== 'object' || parents.includes(value)) {
     return false;
   }
+  // JSON writes the result of a `toJSON` method, not the value.
+  if (typeof (value as {toJSON?: unknown}).toJSON === 'function') {
+    return false;
+  }
   const prototype = Object.getPrototypeOf(value);
-  if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
+  const isPlain = Array.isArray(value)
+    ? prototype === Array.prototype
+    : prototype === Object.prototype || prototype === null;
+  if (!isPlain) {
     return false;
   }
   parents.push(value);
