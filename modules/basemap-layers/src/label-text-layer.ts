@@ -344,9 +344,9 @@ if (sdf.enabled) {
     }`;
 
 // The WGSL shader has one source for both stages. Replace only the SDF branch.
-const SDF_EDGES_WGSL = /if \(sdf.enabled > 0\.5\) \{[\s\S]*?\}(?= else if \(inp.vColorMode)/;
+const SDF_EDGES_WGSL = /if \(sdf.enabled != 0\) \{[\s\S]*?\}(?= else if \(inp.vColorMode)/;
 const LABEL_SDF_EDGES_WGSL = /* wgsl */ `
-if (sdf.enabled > 0.5) {
+if (sdf.enabled != 0) {
     let distance = alpha;
     let atlasPixel = inp.vTextureCoords * vec2<f32>(textureDimensions(iconsTexture));
     let unpitched = ${LABEL_EDGE_DEVICE_PIXELS.toFixed(2)} * length(dpdx(atlasPixel)) * labelEdge.distancePerAtlasPixel;
