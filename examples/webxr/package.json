@@ -5,7 +5,7 @@
   "description": "Experimental stereoscopic Tangram globe rendered through luma.gl WebXR",
   "type": "module",
   "dependencies": {
-    "@deck.gl/core": "10.0.0-beta.1",
+    "@deck.gl/core": "10.0.0-rc.1",
     "@luma.gl/core": "10.0.6",
     "@luma.gl/engine": "10.0.6",
     "@luma.gl/shaders": "10.0.6",

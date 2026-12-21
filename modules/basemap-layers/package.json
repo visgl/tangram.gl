@@ -50,7 +50,7 @@
   },
   "devDependencies": {
     "@deck.gl-community/layers": "10.0.0-alpha.4",
-    "@deck.gl/test-utils": "10.0.0-beta.1",
+    "@deck.gl/test-utils": "10.0.0-rc.1",
     "@fontsource/montserrat": "5.3.0",
     "@fontsource/noto-sans": "5.3.0",
     "@fontsource/open-sans": "5.3.0",
@@ -77,11 +77,11 @@
   },
   "peerDependencies": {
     "@deck.gl-community/layers": "10.0.0-alpha.4",
-    "@deck.gl/core": "10.0.0-beta.1",
-    "@deck.gl/extensions": "10.0.0-beta.1",
-    "@deck.gl/geo-layers": "10.0.0-beta.1",
-    "@deck.gl/layers": "10.0.0-beta.1",
-    "@deck.gl/mesh-layers": "10.0.0-beta.1",
+    "@deck.gl/core": "10.0.0-rc.1",
+    "@deck.gl/extensions": "10.0.0-rc.1",
+    "@deck.gl/geo-layers": "10.0.0-rc.1",
+    "@deck.gl/layers": "10.0.0-rc.1",
+    "@deck.gl/mesh-layers": "10.0.0-rc.1",
     "@loaders.gl/core": "^5.0.10",
     "@luma.gl/core": "10.0.6",
     "@luma.gl/engine": "10.0.6"
