@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {log} from '@deck.gl/core';
 import {parse} from '@loaders.gl/core';
 import {MVTLoader} from '@loaders.gl/tiles/mvt';
 import {getTileTaskPool} from './fill-worker';
@@ -120,10 +121,35 @@ export function getTileFilterZooms(z: number, viewZoom?: number): number[] {
   return [z, z + 1, z + 2];
 }
 
+/** Whether the warning of `canSendToWorker` was given. */
+let warnedUncloneableOptions = false;
+
+/**
+ * Whether a worker can receive the `mvt` loader options of a tile. An app can give options that
+ * a structured clone cannot copy, such as functions; such a tile is decoded on the main thread, and
+ * the tile worker continues for the other tiles. Warns once.
+ */
+function canSendToWorker(mvt: TileDecodeOptions): boolean {
+  try {
+    structuredClone(mvt);
+    return true;
+  } catch (error) {
+    if (!warnedUncloneableOptions) {
+      warnedUncloneableOptions = true;
+      log.warn(
+        '[BasemapLayer] The MVT loader options cannot go to a worker; such tiles are decoded on the ' +
+          `main thread (${String(error)})`
+      )();
+    }
+    return false;
+  }
+}
+
 /**
  * The content of a vector tile from its bytes: the tile worker decodes and filters it (see
  * `TileTask`), and the main thread keeps a `TileFeatures`. Where no worker can start, after a
- * worker failed, or when the worker cannot read the tile, the tile is decoded here, as
+ * worker failed, when a worker cannot receive the tile's loader options (see `canSendToWorker`), or
+ * when the worker cannot read the tile, the tile is decoded here, as
  * `MVTLoader` decodes it. Null when the tile was cancelled before the worker returned.
  */
 export async function loadTileWithTask(
@@ -134,7 +160,7 @@ export async function loadTileWithTask(
   viewZoom?: number
 ): Promise<TileFeatures | any[] | null> {
   const mvt = (data.options.mvt || {}) as TileDecodeOptions;
-  const pool = data.bytes.byteLength > 0 ? getTileTaskPool() : null;
+  const pool = data.bytes.byteLength > 0 && canSendToWorker(mvt) ? getTileTaskPool() : null;
   if (pool) {
     const zooms = getTileFilterZooms(mvt.tileIndex?.z ?? 0, viewZoom);
     const groups = getTileTaskGroups(styleLayers, zooms);

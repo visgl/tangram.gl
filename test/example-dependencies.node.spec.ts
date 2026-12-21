@@ -41,10 +41,10 @@ const lumaVersion = rendererPackage.dependencies['@luma.gl/core'].replace(/^\^/,
 test.each(globSync(['package.json', 'modules/*/package.json', 'examples/**/package.json', 'website/package.json'], {
   cwd: new URL('../', import.meta.url),
   exclude: ['**/node_modules/**']
-}))('%s pins the matching deck.gl beta.1 dependency stack', filename => {
+}))('%s pins the matching deck.gl rc.2 dependency stack', filename => {
   const manifest = JSON.parse(readFileSync(new URL(`../${filename}`, import.meta.url), 'utf8'));
   const versions = {
-    '@deck.gl/': '10.0.0-beta.1',
+    '@deck.gl/': '10.0.0-rc.2',
     '@deck.gl-community/': '10.0.0-alpha.4',
     '@luma.gl/': '10.0.6',
     '@loaders.gl/': '5.0.11',
