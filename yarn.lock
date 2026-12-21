@@ -2402,9 +2402,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@deck.gl/core@npm:10.0.0-rc.1":
-  version: 10.0.0-rc.1
-  resolution: "@deck.gl/core@npm:10.0.0-rc.1"
+"@deck.gl/core@npm:10.0.0-rc.2":
+  version: 10.0.0-rc.2
+  resolution: "@deck.gl/core@npm:10.0.0-rc.2"
   dependencies:
     "@loaders.gl/core": "npm:~5.0.10"
     "@loaders.gl/images": "npm:~5.0.10"
@@ -2425,13 +2425,13 @@ __metadata:
   peerDependenciesMeta:
     apache-arrow:
       optional: true
-  checksum: 10c0/9c3eba7bf9f277d6ccaaa93f46d72e49c7a69c972adf2908404fb92010f5a7470635cb395a2c34cd267cccadc9d5926a98c169dd946e879e0ff7201291a4684f
+  checksum: 10c0/d1baf0040eb99da050209d36241d7c31b8e2d5fa385c868e947111f3df2bf931ca9ef526fc7cf9d8f38d3d2fa28d3b1941f36d5dffb509e1e177dfd7d6fd4013
   languageName: node
   linkType: hard
 
-"@deck.gl/extensions@npm:10.0.0-rc.1":
-  version: 10.0.0-rc.1
-  resolution: "@deck.gl/extensions@npm:10.0.0-rc.1"
+"@deck.gl/extensions@npm:10.0.0-rc.2":
+  version: 10.0.0-rc.2
+  resolution: "@deck.gl/extensions@npm:10.0.0-rc.2"
   dependencies:
     "@luma.gl/core": "npm:~10.0.6"
     "@luma.gl/shaders": "npm:~10.0.6"
@@ -2440,13 +2440,13 @@ __metadata:
     "@deck.gl/core": ~10.0.0-alpha
     "@luma.gl/core": ~10.0.6
     "@luma.gl/engine": ~10.0.6
-  checksum: 10c0/b0a9254014b88424d6d5e5ec779ec6ca7e64d24163d01efaaf3614813cf941b8ac2ffbc440e137b7c49581a0a6fb0bb3e914dadba398c350bdcc9714ab4df81d
+  checksum: 10c0/89b350b837d226668599647b6bc6b3fb8129987b0091c80a1c936c4861df92dcf23927662ff10b5f253c4eda10ec1831e0dc523299f74809fa9b4e0dbf2efe8a
   languageName: node
   linkType: hard
 
-"@deck.gl/geo-layers@npm:10.0.0-rc.1":
-  version: 10.0.0-rc.1
-  resolution: "@deck.gl/geo-layers@npm:10.0.0-rc.1"
+"@deck.gl/geo-layers@npm:10.0.0-rc.2":
+  version: 10.0.0-rc.2
+  resolution: "@deck.gl/geo-layers@npm:10.0.0-rc.2"
   dependencies:
     "@loaders.gl/core": "npm:~5.0.10"
     "@loaders.gl/ogc": "npm:~5.0.10"
@@ -2472,24 +2472,24 @@ __metadata:
     "@loaders.gl/core": ~5.0.10
     "@luma.gl/core": ~10.0.6
     "@luma.gl/engine": ~10.0.6
-  checksum: 10c0/81c22ac8e54f16ad628e0d2965ab1a032aee7fff691dbe5bea6da364e9af31bfa7e27e834fdbd908936672e87b041024c2fa8a75a154dd6a54147a374e68e31f
+  checksum: 10c0/c86c905d416ff6a27df40f5151583c6f2525a52aba0d5f2c9cf6df0d8bf9289752ce4329c5c315abbaf0e03c166d7439ce1b4bed15f9e02f3934d63a34980a0e
   languageName: node
   linkType: hard
 
-"@deck.gl/json@npm:10.0.0-rc.1":
-  version: 10.0.0-rc.1
-  resolution: "@deck.gl/json@npm:10.0.0-rc.1"
+"@deck.gl/json@npm:10.0.0-rc.2":
+  version: 10.0.0-rc.2
+  resolution: "@deck.gl/json@npm:10.0.0-rc.2"
   dependencies:
     "@math.gl/sql": "npm:~5.0.6"
   peerDependencies:
     "@deck.gl/core": ~10.0.0-alpha
-  checksum: 10c0/33e9df88d54b2e508ec353d544fbe312ae8fcacb96239cace896dcd97594336c457029409885d0ae406cabc0632c4964fe6a606681afe5b333e43979d36f3e8d
+  checksum: 10c0/0a128d185692779181262b659e77d6e741f89ef82fc4b8a75d60665e300bfd29eca92e401098bfb0291d474634e491d4c4b6e68afcb42774c670b4b228a1e2a2
   languageName: node
   linkType: hard
 
-"@deck.gl/layers@npm:10.0.0-rc.1":
-  version: 10.0.0-rc.1
-  resolution: "@deck.gl/layers@npm:10.0.0-rc.1"
+"@deck.gl/layers@npm:10.0.0-rc.2":
+  version: 10.0.0-rc.2
+  resolution: "@deck.gl/layers@npm:10.0.0-rc.2"
   dependencies:
     "@loaders.gl/core": "npm:~5.0.10"
     "@loaders.gl/images": "npm:~5.0.10"
@@ -2505,13 +2505,13 @@ __metadata:
     "@loaders.gl/core": ~5.0.10
     "@luma.gl/core": ~10.0.6
     "@luma.gl/engine": ~10.0.6
-  checksum: 10c0/b5d140fc407c761dba848af315d5b02f0c76d51ad457e52a5e65aae8bc8a0f97aeaa99e446d730fc83be428b97bb983f42e1ba0c9f50994db0f20fdf3adf451e
+  checksum: 10c0/0fbb3bf853ed11770da0ed8363c3447fa2bd3a2137a8fdfbcfe4f2db85d43d65126abbe81744be62f51fe23029a35374e4ea51a77a875b297420fa5a8d31df83
   languageName: node
   linkType: hard
 
-"@deck.gl/mesh-layers@npm:10.0.0-rc.1":
-  version: 10.0.0-rc.1
-  resolution: "@deck.gl/mesh-layers@npm:10.0.0-rc.1"
+"@deck.gl/mesh-layers@npm:10.0.0-rc.2":
+  version: 10.0.0-rc.2
+  resolution: "@deck.gl/mesh-layers@npm:10.0.0-rc.2"
   dependencies:
     "@loaders.gl/core": "npm:~5.0.10"
     "@loaders.gl/scene": "npm:~5.0.10"
@@ -2523,13 +2523,13 @@ __metadata:
     "@luma.gl/core": ~10.0.6
     "@luma.gl/engine": ~10.0.6
     "@luma.gl/shaders": ~10.0.6
-  checksum: 10c0/d1f8f93f7e04957f43fef2a1038789180992ca0410f41165359ec20198e57ae71af74dba6a7c8a2b06774c422d59f492459f8a4fff6fc8ec38b870db2fba8f44
+  checksum: 10c0/1189d399db763d50b2f5ecb035bf63c68f5d9c0dd56971e795d99e0375858126589f5c202816ff384c66f953219ab02e6bfa35d1d073e1c5b0a1049bbd8a4ae5
   languageName: node
   linkType: hard
 
-"@deck.gl/test-utils@npm:10.0.0-rc.1":
-  version: 10.0.0-rc.1
-  resolution: "@deck.gl/test-utils@npm:10.0.0-rc.1"
+"@deck.gl/test-utils@npm:10.0.0-rc.2":
+  version: 10.0.0-rc.2
+  resolution: "@deck.gl/test-utils@npm:10.0.0-rc.2"
   dependencies:
     "@luma.gl/core": "npm:~10.0.6"
   peerDependencies:
@@ -2540,13 +2540,13 @@ __metadata:
   peerDependenciesMeta:
     vitest:
       optional: true
-  checksum: 10c0/b18821a6972d8428a05286a8cd0574c80f26bcbc0d84b1b37f37fa39dcbcd9aeacd467184f9a62dd9671d11b98aa9ca15d38e1a1329584b5748ff25b9f14f2b3
+  checksum: 10c0/2e7e99aaba406fafab344ea6a40cab5bc845919c073391100dc6d30dbfc9229e56990afe8a7c83aae5e87563273799edec78320587a704b39860917f6bb65c48
   languageName: node
   linkType: hard
 
-"@deck.gl/widgets@npm:10.0.0-rc.1":
-  version: 10.0.0-rc.1
-  resolution: "@deck.gl/widgets@npm:10.0.0-rc.1"
+"@deck.gl/widgets@npm:10.0.0-rc.2":
+  version: 10.0.0-rc.2
+  resolution: "@deck.gl/widgets@npm:10.0.0-rc.2"
   dependencies:
     "@floating-ui/dom": "npm:^1.7.5"
     preact: "npm:^10.17.0"
@@ -2554,7 +2554,7 @@ __metadata:
   peerDependencies:
     "@deck.gl/core": ~10.0.0-alpha
     "@luma.gl/core": ~10.0.6
-  checksum: 10c0/bee15339f745a6f54066602b84395a066108f677afbb6e79adac74fbaa35b127bb7f1d14c8046eb1b382ca6cc84d774b63cefc16e5ff0167156ed40c293b7ff7
+  checksum: 10c0/aa111aeca71c32893a0fcd0ea9c35696ca49769571c6508bee4c5d92180ea2deb6feb26f6ab5d289d52b9df33554e47c54c0efddf52e81a9e3acaa66b84348dc
   languageName: node
   linkType: hard
 
@@ -6672,7 +6672,7 @@ __metadata:
   resolution: "@tangram.gl/basemap-layers@workspace:modules/basemap-layers"
   dependencies:
     "@deck.gl-community/layers": "npm:10.0.0-alpha.4"
-    "@deck.gl/test-utils": "npm:10.0.0-rc.1"
+    "@deck.gl/test-utils": "npm:10.0.0-rc.2"
     "@fontsource/montserrat": "npm:5.3.0"
     "@fontsource/noto-sans": "npm:5.3.0"
     "@fontsource/open-sans": "npm:5.3.0"
@@ -6696,11 +6696,11 @@ __metadata:
     zod: "npm:^4.6.6"
   peerDependencies:
     "@deck.gl-community/layers": 10.0.0-alpha.4
-    "@deck.gl/core": 10.0.0-rc.1
-    "@deck.gl/extensions": 10.0.0-rc.1
-    "@deck.gl/geo-layers": 10.0.0-rc.1
-    "@deck.gl/layers": 10.0.0-rc.1
-    "@deck.gl/mesh-layers": 10.0.0-rc.1
+    "@deck.gl/core": 10.0.0-rc.2
+    "@deck.gl/extensions": 10.0.0-rc.2
+    "@deck.gl/geo-layers": 10.0.0-rc.2
+    "@deck.gl/layers": 10.0.0-rc.2
+    "@deck.gl/mesh-layers": 10.0.0-rc.2
     "@loaders.gl/core": ^5.0.10
     "@luma.gl/core": 10.0.6
     "@luma.gl/engine": 10.0.6
@@ -6726,8 +6726,8 @@ __metadata:
     playwright: "npm:^1.58.0"
     vitest: "npm:^4.0.18"
   peerDependencies:
-    "@deck.gl/core": 10.0.0-rc.1
-    "@deck.gl/mesh-layers": 10.0.0-rc.1
+    "@deck.gl/core": 10.0.0-rc.2
+    "@deck.gl/mesh-layers": 10.0.0-rc.2
     "@luma.gl/core": 10.0.6
     "@luma.gl/engine": 10.0.6
     "@math.gl/core": 5.0.6
@@ -7410,8 +7410,8 @@ __metadata:
   dependencies:
     "@deck.gl-community/panels": "npm:10.0.0-alpha.4"
     "@deck.gl-community/playground": "npm:10.0.0-alpha.4"
-    "@deck.gl/core": "npm:10.0.0-rc.1"
-    "@deck.gl/json": "npm:10.0.0-rc.1"
+    "@deck.gl/core": "npm:10.0.0-rc.2"
+    "@deck.gl/json": "npm:10.0.0-rc.2"
     "@loaders.gl/core": "npm:5.0.10"
     "@tangram.gl/tangram-renderer": "workspace:^"
     "@vis.gl/dev-tools": "npm:2.0.0-alpha.8"
@@ -7426,9 +7426,9 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@vis.gl/tangram-deck-example@workspace:examples/deck"
   dependencies:
-    "@deck.gl/core": "npm:10.0.0-rc.1"
-    "@deck.gl/layers": "npm:10.0.0-rc.1"
-    "@deck.gl/mesh-layers": "npm:10.0.0-rc.1"
+    "@deck.gl/core": "npm:10.0.0-rc.2"
+    "@deck.gl/layers": "npm:10.0.0-rc.2"
+    "@deck.gl/mesh-layers": "npm:10.0.0-rc.2"
     "@loaders.gl/core": "npm:5.0.10"
     "@luma.gl/core": "npm:10.0.6"
     "@luma.gl/engine": "npm:10.0.6"
@@ -7445,7 +7445,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@vis.gl/tangram-projected-example@workspace:examples/projected"
   dependencies:
-    "@deck.gl/core": "npm:10.0.0-rc.1"
+    "@deck.gl/core": "npm:10.0.0-rc.2"
     "@luma.gl/core": "npm:10.0.6"
     "@luma.gl/engine": "npm:10.0.6"
     "@luma.gl/shaders": "npm:10.0.6"
@@ -7461,11 +7461,11 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@vis.gl/tangram-terrain-example@workspace:examples/terrain"
   dependencies:
-    "@deck.gl/core": "npm:10.0.0-rc.1"
-    "@deck.gl/extensions": "npm:10.0.0-rc.1"
-    "@deck.gl/geo-layers": "npm:10.0.0-rc.1"
-    "@deck.gl/layers": "npm:10.0.0-rc.1"
-    "@deck.gl/mesh-layers": "npm:10.0.0-rc.1"
+    "@deck.gl/core": "npm:10.0.0-rc.2"
+    "@deck.gl/extensions": "npm:10.0.0-rc.2"
+    "@deck.gl/geo-layers": "npm:10.0.0-rc.2"
+    "@deck.gl/layers": "npm:10.0.0-rc.2"
+    "@deck.gl/mesh-layers": "npm:10.0.0-rc.2"
     "@loaders.gl/core": "npm:5.0.10"
     "@loaders.gl/images": "npm:5.0.10"
     "@loaders.gl/raster": "npm:5.0.10"
@@ -7496,7 +7496,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@vis.gl/tangram-webxr-example@workspace:examples/webxr"
   dependencies:
-    "@deck.gl/core": "npm:10.0.0-rc.1"
+    "@deck.gl/core": "npm:10.0.0-rc.2"
     "@luma.gl/core": "npm:10.0.6"
     "@luma.gl/engine": "npm:10.0.6"
     "@luma.gl/shaders": "npm:10.0.6"
@@ -8405,11 +8405,11 @@ __metadata:
   dependencies:
     "@deck.gl-community/panels": "npm:10.0.0-alpha.4"
     "@deck.gl-community/widgets": "npm:10.0.0-alpha.4"
-    "@deck.gl/core": "npm:10.0.0-rc.1"
-    "@deck.gl/extensions": "npm:10.0.0-rc.1"
-    "@deck.gl/geo-layers": "npm:10.0.0-rc.1"
-    "@deck.gl/layers": "npm:10.0.0-rc.1"
-    "@deck.gl/mesh-layers": "npm:10.0.0-rc.1"
+    "@deck.gl/core": "npm:10.0.0-rc.2"
+    "@deck.gl/extensions": "npm:10.0.0-rc.2"
+    "@deck.gl/geo-layers": "npm:10.0.0-rc.2"
+    "@deck.gl/layers": "npm:10.0.0-rc.2"
+    "@deck.gl/mesh-layers": "npm:10.0.0-rc.2"
     "@loaders.gl/core": "npm:5.0.10"
     "@luma.gl/core": "npm:10.0.6"
     "@luma.gl/engine": "npm:10.0.6"
@@ -19137,12 +19137,12 @@ __metadata:
   dependencies:
     "@deck.gl-community/panels": "npm:10.0.0-alpha.4"
     "@deck.gl-community/widgets": "npm:10.0.0-alpha.4"
-    "@deck.gl/core": "npm:10.0.0-rc.1"
-    "@deck.gl/extensions": "npm:10.0.0-rc.1"
-    "@deck.gl/geo-layers": "npm:10.0.0-rc.1"
-    "@deck.gl/layers": "npm:10.0.0-rc.1"
-    "@deck.gl/mesh-layers": "npm:10.0.0-rc.1"
-    "@deck.gl/widgets": "npm:10.0.0-rc.1"
+    "@deck.gl/core": "npm:10.0.0-rc.2"
+    "@deck.gl/extensions": "npm:10.0.0-rc.2"
+    "@deck.gl/geo-layers": "npm:10.0.0-rc.2"
+    "@deck.gl/layers": "npm:10.0.0-rc.2"
+    "@deck.gl/mesh-layers": "npm:10.0.0-rc.2"
+    "@deck.gl/widgets": "npm:10.0.0-rc.2"
     "@loaders.gl/core": "npm:5.0.10"
     "@luma.gl/core": "npm:10.0.6"
     "@luma.gl/engine": "npm:10.0.6"
@@ -19158,12 +19158,12 @@ __metadata:
   dependencies:
     "@deck.gl-community/panels": "npm:10.0.0-alpha.4"
     "@deck.gl-community/widgets": "npm:10.0.0-alpha.4"
-    "@deck.gl/core": "npm:10.0.0-rc.1"
-    "@deck.gl/extensions": "npm:10.0.0-rc.1"
-    "@deck.gl/geo-layers": "npm:10.0.0-rc.1"
-    "@deck.gl/layers": "npm:10.0.0-rc.1"
-    "@deck.gl/mesh-layers": "npm:10.0.0-rc.1"
-    "@deck.gl/widgets": "npm:10.0.0-rc.1"
+    "@deck.gl/core": "npm:10.0.0-rc.2"
+    "@deck.gl/extensions": "npm:10.0.0-rc.2"
+    "@deck.gl/geo-layers": "npm:10.0.0-rc.2"
+    "@deck.gl/layers": "npm:10.0.0-rc.2"
+    "@deck.gl/mesh-layers": "npm:10.0.0-rc.2"
+    "@deck.gl/widgets": "npm:10.0.0-rc.2"
     "@loaders.gl/core": "npm:5.0.10"
     "@loaders.gl/raster": "npm:5.0.10"
     "@luma.gl/core": "npm:10.0.6"
@@ -19180,12 +19180,12 @@ __metadata:
   dependencies:
     "@deck.gl-community/panels": "npm:10.0.0-alpha.4"
     "@deck.gl-community/widgets": "npm:10.0.0-alpha.4"
-    "@deck.gl/core": "npm:10.0.0-rc.1"
-    "@deck.gl/extensions": "npm:10.0.0-rc.1"
-    "@deck.gl/geo-layers": "npm:10.0.0-rc.1"
-    "@deck.gl/layers": "npm:10.0.0-rc.1"
-    "@deck.gl/mesh-layers": "npm:10.0.0-rc.1"
-    "@deck.gl/widgets": "npm:10.0.0-rc.1"
+    "@deck.gl/core": "npm:10.0.0-rc.2"
+    "@deck.gl/extensions": "npm:10.0.0-rc.2"
+    "@deck.gl/geo-layers": "npm:10.0.0-rc.2"
+    "@deck.gl/layers": "npm:10.0.0-rc.2"
+    "@deck.gl/mesh-layers": "npm:10.0.0-rc.2"
+    "@deck.gl/widgets": "npm:10.0.0-rc.2"
     "@loaders.gl/core": "npm:5.0.10"
     "@luma.gl/core": "npm:10.0.6"
     "@luma.gl/engine": "npm:10.0.6"
@@ -19201,12 +19201,12 @@ __metadata:
   dependencies:
     "@deck.gl-community/panels": "npm:10.0.0-alpha.4"
     "@deck.gl-community/widgets": "npm:10.0.0-alpha.4"
-    "@deck.gl/core": "npm:10.0.0-rc.1"
-    "@deck.gl/extensions": "npm:10.0.0-rc.1"
-    "@deck.gl/geo-layers": "npm:10.0.0-rc.1"
-    "@deck.gl/layers": "npm:10.0.0-rc.1"
-    "@deck.gl/mesh-layers": "npm:10.0.0-rc.1"
-    "@deck.gl/widgets": "npm:10.0.0-rc.1"
+    "@deck.gl/core": "npm:10.0.0-rc.2"
+    "@deck.gl/extensions": "npm:10.0.0-rc.2"
+    "@deck.gl/geo-layers": "npm:10.0.0-rc.2"
+    "@deck.gl/layers": "npm:10.0.0-rc.2"
+    "@deck.gl/mesh-layers": "npm:10.0.0-rc.2"
+    "@deck.gl/widgets": "npm:10.0.0-rc.2"
     "@loaders.gl/core": "npm:5.0.10"
     "@luma.gl/core": "npm:10.0.6"
     "@luma.gl/engine": "npm:10.0.6"
@@ -19222,12 +19222,12 @@ __metadata:
   dependencies:
     "@deck.gl-community/panels": "npm:10.0.0-alpha.4"
     "@deck.gl-community/widgets": "npm:10.0.0-alpha.4"
-    "@deck.gl/core": "npm:10.0.0-rc.1"
-    "@deck.gl/extensions": "npm:10.0.0-rc.1"
-    "@deck.gl/geo-layers": "npm:10.0.0-rc.1"
-    "@deck.gl/layers": "npm:10.0.0-rc.1"
-    "@deck.gl/mesh-layers": "npm:10.0.0-rc.1"
-    "@deck.gl/widgets": "npm:10.0.0-rc.1"
+    "@deck.gl/core": "npm:10.0.0-rc.2"
+    "@deck.gl/extensions": "npm:10.0.0-rc.2"
+    "@deck.gl/geo-layers": "npm:10.0.0-rc.2"
+    "@deck.gl/layers": "npm:10.0.0-rc.2"
+    "@deck.gl/mesh-layers": "npm:10.0.0-rc.2"
+    "@deck.gl/widgets": "npm:10.0.0-rc.2"
     "@loaders.gl/core": "npm:5.0.10"
     "@loaders.gl/raster": "npm:5.0.10"
     "@luma.gl/core": "npm:10.0.6"
@@ -19243,8 +19243,8 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "tangram-basemap-terrain-contract-example@workspace:examples/layers/terrain-contract"
   dependencies:
-    "@deck.gl/core": "npm:10.0.0-rc.1"
-    "@deck.gl/layers": "npm:10.0.0-rc.1"
+    "@deck.gl/core": "npm:10.0.0-rc.2"
+    "@deck.gl/layers": "npm:10.0.0-rc.2"
     "@math.gl/core": "npm:5.0.6"
     "@math.gl/geospatial": "npm:5.0.6"
     "@tangram.gl/basemap-layers": "workspace:*"
@@ -19256,7 +19256,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "tangram-layers-monorepo@workspace:."
   dependencies:
-    "@deck.gl/core": "npm:10.0.0-rc.1"
+    "@deck.gl/core": "npm:10.0.0-rc.2"
     "@loaders.gl/core": "npm:5.0.10"
     "@loaders.gl/tiles": "npm:5.0.10"
     "@maplibre/maplibre-gl-style-spec": "npm:26.4.4"

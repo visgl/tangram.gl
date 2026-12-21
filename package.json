@@ -58,7 +58,7 @@
     "build:examples": "node scripts/build-examples.mjs"
   },
   "devDependencies": {
-    "@deck.gl/core": "10.0.0-rc.1",
+    "@deck.gl/core": "10.0.0-rc.2",
     "@loaders.gl/core": "5.0.10",
     "@loaders.gl/tiles": "5.0.10",
     "@maplibre/maplibre-gl-style-spec": "26.4.4",
