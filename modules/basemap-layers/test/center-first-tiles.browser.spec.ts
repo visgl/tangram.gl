@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {type Deck, MapView} from '@deck.gl/core';
+import {Deck, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
@@ -148,7 +148,9 @@ describe('center-first tile loads', () => {
     const getCenter = (key: string) => getTileAt(viewState.longitude, viewState.latitude, Number(key.split('/')[0]));
     parent = document.createElement('div');
     document.body.append(parent);
-    deck = new FixtureDeck({
+    // The tile results are handed over on animation frames. This deck must draw on the same frames,
+    // as an app does: with the timer of `FixtureDeck`, the other tiles can come before a draw.
+    deck = new Deck({
       parent,
       width: 512,
       height: 512,
