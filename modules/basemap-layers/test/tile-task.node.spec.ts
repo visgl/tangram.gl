@@ -436,6 +436,65 @@ describe('TileTask filters that the worker did not run', () => {
     }
     expect((content as any).all).toBeNull();
   });
+
+  test('leaves a filter to the main thread when JSON cannot keep its global state', async () => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-liberty')!;
+    const tile = style.tiles.find(({index}) => index.z >= 12)!;
+    const features = await decodeOnMainThread(tile, style.sourceLayers);
+    const stateLayer = (id: string, globalState: Record<string, unknown>) => {
+      const layer = {
+        id,
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        // JSON makes `NaN`, `Infinity` and `-Infinity` null; `["to-string", null]` is "".
+        filter: ['==', ['to-string', ['global-state', 'value']], '']
+      };
+      bindStyleGlobalState(layer.filter, globalState);
+      return layer;
+    };
+    const layers = [
+      stateLayer('nan', {value: Number.NaN}),
+      stateLayer('infinity', {value: Number.POSITIVE_INFINITY})
+    ];
+    const zooms = [tile.index.z, tile.index.z + 1, tile.index.z + 2];
+    expect(getTileTaskGroups(layers as any[], zooms)).toEqual([]);
+    const content = loadWithTask(tile, {...style, layers: [...style.layers, ...layers]});
+    for (const layer of layers) {
+      const expected = new TileFilters().forTile(features).filter(layer as any, tile.index.z + 1);
+      expect(expected).toEqual([]);
+      expect(new TileFilters().forTile(content).filter(layer as any, tile.index.z + 1)).toEqual(expected);
+    }
+    // A state that JSON keeps is still sent to the worker.
+    expect(getTileTaskGroups([stateLayer('null', {value: null})] as any[], zooms)).toHaveLength(1);
+    expect(getTileTaskGroups([stateLayer('array', {value: ['minor']})] as any[], zooms)).toHaveLength(1);
+  });
+
+  test('leaves a filter to the main thread when its global state has custom JSON output', () => {
+    const stateLayer = (id: string, value: unknown) => {
+      const layer = {
+        id,
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        filter: ['==', ['typeof', ['global-state', 'value']], 'null']
+      };
+      bindStyleGlobalState(layer.filter, {value});
+      return layer;
+    };
+    class List extends Array<string> {}
+    const layers = [
+      // JSON calls `toJSON`, so the worker would read `{value: null}`.
+      stateLayer('own-to-json', Object.assign(['minor'], {toJSON: () => null})),
+      stateLayer('nested-to-json', [Object.assign(['minor'], {toJSON: () => null})]),
+      stateLayer('subclass', List.from(['minor'])),
+      // JSON makes the hole null.
+      stateLayer('sparse', ['minor', , 'major'])
+    ];
+    for (const layer of layers) {
+      expect(getTileTaskGroups([layer] as any[], [12]), layer.id).toEqual([]);
+    }
+  });
 });
 
 describe('TileTask results', () => {

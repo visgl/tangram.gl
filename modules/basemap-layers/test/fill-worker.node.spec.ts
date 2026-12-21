@@ -78,6 +78,8 @@ async function loadWithFakeWorker(
         return {
           runTask: async (input: FillPolygons, controls: unknown) => {
             expect(controls).toEqual({inputOwnership: 'transfer', outputOwnership: 'transfer'});
+            // As `clonePayload` of math.gl: an input that cannot be cloned throws before it is sent.
+            structuredClone(input);
             if (mode === 'fail' || failing?.test(worker.url)) throw new Error('worker failed');
             worker.inputs.push(input);
             await waitForResult?.();
@@ -309,6 +311,17 @@ describe('triangulateTileFills', () => {
     await client.triangulateTileFills([squareFeature('wood', 0)], null, null, undefined, cancelled.signal);
     await client.triangulateTileFills({features: []}, null);
     expect(workers).toHaveLength(0);
+  });
+
+  test('keeps the pool when the input of one tile cannot be made', async () => {
+    const {client, getTerminated} = await loadWithFakeWorker('run');
+    const pool = client.getTileTaskPool()!;
+    const result = await pool.run(() => {
+      throw new Error('no input');
+    });
+    expect(result).toBeNull();
+    expect(getTerminated()).toBe(0);
+    expect(client.getTileTaskPool()).not.toBeNull();
   });
 
   test('stops a failed pool when its workers do not terminate', async () => {
@@ -562,13 +575,22 @@ describe('getVectorTileLoader with the tile worker', () => {
   } as any;
 
   /** The bytes of a tile with one box, as `TileBytesLoader` keeps them, and a loader for them. */
-  async function getTileLoaders(box: [number, number, number, number] = [-40, -20, 40, 20]) {
+  async function getTileLoaders(
+    box: [number, number, number, number] = [-40, -20, 40, 20],
+    appMvt: Record<string, unknown> = {}
+  ) {
     const {encodeBoxTile} = await import('./fixtures/mvt-test-tile');
     const {TileBytesLoader} = await import('../src/tile-task-loader');
     const {MVTLoader} = await import('@loaders.gl/tiles/mvt');
     const encoded = encodeBoxTile(box);
     const getBytes = () => encoded.slice().buffer;
-    const mvt = {...MVTLoader.options.mvt, shape: 'geojson-table', coordinates: 'local', tileIndex: index};
+    const mvt = {
+      ...MVTLoader.options.mvt,
+      shape: 'geojson-table',
+      coordinates: 'local',
+      tileIndex: index,
+      ...appMvt
+    };
     const bytesLoader = {
       getTileData: vi.fn(async () => TileBytesLoader.parse(getBytes(), {mvt, core: {worker: false}}))
     };
@@ -679,6 +701,32 @@ describe('getVectorTileLoader with the tile worker', () => {
     // The failed pool is not used again: the next tile loads as before.
     expect(await load({index} as any)).toBe(features);
     expect(bytesLoader.getTileData).toHaveBeenCalledTimes(1);
+  });
+
+  test('decodes a tile whose input cannot go to a worker here, and keeps the worker', async () => {
+    const {layers, getTerminated} = await loadWithFakeWorker('run');
+    const {TileFeatures} = await import('../src/tile-features');
+    const {log} = await import('@deck.gl/core');
+    const warn = vi.spyOn(log, 'warn').mockReturnValue(() => {});
+    // An app can give the MVT loader options that a worker cannot receive, such as a function.
+    const appTiles = await getTileLoaders(undefined, {onFeature: () => {}});
+    const [appFills, appTileTask] = getOptions(appTiles.bytesLoader);
+    const loadApp = layers.getVectorTileLoader(source, appTiles.loader as any, undefined, appFills, appTileTask as any);
+    for (let i = 0; i < 2; i++) {
+      const content = await loadApp({index} as any);
+      expect(Array.isArray(content)).toBe(true);
+      expect(content).toEqual(appTiles.features);
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+    // The pool did not stop: a tile whose input a worker can receive still goes to it.
+    expect(getTerminated()).toBe(0);
+    const {bytesLoader, loader} = await getTileLoaders();
+    const [fills, tileTask] = getOptions(bytesLoader);
+    const content = await layers.getVectorTileLoader(source, loader as any, undefined, fills, tileTask as any)(
+      {index} as any
+    );
+    expect(content).toBeInstanceOf(TileFeatures);
   });
 
   test('reports a tile that the decoder cannot read as before', async () => {
