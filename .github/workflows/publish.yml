@@ -49,7 +49,7 @@ jobs:
         run: |
           if [ "$EVENT_NAME" = push ]; then
             version="${GITHUB_REF_NAME#v}"
-            if ! git merge-base --is-ancestor HEAD origin/master; then
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/master; then
               echo "The tag $GITHUB_REF_NAME is not on master." >&2
               exit 1
             fi
