@@ -5,6 +5,11 @@
 name: Publish npm packages
 
 on:
+  # A pushed version tag publishes, as in the other vis.gl repositories.
+  push:
+    tags:
+      - 'v*'
+  # Publish again by hand, for example after a repair of this workflow.
   workflow_dispatch:
     inputs:
       version:
@@ -21,7 +26,11 @@ permissions:
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/master' && inputs.confirmation == 'publish'
+    if: >-
+      github.repository_owner == 'visgl' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
+      inputs.confirmation == 'publish'))
     runs-on: ubuntu-22.04
     environment: npm
     permissions:
@@ -29,6 +38,25 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select the release version
+        id: release
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT_NAME" = push ]; then
+            version="${GITHUB_REF_NAME#v}"
+            if ! git merge-base --is-ancestor HEAD origin/master; then
+              echo "The tag $GITHUB_REF_NAME is not on master." >&2
+              exit 1
+            fi
+          else
+            version="$INPUT_VERSION"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
@@ -38,7 +66,7 @@ jobs:
       - run: yarn install --immutable
       - name: Check release manifests
         env:
-          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: node scripts/check-publish-ready.mjs
       - name: Build packages
         run: yarn build:modules
@@ -49,9 +77,38 @@ jobs:
           yarn workspace @tangram.gl/basemap-layers pack --out /tmp/basemap-layers.tgz
       - name: Publish packages in dependency order
         env:
-          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: |
           node scripts/check-package-archives.mjs
           npm publish /tmp/tangram-renderer.tgz --access public
           npm publish /tmp/tangram-layers.tgz --access public
           npm publish /tmp/basemap-layers.tgz --access public
+
+  github-release:
+    needs: publish
+    if: github.event_name == 'push'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+      - name: Post the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "The release $GITHUB_REF_NAME exists."
+            exit 0
+          fi
+          awk -v heading="## $version" \
+            '$0 == heading {found = 1; next} found && /^## / {exit} found {print}' \
+            CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+          prerelease=
+          case "$version" in *-*) prerelease=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag $prerelease \
+            --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
