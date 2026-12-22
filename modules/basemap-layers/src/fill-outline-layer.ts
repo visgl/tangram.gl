@@ -71,14 +71,17 @@ const float FILL_OUTLINE_REACH = 1.05;
 vec4 fillOutline_getClipPosition(vec3 position, vec3 position64Low) {
   geometry.worldPosition = position;
   vec3 tileOffset = ${tiled ? 'vec3(instancePathTile.yz, 0.0)' : 'vec3(0.0)'};
-  // Use the same projection as an ordinary tile for a zero offset. On Metal,
+  // Project once: each inlined \`project_position\` copy costs link time on mobile GPUs.
+  vec3 commonPosition = project_position(position, position64Low);
+  // Use the same projection as an ordinary tile for a zero offset: add no offset. On Metal,
   // a variable zero offset can move an outline across a tile edge at pitch.
-  vec4 clipPosition;
-  if (all(equal(tileOffset, vec3(0.0)))) {
-    clipPosition = project_position_to_clipspace(position, position64Low, vec3(0.0), geometry.position);
-  } else {
-    clipPosition = project_position_to_clipspace(position, position64Low, tileOffset, geometry.position);
+  if (!all(equal(tileOffset, vec3(0.0)))) {
+    // The offset is east-north-up. On a globe, rotate it onto the surface.
+    mat3 rotation;
+    commonPosition += project_needs_rotation(commonPosition, rotation) ? rotation * tileOffset : tileOffset;
   }
+  geometry.position = vec4(commonPosition, 1.0);
+  vec4 clipPosition = project_common_position_to_clipspace(geometry.position);
   DECKGL_FILTER_GL_POSITION(clipPosition, geometry);
   return clipPosition;
 }
@@ -117,13 +120,16 @@ void main() {
   float side = corner % 2 == 0 ? -1.0 : 1.0;
 
   // The other end first, so that \`geometry\` holds this vertex's own end for the later hooks.
-  vec4 other = isEnd
-    ? fillOutline_getClipPosition(outlineStartPositions, outlineStartPositions64Low)
-    : fillOutline_getClipPosition(outlineEndPositions, outlineEndPositions64Low);
+  // Select the inputs, not the calls: one inlined projection for each end.
+  vec4 other = fillOutline_getClipPosition(
+    isEnd ? outlineStartPositions : outlineEndPositions,
+    isEnd ? outlineStartPositions64Low : outlineEndPositions64Low
+  );
   vec3 otherCommon = geometry.position.xyz;
-  vec4 own = isEnd
-    ? fillOutline_getClipPosition(outlineEndPositions, outlineEndPositions64Low)
-    : fillOutline_getClipPosition(outlineStartPositions, outlineStartPositions64Low);
+  vec4 own = fillOutline_getClipPosition(
+    isEnd ? outlineEndPositions : outlineStartPositions,
+    isEnd ? outlineEndPositions64Low : outlineStartPositions64Low
+  );
   // Both ends give the same sum, so the four vertices of a strip agree.
   bool isFarSide = fillOutline_isFarSide(geometry.position.xyz + otherCommon);
   bool isVisible = own.w >= EPSILON || other.w >= EPSILON;
@@ -314,18 +320,16 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   let isEnd = corner >= 2u;
   let side = select(1.0, -1.0, corner % 2u == 0u);
 
-  var other: vec4<f32>;
-  var own: vec4<f32>;
-  var otherCommon: vec3<f32>;
-  if (isEnd) {
-    other = fillOutline_getClipPosition(attributes.outlineStartPositions, attributes.outlineStartPositions64Low);
-    otherCommon = geometry.position.xyz;
-    own = fillOutline_getClipPosition(attributes.outlineEndPositions, attributes.outlineEndPositions64Low);
-  } else {
-    other = fillOutline_getClipPosition(attributes.outlineEndPositions, attributes.outlineEndPositions64Low);
-    otherCommon = geometry.position.xyz;
-    own = fillOutline_getClipPosition(attributes.outlineStartPositions, attributes.outlineStartPositions64Low);
-  }
+  // Select the inputs, not the calls: one projection for each end.
+  var other = fillOutline_getClipPosition(
+    select(attributes.outlineEndPositions, attributes.outlineStartPositions, isEnd),
+    select(attributes.outlineEndPositions64Low, attributes.outlineStartPositions64Low, isEnd)
+  );
+  let otherCommon = geometry.position.xyz;
+  var own = fillOutline_getClipPosition(
+    select(attributes.outlineStartPositions, attributes.outlineEndPositions, isEnd),
+    select(attributes.outlineStartPositions64Low, attributes.outlineEndPositions64Low, isEnd)
+  );
   let isFarSide = fillOutline_isFarSide(geometry.position.xyz + otherCommon);
   let isVisible = own.w >= EPSILON || other.w >= EPSILON;
   own = fillOutline_clip(own, other);
