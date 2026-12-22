@@ -350,3 +350,99 @@ describe('FillOutlineLayer partial updates', () => {
     expect(updated).toEqual(outlineAttributes([{data}]));
   });
 });
+
+/** The segment ends of a position attribute: its array type, buffer stride and low part. */
+function positionStorage(layer: FillOutlineLayer, name = 'outlineStartPositions') {
+  const attribute = layer.getAttributeManager()!.getAttributes()[name];
+  const layout = layer
+    .getAttributeManager()!
+    .getBufferLayouts({isInstanced: false})
+    .find(bufferLayout => bufferLayout.name === name)!;
+  const low = attribute.getValue()[`${name}64Low`];
+  return {
+    type: attribute.value!.constructor.name,
+    byteStride: layout.byteStride,
+    // `Buffer`: the low part is read from the buffer; `Float32Array`: a constant.
+    low: ArrayBuffer.isView(low) ? 'constant' : 'buffer',
+    bufferBytes: attribute.getBuffer()!.byteLength
+  };
+}
+
+/** Runs the updates and returns the storage of the positions after each of them. */
+function positionStorageAfter(updates: {data: OutlineRow[]; diff?: {startRow: number; endRow: number}[]}[]) {
+  const device = new NullDevice({_cachePipelines: false});
+  Object.defineProperty(device, 'type', {value: 'webgl'});
+  const result: {start: ReturnType<typeof positionStorage>; end: ReturnType<typeof positionStorage>; vertices: number}[] = [];
+  try {
+    testLayer({
+      Layer: FillOutlineLayer,
+      device,
+      draw: false,
+      onError: error => {
+        throw error;
+      },
+      testCases: updates.map(({data, diff}, i) => ({
+        title: `update ${i}`,
+        ...(i === 0
+          ? {props: {id: 'outline', data, getPath: (row: OutlineRow) => row.path, getColor: (row: OutlineRow) => row.color,
+            getWidth: 1, coordinateSystem: 'cartesian' as const}}
+          : {updateProps: {data, _dataDiff: diff ? () => diff : null}}),
+        onAfterUpdate: ({layer}: {layer: FillOutlineLayer}) => {
+          result.push({
+            start: positionStorage(layer),
+            end: positionStorage(layer, 'outlineEndPositions'),
+            vertices: layer.getNumInstances()
+          });
+        }
+      }))
+    });
+  } finally {
+    device.destroy();
+  }
+  return result;
+}
+
+describe('FillOutlineLayer position storage', () => {
+  const red: Color = [255, 0, 0, 255];
+  /** A ring whose corners are not 32-bit floats. */
+  const fineRing = (x: number): OutlineRow => ({
+    path: [[x + 0.1, 0], [x + 1, 0.1], [x + 1, 1], [x, 1], [x + 0.1, 0]],
+    color: red
+  });
+  const FLOAT32 = {type: 'Float32Array', byteStride: 12, low: 'constant'};
+  const FLOAT64 = {type: 'Float64Array', byteStride: 24, low: 'buffer'};
+
+  test('keeps 32-bit positions in a 32-bit buffer, with a constant low part', () => {
+    const [{start, end, vertices}] = positionStorageAfter([{data: [ring(0, red), line(2, red)]}]);
+    expect(start).toMatchObject(FLOAT32);
+    expect(end).toMatchObject(FLOAT32);
+    // deck.gl adds a margin of two vertices.
+    expect(start.bufferBytes).toBe((vertices + 2) * 12);
+  });
+
+  test('keeps the low part of positions that are not 32-bit floats', () => {
+    const [{start, end}] = positionStorageAfter([{data: [ring(0, red), fineRing(2)]}]);
+    expect(start).toMatchObject(FLOAT64);
+    expect(end).toMatchObject(FLOAT64);
+  });
+
+  test('lays out 64-bit positions again when a partial update adds a position that is not a 32-bit float', () => {
+    const old = [ring(0, red), line(2, red)];
+    const data = [...old, fineRing(4)];
+    const steps = positionStorageAfter([{data: old}, {data, diff: [{startRow: 2, endRow: 3}]}]);
+    expect(steps.map(step => step.start.type)).toEqual(['Float32Array', 'Float64Array']);
+    expect(steps[1].start).toMatchObject(FLOAT64);
+    expect(steps[1].end).toMatchObject(FLOAT64);
+    expect(outlineAttributes([{data: old}, {data, diff: [{startRow: 2, endRow: 3}]}])).toEqual(
+      outlineAttributes([{data}])
+    );
+  });
+
+  test('changes the buffer layout when the positions change from 64-bit to 32-bit', () => {
+    const steps = positionStorageAfter([{data: [fineRing(0), fineRing(2)]}, {data: [ring(0, red)]}]);
+    expect(steps[0].start).toMatchObject(FLOAT64);
+    // The old buffer is large enough, so deck.gl keeps it: the layout must change with the type.
+    expect(steps[1].start).toMatchObject(FLOAT32);
+    expect(steps[1].end).toMatchObject(FLOAT32);
+  });
+});
