@@ -8,6 +8,33 @@ Copyright (c) 2013-2016 Brett Camper and Mapzen
 
 All notable changes to the Tangram layers packages are documented here.
 
+## 10.0.0-alpha.4
+
+- Align with deck.gl 10.0.0-rc.2, luma.gl 10.0.6, math.gl 5.0.7 and
+  loaders.gl 5.0.11. `BasemapLayer` no longer imports `Tileset2D` from
+  `@deck.gl/geo-layers`, so it works with deck.gl 10.0.0-rc.2.
+- Load basemap tiles with deck.gl `Tile2DLayer` and loaders.gl `Tileset2D`.
+- Draw more of the MapLibre style specification in `BasemapLayer`: the root
+  `terrain`, `state` and `global-state` expressions, `text-translate` and
+  `icon-translate`, and SDF icons with `icon-halo-color`, `icon-halo-width`
+  and `icon-halo-blur`.
+- Let basemap extrusions use deck.gl lights and shadows
+  (`extrusionLighting: 'deck'`).
+- Draw on WebGPU as on WebGL: zoom-dependent and composite paint, label
+  placement and translation, line gradients, line patterns, pattern
+  transitions, heatmaps, square caps, joins, dashes, blur, offset joins, text
+  and icon halos, raster tile fades, and label icons in projected views.
+- Make MapView basemaps faster: triangulate fills and decode and filter
+  vector tiles in workers, share path, fill and outline draws across tiles,
+  keep the rows of unchanged tiles, load and hand over tiles from the view
+  center outward, reuse label layout and placement work, and keep only the
+  label rows near a flat view.
+- Fix fill polygons with more than 500 rings (triangulate at most 500, as
+  MapLibre GL JS does), globe circles at shared tile edges, depth writes of
+  labels and of the flat WebGPU background, and the global Tangram worker URL
+  lookup.
+- Accept loaders.gl patch releases in the peer and dependency ranges.
+
 ## 10.0.0-alpha.3
 
 - Align with deck.gl 10.0.0-alpha.3, deck.gl-community 10.0.0-alpha.4,
