@@ -53,6 +53,12 @@ jobs:
               echo "The tag $GITHUB_REF_NAME is not on master." >&2
               exit 1
             fi
+            notes=$(awk -v heading="## $version" \
+              '$0 == heading {found = 1; next} found && /^## / {exit} found && NF {print}' CHANGELOG.md)
+            if [ -z "$notes" ]; then
+              echo "CHANGELOG.md has no notes under the heading ## $version." >&2
+              exit 1
+            fi
           else
             version="$INPUT_VERSION"
           fi
