@@ -27,19 +27,53 @@ export function getTileContentLength(content: TileContent): number {
  * The key of the features that a style layer's filter selects in a tile: style layers with the
  * same source layer, filter contents (`snapshot`, see `TileFilters.getSnapshot`) and global state
  * select the same features. The tile worker returns its selections by this key (see `TileTask`).
- * Undefined for a filter whose global state cannot be sent to a worker.
+ * Undefined for a filter whose global state cannot be sent to a worker: a state that JSON does not
+ * keep unchanged (see `isJsonValue`), so that the worker would read a different state.
  */
 export function getTileFilterKey(styleLayer: BasemapStyleLayer, snapshot: string): string | undefined {
   let state = '';
   if (snapshot.includes('"global-state"')) {
-    const globalState = getBoundGlobalState(styleLayer.filter);
-    try {
-      state = JSON.stringify(globalState ?? null);
-    } catch {
+    const globalState = getBoundGlobalState(styleLayer.filter) ?? null;
+    if (!isJsonValue(globalState)) {
       return undefined;
     }
+    state = JSON.stringify(globalState);
   }
   return `${styleLayer['source-layer'] ?? ''}\u0000${snapshot}\u0000${state}`;
+}
+
+/**
+ * Whether JSON keeps a value unchanged: null, a boolean, a string, a finite number other than
+ * `-0`, or a plain array or plain object of such values, without cycles and without a `toJSON`
+ * method. JSON makes `NaN`, `Infinity` and array holes null, a `Date` a string, and drops
+ * `undefined` and functions.
+ */
+function isJsonValue(value: unknown, parents: unknown[] = []): boolean {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') {
+    return true;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && !Object.is(value, -0);
+  }
+  if (typeof value !== 'object' || parents.includes(value)) {
+    return false;
+  }
+  // JSON writes the result of a `toJSON` method, not the value.
+  if (typeof (value as {toJSON?: unknown}).toJSON === 'function') {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  const isPlain = Array.isArray(value)
+    ? prototype === Array.prototype
+    : prototype === Object.prototype || prototype === null;
+  if (!isPlain) {
+    return false;
+  }
+  parents.push(value);
+  const values = Array.isArray(value) ? Array.from(value) : Object.values(value);
+  const result = values.every(item => isJsonValue(item, parents));
+  parents.pop();
+  return result;
 }
 
 type FilteredFeatures = {

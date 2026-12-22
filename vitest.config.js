@@ -120,17 +120,36 @@ const config = getVitestConfig({
 // basemap-layers is a deck.gl 9.4 package and keeps loaders.gl 4.x; the other modules use 5.x. A
 // browser project pre-bundles one copy of each dependency, so basemap-layers runs in its own.
 const BASEMAP_LAYERS_BROWSER_TESTS = 'modules/basemap-layers/test/**/*.browser.spec.{js,ts}';
+// The scenes of the reference render keep the browser busy for up to 40 s at a time on a CI runner
+// without a GPU. Files that run at the same time then draw no frames, and their waits time out. This
+// file runs alone, after all other files.
+const REFERENCE_RENDER_TEST = 'modules/basemap-layers/test/reference-render/reference-render.browser.spec.ts';
 const headless = config.test.projects.find(project => project.test?.name === 'headless');
-config.test.projects.push({
-  ...headless,
-  cacheDir: 'node_modules/.vite/headless-basemap-layers',
-  test: {
-    ...headless.test,
-    name: 'headless-basemap-layers',
+
+/** A headless browser project for basemap-layers tests, with a dependency cache of its own. */
+function getBasemapLayersProject(name, test) {
+  return {
+    ...headless,
+    cacheDir: `node_modules/.vite/${name}`,
+    test: {
+      ...headless.test,
+      name,
+      // Vitest names each browser instance in place: the copy needs instances of its own.
+      browser: {...headless.test.browser, instances: headless.test.browser.instances.map(instance => ({...instance}))},
+      ...test
+    }
+  };
+}
+
+config.test.projects.push(
+  getBasemapLayersProject('headless-basemap-layers', {
     include: [BASEMAP_LAYERS_BROWSER_TESTS],
-    // Vitest names each browser instance in place: the copy needs instances of its own.
-    browser: {...headless.test.browser, instances: headless.test.browser.instances.map(instance => ({...instance}))}
-  }
-});
+    exclude: [...(headless.test.exclude || []), REFERENCE_RENDER_TEST]
+  }),
+  getBasemapLayersProject('headless-reference-render', {
+    include: [REFERENCE_RENDER_TEST],
+    sequence: {groupOrder: 1}
+  })
+);
 headless.test.exclude = [...(headless.test.exclude || []), BASEMAP_LAYERS_BROWSER_TESTS];
 export default config;

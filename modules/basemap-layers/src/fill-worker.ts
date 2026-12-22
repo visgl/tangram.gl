@@ -105,8 +105,8 @@ class TaskPool {
   /**
    * Runs the task in the next available worker with the input that `getInput` makes when the
    * worker is free; its buffers are transferred both ways. Resolves with the output, or with null
-   * when the tile was cancelled, when no worker can start, or when the worker fails (then the
-   * pool stops). While all workers are busy, the tile waits; `getPriority` orders the waiting
+   * when the tile was cancelled, when `getInput` throws, when no worker can start, or when the
+   * worker fails (then the pool stops). While all workers are busy, the tile waits; `getPriority` orders the waiting
    * tiles (see `release`).
    */
   run<OutputT>(
@@ -144,11 +144,14 @@ class TaskPool {
   ): Promise<OutputT | null> {
     const task = await slot;
     if (!task || this.failed || signal?.aborted) return null;
+    // An input that cannot be made is a fault of this tile, not of the worker: the tile resolves
+    // with null, and the pool continues.
+    const input = getInput();
     let result: OutputT;
     try {
       // An abort during a task would invalidate this retained worker. Let that task finish
       // and discard its output. A tile still waiting for a worker can leave the queue at once.
-      result = await task.runTask(getInput(), {
+      result = await task.runTask(input, {
         inputOwnership: 'transfer',
         outputOwnership: 'transfer'
       });

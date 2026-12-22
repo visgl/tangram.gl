@@ -6,10 +6,10 @@
     "start": "vite --open"
   },
   "dependencies": {
-    "@deck.gl/core": "10.0.0-beta.1",
-    "@deck.gl/layers": "10.0.0-beta.1",
-    "@math.gl/core": "5.0.6",
-    "@math.gl/geospatial": "5.0.6",
+    "@deck.gl/core": "10.0.0-rc.2",
+    "@deck.gl/layers": "10.0.0-rc.2",
+    "@math.gl/core": "5.0.7",
+    "@math.gl/geospatial": "5.0.7",
     "@tangram.gl/basemap-layers": "workspace:*"
   },
   "devDependencies": {

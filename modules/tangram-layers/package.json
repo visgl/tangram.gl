@@ -62,16 +62,16 @@
     "vitest": "^4.0.18"
   },
   "dependencies": {
-    "@math.gl/geometry": "5.0.6",
+    "@math.gl/geometry": "5.0.7",
     "@tangram.gl/tangram-renderer": "workspace:^"
   },
   "peerDependencies": {
-    "@deck.gl/core": "10.0.0-beta.1",
-    "@deck.gl/mesh-layers": "10.0.0-beta.1",
+    "@deck.gl/core": "10.0.0-rc.2",
+    "@deck.gl/mesh-layers": "10.0.0-rc.2",
     "@luma.gl/core": "10.0.6",
     "@luma.gl/engine": "10.0.6",
-    "@math.gl/core": "5.0.6",
-    "@math.gl/geospatial": "5.0.6",
+    "@math.gl/core": "5.0.7",
+    "@math.gl/geospatial": "5.0.7",
     "mjolnir.js": "^3.1.0"
   },
   "peerDependenciesMeta": {
