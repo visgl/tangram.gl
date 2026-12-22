@@ -6,7 +6,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {getLineBlurWGSL} from './line-style-wgsl';
+import {getLineBlurWGSL, hasPathOffset} from './line-style-wgsl';
 import {LayerExtension} from '@deck.gl/core';
 import type {Layer, UpdateParameters} from '@deck.gl/core';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
@@ -95,7 +95,7 @@ export class LineBlurExtension extends LayerExtension<LineBlurExtensionOptions> 
       return {};
     }
     if (this.context.device.type === 'webgpu') {
-      return {plugins: [getLineBlurWGSL(extension.opts.perFeature)]};
+      return {plugins: [getLineBlurWGSL(extension.opts.perFeature, hasPathOffset(this))]};
     }
     // deck.gl appends these to the layer's and other extensions' code for the same hooks.
     // `edgePixels` is PathLayer's signed distance to the stroke's edge in device pixels, and
