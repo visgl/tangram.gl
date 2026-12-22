@@ -41,7 +41,7 @@ export type BasemapSourceFeature = {
 /** The part of a loaded tile that the query reads. */
 export type QueriedTile = {
   index: {x: number; y: number; z: number};
-  isLoaded: boolean;
+  contentReady: boolean;
   content: unknown;
 };
 
@@ -70,7 +70,7 @@ export function querySourceFeaturesInTiles(
   const tilesByKey = new Map<string, {index: QueriedTile['index']; features: any[]}>();
   for (const tile of tiles) {
     // A tile that the tile worker decoded gives all of its features, decoded from its bytes.
-    const features = tile.isLoaded ? getAllTileFeatures(tile.content) : null;
+    const features = tile.contentReady ? getAllTileFeatures(tile.content) : null;
     if (!features) {
       continue;
     }

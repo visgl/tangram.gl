@@ -3,15 +3,9 @@
 // Copyright (c) vis.gl contributors
 
 import {skipsShadowCaster} from './shadow-props';
-import {
-  SharedMVTLayer,
-  SharedTile2DLayer,
-  SharedTileset2D,
-  type SharedTile2DHeader,
-  type SharedTileset2DAdapter
-} from '@deck.gl-community/layers/geo-layers';
-import type {RequestScheduler} from '@loaders.gl/core/loader-utils';
-import {TileLayer, type _Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
+import {Tileset2D, type Tile2D, type Tile2DRequestScheduler, type Tileset2DAdapter} from '@loaders.gl/tiles/tileset-2d';
+import {RequestScheduler} from '@loaders.gl/core/loader-utils';
+import {TileLayer, _Tile2DLayer as Tile2DLayer, _Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
 import {pickTerrainSurface, type TerrainSurface, type TerrainSurfaceHit} from './terrain-query';
 import {isGlobeViewport} from './is-globe-viewport';
 import {TileCenterPriority} from './tile-center-priority';
@@ -49,6 +43,7 @@ import {derefLayers, diff, type StyleSpecification} from '@maplibre/maplibre-gl-
 import {getBasemapTileFetch, type BasemapTransformRequest} from './basemap-request';
 import {
   createDemTileset,
+  StyledMVTLayer,
   getBasemapLayers,
   getFillSourceLayers,
   getPathSourceLayers,
@@ -78,7 +73,7 @@ import {
 } from './label-placement';
 import {MapStyleLoader, type MapStyleLoaderOptions} from './map-style-loader';
 import {BasemapStyleSchema, ResolvedBasemapStyleSchema} from './map-style-schema';
-import {getDemUnpackVector} from './hillshade-layer';
+import {type DemTileHeader, getDemUnpackVector} from './hillshade-layer';
 import {addTerrainExtension, getStyleTerrain, TerrainTileLayer} from './terrain-layer';
 import {getTileLoadOptions} from './pmtiles-source';
 import {getStyleZoomKey} from './style-accessor';
@@ -151,7 +146,7 @@ export type BasemapGlobeConfig = {
 };
 
 /** A tile given to `onTileLoad` and `onViewportLoad`: deck.gl's tile header. */
-export type BasemapTile = Tile2DHeader | SharedTile2DHeader;
+export type BasemapTile = Tile2DHeader;
 
 /**
  * The data of a `geojson` source in {@link BasemapLayerProps.sourceData}: a GeoJSON object, or the
@@ -442,7 +437,7 @@ type BasemapLayerState = {
   /** The glyphs of the resolved style's `glyphs` URL, or null without one. */
   glyphs: GlyphStore | null;
   /** Decoded data caches owned by this basemap, shared across style runs. */
-  tilesets: Map<BasemapSource, SharedTileset2D>;
+  tilesets: Map<BasemapSource, Tileset2D<any, Viewport>>;
   /**
    * What each tileset decodes: for a vector source its source layers, as JSON (see
    * `getStyleSourceLayers`), for a raster-dem source its encoding.
@@ -1265,7 +1260,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     this.state.sourceStyleLayers = getStyleSourceStyleLayers(style, this.getStyleConfig());
     for (const source of sources) {
       if (!this.state.tilesets.has(source)) {
-        const loader = new SharedMVTLayer({
+        const loader = new StyledMVTLayer({
           id: `${this.id}-loader`,
           data: getSourceTileTemplates(source)!,
           fetch: getBasemapTileFetch(this.props.fetch, 'arrayBuffer', transformRequest),
@@ -1278,7 +1273,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         // The same requests, with a loader that keeps the tile's bytes for the tile worker.
         const bytesLoader =
           source.type === 'vector'
-            ? new SharedMVTLayer({...loader.props, loaders: [TileBytesLoader]} as any)
+            ? new StyledMVTLayer({...loader.props, loaders: [TileBytesLoader]} as any)
             : null;
         if (bytesLoader) {
           bytesLoader.context = this.context;
@@ -1314,7 +1309,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
               }
             }
           : undefined);
-        const tileset: SharedTileset2D = new SharedTileset2D({
+        const tileset: Tileset2D<any[], Viewport> = new Tileset2D({
+          requestScheduler: holdBeforeRequestSlot(() => tileset, gate, priority, loader.props),
           ...loader._getTilesetOptions(),
           adapter: getZoomGatedAdapter(
             gate,
@@ -1334,9 +1330,14 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         });
         const results = new TileResultQueue({
           getPriority: index => priority.getPriority(index),
-          getVisibleTiles: () => tileset.visibleTiles
+          // A loaders.gl tile loads while its request waits or runs.
+          getVisibleTiles: () =>
+            tileset.visibleTiles.map(tile => ({
+              id: tile.id,
+              index: tile.index,
+              isLoading: tile.contentState === 'loading'
+            }))
         });
-        holdBeforeRequestSlot(tileset, gate, priority);
         this.state.tilesets.set(source, tileset);
         this.state.tilesetSourceLayers.set(source, sourceLayerKeys.get(source)!);
       }
@@ -1441,10 +1442,24 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
    */
   private addTileCallbacks(layers: Layer[]): Layer[] {
     return layers.map(layer => {
-      if (
-        this.state.insertedLayers.has(layer) ||
-        !(layer instanceof TileLayer || layer instanceof SharedTile2DLayer)
-      ) {
+      if (this.state.insertedLayers.has(layer)) return layer;
+      if (layer instanceof Tile2DLayer) {
+        const {data, onTileLoad, onViewportLoad} = layer.props;
+        if (!data || typeof data !== 'object' || !('invalidateTile' in data)) return layer;
+        return layer.clone({
+          onTileLoad: (tile: Tile2D) => {
+            onTileLoad?.(tile);
+            this.reportTileLoad(getCallbackTile(data, tile));
+          },
+          onViewportLoad: (tiles: Tile2D[], viewport: Viewport) => {
+            onViewportLoad?.(tiles, viewport);
+            Promise.resolve().then(() =>
+              (this.getCurrentLayer() as this | null)?.checkViewportLoad()
+            );
+          }
+        });
+      }
+      if (!(layer instanceof TileLayer)) {
         return layer;
       }
       const {onTileLoad, onViewportLoad} = layer.props as {
@@ -1579,7 +1594,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       tileSize: source.tileSize || 512,
       exaggeration,
       sourceBounds: getSourceTileBounds(source),
-      onTileError: (error: unknown, tile: any) => {
+      onTileError: (error: unknown, tile?: DemTileHeader) => {
         reportTileError(error => this.reportError(error), error, tile, {
           source,
           sourceId,
@@ -1787,67 +1802,74 @@ const MAX_PLACEHOLDER_ZOOMS = 3;
 
 /** Whether a tileset has loaded content for a near ancestor of a tile, which draws in its place. */
 function hasLoadedAncestor(
-  tileset: SharedTileset2D,
+  tileset: Tileset2D<any[], Viewport>,
   index: {x: number; y: number; z: number}
 ): boolean {
   for (let parent = index; parent.z > Math.max(0, index.z - MAX_PLACEHOLDER_ZOOMS); ) {
-    parent = tileset.getParentIndex(parent);
+    const next = tileset.getParentIndex(parent);
+    if (!next) return false;
+    parent = next;
     const ancestor = tileset.getTile(parent);
-    if (ancestor?.isLoaded && ancestor.content) {
+    if (ancestor?.contentReady && ancestor.content) {
       return true;
     }
   }
   return false;
 }
 
-/** A request token that does not take a slot, for a held load that a newer load replaced. */
-const NO_SLOT = {done: () => {}};
-
 /**
- * Holds the vector tile loads of `tileset` in `gate` before they take a request slot, so that held
- * tiles do not keep a tile with no placeholder from loading. Only a tile that a loaded ancestor
- * draws, enlarged, meanwhile is held: in a zoom out the new tiles cover more than the old, and
- * load at once. `SharedTileset2D` has no option for its request scheduler, so this wraps its own.
- * The requests that wait for a slot start from the view center outward (see `TileCenterPriority`);
- * a request whose tile was cancelled while it waited leaves the queue without a slot.
+ * The request scheduler of a vector tileset. It holds the loads in `gate` before they take a
+ * request slot, so that held tiles do not keep a tile with no placeholder from loading. Only a
+ * tile that a loaded ancestor draws, enlarged, meanwhile is held: in a zoom out the new tiles
+ * cover more than the old, and load at once.
+ *
+ * The requests that wait for a slot keep the order of the tileset's request ranks: preloads
+ * first, then the tiles that a view selects or shows, then the tiles kept only for coverage.
+ * Within the rank of the selected and shown tiles, the tiles start from the view center outward
+ * (see `TileCenterPriority`). The scheduler reads the priority each time a slot opens, from the
+ * latest view centers, and equal priorities keep their order. A request whose tile was cancelled
+ * while it waited leaves the queue without a slot.
  */
 function holdBeforeRequestSlot(
-  tileset: SharedTileset2D,
+  getTileset: () => Tileset2D<any[], Viewport>,
   gate: ZoomLoadGate,
-  priority: TileCenterPriority
-): void {
-  const internals = tileset as unknown as {_requestScheduler: RequestScheduler};
-  const scheduler = internals._requestScheduler;
-  if (!scheduler) {
-    throw new Error('SharedTileset2D has no request scheduler to hold zoom loads before.');
-  }
-  const requests = new WeakMap<SharedTile2DHeader, number>();
-  internals._requestScheduler = {
-    async scheduleRequest(tile: SharedTile2DHeader) {
-      const request = (requests.get(tile) ?? 0) + 1;
-      requests.set(tile, request);
-      const isCurrent = () => requests.get(tile) === request;
-      if (
-        gate.delay > 0 &&
-        (await gate.wait(null, () => isCurrent() && hasLoadedAncestor(tileset, tile.index)))
-      ) {
-        if (!isCurrent()) {
-          // A newer load of the tile replaced this one, and aborted its signal: it fetches nothing.
-          return NO_SLOT;
-        }
-        // The view has come to rest: a tile that no view shows or selects now is not loaded.
-        // Cancelled, it loads again if a view selects it later.
-        if (!tile.isLoading || !tileset.visibleTiles.includes(tile)) {
-          return null;
-        }
+  priority: TileCenterPriority,
+  {maxRequests, debounceTime}: Pick<StyledMVTLayer['props'], 'maxRequests' | 'debounceTime'>
+): Tile2DRequestScheduler<any[]> {
+  const scheduler = new RequestScheduler({
+    throttleRequests: maxRequests > 0 || debounceTime > 0,
+    maxConcurrency: maxRequests,
+    debounceTimeMs: debounceTime
+  });
+  return {
+    async scheduleRequest(request, getPriority) {
+      const {tile, signal} = request;
+      const held =
+        gate.delay > 0 && (await gate.wait(signal, () => hasLoadedAncestor(getTileset(), tile.index)));
+      if (signal.aborted) return null;
+      if (held && (tile.contentState !== 'loading' || !getTileset().visibleTiles.includes(tile))) {
+        return null;
       }
-      // `SharedTile2DHeader` gives every request the same priority. The scheduler reads this one
-      // each time a slot opens, from the latest view centers. Equal priorities keep their order.
-      return scheduler.scheduleRequest(tile, () =>
-        tile.isLoading ? priority.getPriority(tile.index) : -1
+      return scheduler.scheduleRequest(request, () =>
+        getCenterFirstPriority(getPriority(request), priority.getPriority(tile.index))
       );
     }
-  } as RequestScheduler;
+  };
+}
+
+/** The request rank that `Tileset2D` gives a tile that a view selects or shows. */
+const SELECTED_TILE_RANK = 1;
+
+/**
+ * The request priority of a tile: the `Tileset2D` rank (negative cancels), and within the rank
+ * of the selected and shown tiles, the squared distance from the nearest view center, mapped
+ * into the interval from that rank to the next whole rank. Lower values load first.
+ */
+function getCenterFirstPriority(rank: number, centerDistance: number): number {
+  if (rank !== SELECTED_TILE_RANK) {
+    return rank;
+  }
+  return rank + centerDistance / (1 + centerDistance);
 }
 
 /**
@@ -1860,16 +1882,45 @@ function getZoomGatedAdapter(
   gate: ZoomLoadGate,
   priority: TileCenterPriority,
   adapter: ReturnType<typeof getBasemapTilesetAdapter>
-): SharedTileset2DAdapter<unknown> {
+): Tileset2DAdapter<Viewport> {
   return {
+    ...adapter,
     getTileIndices(context) {
-      const viewport = context.viewState as Viewport;
+      const viewport = context.viewState;
       gate.noteZoom(viewport.id, viewport.zoom);
       priority.noteViewport(viewport);
       return adapter.getTileIndices(context);
-    },
-    getTileBoundingBox: (context, index) => adapter.getTileBoundingBox(context, index)
+    }
   };
+}
+
+// Give all consumers of a tile the same live callback header.
+const callbackTiles = new WeakMap<Tile2D, Tile2DHeader>();
+
+function getCallbackTile(tileset: Tileset2D<any, Viewport>, tile: Tile2D): Tile2DHeader {
+  let header = callbackTiles.get(tile);
+  if (!header) {
+    header = new Tile2DHeader(tile.index);
+    header.id = tile.id;
+    header.zoom = tile.zoom;
+    header.bbox = tile.bbox;
+    header.userData = tile.userData;
+    Object.defineProperties(header, {
+      content: {get: () => tile.content},
+      data: {get: () => tile.contentState === 'loading' ? tile.whenReady() : tile.content},
+      isLoaded: {get: () => tile.contentReady},
+      isLoading: {get: () => tile.contentState === 'loading'},
+      needsReload: {get: () => tile.needsReload},
+      parent: {get: () => tile.parent && getCallbackTile(tileset, tile.parent)},
+      children: {get: () => tile.children.map(child => getCallbackTile(tileset, child))}
+    });
+    header.setNeedsReload = () => tileset.invalidateTile(tile);
+    header.abort = () => {
+      if (tile.contentState === 'loading') tileset.invalidateTile(tile);
+    };
+    callbackTiles.set(tile, header);
+  }
+  return header;
 }
 
 /**
@@ -1881,12 +1932,11 @@ function getLoadedSelectedTiles(layer: Layer): BasemapTile[] | null {
     const tileset = layer.state?.tileset;
     return tileset?.isLoaded ? tileset.selectedTiles! : null;
   }
-  if (layer instanceof SharedTile2DLayer) {
-    const views = [...((layer.state as any)?.tilesetViews?.values() ?? [])];
-    if (!views.length || !views.every(view => view.isLoaded)) {
-      return null;
-    }
-    return views.flatMap(view => view.selectedTiles);
+  if (layer instanceof Tile2DLayer) {
+    const tileset = layer.state?.tileset;
+    const views = Array.from(layer.state?.tilesetViews?.values() ?? []);
+    if (!tileset || !views.length || !views.every(view => view.isLoaded)) return null;
+    return views.flatMap(view => view.selectedTiles?.map(tile => getCallbackTile(tileset, tile)) ?? []);
   }
   return [];
 }

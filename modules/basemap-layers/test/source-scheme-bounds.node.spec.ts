@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {SharedMVTLayer} from '@deck.gl-community/layers/geo-layers';
+import {StyledMVTLayer} from '../src/globe-layers';
 import {WebMercatorViewport} from '@deck.gl/core';
 import {TileLayer, _getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
 import {setFlagsFromString} from 'node:v8';
@@ -105,8 +105,8 @@ describe('scheme in the layers', () => {
     const layers = getBasemapLayers({idPrefix: 't', mode: 'map', zoom: 3, styleDefinition: TMS_STYLE});
     const vector: any = layers.find(layer => layer.id === 't-vector');
     const urls: string[] = [];
-    vi.spyOn(SharedMVTLayer.prototype, 'getTileData').mockImplementation(function (
-      this: SharedMVTLayer,
+    vi.spyOn(StyledMVTLayer.prototype, 'getTileData').mockImplementation(function (
+      this: StyledMVTLayer,
       tile
     ) {
       urls.push(getURLFromTemplate(this.props.data as string[], tile)!);
@@ -434,8 +434,8 @@ describe('BasemapLayer source tilesets', () => {
     ]);
 
     const urls: string[] = [];
-    vi.spyOn(SharedMVTLayer.prototype, 'getTileData').mockImplementation(function (
-      this: SharedMVTLayer,
+    vi.spyOn(StyledMVTLayer.prototype, 'getTileData').mockImplementation(function (
+      this: StyledMVTLayer,
       tile
     ) {
       urls.push(getURLFromTemplate(this.props.data as string[], tile)!);
