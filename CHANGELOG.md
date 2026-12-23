@@ -8,6 +8,18 @@ Copyright (c) 2013-2016 Brett Camper and Mapzen
 
 All notable changes to the Tangram layers packages are documented here.
 
+## 10.0.0-alpha.6
+
+- Make fast zooms smoother in `BasemapLayer`. Fast devices build loaded tiles
+  over several frames, and the main thread decodes fewer vector tiles again
+  after a zoom.
+- Fix fills on WebGPU in a map view: they now use the triangles from the fill
+  worker. Before, the main thread triangulated the same polygons again.
+- Shorten the first visit. Outline and line shape shaders project each point
+  one time, and on WebGPU the shader data tables are in storage buffers.
+- Do less work in each frame: place labels and check dash scales only when
+  needed, and set the step mode of outline attributes one time.
+
 ## 10.0.0-alpha.5
 
 - Fix `BasemapLayer` lines on WebGPU that used more than 16 inter-stage
