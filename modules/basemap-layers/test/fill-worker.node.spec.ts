@@ -632,20 +632,79 @@ describe('getVectorTileLoader with the tile worker', () => {
     expect(triangles.getFillPolygonData(getRows(drawn))?.attributes.indices).toHaveLength(6);
   });
 
-  test('runs the filters at the zoom of the view and the next one', async () => {
+  test.each([
+    ['below the last zoom of the source', 5, 3.7, [1, 2, 3, 4, 5, 6]],
+    ['at the last zoom of the source', 0, 3.7, [1, 2, 3, 4]],
+    ['of a source without a last zoom', undefined, 3.7, [1, 2, 3, 4]],
+    ['at a low view zoom', 5, 0.5, [0, 1, 2, 3]],
+    ['without a view', 5, undefined, [0, 1, 2]]
+  ])('runs the filters at the zooms around the view for a tile %s', async (_, maxzoom, zoom, zooms) => {
     const {layers, workers} = await loadWithFakeWorker('run');
     const {bytesLoader, loader} = await getTileLoaders();
     const [fills, tileTask] = getOptions(bytesLoader);
-    for (const zoom of [3.7, undefined]) {
-      await layers.getVectorTileLoader(source, loader as any, undefined, fills, {
-        ...tileTask,
-        zoom: () => zoom
-      } as any)({index} as any);
-    }
-    expect(workers.flatMap(worker => worker.inputs.map((input: any) => input.zooms))).toEqual([
-      [3, 4],
-      [0, 1, 2]
-    ]);
+    await layers.getVectorTileLoader({...source, maxzoom}, loader as any, undefined, fills, {
+      ...tileTask,
+      zoom: () => zoom
+    } as any)({index} as any);
+    expect(workers.flatMap(worker => worker.inputs.map((input: any) => input.zooms))).toEqual([zooms]);
+  });
+
+  test('runs the filters of the next zooms in the worker when the view comes near them', async () => {
+    const {layers, workers} = await loadWithFakeWorker('run');
+    const {TileFilters} = await import('../src/tile-filter');
+    const {bytesLoader, loader, features} = await getTileLoaders();
+    const [fills, tileTask] = getOptions(bytesLoader);
+    const detail = {...outline, id: 'detail', minzoom: 5, filter: ['any', outline.filter, false]};
+    const content = await layers.getVectorTileLoader(source, loader as any, undefined, fills, {
+      ...tileTask,
+      styleLayers: () => [shapes, outline, detail],
+      zoom: () => 3.7
+    } as any)({index} as any);
+    const getInputs = () => workers.flatMap(worker => worker.inputs as any[]);
+    content.prepareForZoom(3.9);
+    expect(getInputs()).toHaveLength(1);
+    content.prepareForZoom(4);
+    content.prepareForZoom(4.5);
+    await vi.waitFor(() => expect((content as any).parts).toHaveLength(2));
+    expect(getInputs()).toHaveLength(2);
+    // Only the filter that the worker has not run.
+    expect(getInputs()[1].zooms).toEqual([5, 6]);
+    expect(getInputs()[1].groups).toHaveLength(1);
+    const pass = new TileFilters().forTile(content);
+    expect(pass.filter(detail as any, 5.5)).toEqual(features);
+    expect(pass.filter(detail as any, 5.5)[0]).toBe(pass.filter(shapes, 5.5)[0]);
+    expect((content as any).all).toBeNull();
+  });
+
+  test('does not run the filters of the next zooms after the main thread decoded the tile', async () => {
+    const held: (() => void)[] = [];
+    let hold = false;
+    const {layers, workers} = await loadWithFakeWorker('run', 4, undefined, () =>
+      hold ? new Promise<void>(resolve => held.push(resolve)) : Promise.resolve()
+    );
+    const {bytesLoader, loader, features} = await getTileLoaders();
+    const [fills, tileTask] = getOptions(bytesLoader);
+    const detail = {...outline, id: 'detail', minzoom: 5, filter: ['any', outline.filter, false]};
+    const load = layers.getVectorTileLoader(source, loader as any, undefined, fills, {
+      ...tileTask,
+      styleLayers: () => [shapes, outline, detail],
+      zoom: () => 3.7
+    } as any);
+    const getInputs = () => workers.flatMap(worker => worker.inputs as any[]);
+    const content = await load({index} as any);
+    // Two tiles keep both workers busy, so that the task for the next zooms waits.
+    hold = true;
+    const others = [load({index} as any), load({index} as any)];
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+    content.prepareForZoom(4);
+    expect(content.getAll()).toEqual(features);
+    hold = false;
+    held.forEach(release => release());
+    await Promise.all(others);
+    // A later tile gets a worker after the tasks that waited before it.
+    await load({index} as any);
+    expect(getInputs().map(input => input.zooms)).toEqual(Array(4).fill([1, 2, 3, 4]));
+    expect((content as any).parts).toHaveLength(1);
   });
 
   test.each([

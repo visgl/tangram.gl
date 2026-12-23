@@ -24,7 +24,7 @@
       "shaders": 0,
       "activeLayers": 145,
       "drawsPerFrame": 51,
-      "attributeUpdates": 179
+      "attributeUpdates": 207
     },
     "tilt": {
       "pipelines": 0,
@@ -56,10 +56,10 @@
     },
     "zoom": {
       "pipelines": 2,
-      "shaders": 6,
+      "shaders": 10,
       "activeLayers": 149,
       "drawsPerFrame": 53,
-      "attributeUpdates": 215
+      "attributeUpdates": 228
     },
     "tilt": {
       "pipelines": 0,

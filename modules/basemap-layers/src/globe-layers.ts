@@ -3477,6 +3477,9 @@ function createVectorLayerGroup({
       });
       flush();
 
+      if (isTileFeatures(features)) {
+        features.prepareForZoom(zoom);
+      }
       return layers.flat().filter(layer => Boolean(layer)) as any;
     }
   } as any);
@@ -5502,13 +5505,10 @@ export function getVectorTileLoader(
         // A `fetch` of the app's that decodes the tile itself.
         features = data;
       } else {
-        const content = await loadTileWithTask(
-          data,
-          tileTask.styleLayers(),
-          tile.signal,
-          getPriority,
-          tileTask.zoom?.()
-        );
+        const content = await loadTileWithTask(data, tileTask.styleLayers, tile.signal, getPriority, {
+          viewZoom: tileTask.zoom?.(),
+          sourceMaxZoom: source.maxzoom
+        });
         if (!Array.isArray(content)) {
           return content;
         }
