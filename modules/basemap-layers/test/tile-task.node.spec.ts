@@ -12,7 +12,7 @@ import {readFileSync, readdirSync, statSync} from 'node:fs';
 import {join, relative} from 'node:path';
 import {parse} from '@loaders.gl/core';
 import {MVTLoader} from '@loaders.gl/tiles/mvt';
-import {beforeAll, describe, expect, test} from 'vitest';
+import {beforeAll, describe, expect, test, vi} from 'vitest';
 import {
   flattenFillPolygons,
   getFeatureFillPolygons,
@@ -386,6 +386,74 @@ describe('TileTask filters that the worker did not run', () => {
     }
     // The zoom 4 levels up was filtered on the main thread.
     expect((content as any).all).not.toBeNull();
+  });
+
+  test('adds the filters of later zooms from a second worker task', async () => {
+    for (const style of fixtureStyles) {
+      const tile = style.tiles[style.tiles.length - 1];
+      const mvt = getDecodeOptions(tile, style.sourceLayers);
+      const features = await decodeOnMainThread(tile, style.sourceLayers);
+      const {z} = tile.index;
+      const runTask = (zooms: number[], skippedKeys: ReadonlySet<string> = new Set()) => {
+        const groups = getTileTaskGroups(style.layers, zooms).filter(({key}) => !skippedKeys.has(key));
+        return structuredClone(
+          TileTask.process(structuredClone({bytes: tile.bytes.slice(0), mvt, groups, zooms}))
+        ) as any;
+      };
+      const loadZooms = vi.fn(async (zooms: number[], skippedKeys: ReadonlySet<string>) =>
+        runTask(zooms, skippedKeys)
+      );
+      const content = new TileFeatures(tile.bytes.slice(0), mvt, runTask([z, z + 1]), {
+        loadZooms,
+        maxZoom: z + 1
+      });
+      const compare = (zoom: number) => {
+        const pass = new TileFilters().forTile(content);
+        const expected = new TileFilters().forTile(features);
+        for (const layer of style.layers.filter((layer: any) => isDrawnAtZoom(layer, zoom))) {
+          const drawn = pass.filter(layer, zoom);
+          expect(serialize(drawn), `${style.name} ${layer.id}`).toBe(serialize(expected.filter(layer, zoom)));
+        }
+      };
+      compare(z + 0.5);
+      content.prepareForZoom(z + 0.5);
+      expect(loadZooms).not.toHaveBeenCalled();
+      content.prepareForZoom(z + 1);
+      expect(loadZooms).toHaveBeenCalledTimes(1);
+      expect(loadZooms.mock.calls[0][0]).toEqual([z + 2, z + 3]);
+      await Promise.resolve();
+      await Promise.resolve();
+      compare(z + 2.5);
+      compare(z + 3.5);
+      expect((content as any).all, 'no decode on the main thread').toBeNull();
+
+      // A feature keeps one object in all selections, also after the main thread decodes the tile.
+      const made = (content as any).parts.flatMap(({result, objects}: any) =>
+        objects.map((object: unknown, local: number) => [result.features.indices[local], object])
+      ).filter(([, object]: any) => object);
+      const byIndex = new Map(made);
+      for (const [index, object] of made) expect(byIndex.get(index)).toBe(object);
+      const all = content.getAll();
+      for (const [index, object] of made) expect(all[index]).toBe(object);
+    }
+  });
+
+  test('ignores the second worker task when the main thread decoded the tile first', async () => {
+    const style = fixtureStyles[0];
+    const tile = style.tiles[0];
+    const content = loadWithTask(tile, style);
+    const mvt = getDecodeOptions(tile, style.sourceLayers);
+    const result = (content as any).parts[0].result;
+    let resolveTask!: (value: any) => void;
+    const loadZooms = vi.fn(() => new Promise<any>(resolve => (resolveTask = resolve)));
+    const next = new TileFeatures(tile.bytes.slice(0), mvt, result, {loadZooms, maxZoom: 1});
+    next.prepareForZoom(5);
+    next.getAll();
+    resolveTask(result);
+    await Promise.resolve();
+    expect((next as any).parts).toHaveLength(1);
+    next.prepareForZoom(9);
+    expect(loadZooms).toHaveBeenCalledTimes(1);
   });
 
   test('leaves the style layers that do not draw at the tile zooms to the main thread', async () => {
