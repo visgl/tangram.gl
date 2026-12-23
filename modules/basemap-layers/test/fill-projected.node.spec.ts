@@ -23,6 +23,7 @@ import {
   getFillPolygonData,
   getTileFillPolygons,
   setFillTriangles,
+  triangulateFillPolygons,
   type FillPolygons,
   type FillProjection,
   type FillTriangles
@@ -463,5 +464,51 @@ describe('a fill sublayer in a projected view', () => {
       VIEWS[0]
     );
     expect(extrusion.props.data.attributes).toBeUndefined();
+  });
+});
+
+describe('a polygon of the whole world', () => {
+  /** The area of the triangles, and of the rings: the outer ring less its holes. */
+  const getAreas = (polygons: number[][][][], converter: any, crs: string) => {
+    const {positions, indices} = triangulateFillPolygons(
+      {...flattenFillPolygons(polygons), projection: {crs, unitsPerWorldUnit: [1, 1, 1]}},
+      converter
+    );
+    const ringArea = (ring: number[][]) => {
+      const points = ring.map(position => converter.from(position));
+      return Math.abs(
+        points.reduce((sum, [x, y], i) => {
+          const [x1, y1] = points[(i + 1) % points.length];
+          return sum + x * y1 - x1 * y;
+        }, 0) / 2
+      );
+    };
+    let triangles = 0;
+    for (let i = 0; i < indices.length; i += 3) {
+      triangles += ringArea(
+        [0, 1, 2].map(k => converter.to([positions[2 * indices[i + k]], positions[2 * indices[i + k] + 1]]))
+      );
+    }
+    const [outer, ...holes] = polygons[0].map(ringArea);
+    return {triangles, rings: holes.reduce((area, hole) => area - hole, outer)};
+  };
+
+  test.each([
+    ['Web Mercator', 'EPSG:3857'],
+    ['Equal Earth', '+proj=eqearth +lon_0=0 +datum=WGS84 +units=m'],
+    ['Robinson', '+proj=robin +lon_0=0 +datum=WGS84 +units=m']
+  ])('keeps its holes in %s', async (_title, crs) => {
+    const resolved = await projectionEngine.getCRS(crs);
+    // The ocean of tile 0/0/0: its outer ring is in the buffer of the tile, on both sides of the
+    // world. One of the holes is at the antimeridian.
+    const ocean = [
+      [[-0.016, 0.01], [1.016, 0.01], [1.016, 0.99], [-0.016, 0.99], [-0.016, 0.01]],
+      square(200, 200, 200, true),
+      square(500, 300, 300, true),
+      square(970, 200, 60, true)
+    ];
+    const polygons = toLngLat([ocean], {x: 0, y: 0, z: 0});
+    const {triangles, rings} = getAreas(polygons, resolved.converter.WGS84, resolved.signature);
+    expect(triangles / rings).toBeCloseTo(1, 2);
   });
 });
