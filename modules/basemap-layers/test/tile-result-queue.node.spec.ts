@@ -281,6 +281,43 @@ describe('TileResultQueue', () => {
     expect(groups).toEqual([['4/0/0'], ['4/2/0', '4/1/0']]);
   });
 
+  test('a slow device: waits longer for a nearer tile, for at most 2 s', async () => {
+    const tiles = [0, 1, 2, 3, 4].map(tile);
+    const {add, step, groups, setTime, setView} = createQueue([tiles[3], tiles[4]], 500);
+    add(tiles[3]);
+    add(tiles[4]);
+    await step();
+    // The frame of tile 3 took 3 s.
+    setTime(3000);
+    await step();
+    expect(groups).toEqual([['4/3/0'], ['4/4/0']]);
+
+    setView(0, [tiles[0], tiles[1], tiles[2]]);
+    add(tiles[1]);
+    add(tiles[2]);
+    await step();
+    setTime(4900);
+    await step();
+    // Tile 0 still loads: with the hold of a fast device, the others would go now.
+    expect(groups).toHaveLength(2);
+    add(tiles[0]);
+    await step();
+    // Its frame took 3 s.
+    setTime(7900);
+    await step();
+    expect(groups.slice(2)).toEqual([['4/0/0'], ['4/1/0', '4/2/0']]);
+
+    setTime(20000);
+    tiles[0].isLoading = true;
+    add(tiles[1]);
+    setTime(21900);
+    await step();
+    expect(groups).toHaveLength(4);
+    setTime(22000);
+    await step();
+    expect(groups[4], 'the longest hold').toEqual(['4/1/0']);
+  });
+
   test('an empty queue: a step hands over nothing and asks for no other step', async () => {
     const tiles = [0, 1].map(tile);
     const {add, step, queue, groups} = createQueue(tiles);
