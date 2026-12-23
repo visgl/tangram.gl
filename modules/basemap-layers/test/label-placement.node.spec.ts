@@ -397,6 +397,60 @@ describe('LabelPlacement', () => {
     expect(layer.redraws).toBe(1);
   });
 
+  test('each view asks for the frame of its own rest', () => {
+    vi.useFakeTimers();
+    const placement = new LabelPlacement();
+    placement.interval = 300;
+    const layer = fakeLayer(1, [0]);
+    placement.register(layer);
+    const device = fakeDevice();
+    placement.prepare(device as any, fakeViewport('a', 0), false, 0);
+    placement.prepare(device as any, fakeViewport('b', 0), false, 0);
+    placement.prepare(device as any, fakeViewport('a', 1), false, 50);
+    vi.advanceTimersByTime(50);
+    placement.prepare(device as any, fakeViewport('b', 1), false, 100);
+    // View `a` rests 100 ms after its last move, also when view `b` moved later.
+    vi.advanceTimersByTime(49);
+    expect(layer.redraws).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(layer.redraws).toBe(1);
+    // That frame places view `a`; view `b` still waits for its own.
+    placement.prepare(device as any, fakeViewport('a', 1), false, 150);
+    placement.prepare(device as any, fakeViewport('b', 1), false, 150);
+    vi.advanceTimersByTime(49);
+    expect(layer.redraws).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(layer.redraws).toBe(2);
+    placement.prepare(device as any, fakeViewport('a', 1), false, 200);
+    placement.prepare(device as any, fakeViewport('b', 1), false, 200);
+    vi.runAllTimers();
+    expect(layer.redraws).toBe(2);
+  });
+
+  test('a view asks for no frame when nothing is left to place', () => {
+    vi.useFakeTimers();
+    const placement = new LabelPlacement();
+    placement.interval = 300;
+    const layer = fakeLayer(1, [0]);
+    placement.register(layer);
+    const device = fakeDevice();
+    const place = vi.spyOn(placement as any, 'place');
+    placement.prepare(device as any, fakeViewport('map', 0), false, 0);
+    placement.prepare(device as any, fakeViewport('map', 1), false, 50);
+    // New slots are placed at once, for the view as it is now.
+    layer.slotRevision++;
+    placement.prepare(device as any, fakeViewport('map', 1), false, 80);
+    expect(place).toHaveBeenCalledTimes(2);
+    vi.runAllTimers();
+    expect(layer.redraws).toBe(0);
+    // The view moves, and comes back to where it was placed.
+    placement.prepare(device as any, fakeViewport('map', 2), false, 100);
+    placement.prepare(device as any, fakeViewport('map', 1), false, 120);
+    vi.runAllTimers();
+    expect(place).toHaveBeenCalledTimes(2);
+    expect(layer.redraws).toBe(0);
+  });
+
   test('a released placement asks for no frame', () => {
     vi.useFakeTimers();
     const placement = new LabelPlacement();

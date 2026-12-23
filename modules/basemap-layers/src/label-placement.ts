@@ -279,6 +279,8 @@ type ViewPlacement = {
   lastViewport: Viewport | null;
   /** The time of the last frame that changed the view. */
   movedAt: number;
+  /** The timer of the frame that places the view when it rests, while its placement waits. */
+  frameTimer?: ReturnType<typeof setTimeout>;
   /** The anchor each symbol with variable anchors had its text placed at (see `textAnchors`). */
   anchors: WeakMap<object, number>;
 };
@@ -307,7 +309,6 @@ export class LabelPlacement {
   private allocations = 0;
   /** Changes when a layer joins, leaves or moves its slots. */
   private version = 0;
-  private frameTimer?: ReturnType<typeof setTimeout>;
   private readonly symbols: PlacementSymbol[] = [];
   /** Each layer's state at the frame being placed, in registration order (see `getRevision`). */
   private readonly states: PlacementLayerState[] = [];
@@ -438,11 +439,12 @@ export class LabelPlacement {
       // while the map moves. Symbols in other slots than at the last placement are placed at once,
       // whether the view moves or not: their slots hold the visibility of other symbols, or of none.
       const restDelay = view.movedAt + PLACEMENT_REST_DELAY - now;
+      clearTimeout(view.frameTimer);
       if (changed) {
         if (restDelay <= 0 || slotLayout !== view.slotLayout || now - view.placedAt >= this.interval) {
           this.place(view, viewport, revision, slotLayout, now);
         } else {
-          this.requestFrame(restDelay);
+          view.frameTimer = this.requestFrame(restDelay);
         }
       }
     }
@@ -451,11 +453,11 @@ export class LabelPlacement {
 
   /**
    * Requests a frame after `delay` ms, so that a view that moved is placed when it rests. Each
-   * frame that moves the view moves this request: a moving view draws no frames of its own.
+   * frame of the view clears its request, and makes a new one only while its placement waits: a
+   * moving view draws no frames of its own, and each view has its own time.
    */
-  private requestFrame(delay: number): void {
-    clearTimeout(this.frameTimer);
-    this.frameTimer = setTimeout(() => {
+  private requestFrame(delay: number): ReturnType<typeof setTimeout> {
+    return setTimeout(() => {
       const [layer] = this.layers.keys();
       layer?.setNeedsRedraw();
     }, delay);
@@ -605,8 +607,8 @@ export class LabelPlacement {
 
   /** Releases the textures. */
   destroy(): void {
-    clearTimeout(this.frameTimer);
     for (const view of this.views.values()) {
+      clearTimeout(view.frameTimer);
       view.texture?.destroy();
     }
     this.views.clear();
