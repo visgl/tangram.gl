@@ -297,7 +297,9 @@ fn zoomPaint_unpackColor(bytes: vec2<f32>) -> vec4<f32> {
       bindingLayout: [{name: 'zoomPaintTexture', group: 0, sampleType: 'unfilterable-float'}]
     },
     vertexInputs,
-    interStageVariables: {zoomPaintAlpha: {type: 'f32', interpolation: 'flat'}},
+    // A path can need all 16 inter-stage locations of WebGPU. It clips a transparent part in the
+    // vertex shader, as the GLSL variant does, and so takes no location.
+    ...(path ? {} : {interStageVariables: {zoomPaintAlpha: {type: 'f32', interpolation: 'flat'}}}),
     injections: [
       ...(path ? [{
         stage: 'vertex' as const,
@@ -319,14 +321,22 @@ fn zoomPaint_unpackColor(bytes: vec2<f32>) -> vec4<f32> {
   *color = mix(*color, vec4<f32>(nextColor.rgb, nextColor.a * layer.opacity), blend);
 ` : ''}
   let paint = ${load(colorRow)};
-  zoomPaintAlpha = paint.a;
+  ${path ? '' : 'zoomPaintAlpha = paint.a;'}
   if (paint.a >= 0.0) {
     *color = vec4<f32>(paint.rgb, paint.a * layer.opacity);
   }
 `
       },
-      {
-        stage: 'fragment',
+      // A transparent part can share a batch with visible parts. Clip it in both color and
+      // picking passes, so that it writes neither depth nor a picking color.
+      path ? {
+        stage: 'vertex' as const,
+        target: 'DECKGL_FILTER_GL_POSITION',
+        // After the hooks of other extensions, which can move the position.
+        order: 1,
+        wgsl: `if (${load(colorRow)}.a == 0.0) { *position = vec4<f32>(0.0, 0.0, 2.0, 1.0); }`
+      } : {
+        stage: 'fragment' as const,
         target: 'DECKGL_FILTER_COLOR',
         wgsl: 'if (zoomPaintAlpha == 0.0) { discard; }'
       }

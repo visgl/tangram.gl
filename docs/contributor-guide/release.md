@@ -6,9 +6,8 @@ Copyright (c) vis.gl contributors
 
 # Release workflow
 
-All workspaces are currently `private: true` and unpublished. The scripts below
-prepare version changes; they are **not** an npm publication path for private
-packages.
+The three public packages are published from a version tag on `master`. The
+scripts below prepare version changes only; they do not publish.
 
 See [npm publishing preparation](./npm-publishing.md) for the intended package
 names, first-publish bootstrap, and trusted-publishing configuration.
@@ -22,7 +21,8 @@ names, first-publish bootstrap, and trusted-publishing configuration.
    build. Check generated exports, declarations, schemas and worker assets.
 4. Inspect packed contents: `prepack` rebuilds `dist/` from source. Keep generated
    files out of Git.
-5. Establish and verify the authorized npm/GitHub release workflow before publishing.
+5. Push the version tag as described in [npm publishing](./npm-publishing.md). The
+   tag starts the publish workflow.
 
 The root commands use Ocular's version-only modes:
 

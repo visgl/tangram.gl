@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {lineShapeWGSL, lineOffsetWGSL} from './line-style-wgsl';
+import {getLineShapeWGSL, hasPathOffset, lineOffsetWGSL} from './line-style-wgsl';
 import {LayerExtension} from '@deck.gl/core';
 import type {Accessor, CompositeLayer, Layer, LayerContext, UpdateParameters} from '@deck.gl/core';
 import {PathStyleExtension} from '@deck.gl/extensions';
@@ -153,6 +153,9 @@ function isPathLayer(layer: Layer): boolean {
   return 'pathTesselator' in (layer.state || {});
 }
 
+const LINE_SHAPE_WGSL = getLineShapeWGSL(false);
+const LINE_SHAPE_OFFSET_WGSL = getLineShapeWGSL(true);
+
 /**
  * Draws a `PathLayer`'s caps and joins as MapLibre GL JS draws `line-cap` and `line-join`, which
  * deck.gl does not: with `lineCapSquare`, each end of a path extends past its endpoint by half
@@ -176,7 +179,10 @@ export class LineShapeExtension extends LayerExtension {
     if (!isPathLayer(this)) {
       return {};
     }
-    return {plugins: [this.context.device.type === 'webgpu' ? lineShapeWGSL : LINE_SHAPE_PLUGIN]};
+    if (this.context.device.type !== 'webgpu') {
+      return {plugins: [LINE_SHAPE_PLUGIN]};
+    }
+    return {plugins: [hasPathOffset(this) ? LINE_SHAPE_OFFSET_WGSL : LINE_SHAPE_WGSL]};
   }
 }
 

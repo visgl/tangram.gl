@@ -59,6 +59,7 @@ export default getVitestConfig({
           'modules/basemap-layers/test/work-counts.browser.spec.ts',
           'modules/basemap-layers/test/fill-outline-globe.browser.spec.ts',
           'modules/basemap-layers/test/map-path-batches.browser.spec.ts',
+          'modules/basemap-layers/test/webgpu-path-varyings.browser.spec.ts',
           'modules/basemap-layers/test/shared-texture.browser.spec.ts'
         ],
         fileParallelism: false,

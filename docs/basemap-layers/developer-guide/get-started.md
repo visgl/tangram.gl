@@ -9,12 +9,12 @@ Copyright (c) vis.gl contributors
 ## Installing
 
 ```sh
-yarn add @tangram.gl/basemap-layers@10.0.0-alpha.3 \
-  @deck.gl/core@10.0.0-alpha.3 @deck.gl/layers@10.0.0-alpha.3 \
-  @deck.gl/geo-layers@10.0.0-alpha.3 @deck.gl/extensions@10.0.0-alpha.3 \
-  @deck.gl/mesh-layers@10.0.0-alpha.3 \
-  @luma.gl/core@10.0.0 @luma.gl/engine@10.0.0 \
-  @loaders.gl/core@5.0.3
+yarn add @tangram.gl/basemap-layers@10.0.0-alpha.5 \
+  @deck.gl/core@10.0.0-rc.2 @deck.gl/layers@10.0.0-rc.2 \
+  @deck.gl/geo-layers@10.0.0-rc.2 @deck.gl/extensions@10.0.0-rc.2 \
+  @deck.gl/mesh-layers@10.0.0-rc.2 \
+  @luma.gl/core@10.0.6 @luma.gl/engine@10.0.6 \
+  @loaders.gl/core@5.0.11
 ```
 
 ## Using in deck.gl
