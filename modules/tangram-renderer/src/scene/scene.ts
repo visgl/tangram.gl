@@ -429,6 +429,7 @@ export default class Scene {
         this.owns_gl = !this.external_gl && !this.portable_rendering;
         this.webgl_context_scope = options.webGLContextScope;
         this.redraw_callback = options.requestRedraw;
+        if (this.redraw_callback && !this.render_loop) Task.waitListeners.add(this.redraw_callback);
         this.enable_uniform_buffers = options.enableUniformBuffers === true;
         this.device_shader_compilation = options.deviceShaderCompilation === true;
         this.uniform_buffer_factory = options.uniformBufferFactory;
@@ -573,6 +574,7 @@ export default class Scene {
         if (this.projectionTarget) WorkerBroker.removeTarget(this.projectionTarget);
         this.initialized = false;
         this.render_loop_stop = true; // schedule render loop to stop
+        if (this.redraw_callback) Task.waitListeners.delete(this.redraw_callback);
 
         this.destroyListeners();
         this.destroyFeatureSelection();

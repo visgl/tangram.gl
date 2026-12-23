@@ -210,3 +210,26 @@ test('cooperative label work keeps a host renderer advancing even before staged 
         Task.remove(task); scene.destroy();
     }
 });
+
+test('a task that waits when it is added requests a frame from an idle host', async () => {
+    const requestRedraw = vi.fn();
+    const scene = Scene.create({}, {disableRenderLoop: true, requestRedraw});
+    const startTime = Task.start_time;
+    const task: TaskRecord = {run: vi.fn()};
+    try {
+        // An earlier frame used its time for tasks, so `add` cannot run this one at once.
+        Task.start_time = performance.now() - 1000;
+        const completion = Task.add(task);
+        expect(task.run).not.toHaveBeenCalled();
+        expect(requestRedraw).toHaveBeenCalledOnce();
+        requestRedraw.mockClear();
+        await Task.finish(task, undefined); await completion;
+
+        scene.destroy();
+        const late = Task.add(task);
+        expect(requestRedraw).not.toHaveBeenCalled();
+        await Task.finish(task, undefined); await late;
+    } finally {
+        Task.remove(task); Task.start_time = startTime;
+    }
+});
