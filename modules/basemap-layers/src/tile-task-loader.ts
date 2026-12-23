@@ -187,7 +187,7 @@ export async function loadTileWithTask(
       return null;
     }
     if (result && !('error' in result)) {
-      const loadZooms: TileZoomLoader = async (nextZooms, skippedKeys) => {
+      const loadZooms: TileZoomLoader = async (nextZooms, skippedKeys, prepareSignal) => {
         const nextGroups = getTileTaskGroups(getStyleLayers(), nextZooms).filter(
           group => !skippedKeys.has(group.key)
         );
@@ -195,7 +195,7 @@ export async function loadTileWithTask(
           nextGroups.length > 0
             ? await getTileTaskPool()?.run(
                 () => ({bytes: data.bytes.slice(0), mvt, groups: nextGroups, zooms: nextZooms}),
-                undefined,
+                prepareSignal,
                 // After the tiles that have nothing to draw yet.
                 () => PREPARE_PRIORITY
               )

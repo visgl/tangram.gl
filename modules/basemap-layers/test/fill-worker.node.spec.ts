@@ -676,6 +676,37 @@ describe('getVectorTileLoader with the tile worker', () => {
     expect((content as any).all).toBeNull();
   });
 
+  test('does not run the filters of the next zooms after the main thread decoded the tile', async () => {
+    const held: (() => void)[] = [];
+    let hold = false;
+    const {layers, workers} = await loadWithFakeWorker('run', 4, undefined, () =>
+      hold ? new Promise<void>(resolve => held.push(resolve)) : Promise.resolve()
+    );
+    const {bytesLoader, loader, features} = await getTileLoaders();
+    const [fills, tileTask] = getOptions(bytesLoader);
+    const detail = {...outline, id: 'detail', minzoom: 5, filter: ['any', outline.filter, false]};
+    const load = layers.getVectorTileLoader(source, loader as any, undefined, fills, {
+      ...tileTask,
+      styleLayers: () => [shapes, outline, detail],
+      zoom: () => 3.7
+    } as any);
+    const getInputs = () => workers.flatMap(worker => worker.inputs as any[]);
+    const content = await load({index} as any);
+    // Two tiles keep both workers busy, so that the task for the next zooms waits.
+    hold = true;
+    const others = [load({index} as any), load({index} as any)];
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+    content.prepareForZoom(4);
+    expect(content.getAll()).toEqual(features);
+    hold = false;
+    held.forEach(release => release());
+    await Promise.all(others);
+    // A later tile gets a worker after the tasks that waited before it.
+    await load({index} as any);
+    expect(getInputs().map(input => input.zooms)).toEqual(Array(4).fill([1, 2, 3, 4]));
+    expect((content as any).parts).toHaveLength(1);
+  });
+
   test.each([
     ['the app reads tile content', false, null],
     ['a projected view', true, UTM_PROJECTION],

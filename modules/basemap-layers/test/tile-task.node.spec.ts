@@ -445,10 +445,16 @@ describe('TileTask filters that the worker did not run', () => {
     const mvt = getDecodeOptions(tile, style.sourceLayers);
     const result = (content as any).parts[0].result;
     let resolveTask!: (value: any) => void;
-    const loadZooms = vi.fn(() => new Promise<any>(resolve => (resolveTask = resolve)));
+    const loadZooms = vi.fn(
+      (_zooms: number[], _skippedKeys: ReadonlySet<string>, _signal: AbortSignal) =>
+        new Promise<any>(resolve => (resolveTask = resolve))
+    );
     const next = new TileFeatures(tile.bytes.slice(0), mvt, result, {loadZooms, maxZoom: 1});
     next.prepareForZoom(5);
+    const signal = loadZooms.mock.calls[0][2];
+    expect(signal.aborted).toBe(false);
     next.getAll();
+    expect(signal.aborted, 'the worker task is cancelled').toBe(true);
     resolveTask(result);
     await Promise.resolve();
     expect((next as any).parts).toHaveLength(1);

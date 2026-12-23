@@ -16,11 +16,13 @@ export type TileTaskOutput = Exclude<TileTaskResult, {error: string}>;
 
 /**
  * Runs the style filters of a tile in the worker at more integer zooms, but not those whose keys are
- * in `skippedKeys`. Null when there is no filter to run, or when the worker cannot run them.
+ * in `skippedKeys`. Null when there is no filter to run, when the worker cannot run them, or when
+ * `signal` cancelled the task.
  */
 export type TileZoomLoader = (
   zooms: number[],
-  skippedKeys: ReadonlySet<string>
+  skippedKeys: ReadonlySet<string>,
+  signal: AbortSignal
 ) => Promise<TileTaskOutput | null>;
 
 /** One worker result of a tile. */
@@ -56,6 +58,8 @@ export class TileFeatures {
   private readonly loadZooms: TileZoomLoader | null;
   /** The highest integer zoom at which the worker ran the filters, or was asked to. */
   private maxZoom: number;
+  /** Cancels the worker tasks of `prepareForZoom` when `getAll()` makes them unnecessary. */
+  private preparation: AbortController | null = null;
 
   /** With `loadZooms`, the worker ran the filters up to `maxZoom` (see `prepareForZoom`). */
   constructor(
@@ -94,7 +98,8 @@ export class TileFeatures {
         skippedKeys.add(key);
       }
     }
-    void this.loadZooms(zooms, skippedKeys).then(result => {
+    this.preparation ??= new AbortController();
+    void this.loadZooms(zooms, skippedKeys, this.preparation.signal).then(result => {
       if (result && !this.all && result.count === this.featureCount) {
         this.addPart(result);
       }
@@ -139,6 +144,7 @@ export class TileFeatures {
    */
   getAll(): any[] {
     if (!this.all) {
+      this.preparation?.abort();
       const all = decodeTileFeatures(this.bytes, this.mvt);
       if (all.length === this.featureCount) {
         for (const {result, objects} of this.parts) {
