@@ -232,16 +232,18 @@ export class TileResultQueue {
       viewLoad.done.add(entry.id);
       entry.resolve(true);
     }
-    if (this.entries.length > 0) {
-      this.lastHandOver = {time: this.now(), count: handOver.length};
-      this.scheduleStep();
-    } else {
+    if (this.entries.length === 0) {
       this.burstStart = null;
       // The tiles just handed over still load until their tileset takes the content.
       if (![...loading].some(tileId => !viewLoad.done.has(tileId))) {
         this.viewLoad = null;
+        return;
       }
     }
+    // The next step measures the frame of these results. It also runs when no result waits but a
+    // visible tile still loads: the results that come during that frame then go in a measured count.
+    this.lastHandOver = {time: this.now(), count: handOver.length};
+    this.scheduleStep();
   }
 
   /** Sets how many results a step hands over, from the time that the last ones took to draw. */
