@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {Attribute, AttributeManager, Layer, UpdateParameters} from '@deck.gl/core';
+import {AttributeManager, type Attribute, type Layer, type UpdateParameters} from '@deck.gl/core';
 import {PathLayer} from '@deck.gl/layers';
 import {skipsDrapedGeometry} from './draped-geometry';
 import {Model} from '@luma.gl/engine';
@@ -557,6 +557,21 @@ function updateOutlineGeometry(
   return outline;
 }
 
+/** An attribute manager that adds every attribute with a value per vertex. */
+class VertexAttributeManager extends AttributeManager {
+  add(attributes: Parameters<AttributeManager['add']>[0]): void {
+    super.add(
+      Object.fromEntries(
+        Object.entries(attributes).map(([name, options]) => [name, {...options, stepMode: 'vertex'}])
+      )
+    );
+  }
+
+  addInstanced(attributes: Parameters<AttributeManager['addInstanced']>[0]): void {
+    this.add(attributes);
+  }
+}
+
 /**
  * Draws a fill's antialiasing outline (`fill-antialias`) as MapLibre GL JS draws it with
  * `gl.LINES`: each edge of each ring on its own, an aliased line one device pixel across, faded with
@@ -587,16 +602,10 @@ export class FillOutlineLayer extends PathLayer<any> {
     return {...super.getShaders(), vs: outlineVS(tiled), fs: FILL_OUTLINE_FS, source: outlineWGSL(tiled)};
   }
 
-  /** The layer's attributes, each of which holds a value per vertex: this layer draws no instances. */
-  getAttributeManager(): AttributeManager | null {
-    const attributeManager = super.getAttributeManager();
-    for (const attribute of Object.values(attributeManager?.attributes ?? {})) {
-      // The settings are sealed: they are replaced.
-      if (attribute.settings.stepMode !== 'vertex') {
-        attribute.settings = {...attribute.settings, stepMode: 'vertex'};
-      }
-    }
-    return attributeManager;
+  /** This layer draws no instances: each attribute, also of an extension, holds a value per vertex. */
+  protected _getAttributeManager(): AttributeManager {
+    const {device, stats, timeline} = this.context;
+    return new VertexAttributeManager(device, {id: this.props.id, stats, timeline});
   }
 
   initializeState() {

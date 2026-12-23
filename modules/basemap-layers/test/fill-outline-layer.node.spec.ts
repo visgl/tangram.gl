@@ -163,6 +163,19 @@ describe('FillOutlineLayer', () => {
     expect(sublayers['polygons-fill']).toBeInstanceOf(SolidPolygonLayer);
   });
 
+  test('reads the attributes of an extension per vertex, however it adds them', () => {
+    const {sublayers} = initialize({'fill-color': '#ff0000'});
+    const attributeManager = sublayers['polygons-stroke'].getAttributeManager();
+    expect(sublayers['polygons-stroke'].getAttributeManager()).toBe(attributeManager);
+    attributeManager.addInstanced({instanced: {size: 1, accessor: 'getInstanced'}});
+    attributeManager.add({dynamic: {size: 1, stepMode: 'dynamic', accessor: 'getDynamic'}});
+    for (const isInstanced of [false, true]) {
+      const layouts = attributeManager.getBufferLayouts({isInstanced});
+      expect(layouts.map((layout: any) => layout.name)).toEqual(expect.arrayContaining(['instanced', 'dynamic']));
+      expect(new Set(layouts.map((layout: any) => layout.stepMode))).toEqual(new Set(['vertex']));
+    }
+  });
+
   test('gives each vertex the ends of its segment, in ring order', () => {
     const {sublayers} = initialize({'fill-color': '#ff0000'});
     const outline = sublayers['polygons-stroke'];
