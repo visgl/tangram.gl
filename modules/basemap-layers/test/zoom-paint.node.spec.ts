@@ -176,7 +176,7 @@ describe('fills and lines take zoom-dependent paint from a texture', () => {
     const [layer] = renderTile([line('road', {'line-width': width})], [feature('LineString')], 5.5);
     const path = layer.getSubLayerProps({id: 'linestrings'});
     const extension = path.extensions.find((e: unknown) => e instanceof ZoomPaintExtension);
-    const texture = vi.spyOn(layer.props.zoomPaint, 'getTexture').mockReturnValue({});
+    const texture = vi.spyOn(layer.props.zoomPaint, 'getTable').mockReturnValue({});
     const view = new OrthographicView();
     const draw = (zoom: number) => extension.draw.call({
       props: path,
@@ -452,16 +452,16 @@ describe('zoom paint textures', () => {
     const zoomPaint = zoomPaintContext.get(styleLayers, 'map');
     expect(zoomPaintContext.get(styleLayers, 'map')).toBe(zoomPaint);
     const device = fakeDevice();
-    const texture = zoomPaint.getTexture(device, 12) as any;
-    expect(zoomPaint.getTexture(device, 12)).toBe(texture);
+    const texture = zoomPaint.getTable(device, 12) as any;
+    expect(zoomPaint.getTable(device, 12)).toBe(texture);
     expect(texture.writeData).toHaveBeenCalledTimes(1);
-    zoomPaint.getTexture(device, 12.1);
-    expect(zoomPaint.getTexture(device, 12.1)).toBe(texture);
+    zoomPaint.getTable(device, 12.1);
+    expect(zoomPaint.getTable(device, 12.1)).toBe(texture);
     expect(texture.writeData).toHaveBeenCalledTimes(2);
     expect(device.createTexture).toHaveBeenCalledTimes(1);
 
     const other = fakeDevice();
-    zoomPaint.getTexture(other, 12.1);
+    zoomPaint.getTable(other, 12.1);
     expect(texture.destroy).toHaveBeenCalled();
     expect(other.createTexture).toHaveBeenCalledTimes(1);
   });
@@ -470,14 +470,14 @@ describe('zoom paint textures', () => {
     const zoomPaintContext = new ZoomPaintContext();
     const device = fakeDevice();
     const first = zoomPaintContext.get([line('a', {})] as any[], 'map');
-    first.getTexture(device, 12);
+    first.getTable(device, 12);
     // The same ids in a new style.
     const second = zoomPaintContext.get([line('a', {})] as any[], 'map');
     expect(second).not.toBe(first);
     expect(device.textures[0].destroy).toHaveBeenCalled();
-    second.getTexture(device, 12);
+    second.getTable(device, 12);
     const third = zoomPaintContext.get([line('b', {})] as any[], 'globe');
-    third.getTexture(device, 12);
+    third.getTable(device, 12);
     zoomPaintContext.destroy();
     expect(device.textures[1].destroy).toHaveBeenCalled();
     expect(device.textures[2].destroy).toHaveBeenCalled();
@@ -487,11 +487,11 @@ describe('zoom paint textures', () => {
     const zoomPaintContext = new ZoomPaintContext();
     const device = fakeDevice();
     zoomPaintContext.setStyle('first');
-    zoomPaintContext.get([line('a', {})] as any[], 'map').getTexture(device, 12);
+    zoomPaintContext.get([line('a', {})] as any[], 'map').getTable(device, 12);
     // A new style without 'a': its sublayers ask for 'b' only.
     zoomPaintContext.setStyle('second');
     const b = [line('b', {})] as any[];
-    zoomPaintContext.get(b, 'map').getTexture(device, 12);
+    zoomPaintContext.get(b, 'map').getTable(device, 12);
     expect(device.textures[0].destroy).not.toHaveBeenCalled();
     // At the next change, 'a' was not asked for since the previous one; 'b' was.
     zoomPaintContext.setStyle('third');
