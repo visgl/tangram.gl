@@ -483,7 +483,8 @@ describe('geometry layers that stay in the tree', () => {
     const after = await mountCollectingErrors(true, {fetch});
     expect(before.errors.length).toBeGreaterThan(0);
     expect(before.errors.every(error => error.includes('StyledGeoJsonLayer'))).toBe(true);
-    expect(after.errors).toEqual(before.errors);
+    // The order of the errors follows the frames in which the tiles arrive, which depend on time.
+    expect(after.errors.toSorted()).toEqual(before.errors.toSorted());
     expect(after.drawing).toEqual(before.drawing);
     expect(after.drawing.length).toBeGreaterThan(10);
   });
