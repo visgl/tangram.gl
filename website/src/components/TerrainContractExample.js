@@ -16,7 +16,7 @@ export default function TerrainContractExample() {
     }).catch(exception => { if (!cancelled) setError(exception.message); });
     return () => { cancelled = true; dispose?.(); };
   }, []);
-  return <div className="basemap-example-embed">
+  return <div className="basemap-example-embed" style={{minHeight: 400}}>
     <div ref={host} style={{position: 'absolute', inset: 0}} />
     {error ? <p role="alert">Unable to load example: {error}</p> : null}
   </div>;

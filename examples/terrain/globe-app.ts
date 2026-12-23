@@ -221,8 +221,9 @@ export function mountGlobeTerrainExample(host: HTMLElement, options: {
             // error must not force a maximum-resolution rebuild on every grid.
             const quality = projectedScale === null ? {resolution: groundResolution, projectedError: Infinity, limited: true} :
                 selectTerrainMeshResolution(grids, {pixelsPerMeter: projectedScale * 256 / 6370972 * effective,
-                    pixelsPerGlobeUnit: projectedScale * radius / 256, previousResolution: groundResolution, targetPixels: 4});
-            groundResolution = Math.min(MAX_GROUND_RESOLUTION, quality.resolution); projectedGroundError = quality.projectedError; groundDetailLimited = quality.limited;
+                    pixelsPerGlobeUnit: projectedScale * radius / 256, previousResolution: groundResolution,
+                    maximumResolution: MAX_GROUND_RESOLUTION, targetPixels: 4});
+            groundResolution = quality.resolution; projectedGroundError = quality.projectedError; groundDetailLimited = quality.limited;
             if (nextGrids.length !== terrainInput.grids.length || nextGrids.some((grid, index) => grid !== terrainInput.grids[index]) || groundResolution !== terrainInput.groundMeshResolution) {
                 terrainInput = {grids, querySurfaceStyles: ['ground'], groundMeshResolution: groundResolution, transitionDuration: 200, maxSegmentLength: 100000, occludeAnnotations: true,
                     maxGridBytes: 256 * 1024 * 1024, maxStagedMeshBytes: 128 * 1024 * 1024};

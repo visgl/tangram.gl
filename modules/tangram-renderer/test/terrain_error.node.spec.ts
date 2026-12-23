@@ -30,6 +30,12 @@ test('a flat sphere still needs curvature detail and error targets report hard l
     expect(selectTerrainMeshResolution([flat], {pixelsPerMeter: 0}).resolution).toBe(2);
     const globe = selectTerrainMeshResolution([flat], {pixelsPerMeter: 0, pixelsPerGlobeUnit: 100});
     expect(globe.resolution).toBe(64); expect(globe.limited).toBe(true);
+    // A lower limit reports the larger error of the mesh that it selects.
+    for (const previousResolution of [2, 64]) {
+        const capped = selectTerrainMeshResolution([flat], {pixelsPerMeter: 0, pixelsPerGlobeUnit: 100, previousResolution, maximumResolution: 32});
+        expect(capped.resolution).toBe(32); expect(capped.limited).toBe(true);
+        expect(capped.projectedError).toBeGreaterThan(globe.projectedError);
+    }
     const coarse = selectTerrainMeshResolution([grid()], {pixelsPerMeter: 0.1, targetPixels: 2});
     const fine = selectTerrainMeshResolution([grid()], {pixelsPerMeter: 1, targetPixels: 2});
     expect(fine.resolution).toBeGreaterThan(coarse.resolution);
