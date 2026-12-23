@@ -19,6 +19,9 @@ import {createDrapedBasemap} from './draped-basemap';
 import {sampleTerrainElevation, type SceneDefinition, type TerrainDrapingOptions} from '@tangram.gl/tangram-renderer/core';
 import {getConfiguredAttributions, updateAttribution} from '../classic/app/attribution.js';
 
+/** The most ground cells per tile axis. The draped map of the whole globe is above its mesh limits at 64. */
+const MAX_GROUND_RESOLUTION = 32;
+
 /** Mount bounded global terrain with ordinary GlobeView navigation and physical-meter picking. */
 export function mountGlobeTerrainExample(host: HTMLElement, options: {
     /** Same-origin decoder shared with the Mercator example. */
@@ -219,7 +222,7 @@ export function mountGlobeTerrainExample(host: HTMLElement, options: {
             const quality = projectedScale === null ? {resolution: groundResolution, projectedError: Infinity, limited: true} :
                 selectTerrainMeshResolution(grids, {pixelsPerMeter: projectedScale * 256 / 6370972 * effective,
                     pixelsPerGlobeUnit: projectedScale * radius / 256, previousResolution: groundResolution, targetPixels: 4});
-            groundResolution = quality.resolution; projectedGroundError = quality.projectedError; groundDetailLimited = quality.limited;
+            groundResolution = Math.min(MAX_GROUND_RESOLUTION, quality.resolution); projectedGroundError = quality.projectedError; groundDetailLimited = quality.limited;
             if (nextGrids.length !== terrainInput.grids.length || nextGrids.some((grid, index) => grid !== terrainInput.grids[index]) || groundResolution !== terrainInput.groundMeshResolution) {
                 terrainInput = {grids, querySurfaceStyles: ['ground'], groundMeshResolution: groundResolution, transitionDuration: 200, maxSegmentLength: 100000, occludeAnnotations: true,
                     maxGridBytes: 256 * 1024 * 1024, maxStagedMeshBytes: 128 * 1024 * 1024};

@@ -15,7 +15,7 @@ export function mountTerrainContractExample(container: HTMLElement): () => void 
     'position:relative;width:100%;height:100%;min-height:400px;background:#162132';
   const controls = document.createElement('div');
   controls.style.cssText =
-    'position:absolute;z-index:1;top:12px;left:12px;padding:14px;background:white;color:#162132;max-width:300px;font:14px sans-serif';
+    'position:absolute;z-index:1;top:12px;left:12px;padding:14px;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.3);background:white;color:#162132;max-width:300px;font:14px/1.4 sans-serif';
   const label = document.createElement('label');
   label.textContent = 'Display exaggeration (physical heights unchanged) ';
   const slider = document.createElement('input');
