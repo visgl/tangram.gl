@@ -233,3 +233,19 @@ test('a task that waits when it is added requests a frame from an idle host', as
         Task.remove(task); Task.start_time = startTime;
     }
 });
+
+test('a scene keeps its frame requests when another scene with the same callback is destroyed', async () => {
+    const requestRedraw = vi.fn();
+    const scenes = [0, 1].map(() => Scene.create({}, {disableRenderLoop: true, requestRedraw}));
+    const startTime = Task.start_time;
+    const task: TaskRecord = {run: vi.fn()};
+    try {
+        scenes[0].destroy();
+        Task.start_time = performance.now() - 1000;
+        const completion = Task.add(task);
+        expect(requestRedraw).toHaveBeenCalledOnce();
+        await Task.finish(task, undefined); await completion;
+    } finally {
+        Task.remove(task); Task.start_time = startTime; scenes[1].destroy();
+    }
+});
