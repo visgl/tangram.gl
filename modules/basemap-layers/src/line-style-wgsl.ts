@@ -2,7 +2,19 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import type {Layer} from '@deck.gl/core';
 import type {ShaderPlugin} from '@luma.gl/shaders';
+
+/**
+ * Whether a path offsets its lines (`PATH_STYLE_OFFSET`). WebGPU guarantees 16 inter-stage
+ * locations, which an offset, dashed path can fill, so the plugins below take a location only
+ * where they need one.
+ */
+export function hasPathOffset(layer: Layer): boolean {
+  return (layer.props?.extensions ?? []).some(extension =>
+    Boolean((extension.opts as {offset?: boolean} | undefined)?.offset)
+  );
+}
 
 /** Use a different function name for each extension. Both can be active on one path. */
 function jointCutWGSL(name: string): string {
@@ -22,25 +34,31 @@ function jointCutWGSL(name: string): string {
 }`;
 }
 
-/** Keep the cap extension out of the length that sets the dash phase. */
-export const lineShapeWGSL: ShaderPlugin = {
-  name: 'lineShape',
-  module: {
+/**
+ * Keep the cap extension out of the length that sets the dash phase. An offset path keeps its
+ * cut in `lineOffsetWGSL`, so the cut of this plugin needs no inter-stage location there.
+ */
+export function getLineShapeWGSL(offset: boolean): ShaderPlugin {
+  return {
     name: 'lineShape',
-    source: /* wgsl */ `
+    module: {
+      name: 'lineShape',
+      source: /* wgsl */ `
 struct LineShapeUniforms { squareCap: f32 };
 @group(0) @binding(auto) var<uniform> lineShape: LineShapeUniforms;
 
 ${jointCutWGSL('lineShape_cut')}
 `,
-    uniformTypes: {squareCap: 'f32'}
-  },
-  interStageVariables: {lineShape_distance: {type: 'vec2<f32>'}},
-  injections: {
-    'wgsl:vs:#decl': 'var<private> lineShape_input: Attributes; var<private> lineShape_width: f32;',
-    'wgsl:vs:#main-start': 'lineShape_input = attributes;',
-    'wgsl:vs:DECKGL_PATH_STYLE_COORDINATES': 'lineShape_width = halfWidth;',
-    'wgsl:vs:DECKGL_FILTER_GL_POSITION': /* wgsl */ `
+      uniformTypes: {squareCap: 'f32'}
+    },
+    interStageVariables: offset ? {} : {lineShape_distance: {type: 'vec2<f32>'}},
+    injections: {
+      // Both stages share one module scope. An offset path keeps the cut zero.
+      'wgsl:vs:#decl': 'var<private> lineShape_input: Attributes; var<private> lineShape_width: f32;' +
+        (offset ? ' var<private> lineShape_distance: vec2<f32>;' : ''),
+      'wgsl:vs:#main-start': 'lineShape_input = attributes;',
+      'wgsl:vs:DECKGL_PATH_STYLE_COORDINATES': 'lineShape_width = halfWidth;',
+      'wgsl:vs:DECKGL_FILTER_GL_POSITION': /* wgsl */ `
 {
   let p = lineShape_input;
   let width = lineShape_width;
@@ -74,12 +92,17 @@ ${jointCutWGSL('lineShape_cut')}
   }
 }
 `,
-    'wgsl:fs:DECKGL_PATH_STYLE_COLOR': 'if (any(lineShape_distance > vec2<f32>(0.0))) { discard; }'
-  }
-};
+      'wgsl:fs:DECKGL_PATH_STYLE_COLOR': 'if (any(lineShape_distance > vec2<f32>(0.0))) { discard; }'
+    }
+  };
+}
 
-/** PathLayer already extends its WebGPU geometry by half a device pixel for antialiasing. */
-export function getLineBlurWGSL(perFeature: boolean): ShaderPlugin {
+/**
+ * PathLayer already extends its WebGPU geometry by half a device pixel for antialiasing.
+ * A layer-wide blur without an offset is a uniform, which needs no inter-stage location.
+ */
+export function getLineBlurWGSL(perFeature: boolean, offset = false): ShaderPlugin {
+  const varying = perFeature || offset;
   return {
     name: 'lineBlur',
     module: {
@@ -91,7 +114,7 @@ struct LineBlurUniforms { blur: f32, gapOffset: f32, gapSide: f32 };
       uniformTypes: {blur: 'f32', gapOffset: 'f32', gapSide: 'f32'}
     },
     vertexInputs: perFeature ? {instanceLineBlur: 'f32'} : {},
-    interStageVariables: {lineBlur_values: {type: 'vec3<f32>'}},
+    interStageVariables: varying ? {lineBlur_values: {type: 'vec3<f32>'}} : {},
     injections: {
       'wgsl:vs:DECKGL_PATH_STYLE_COORDINATES': /* wgsl */ `
 {
@@ -107,9 +130,13 @@ struct LineBlurUniforms { blur: f32, gapOffset: f32, gapSide: f32 };
   lineBlur_values = vec3<f32>(${perFeature ? 'instanceLineBlur' : 'lineBlur.blur'} * project.devicePixelRatio, center, side);
 }
 `,
-      'wgsl:fs:#decl': 'var<private> lineBlur_edge: f32;',
+      // Both stages share one module scope. Without a location, the vertex value is unused.
+      'wgsl:fs:#decl': 'var<private> lineBlur_edge: f32;' +
+        (varying ? '' : ' var<private> lineBlur_values: vec3<f32>;'),
       // Evaluate derivatives before PathLayer discards fragments outside the stroke.
-      'wgsl:fs:#main-start': /* wgsl */ `
+      'wgsl:fs:#main-start': (varying ? '' : /* wgsl */ `
+lineBlur_values = vec3<f32>(lineBlur.blur * project.devicePixelRatio, 0.0, 0.0);
+`) + /* wgsl */ `
 #ifdef ANTIALIASING
 {
   let x = varyings.vPathPosition.x;

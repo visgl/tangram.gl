@@ -41,14 +41,14 @@ const lumaVersion = rendererPackage.dependencies['@luma.gl/core'].replace(/^\^/,
 test.each(globSync(['package.json', 'modules/*/package.json', 'examples/**/package.json', 'website/package.json'], {
   cwd: new URL('../', import.meta.url),
   exclude: ['**/node_modules/**']
-}))('%s pins the matching deck.gl beta.1 dependency stack', filename => {
+}))('%s pins the matching deck.gl rc.2 dependency stack', filename => {
   const manifest = JSON.parse(readFileSync(new URL(`../${filename}`, import.meta.url), 'utf8'));
   const versions = {
-    '@deck.gl/': '10.0.0-beta.1',
+    '@deck.gl/': '10.0.0-rc.2',
     '@deck.gl-community/': '10.0.0-alpha.4',
     '@luma.gl/': '10.0.6',
-    '@loaders.gl/': '5.0.10',
-    '@math.gl/': '5.0.6'
+    '@loaders.gl/': '5.0.11',
+    '@math.gl/': '5.0.7'
   };
   for (const section of ['dependencies', 'devDependencies', 'peerDependencies']) {
     for (const [name, version] of Object.entries(manifest[section] || {})) {
@@ -111,13 +111,11 @@ test('renderer loaders use one pinned stable v5 release and layer math peers mat
   expect(xrPackage.dependencies['@math.gl/core']).toBe(mathVersion);
 });
 
-test('community geo-layers shares luma, loaders and math runtimes with deck.gl', () => {
-  const deckRequire = createRequire(createRequire(new URL('../modules/basemap-layers/package.json', import.meta.url))
-    .resolve('@deck.gl/core'));
+test('basemap-layers shares the loaders.gl tileset and the math runtimes with deck.gl geo-layers', () => {
   const basemapRequire = createRequire(new URL('../modules/basemap-layers/package.json', import.meta.url));
-  const communityRequire = createRequire(basemapRequire.resolve('@deck.gl-community/layers/geo-layers'));
-  for (const entry of ['@luma.gl/shaders', '@loaders.gl/tiles/mvt', '@loaders.gl/raster', '@math.gl/core/matrix', '@math.gl/geospatial/web-mercator']) {
-    expect(communityRequire.resolve(entry)).toBe(deckRequire.resolve(entry));
+  const geoLayersRequire = createRequire(basemapRequire.resolve('@deck.gl/geo-layers'));
+  for (const entry of ['@loaders.gl/tiles/tileset-2d', '@loaders.gl/tiles/mvt', '@math.gl/core/matrix', '@math.gl/geospatial/web-mercator']) {
+    expect(basemapRequire.resolve(entry)).toBe(geoLayersRequire.resolve(entry));
   }
 });
 

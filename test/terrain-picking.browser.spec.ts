@@ -64,15 +64,16 @@ test('MapView picking uses canvas offsets and rejects the exclusive right/bottom
     expect(query.pick(viewport, [1024, 200])).toBeNull(); expect(query.pick(viewport, [700, 360])).toBeNull();
 });
 
-test('legacy pseudo-meter scale changes rebuild only one retained index and keep physical picking', () => {
+// deck.gl 10.0.0-rc.1 removed `legacyMeterSizes`: a map view move no longer changes the height scale.
+test('a map view move keeps the one retained index and physical picking', () => {
     const query = new TerrainScreenQuery(mesh(46));
-    const first = new WebMercatorViewport({longitude: 0, latitude: 46, zoom: 12, width: 512, height: 320, legacyMeterSizes: true});
-    const second = new WebMercatorViewport({longitude: 0, latitude: 46.002, zoom: 12, width: 512, height: 320, legacyMeterSizes: true});
+    const first = new WebMercatorViewport({longitude: 0, latitude: 46, zoom: 12, width: 512, height: 320});
+    const second = new WebMercatorViewport({longitude: 0, latitude: 46.002, zoom: 12, width: 512, height: 320});
     for (const viewport of [first, second]) {
         const pixel = viewport.project([0, 46, 60]);
         expect(query.pick(viewport, [pixel[0], pixel[1]])?.coordinate[2]).toBeCloseTo(60, 2);
     }
-    expect(query.getStatistics().builds).toBe(2);
+    expect(query.getStatistics().builds).toBe(1);
     expect(query.pick(null, [0, 0])).toBeNull();
     expect(query.pick(second, [NaN, 0])).toBeNull();
     expect(query.pick(second, [0, 321])).toBeNull();

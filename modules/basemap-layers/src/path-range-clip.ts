@@ -36,17 +36,19 @@ class PathRangeClip extends ClipExtension {
       name: 'path-range-clip',
       ...(!('zoomPaint' in this.props && this.props.zoomPaint)
         ? {vertexInputs: {instancePathTile: 'vec4<f32>' as const}} : {}),
-      interStageVariables: {
-        ...base.interStageVariables,
-        tileBox: {type: 'vec4<f32>', interpolation: 'flat'}
-      },
+      // GLSL interpolates the tile bounds. A WebGPU path can need all 16 inter-stage locations,
+      // so WGSL moves the position into the tile instead and tests it against the clip bounds.
+      // A hidden path takes a position outside every tile.
+      interStageVariables: this.context.device.type === 'webgpu'
+        ? base.interStageVariables
+        : {...base.interStageVariables, tileBox: {type: 'vec4<f32>', interpolation: 'flat'}},
       injections: {
         'glsl:vs:DECKGL_FILTER_GL_POSITION': injections['glsl:vs:DECKGL_FILTER_GL_POSITION'] + `
           tileBox = instancePathTile.w > 0.0 ? clip.bounds + instancePathTile.yzyz : vec4(0.0);`,
         'wgsl:vs:DECKGL_FILTER_GL_POSITION': injections['wgsl:vs:DECKGL_FILTER_GL_POSITION'] + `
-          tileBox = select(vec4<f32>(0.0), clip.bounds + instancePathTile.yzyz, instancePathTile.w > 0.0);`,
+          clip_commonPosition = select(vec2<f32>(-1.0e30), clip_commonPosition - instancePathTile.yz, instancePathTile.w > 0.0);`,
         'glsl:fs:DECKGL_FILTER_COLOR': 'if (any(lessThan(clip_commonPosition, tileBox.xy)) || any(greaterThanEqual(clip_commonPosition, tileBox.zw))) discard;',
-        'wgsl:fs:DECKGL_FILTER_COLOR': 'if (any(clip_commonPosition < tileBox.xy) || any(clip_commonPosition >= tileBox.zw)) { discard; }'
+        'wgsl:fs:DECKGL_FILTER_COLOR': 'if (any(clip_commonPosition < clip.bounds.xy) || any(clip_commonPosition >= clip.bounds.zw)) { discard; }'
       }
     };
     return {plugins: [clip]};

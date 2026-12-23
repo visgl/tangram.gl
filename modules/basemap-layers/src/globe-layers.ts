@@ -4,9 +4,11 @@
 
 import {skipsShadowCaster} from './shadow-props';
 import type {GlyphStore} from './glyph-store';
-import {SharedMVTLayer, SharedTile2DLayer, SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
-import {_getURLFromTemplate as getURLFromTemplate} from '@deck.gl/geo-layers';
-import {getStyleZoom, isGeographicViewport, isProjectedViewport} from './projected-viewport';
+import {_getURLFromTemplate as getURLFromTemplate, _Tile2DLayer as Tile2DLayer} from '@deck.gl/geo-layers';
+import {Tileset2D, type Tile2D, type TileLoadProps} from '@loaders.gl/tiles/tileset-2d';
+import {MVTLoader} from '@loaders.gl/tiles/mvt';
+import {isGlobeViewport} from './is-globe-viewport';
+import {getStyleZoom, isGeographicViewport, isProjectedViewport, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {getTileFeaturesInLngLat} from './projected-tile-data';
 import {MapPathBatches, getPathOwner, getPathDraw} from './map-path-batches';
 import {pathRangeClip} from './path-range-clip';
@@ -16,7 +18,8 @@ import {getFillOutlineRows, getFillRings} from './fill-rings';
 import {getFillPolygonData, type FillProjection} from './fill-triangles';
 import {getPathPositionData} from './path-positions';
 import {getFillProjection} from './fill-projection';
-import {triangulateTileFills} from './fill-worker';
+import {getTileTaskPool, triangulateTileFills} from './fill-worker';
+import {isTileBytes, loadTileWithTask} from './tile-task-loader';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getTerrainFilterContext} from './terrain-culling';
@@ -30,6 +33,8 @@ import {
   type LayerProps,
   type LayersList,
   type UpdateParameters,
+  type PickingInfo,
+  type Viewport,
   log
 } from '@deck.gl/core';
 import {ClipExtension, PathStyleExtension} from '@deck.gl/extensions';
@@ -100,7 +105,7 @@ import {
   createSharedDemTileset,
   getDemUnpackVector,
   getHillshadeParameters,
-  type DemTile,
+  type DemTileset,
   type DemTilesetOwner
 } from './hillshade-layer';
 import {ColorReliefTileLayer, createColorRamp, isColorRampVisible} from './color-relief-layer';
@@ -113,7 +118,8 @@ import {
   hasRasterColorAdjustments
 } from './raster-color-extension';
 import {parseProperties} from './map-style';
-import {TileFilters} from './tile-filter';
+import {getTileContentLength, type TileContent, TileFilters} from './tile-filter';
+import {getAllTileFeatures, isTileFeatures} from './tile-features';
 import {
   STYLE_ZOOM_STEP,
   type PaintProperty,
@@ -220,7 +226,7 @@ type BasemapLayerGroup = {
   /** Which lights shade the extrusions (see `BasemapLayerProps.extrusionLighting`). */
   extrusionLighting?: ExtrusionLighting;
   /** Externally owned source caches; BasemapLayer supplies and finalizes these. */
-  tilesets?: Map<BasemapSource, SharedTileset2D>;
+  tilesets?: Map<BasemapSource, Tileset2D<any, Viewport>>;
   /**
    * Whether the layers are drawn in a projected view (deck.gl's `_CustomProjectionView`), where a
    * `background` layer fills the screen around the view (see `ProjectedBackgroundLayer`).
@@ -613,8 +619,8 @@ function isStyleLayerVisibleAtZoom(styleLayer: BasemapStyleLayer, zoom: number):
   return (minzoom === undefined || zoom >= minzoom) && (maxzoom === undefined || zoom < maxzoom);
 }
 
-function getTileFeatures(data: unknown): any[] {
-  if (Array.isArray(data)) {
+function getTileFeatures(data: unknown): TileContent {
+  if (Array.isArray(data) || isTileFeatures(data)) {
     return data;
   }
 
@@ -641,7 +647,7 @@ const STYLE_LAYER_PARTS = 'styleLayerParts';
 /** The view each label layer draws in, or `null` for every view (see `renderLabelLayers`). */
 const labelLayerViews = new WeakMap<Layer, string | null>();
 
-/** A view's key in `SharedTile2DLayer`'s per-view tileset views. */
+/** A view's key in `Tile2DLayer`'s per-view tileset views. */
 function getViewKey(viewport: {id?: string} | null | undefined): string {
   return viewport?.id || 'default';
 }
@@ -1179,7 +1185,7 @@ export function createDemTileset(
   source: BasemapSource,
   loadOptions?: BasemapLoadOptions,
   projectedMaxStretch?: number
-): SharedTileset2D<DemTile | null> {
+): DemTileset {
   return createSharedDemTileset(source, getTileLoadOptions(source, loadOptions), {
     ...getTilePyramidProps(source),
     adapter: getBasemapTilesetAdapter(projectedMaxStretch, getSourceTileBounds(source))
@@ -1392,7 +1398,7 @@ function createHillshadeLayer({
   layer: BasemapStyleLayer;
   onError?: BasemapLoadErrorHandler | null;
   /** The source's decoded tiles (see `createDemTileset`). */
-  tileset: SharedTileset2D;
+  tileset: DemTileset;
   /** Set when the layer shares a tileset that no `BasemapLayer` owns. */
   demTilesetOwner?: DemTilesetOwner;
   source: BasemapSource;
@@ -1449,7 +1455,7 @@ function createColorReliefLayer({
   idPrefix: string;
   layer: BasemapStyleLayer;
   /** The source's decoded tiles (see `createDemTileset`). */
-  tileset: SharedTileset2D;
+  tileset: DemTileset;
   /** Set when the layer shares a tileset that no `BasemapLayer` owns. */
   demTilesetOwner?: DemTilesetOwner;
   source: BasemapSource;
@@ -1535,15 +1541,11 @@ type RenderLabelLayers = (
   hidden: Set<number>
 ) => Layer[];
 
-type SourceTilesetOwner = {tileset: SharedTileset2D; consumers: Set<StyledMVTLayer['state']>};
+type VectorTileset = Tileset2D<any[], Viewport>;
+type SourceTilesetOwner = {tileset: VectorTileset; consumers: Set<StyledMVTLayer['state']>};
 
-/** A tile of a shared tileset, as `SharedTile2DLayer` renders it. */
-type SharedTile = {
-  id: string;
-  index: {x: number; y: number; z: number};
-  bbox?: unknown;
-  content?: unknown;
-};
+/** A vector tile of the shared tileset, as `Tile2DLayer` renders it. */
+type VectorTile = Tile2D<any[]>;
 
 /**
  * The id of the style layer a tile or label sublayer drew its feature `index` with: the sublayer's
@@ -1582,8 +1584,25 @@ type MapTileFills = {
   hidden: StyledGeoJsonLayer[];
 };
 
-class StyledMVTLayer extends SharedMVTLayer {
-  declare state: SharedMVTLayer['state'] & {
+// deck.gl-community
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+const CLIP_BOUNDS = [0, 0, 1, 1] as const;
+
+type VectorProps = {
+  uniqueIdProperty?: string;
+  highlightedFeatureId?: string | number | null;
+};
+
+/** Render local MVT features with the transform of the active view. */
+export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
+  declare state: Tile2DLayer<any[]>['state'] & {
+    geographic?: boolean;
+    projectionMode?: number;
+    hoveredFeatureId?: string | number | null;
+    hoveredFeatureLayerName?: string | null;
+    highlightColor?: number[];
     sourceTilesetOwner?: SourceTilesetOwner;
     /** The sublayers last generated for each tile, by tile id. */
     keptTileLayers?: Map<string, Layer[]>;
@@ -1591,10 +1610,15 @@ class StyledMVTLayer extends SharedMVTLayer {
     tileMapFills?: Map<string, MapTileFills>;
     mapFillLayers?: Map<string, PersistentFillLayer>;
     mapPaths?: MapPathBatches;
+    /**
+     * The last detached `StyledGeoJsonLayer` of each id, which holds the state for the next
+     * layer of that id, as deck.gl moves a matched layer's state (see `detachGeometryLayers`).
+     */
+    geometrySlots?: Map<string, StyledGeoJsonLayer>;
     /** Hidden tiles whose sublayers were kept rather than regenerated, by tile id. */
     staleTiles?: Set<string>;
     /** The tile object each id stood for at the last render (see `forgetRemovedTiles`). */
-    keptTiles?: Map<string, SharedTile>;
+    keptTiles?: Map<string, VectorTile>;
     /** The paint textures of the fill and line sublayers (see `ZoomPaintExtension`). */
     zoomPaintContext?: ZoomPaintContext;
     /**
@@ -1642,26 +1666,19 @@ class StyledMVTLayer extends SharedMVTLayer {
       this.state.sourceTilesetOwner = owner;
     }
     const {geographic, projectionMode, tileset} = this.state;
-    // deck.gl's `WebMercatorViewport` changes its projection mode between `WEB_MERCATOR` and
-    // `WEB_MERCATOR_AUTO_OFFSET` at zoom 12. The tile geometry is the same in both: only the
-    // shader's offset origin changes. `SharedMVTLayer` regenerates every tile's sublayers when the
-    // mode changes, so it sees the new mode as the current one, and keeps them.
-    const nextProjectionMode = (this.context.viewport as {projectionMode?: number} | undefined)
-      ?.projectionMode;
-    if (
-      getTileGeometryMode(projectionMode) === 'web-mercator' &&
-      getTileGeometryMode(nextProjectionMode) === 'web-mercator'
-    ) {
-      this.state.projectionMode = nextProjectionMode;
+    // The two Web Mercator modes use the same tile geometry across zoom 12.
+    this.state.geographic = isGlobeViewport(this.context.viewport);
+    this.state.projectionMode = this.context.viewport.projectionMode;
+    const geometryChanged =
+      this.state.geographic !== geographic ||
+      getTileGeometryMode(this.state.projectionMode) !== getTileGeometryMode(projectionMode);
+    if (geometryChanged) {
+      this.state.tileLayers.clear();
     }
     super.updateState(params);
     // A new tileset, or a switch between a map, a globe and a projected view, makes every kept
     // sublayer obsolete.
-    if (
-      this.state.geographic !== geographic ||
-      getTileGeometryMode(this.state.projectionMode) !== getTileGeometryMode(projectionMode) ||
-      this.state.tileset !== tileset
-    ) {
+    if (geometryChanged || this.state.tileset !== tileset) {
       this.state.keptTileLayers?.clear();
       this.state.staleTiles?.clear();
       this.state.tileLabelFeatures?.clear();
@@ -1673,13 +1690,13 @@ class StyledMVTLayer extends SharedMVTLayer {
   }
 
   /** Whether a tile is drawn in any view of this layer; every tile is, before the first view. */
-  isTileShown(tile: SharedTile): boolean {
+  isTileShown(tile: VectorTile): boolean {
     const views = this.state.tilesetViews;
     if (!views?.size) {
       return true;
     }
     for (const view of views.values()) {
-      if (view.isTileVisible(tile as any)) {
+      if (view.isTileVisible(tile)) {
         return true;
       }
     }
@@ -1687,7 +1704,7 @@ class StyledMVTLayer extends SharedMVTLayer {
   }
 
   /**
-   * `SharedTile2DLayer` generates sublayers for every tile of the shared tileset, shown or not,
+   * `Tile2DLayer` generates sublayers for every tile of the shared tileset, shown or not,
    * again whenever the update triggers change, which is at every style zoom step, and culls the
    * hidden ones: several times as many tiles as are shown. A hidden tile keeps the sublayers it
    * has instead, and regenerates them when it is shown again. Kept sublayers stay initialized, so
@@ -1710,10 +1727,13 @@ class StyledMVTLayer extends SharedMVTLayer {
     }
     const kept = this.state.keptTileLayers;
     const stale = this.state.staleTiles!;
-    const tiles: SharedTile[] = (tileset?.tiles as SharedTile[] | undefined) || [];
+    const tiles = tileset?.tiles ?? [];
     this.forgetRemovedTiles(tiles);
+    // The path batches see only a tile's id and index, not the loaders.gl tile.
+    const shownIds = useMapFills ? new Set<string>() : null;
     for (const tile of tiles) {
       if (this.isTileShown(tile)) {
+        shownIds?.add(tile.id);
         if (stale.delete(tile.id)) {
           tileLayers.delete(tile.id);
         }
@@ -1734,11 +1754,71 @@ class StyledMVTLayer extends SharedMVTLayer {
     }
     const sorted = sortTileSubLayers([this.collectMapFills(tiles), ...(layers as (Layer[] | null)[])]);
     const paths = useMapFills ? (this.state.mapPaths ??= new MapPathBatches()) : null;
+    const geometry =
+      paths && shownIds ? paths.collect(sorted, tile => shownIds.has(tile.id), isSameProps) : sorted;
     return [
-      ...(paths ? paths.collect(sorted, tile => this.isTileShown(tile), isSameProps) : sorted),
+      ...this.detachGeometryLayers(geometry),
       ...this.renderHeatmapLayers(tiles),
       ...this.renderLabelLayers(tiles)
     ];
+  }
+
+  /**
+   * Puts the one drawing layer of a `StyledGeoJsonLayer` in the tree in place of that layer. A
+   * composite layer with one child adds a layer that deck.gl matches and updates at each update
+   * and walks at each draw and pick. The `StyledGeoJsonLayer` stays the parent of its drawing
+   * layer, outside the tree: the draw filter and the picking info pass through it as before (see
+   * `_postUpdate`). A layer with more than one drawing layer, or none, stays in the tree.
+   */
+  private detachGeometryLayers(layers: Layer[]): Layer[] {
+    if (!detachesGeometryLayers) {
+      return layers;
+    }
+    const slots = this.state.geometrySlots;
+    const next = new Map<string, StyledGeoJsonLayer>();
+    const result: Layer[] = [];
+    for (const layer of layers) {
+      if (!(layer instanceof StyledGeoJsonLayer) || attachedGeometryLayers.has(layer)) {
+        result.push(layer);
+        continue;
+      }
+      const previous = slots?.get(layer.id);
+      // The same instance has the same props, as in deck.gl, which then renders no new sublayers.
+      let drawn = previous === layer ? detachedGeometryLayers.get(layer) : undefined;
+      if (!drawn) {
+        const rendered = keepsParent(layer) ? [] : tryRenderDetachedGeometryLayers(layer, this, previous);
+        if (rendered.length !== 1) {
+          // deck.gl initializes it, or moves the state of the layer of this id in the tree.
+          attachedGeometryLayers.add(layer);
+          detachedGeometryLayers.delete(layer);
+          result.push(layer);
+          continue;
+        }
+        drawn = [getDetachedDrawingLayer(layer, rendered[0])];
+        detachedGeometryLayers.set(layer, drawn);
+        detachedGeometryParents.set(drawn[0], layer);
+      }
+      next.set(layer.id, layer);
+      result.push(...drawn);
+    }
+    this.state.geometrySlots = next;
+    return result;
+  }
+
+  /**
+   * deck.gl makes this layer the parent of each sublayer. A detached drawing layer keeps its
+   * `StyledGeoJsonLayer` as parent, and that layer gets this one, as in the tree.
+   */
+  protected _postUpdate(updateParams: UpdateParameters<this>, forceUpdate: boolean): void {
+    super._postUpdate(updateParams, forceUpdate);
+    for (const layer of this.getSubLayers()) {
+      const parent = detachedGeometryParents.get(layer);
+      if (parent) {
+        parent.context = this.context;
+        parent.parent = this;
+        layer.parent = parent;
+      }
+    }
   }
 
   /** A map fill has a single clip rectangle per tile. Other views can select different tiles. */
@@ -1753,7 +1833,7 @@ class StyledMVTLayer extends SharedMVTLayer {
   }
 
   /** Keep the style order, including the outline pass after its fill. */
-  private collectMapFills(tiles: SharedTile[]): Layer[] {
+  private collectMapFills(tiles: readonly VectorTile[]): Layer[] {
     const {tileMapFills} = this.state;
     if (!tileMapFills) return [];
     const groups = new Map<string, {sources: FillTile[]; sample: StyledGeoJsonLayer}>();
@@ -1815,16 +1895,16 @@ class StyledMVTLayer extends SharedMVTLayer {
    * ancestor is drawn too, as while the tile's siblings load, only the ancestor's points are
    * drawn, as in MapLibre, so that no point adds to the density twice.
    */
-  renderHeatmapLayers(tiles: SharedTile[]): Layer[] {
+  renderHeatmapLayers(tiles: readonly VectorTile[]): Layer[] {
     const render = (this.props as {renderHeatmapLayers?: RenderHeatmapLayers}).renderHeatmapLayers;
     if (!render) {
       return [];
     }
     const views = this.state.tilesetViews;
-    const entries: [string | null, (tile: SharedTile) => boolean][] =
+    const entries: [string | null, (tile: VectorTile) => boolean][] =
       !views || views.size <= 1
         ? [[null, tile => this.isTileShown(tile)]]
-        : [...views].map(([viewKey, view]) => [viewKey, tile => view.isTileVisible(tile as any)]);
+        : [...views].map(([viewKey, view]) => [viewKey, tile => view.isTileVisible(tile)]);
     this.state.heatmapLayers ||= new Map();
     const layers: Layer[] = [];
     for (const [viewKey, isShown] of entries) {
@@ -1874,7 +1954,7 @@ class StyledMVTLayer extends SharedMVTLayer {
    * `getStyleLayerRuns`). Each label layer keeps its tiles' list, and so its rows, until a tile is
    * shown or hidden, or its features change.
    */
-  renderLabelLayers(tiles: SharedTile[]): Layer[] {
+  renderLabelLayers(tiles: readonly VectorTile[]): Layer[] {
     const views = this.state.tilesetViews;
     // Each view draws the labels of the tiles it shows: a tile drawn in one view would otherwise
     // label, and hide the parent labels of, another.
@@ -1882,15 +1962,15 @@ class StyledMVTLayer extends SharedMVTLayer {
       return this.renderViewLabelLayers(tiles, null, tile => this.isTileShown(tile));
     }
     return [...views].flatMap(([viewKey, view]) =>
-      this.renderViewLabelLayers(tiles, viewKey, tile => view.isTileVisible(tile as any))
+      this.renderViewLabelLayers(tiles, viewKey, tile => view.isTileVisible(tile))
     );
   }
 
   /** The label layers of the tiles `isShown` accepts, for one view, or for all with `null`. */
   private renderViewLabelLayers(
-    tiles: SharedTile[],
+    tiles: readonly VectorTile[],
     viewKey: string | null,
-    isShown: (tile: SharedTile) => boolean
+    isShown: (tile: VectorTile) => boolean
   ): Layer[] {
     const render = (this.props as {renderLabelLayers?: RenderLabelLayers}).renderLabelLayers;
     if (!render) {
@@ -2039,9 +2119,7 @@ class StyledMVTLayer extends SharedMVTLayer {
     }
     if (layer.props.tile) {
       if (isProjectedViewport(context.viewport)) {
-        // `SharedTile2DLayer` culls tiles outside the longitude/latitude box of the screen
-        // corners. In a projected view a corner can lie outside the projection, and the tile
-        // selection has tested each tile against the screen already.
+        // A screen corner can lie outside the projection. Use the selection test here.
         const view = this.state.tilesetViews?.get(context.viewport?.id || 'default');
         return Boolean(view?.isTileVisible(layer.props.tile));
       }
@@ -2051,9 +2129,86 @@ class StyledMVTLayer extends SharedMVTLayer {
     return viewKey === null || viewKey === undefined || viewKey === getViewKey(context.viewport);
   }
 
+  /** Always decode locally so the same cache can serve map and globe consumers. */
+  getTileData(tile: TileLoadProps): Promise<any[]> {
+    const {data, fetch, getTileData} = this.props;
+    if (getTileData) {
+      return Promise.resolve(getTileData(tile));
+    }
+    const url = typeof data === 'string' || Array.isArray(data) ? getURLFromTemplate(data, tile) : null;
+    if (!url) {
+      return Promise.reject(new Error('Invalid MVT URL template'));
+    }
+    const loadOptions = this.getLoadOptions();
+    // Unwrap the table so every view gets the same local feature array.
+    return Promise.resolve(
+      fetch(url, {
+        propName: 'data',
+        layer: this,
+        signal: tile.signal,
+        loadOptions: {
+          ...loadOptions,
+          mimeType: 'application/x-protobuf',
+          mvt: {
+            ...loadOptions?.mvt,
+            shape: 'geojson-table',
+            coordinates: 'local',
+            tileIndex: tile.index
+          }
+        }
+      })
+    ).then(data => (data?.shape === 'geojson-table' ? data.features : data));
+  }
+
+  /** Highlight matching feature IDs across every tile of this consumer. */
+  getSubLayerPropsByTile(
+    tile: Tile2D<any[]>,
+    layer?: Layer
+  ) {
+    const {uniqueIdProperty, highlightedFeatureId} = this.props;
+    const state = this.state;
+    const explicit = highlightedFeatureId !== null && highlightedFeatureId !== undefined;
+    const featureId = explicit ? highlightedFeatureId : state.hoveredFeatureId;
+    // The content of a tile that the tile worker decoded is a `TileFeatures`, not an array.
+    const getData = (): any[] =>
+      Array.isArray(layer?.props.data) ? layer.props.data : getAllTileFeatures(tile.content) || [];
+    const highlightedObjectIndex =
+      featureId === null || featureId === undefined
+        ? -1
+        : getData().findIndex(
+            feature =>
+              (uniqueIdProperty ? feature.properties?.[uniqueIdProperty] : feature.id) ===
+                featureId &&
+              (explicit || feature.properties?.layerName === state.hoveredFeatureLayerName)
+          );
+    return {
+      clipBounds: CLIP_BOUNDS,
+      highlightedObjectIndex,
+      highlightColor: state.highlightColor || this.props.highlightColor
+    };
+  }
+
+  /** Keep per-consumer highlight state rather than changing shared tile content. */
+  protected _updateAutoHighlight(info: PickingInfo): void {
+    const feature = info.object;
+    const {uniqueIdProperty} = this.props;
+    const highlightColor =
+      typeof this.props.highlightColor === 'function'
+        ? this.props.highlightColor(info)
+        : this.props.highlightColor;
+    this.setState({
+      hoveredFeatureId: feature
+        ? uniqueIdProperty
+          ? feature.properties?.[uniqueIdProperty]
+          : feature.id
+        : null,
+      hoveredFeatureLayerName: feature?.properties?.layerName,
+      highlightColor
+    });
+  }
+
   /**
-   * A picked label reports the tile of its feature, which `SharedMVTLayer` converts from: on a map
-   * the recorded features are tile-local, on a globe in longitude/latitude.
+   * A label carries its feature tile on the pick instead of the sublayer.
    */
   getPickingInfo(params: any): any {
     const owner = getPathOwner(params.sourceLayer, params.info.index);
@@ -2066,8 +2221,9 @@ class StyledMVTLayer extends SharedMVTLayer {
     // The index of the picked feature in the sublayer's data.
     const index: number = params.info.index;
     let info: any;
+    let coordinateSystem = sourceLayer?.props.coordinateSystem;
     if (sourceLayer && !sourceLayer.props.tile) {
-      const coordinateSystem = isGeographicViewport(this.context.viewport)
+      coordinateSystem = isGeographicViewport(this.context.viewport)
         ? 'lnglat'
         : 'cartesian';
       info = super.getPickingInfo({
@@ -2077,6 +2233,10 @@ class StyledMVTLayer extends SharedMVTLayer {
       info.sourceTileSubLayer = sourceLayer;
     } else {
       info = super.getPickingInfo(params);
+    }
+    // The picked sublayer can still belong to the previous view.
+    if (info.object && coordinateSystem === 'cartesian') {
+      info.object = getTileFeaturesInLngLat([info.object], info.sourceTile.index, false)[0];
     }
     const styleLayerId = getPickedStyleLayerId(sourceLayer?.props, index);
     if (info.object && styleLayerId !== undefined) {
@@ -2098,7 +2258,7 @@ class StyledMVTLayer extends SharedMVTLayer {
    * A hidden tile that has no sublayers yet gets them when it is shown. A tile's new sublayers can
    * keep those it last rendered (see `getTileGeoJsonLayer`).
    */
-  renderSubLayers(props: Parameters<SharedMVTLayer['renderSubLayers']>[0]) {
+  renderSubLayers(props: Parameters<Tile2DLayer<any[]>['renderSubLayers']>[0]) {
     if (!this.isTileShown(props.tile)) {
       this.state.staleTiles?.add(props.tile.id);
       return [];
@@ -2134,8 +2294,8 @@ class StyledMVTLayer extends SharedMVTLayer {
     if (isProjectedViewport(this.context.viewport)) {
       return this.renderProjectedSubLayers(styledProps);
     }
-    // `SharedMVTLayer` turns `autoHighlight` off for the tile sublayers, which it highlights itself.
-    const layers = super.renderSubLayers(styledProps);
+    // A tile without content draws nothing, but it still records its map fills below.
+    const layers = props.data ? this.renderTileSubLayers(styledProps) : null;
     if (mapFills) {
       // A parent tile can be drawn briefly at the next style zoom while its children load.
       // Retain its old fill ranges without drawing them, until reuse, style change or eviction.
@@ -2150,69 +2310,78 @@ class StyledMVTLayer extends SharedMVTLayer {
   }
 
   /**
-   * A tile's sublayers in a projected view. `SharedMVTLayer` draws tile-local geometry, scaled to
-   * the tile's square in Web Mercator space, except on a globe. In a view of another projection
-   * a tile is not a square, so the geometry is drawn from longitude/latitude positions, as on a
-   * globe: deck.gl converts each vertex to the view's coordinate reference system.
+   * Tile-local geometry on a map, longitude/latitude positions on a globe. On a map, the content
+   * of a tile that the tile worker decoded (a `TileFeatures`) goes to the sublayers as it is. A
+   * globe draws all features of the tile.
    */
-  private renderProjectedSubLayers(props: Parameters<SharedMVTLayer['renderSubLayers']>[0]) {
-    if (!props.data) {
-      return [];
-    }
-    return (
-      SharedTile2DLayer.prototype.renderSubLayers.call(this, {
-        ...props,
-        autoHighlight: false,
-        data: getTileFeaturesInLngLat(props.data, props.tile.index),
-        modelMatrix: new Matrix4(),
-        coordinateOrigin: [0, 0, 0],
-        coordinateSystem: 'lnglat'
-      } as typeof props) ?? []
-    );
+  private renderTileSubLayers(props: Parameters<Tile2DLayer<any[]>['renderSubLayers']>[0]) {
+    const {x, y, z} = props.tile.index;
+    const scale = MERCATOR_WORLD_SIZE / 2 ** z;
+    const globe = isGlobeViewport(this.context.viewport);
+    return super.renderSubLayers({
+      ...props,
+      autoHighlight: false,
+      data: globe
+        ? getTileFeaturesInLngLat(getAllTileFeatures(props.data) || [], props.tile.index, false)
+        : props.data,
+      modelMatrix: globe ? new Matrix4() : new Matrix4().scale([scale, -scale, 1]),
+      coordinateOrigin: globe ? [0, 0, 0] : [scale * x, MERCATOR_WORLD_SIZE - scale * y, 0],
+      coordinateSystem: globe ? 'lnglat' : 'cartesian',
+      extensions: globe ? props.extensions : [...(props.extensions || []), new ClipExtension()]
+    });
+  }
+
+  /** Projected views need extra vertices along long lines and rings. */
+  private renderProjectedSubLayers(props: Parameters<Tile2DLayer<any[]>['renderSubLayers']>[0]) {
+    if (!props.data) return [];
+    return super.renderSubLayers({
+      ...props,
+      autoHighlight: false,
+      data: getTileFeaturesInLngLat(getAllTileFeatures(props.data) || [], props.tile.index),
+      modelMatrix: new Matrix4(),
+      coordinateOrigin: [0, 0, 0],
+      coordinateSystem: 'lnglat'
+    }) ?? [];
   }
 
   /** Tile traversal that also selects tiles in a projected view (see `basemapTilesetAdapter`). */
-  _getTilesetOptions(): ReturnType<SharedMVTLayer['_getTilesetOptions']> {
+  _getTilesetOptions(): ReturnType<Tile2DLayer<any[]>['_getTilesetOptions']> {
     return {...super._getTilesetOptions(), adapter: getBasemapTilesetAdapter()};
   }
 
-  _onTileLoad(tile: any): void {
+  _onTileLoad(tile: Tile2D<any[]>): void {
     this.forgetTile(tile);
     super._onTileLoad(tile);
   }
 
-  _onTileUnload(tile: any): void {
+  _onTileError(error: Error, tile: Tile2D<any[]>): void {
+    this.forgetTile(tile);
+    super._onTileError(error, tile);
+  }
+
+  _onTileUnload(tile: Tile2D<any[]>): void {
+    this.state.keptTiles?.delete(tile.id);
     this.forgetTile(tile);
     super._onTileUnload(tile);
   }
 
   /**
-   * Drops what this layer kept for tiles that left the shared tileset, or were replaced in it by
-   * another tile of the same id, including the sublayers `SharedTile2DLayer` holds for that id.
-   * `reloadAll` removes tiles without an unload event, and deck.gl then finalizes their sublayers,
-   * which must not be handed back.
+   * A cache can replace a tile between renders without an unload event.
+   * Keep the previous identities to detect that case.
    */
-  private forgetRemovedTiles(tiles: SharedTile[]): void {
-    let {keptTiles} = this.state;
-    if (!keptTiles) {
-      keptTiles = new Map();
-      this.state.keptTiles = keptTiles;
-    }
+  private forgetRemovedTiles(tiles: readonly VectorTile[]): void {
     const live = new Map(tiles.map(tile => [tile.id, tile]));
-    for (const [id, tile] of keptTiles) {
+    this.state.keptTiles?.forEach((tile, id) => {
       if (live.get(id) !== tile) {
-        keptTiles.delete(id);
-        this.forgetTile({id} as SharedTile);
+        this.forgetTile(tile);
         this.state.tileLayers.delete(id);
       }
-    }
-    for (const tile of tiles) {
-      keptTiles.set(tile.id, tile);
-    }
+    });
+    this.state.keptTiles = live;
   }
 
   /** Drops a tile's kept sublayers, when its content is replaced or evicted. */
-  private forgetTile(tile: SharedTile): void {
+  private forgetTile(tile: VectorTile): void {
     this.state.keptTileLayers?.delete(tile.id);
     this.state.staleTiles?.delete(tile.id);
     this.state.tileLabelFeatures?.delete(tile.id);
@@ -2244,7 +2413,12 @@ class StyledMVTLayer extends SharedMVTLayer {
 
   static layerName = 'StyledMVTLayer';
   static defaultProps = {
-    ...SharedMVTLayer.defaultProps,
+    ...GeoJsonLayer.defaultProps,
+    ...Tile2DLayer.defaultProps,
+    loaders: [MVTLoader],
+    fetch: DEFAULT_MVT_FETCH,
+    uniqueIdProperty: '',
+    highlightedFeatureId: null,
     // A new function at each update, as `renderSubLayers`: compared, it would regenerate every tile.
     renderLabelLayers: {type: 'function', optional: true, value: null, compare: false},
     renderHeatmapLayers: {type: 'function', optional: true, value: null, compare: false}
@@ -2298,10 +2472,25 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   static layerName = 'StyledGeoJsonLayer';
 
   get isLoaded(): boolean {
-    return getPathDraw(this)?.isLoaded ?? super.isLoaded;
+    const draw = getPathDraw(this);
+    if (draw) {
+      return draw.isLoaded;
+    }
+    // A detached layer has no deck.gl state. Its drawing layer is in the tree.
+    const detached = detachedGeometryLayers.get(this);
+    return detached ? detached.every(layer => layer.isLoaded) : super.isLoaded;
   }
 
-  static defaultProps = {...GeoJsonLayer.defaultProps, drawsLineStrings: true};
+  /** The drawing layers, also when they are in the tree in place of this layer. */
+  getSubLayers(): Layer[] {
+    return detachedGeometryLayers.get(this) ?? super.getSubLayers();
+  }
+
+  // The declaration build cannot write the inferred type (TS7056), so give it explicitly.
+  static defaultProps: typeof GeoJsonLayer.defaultProps & {drawsLineStrings: boolean} = {
+    ...GeoJsonLayer.defaultProps,
+    drawsLineStrings: true
+  };
 
   protected getSubLayerClass<T extends Layer>(id: string, defaultClass: _ConstructorOf<T>): _ConstructorOf<T>;
   protected getSubLayerClass(id: string, defaultClass: _ConstructorOf<Layer>) {
@@ -2441,17 +2630,18 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
    * Where the fill can draw the worker's triangles: `null` for a flat fill of tile-local
    * positions, which a map view draws without converting them on the CPU; the signature of the
    * projection of a projected view, for a flat fill of longitude/latitude positions; else
-   * `undefined`. A globe, an extrusion and WebGPU draw the fill from deck.gl's triangles.
+   * `undefined`. A globe, an extrusion and a projected view on WebGPU draw the fill from deck.gl's
+   * triangles.
    */
   private getWorkerTrianglesProjection(): string | null | undefined {
     const {filled, extruded, coordinateSystem} = this.props;
-    if (!filled || extruded || this.context.device?.type === 'webgpu') {
+    if (!filled || extruded) {
       return undefined;
     }
     if (coordinateSystem === 'cartesian') {
       return null;
     }
-    if (coordinateSystem === 'lnglat') {
+    if (coordinateSystem === 'lnglat' && this.context.device?.type !== 'webgpu') {
       return getFillProjection(this.context.viewport)?.crs;
     }
     return undefined;
@@ -2483,6 +2673,163 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     }
     return super.shouldRenderSubLayer(subLayerId, data);
   }
+}
+
+/**
+ * The drawing layer of each `StyledGeoJsonLayer` that is not in the deck.gl tree (see
+ * `StyledMVTLayer.detachGeometryLayers`). Only a layer with exactly one drawing layer is detached.
+ */
+const detachedGeometryLayers = new WeakMap<StyledGeoJsonLayer, Layer[]>();
+/** The detached `StyledGeoJsonLayer` that made each drawing layer in this map. */
+const detachedGeometryParents = new WeakMap<Layer, StyledGeoJsonLayer>();
+/** The `StyledGeoJsonLayer` instances with more than one drawing layer, or none. */
+const attachedGeometryLayers = new WeakSet<StyledGeoJsonLayer>();
+/** Whether `StyledMVTLayer` detaches one-child geometry layers (see `setGeometryLayerDetach`). */
+let detachesGeometryLayers = true;
+
+/**
+ * Internal, for tests and measurements: keep every `StyledGeoJsonLayer` in the deck.gl tree, as
+ * before the drawing layers were detached. Set it before the layers are created.
+ */
+export function setGeometryLayerDetach(enabled: boolean): void {
+  detachesGeometryLayers = enabled;
+}
+
+/**
+ * deck.gl keeps an async prop that is given as a URL, a Promise or an async iterable here, until
+ * the internal state of a layer in the tree loads it (see `createProps` in `@deck.gl/core`). Until
+ * then, the prop reads as its default value.
+ */
+const ASYNC_ORIGINAL_PROPS = Symbol.for('asyncPropOriginal');
+
+/**
+ * Whether `layer` must stay in the tree:
+ * - deck.gl resolves some props in the internal state that only a layer in the tree has: an async
+ *   prop given as a URL, a Promise or an async iterable (data, or the sprite URL of a line
+ *   pattern), and the image of an extension (a line pattern or gradient), which the internal state
+ *   makes into a texture for the drawing layers.
+ * - A layer draped on terrain picks fewer pixels of its lines without its parent in the tree (see
+ *   the terrain picking test in `style-terrain.browser.spec.ts`).
+ */
+function keepsParent(layer: StyledGeoJsonLayer): boolean {
+  const props = layer.props as Record<string | symbol, unknown>;
+  const originals = props[ASYNC_ORIGINAL_PROPS] as Record<string, unknown> | undefined;
+  if (originals && Object.keys(originals).length > 0) {
+    return true;
+  }
+  for (const extension of layer.props.extensions) {
+    if ((extension.constructor as {extensionName?: string}).extensionName === 'TerrainExtension') {
+      return true;
+    }
+    const defaults = (extension.constructor as {defaultProps?: Record<string, any>}).defaultProps;
+    for (const name in defaults) {
+      if (defaults[name]?.async && defaults[name].type === 'image' && props[name]) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** deck.gl's data comparison for a matched layer (see `diffDataProps` in `@deck.gl/core`). */
+function getDataChange(
+  props: StyledGeoJsonLayer['props'],
+  oldProps: StyledGeoJsonLayer['props']
+): UpdateParameters<StyledGeoJsonLayer>['changeFlags']['dataChanged'] {
+  const {dataComparator, _dataDiff} = props;
+  const changed = dataComparator
+    ? !dataComparator(props.data, oldProps.data)
+    : props.data !== oldProps.data;
+  if (!changed) {
+    return false;
+  }
+  return (_dataDiff?.(props.data, oldProps.data) as {startRow: number; endRow?: number}[]) ||
+    'A new data container was supplied';
+}
+
+/**
+ * `renderDetachedGeometryLayers`, or no layers if it throws. Then `layer` stays in the tree, where
+ * deck.gl catches the same error for this layer only and reports it with this layer, as before.
+ * An error outside the tree would stop the update of the whole tile layer.
+ */
+function tryRenderDetachedGeometryLayers(
+  layer: StyledGeoJsonLayer,
+  owner: Layer,
+  previous: StyledGeoJsonLayer | undefined
+): Layer[] {
+  try {
+    return renderDetachedGeometryLayers(layer, owner, previous);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The drawing layers of `layer`, made outside the deck.gl tree with the same `GeoJsonLayer`
+ * methods that deck.gl calls: `initializeState`, or the state of `previous`, the last layer of
+ * the same id, then `updateState` and `renderLayers`. The drawing layers get the same props,
+ * extensions, accessors, update triggers and data as in the tree. A composite layer has no
+ * attributes or models, so its extensions have no state to keep.
+ */
+function renderDetachedGeometryLayers(
+  layer: StyledGeoJsonLayer,
+  owner: Layer,
+  previous: StyledGeoJsonLayer | undefined
+): Layer[] {
+  layer.context = owner.context;
+  // `usesNormalizedColors` and the picking chain read the parent.
+  layer.parent = owner;
+  let oldProps: StyledGeoJsonLayer['props'];
+  let dataChanged: UpdateParameters<StyledGeoJsonLayer>['changeFlags']['dataChanged'];
+  if (previous && previous !== layer) {
+    layer.state = previous.state;
+    oldProps = previous.props;
+    dataChanged = getDataChange(layer.props, oldProps);
+  } else {
+    layer.initializeState();
+    oldProps = {} as StyledGeoJsonLayer['props'];
+    dataChanged = 'init';
+  }
+  layer.updateState({
+    props: layer.props,
+    oldProps,
+    context: owner.context,
+    changeFlags: {
+      dataChanged,
+      propsChanged: 'detached',
+      updateTriggersChanged: false,
+      viewportChanged: false,
+      projectionChanged: false,
+      stateChanged: false,
+      extensionsChanged: false,
+      propsOrDataChanged: true,
+      somethingChanged: true
+    }
+  });
+  const rendered = [layer.renderLayers()].flat(Infinity as 1) as (Layer | null | false)[];
+  const layers = rendered.filter((sublayer): sublayer is Layer => Boolean(sublayer));
+  for (const sublayer of layers) {
+    sublayer.parent = layer;
+  }
+  return layers;
+}
+
+/**
+ * The drawing layer of a detached `StyledGeoJsonLayer`, with the draw index that it had in the
+ * tree. deck.gl gives each drawn layer an index (see `layerIndexResolver` in `@deck.gl/core`),
+ * which sets the default depth bias that a globe and an inserted layer use. A drawn composite
+ * layer takes an index too, and its first sublayer takes the next one. Outside the tree, the
+ * parent takes its index without being drawn: `_offset` gives the drawing layer the next index,
+ * as before. A parent with its own `_offset` gave its first sublayer its own index.
+ */
+function getDetachedDrawingLayer(parent: StyledGeoJsonLayer, layer: Layer): Layer {
+  if ((layer.props as {_offset?: number})._offset !== undefined) {
+    return layer;
+  }
+  const offset = Number.isFinite((parent.props as {_offset?: number})._offset) ? 0 : 1;
+  const drawing = layer.clone({_offset: offset} as Partial<Layer['props']>);
+  drawing.parent = parent;
+  return drawing;
 }
 
 /** The prop that hands a tile's previous sublayers, by id, to `renderSubLayers`. */
@@ -2807,7 +3154,7 @@ function createVectorLayerGroup({
   onError?: BasemapLoadErrorHandler | null;
   source: BasemapSource;
   /** Shared with the source's other runs, if it has any. */
-  tileset?: SharedTileset2D | null;
+  tileset?: VectorTileset | null;
   sourceTilesetOwner?: SourceTilesetOwner;
   styleLayers: BasemapStyleLayer[];
   zoom: number;
@@ -2877,9 +3224,10 @@ function createVectorLayerGroup({
         missingIsEmpty: true
       });
     },
-    onTileLoad: (tile: Parameters<NonNullable<SharedMVTLayer['props']['onTileLoad']>>[0]) => {
-      const features = Array.isArray(tile.content) ? tile.content : [];
-      if (features.length === 0) {
+    onTileLoad: (tile: Parameters<NonNullable<StyledMVTLayer['props']['onTileLoad']>>[0]) => {
+      const content = tile.content;
+      const count = Array.isArray(content) || isTileFeatures(content) ? getTileContentLength(content) : 0;
+      if (count === 0) {
         logBasemapRuntimeEvent('Loaded empty vector tile', {
           sourceId,
           tileIndex: tile.index
@@ -2955,7 +3303,7 @@ function createVectorLayerGroup({
             : null;
         return layer && styleLayer ? [withStyleLayerProps(layer, styleLayerProps?.get(styleLayer))] : [];
       })) as RenderHeatmapLayers,
-    renderSubLayers: (props: Parameters<SharedMVTLayer['renderSubLayers']>[0]) => {
+    renderSubLayers: (props: Parameters<Tile2DLayer<any[]>['renderSubLayers']>[0]) => {
       const styleProps = props as typeof props & {
         mapFills?: StyledGeoJsonLayer[];
         styleAutoHighlight?: boolean;
@@ -3015,7 +3363,7 @@ function createVectorLayerGroup({
 
         const filteredData = tileFilter.filter(styleLayer, zoom);
 
-        if (features.length > 0 && filteredData.length === 0) {
+        if (getTileContentLength(features) > 0 && filteredData.length === 0) {
           logBasemapRuntimeEvent('Vector tile rendered no matching features', {
             sourceId,
             layerId: styleLayer.id,
@@ -4407,7 +4755,8 @@ function createGeometrySubLayer({
     return null;
   }
   const baseProps = getSubLayerBaseProps(props);
-  const tileFeatures = getTileFeatures(props.data);
+  // The tile's content keys the batches of its features.
+  const tileFeatures = getTileFeatures(props.data) as any[];
   // A batch is named after all of its style layers (see `getStyleSubLayerId`).
   const styleLayerIds =
     styles.length === 1 ? first.styleLayer.id : styles.map(style => style.styleLayer.id);
@@ -5134,21 +5483,47 @@ export function isVectorTileSource(source: BasemapSource | undefined): boolean {
  */
 export function getVectorTileLoader(
   source: BasemapSource,
-  loader: SharedMVTLayer,
+  loader: StyledMVTLayer,
   geoJson?: GeoJsonTileOptions,
-  fills?: VectorTileFillOptions
-): (tile: Parameters<SharedMVTLayer['getTileData']>[0]) => Promise<any> {
+  fills?: VectorTileFillOptions,
+  tileTask?: VectorTileTaskOptions
+): (tile: Parameters<StyledMVTLayer['getTileData']>[0]) => Promise<any> {
   if (source.type === 'geojson') {
     return tile => getGeoJsonTileFeatures(source, tile.index, geoJson);
   }
-  if (!fills) {
+  if (!fills && !tileTask) {
     return tile => loader.getTileData(tile);
   }
   return async tile => {
-    const features = await loader.getTileData(tile);
+    const getPriority =
+      fills?.getPriority && tile.index ? () => fills.getPriority!(tile.index) : undefined;
+    let features: any;
+    // In a map view, the tile worker decodes the tile, runs its filters and triangulates its
+    // fills, where it can start (see `TileTask`).
+    if (tileTask?.enabled() && fills?.target()?.projection === null && getTileTaskPool()) {
+      const data = await tileTask.loader.getTileData(tile);
+      if (!isTileBytes(data)) {
+        // A `fetch` of the app's that decodes the tile itself.
+        features = data;
+      } else {
+        const content = await loadTileWithTask(
+          data,
+          tileTask.styleLayers(),
+          tile.signal,
+          getPriority,
+          tileTask.zoom?.()
+        );
+        if (!Array.isArray(content)) {
+          return content;
+        }
+        features = content;
+      }
+    } else {
+      features = await loader.getTileData(tile);
+    }
     // In a map view and a projected view, the fills of the tile are triangulated in a worker
     // before it is drawn.
-    const target = tile.signal?.aborted ? null : fills.target();
+    const target = !fills || tile.signal?.aborted ? null : fills.target();
     if (target) {
       const {projection} = target;
       // A projected view draws the densified longitude/latitude features of the tile.
@@ -5157,19 +5532,35 @@ export function getVectorTileLoader(
           ? getTileFeaturesInLngLat(features, tile.index)
           : features;
       // A projected view also converts the tile's lines and rings in the worker.
-      const pathSourceLayers = projection && fills.pathSourceLayers ? fills.pathSourceLayers() : undefined;
+      const pathSourceLayers = projection && fills!.pathSourceLayers ? fills!.pathSourceLayers() : undefined;
       await triangulateTileFills(
         fillFeatures,
-        fills.sourceLayers(),
+        fills!.sourceLayers(),
         projection,
         pathSourceLayers,
         tile.signal,
-        fills.getPriority && tile.index ? () => fills.getPriority!(tile.index) : undefined
+        getPriority
       );
     }
     return features;
   };
 }
+
+/**
+ * Whether a vector source's tiles are decoded and filtered in the tile worker (see `TileTask`),
+ * read when each tile starts to load. It is used in a map view only, where `fills.target()` has no
+ * projection.
+ */
+export type VectorTileTaskOptions = {
+  /** Whether the tile worker can make the tile's content: false when the app reads it. */
+  enabled: () => boolean;
+  /** A loader of the source that keeps the tile's bytes (see `TileBytesLoader`). */
+  loader: StyledMVTLayer;
+  /** The style layers of the source, whose filters the worker runs. */
+  styleLayers: () => readonly BasemapStyleLayer[];
+  /** The style zoom of the view (see `getTileFilterZooms`), if there is a view. */
+  zoom?: () => number | undefined;
+};
 
 /**
  * Whether a vector source's tiles have their fills triangulated in a worker (see
@@ -5272,6 +5663,27 @@ export function getStyleSourceLayers(
     SUPPORTED_TYPES.has(layer.type)
   );
   return getRunSourceLayers(getStyleLayerRuns(styleLayers, styleDefinition, config));
+}
+
+/**
+ * The style layers drawn from each vector source of a style, over all of its runs, in style
+ * order: the tile worker runs their filters (see `VectorTileTaskOptions`).
+ */
+export function getStyleSourceStyleLayers(
+  styleDefinition: ResolvedBasemapStyle,
+  globe?: {config?: BasemapGlobeConfig}
+): Map<BasemapSource, BasemapStyleLayer[]> {
+  const config = getConfig(globe);
+  const styleLayers = (styleDefinition.layers || []).filter(layer =>
+    SUPPORTED_TYPES.has(layer.type)
+  );
+  const bySource = new Map<BasemapSource, BasemapStyleLayer[]>();
+  for (const run of getStyleLayerRuns(styleLayers, styleDefinition, config)) {
+    if (run.type === 'vector') {
+      bySource.set(run.source!, [...(bySource.get(run.source!) || []), ...run.styleLayers]);
+    }
+  }
+  return bySource;
 }
 
 /**
@@ -5469,7 +5881,7 @@ function getStyleLayers({
   glyphs?: GlyphStore | null;
   /** The label placement shared by the map's label layers (see `LabelPlacement`). */
   labelPlacement?: LabelPlacement | null;
-  tilesets?: Map<BasemapSource, SharedTileset2D>;
+  tilesets?: Map<BasemapSource, Tileset2D<any, Viewport>>;
 }) {
   const labelPriorityRanges = getLabelPriorityRanges(
     styleLayers.filter(layer => isVectorStyleLayer(layer, config))
@@ -5583,7 +5995,7 @@ function getStyleLayers({
           styleDefinition,
           run.source!
         );
-        const loader = new SharedMVTLayer({
+        const loader = new StyledMVTLayer({
           data: getSourceTileTemplates(run.source!)!,
           fetch: getBasemapTileFetch(DEFAULT_MVT_FETCH, 'arrayBuffer', transformRequest),
           ...getVectorTileLoaders(run.source!),
@@ -5596,7 +6008,7 @@ function getStyleLayers({
             )
           )
         });
-        const ownedTileset: SharedTileset2D = new SharedTileset2D({
+        const ownedTileset: VectorTileset = new Tileset2D({
           ...loader._getTilesetOptions(),
           adapter: getBasemapTilesetAdapter(projectedMaxStretch, getSourceTileBounds(run.source!)),
           ...getTilePyramidProps(run.source!),

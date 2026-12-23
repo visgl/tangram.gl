@@ -11,6 +11,7 @@ import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
+import {getStyleSubLayers} from './geometry-layers';
 import {createStableFrameWait} from './stable-frame';
 
 // Consecutive fill and line style layers drawn as one sublayer draw the same pixels as when each
@@ -166,7 +167,7 @@ async function render(
     }
   });
   const image = await frame;
-  const layers = (deck as any).layerManager.getLayers() as any[];
+  const layers = getStyleSubLayers((deck as any).layerManager.getLayers() as any[]);
   const sublayers = layers.filter(layer => layer.constructor.layerName === 'StyledGeoJsonLayer').length;
   const fillStyles = layers
     .filter(layer => layer.constructor.layerName === 'PersistentFillLayer')

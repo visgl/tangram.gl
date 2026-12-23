@@ -1,0 +1,543 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+/**
+ * The tile worker task (see `TileTask`): it must select the same features, in the same order and
+ * with the same geometry and properties, as the main-thread decode and filters.
+ */
+
+/* eslint-disable import/no-extraneous-dependencies */
+import {readFileSync, readdirSync, statSync} from 'node:fs';
+import {join, relative} from 'node:path';
+import {parse} from '@loaders.gl/core';
+import {MVTLoader} from '@loaders.gl/tiles/mvt';
+import {beforeAll, describe, expect, test} from 'vitest';
+import {
+  flattenFillPolygons,
+  getFeatureFillPolygons,
+  getFillPolygonData,
+  getTileFillPolygons,
+  triangulateFillPolygons
+} from '../src/fill-triangles';
+import {bindStyleGlobalState} from '../src/style-expression';
+import {querySourceFeaturesInTiles} from '../src/source-features';
+import {TileFeatures} from '../src/tile-features';
+import {TileFilters} from '../src/tile-filter';
+import {getFilterPropertyKeys, processTileTask, TileTask, type TileTaskInput} from '../src/tile-task';
+import {GEOMETRY_TYPES} from '../src/tile-decode';
+import {readTaskTile} from '../src/tile-task-decode';
+import {getTileTaskGroups} from '../src/tile-task-loader';
+
+const FIXTURES = join(__dirname, 'reference-render/fixtures');
+const STYLES = join(FIXTURES, 'styles');
+
+type FixtureTile = {name: string; index: {x: number; y: number; z: number}; bytes: ArrayBuffer};
+type FixtureStyle = {name: string; layers: any[]; sourceLayers: string[]; tiles: FixtureTile[]};
+
+function findFiles(directory: string, extension: string): string[] {
+  return readdirSync(directory).flatMap(name => {
+    const path = join(directory, name);
+    if (statSync(path).isDirectory()) {
+      return findFiles(path, extension);
+    }
+    return path.endsWith(extension) ? [path] : [];
+  });
+}
+
+function loadTiles(directory: string, extension: string): FixtureTile[] {
+  return findFiles(directory, extension).map(path => {
+    const [z, x, y] = relative(directory, path).replace(extension, '').split('/').map(Number);
+    const bytes = readFileSync(path);
+    return {
+      name: `${z}/${x}/${y}`,
+      index: {x, y, z},
+      bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+    };
+  });
+}
+
+function loadStyle(name: string, path: string, sourceId: string, tiles: FixtureTile[]): FixtureStyle {
+  const style = JSON.parse(readFileSync(path, 'utf8'));
+  const layers = style.layers.filter((layer: any) => layer.source === sourceId);
+  const sourceLayers = [...new Set<string>(layers.map((layer: any) => layer['source-layer']))].sort();
+  return {name, layers, sourceLayers, tiles};
+}
+
+/** The `mvt` options that `MVTLoader` gets for a tile of the basemap (see `TileBytesLoader`). */
+function getDecodeOptions(tile: FixtureTile, sourceLayers: string[]) {
+  return {
+    ...MVTLoader.options.mvt,
+    shape: 'geojson-table',
+    coordinates: 'local',
+    tileIndex: tile.index,
+    layers: sourceLayers
+  } as any;
+}
+
+/** The features of a tile as the main thread decodes them, with the basemap's options. */
+async function decodeOnMainThread(tile: FixtureTile, sourceLayers: string[]): Promise<any[]> {
+  const table = (await parse(tile.bytes.slice(0), MVTLoader, {
+    mvt: getDecodeOptions(tile, sourceLayers),
+    core: {worker: false}
+  } as any)) as {features: any[]};
+  return table.features;
+}
+
+/** The content that the tile worker gives a tile, through a structured clone as a worker does. */
+function loadWithTask(tile: FixtureTile, style: FixtureStyle): TileFeatures {
+  const mvt = getDecodeOptions(tile, style.sourceLayers);
+  const zooms = [tile.index.z, tile.index.z + 1, tile.index.z + 2];
+  const input: TileTaskInput = {
+    bytes: tile.bytes.slice(0),
+    mvt,
+    // As `loadTileWithTask` does: without the style layers that do not draw at these zooms.
+    groups: getTileTaskGroups(style.layers, zooms),
+    zooms
+  };
+  const result = structuredClone(TileTask.process(structuredClone(input)));
+  if ('error' in result) {
+    throw new Error(result.error);
+  }
+  return new TileFeatures(tile.bytes.slice(0), mvt, result);
+}
+
+function isDrawnAtZoom(styleLayer: any, zoom: number): boolean {
+  return (styleLayer.minzoom ?? 0) <= zoom && zoom < (styleLayer.maxzoom ?? Infinity);
+}
+
+/** A JSON text of features that keeps `-0`, `undefined` and the key order. */
+function serialize(features: unknown[]): string {
+  return JSON.stringify(features, (_, value) =>
+    Object.is(value, -0) ? '-0' : value === undefined ? 'undefined' : value
+  );
+}
+
+/** The zooms at which a tile of `tileZoom` draws, with the tile layer's zoom offset. */
+function getDrawZooms(tileZoom: number): number[] {
+  return [tileZoom + 0.5, tileZoom + 1, tileZoom + 1.75];
+}
+
+const fixtureStyles: FixtureStyle[] = [];
+
+beforeAll(() => {
+  const openMapTiles = loadTiles(
+    join(FIXTURES, 'tiles.openfreemap.org/planet/20261004_113936_pt'),
+    '.pbf'
+  );
+  const carto = loadTiles(
+    join(FIXTURES, 'tiles-a.basemaps.cartocdn.com/vectortiles/carto.streets/v1'),
+    '.mvt'
+  );
+  for (const name of ['ofm-liberty', 'ofm-positron', 'ofm-dark']) {
+    fixtureStyles.push(loadStyle(name, join(STYLES, `${name}.json`), 'openmaptiles', openMapTiles));
+  }
+  fixtureStyles.push(
+    loadStyle('osm-liberty', join(__dirname, 'fixtures/style/osm-liberty.json'), 'openmaptiles', openMapTiles)
+  );
+  fixtureStyles.push(loadStyle('carto-positron', join(STYLES, 'carto-positron.json'), 'carto', carto));
+});
+
+describe('TileTask on the fixture tiles and styles', () => {
+  test('selects the same features, in the same order, as the main thread', async () => {
+    let compared = 0;
+    let selected = 0;
+    for (const style of fixtureStyles) {
+      for (const tile of style.tiles) {
+        const features = await decodeOnMainThread(tile, style.sourceLayers);
+        const content = loadWithTask(tile, style);
+        expect(content.featureCount).toBe(features.length);
+        for (const zoom of getDrawZooms(tile.index.z)) {
+          const expectedPass = new TileFilters().forTile(features);
+          const pass = new TileFilters().forTile(content);
+          for (const styleLayer of style.layers) {
+            // The renderer filters only the style layers that draw at the zoom.
+            if (!isDrawnAtZoom(styleLayer, zoom)) {
+              continue;
+            }
+            const expected = expectedPass.filter(styleLayer, zoom);
+            const actual = pass.filter(styleLayer, zoom);
+            // The same features in the same order, with the same geometry, properties and ids,
+            // and the same keys in the same order. (Faster than a deep `toEqual` of all lists.)
+            expect(serialize(actual), `${style.name} ${styleLayer.id} ${tile.name} z${zoom}`).toBe(
+              serialize(expected)
+            );
+            compared++;
+            selected += actual.length;
+          }
+        }
+        // No style filter needed a decode of the tile on the main thread.
+        expect((content as any).all, `${style.name} ${tile.name}`).toBeNull();
+      }
+    }
+    expect(compared).toBeGreaterThan(10000);
+    expect(selected).toBeGreaterThan(100000);
+  });
+
+  test('gives a feature one object for all style layers and renders', () => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-liberty')!;
+    const tile = style.tiles.find(({name}) => name === '14/8529/5974') ?? style.tiles[style.tiles.length - 1];
+    const content = loadWithTask(tile, style);
+    const zoom = tile.index.z + 1;
+    const first = new TileFilters().forTile(content);
+    const objects = new Map<string, unknown>();
+    for (const styleLayer of style.layers) {
+      for (const feature of first.filter(styleLayer, zoom)) {
+        const key = JSON.stringify([feature.id, feature.properties, feature.geometry.coordinates[0]]);
+        const object = objects.get(key);
+        if (object) {
+          expect(feature).toBe(object);
+        }
+        objects.set(key, feature);
+      }
+    }
+    // Another generation of the tile layers gets the same arrays.
+    const second = new TileFilters().forTile(content);
+    for (const styleLayer of style.layers) {
+      expect(second.filter(styleLayer, zoom)).toBe(first.filter(styleLayer, zoom));
+    }
+  });
+
+  test('decodes all features from the kept bytes, with the objects made before', async () => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-positron')!;
+    const tile = style.tiles[style.tiles.length - 1];
+    const features = await decodeOnMainThread(tile, style.sourceLayers);
+    const content = loadWithTask(tile, style);
+    const styleLayer = style.layers.find(layer => layer.type === 'line' && layer.filter);
+    const drawn = new TileFilters().forTile(content).filter(styleLayer, tile.index.z + 1);
+    expect(drawn.length).toBeGreaterThan(0);
+    const all = content.getAll();
+    expect(all).toEqual(features);
+    for (const feature of drawn) {
+      expect(all).toContain(feature);
+    }
+    expect(content.getAll()).toBe(all);
+  });
+
+  test('triangulates the fills that the fill layers draw, as the main thread does', async () => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-liberty')!;
+    let checked = 0;
+    for (const tile of style.tiles) {
+      const features = await decodeOnMainThread(tile, style.sourceLayers);
+      const content = loadWithTask(tile, style);
+      const zoom = tile.index.z + 1;
+      const expectedPass = new TileFilters().forTile(features);
+      const pass = new TileFilters().forTile(content);
+      for (const styleLayer of style.layers.filter(layer => layer.type === 'fill' && isDrawnAtZoom(layer, zoom))) {
+        // The polygon rows of `GeoJsonLayer`: one for each polygon of a feature.
+        const rows = pass
+          .filter(styleLayer, zoom)
+          .flatMap(feature => getFeatureFillPolygons(feature).map(coordinates => ({geometry: {coordinates}})));
+        if (rows.length === 0) continue;
+        const data = getFillPolygonData(rows);
+        expect(data, `${styleLayer.id} ${tile.name}`).not.toBeNull();
+        // The triangles of the main-thread polygons of the same features.
+        const expected = triangulateFillPolygons(
+          flattenFillPolygons(getTileFillPolygons(expectedPass.filter(styleLayer, zoom), null))
+        );
+        expect(Array.from(data!.attributes.indices).length).toBe(expected.indices.length);
+        expect(data!.attributes.getPolygon.value).toEqual(expected.positions);
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(20);
+  });
+});
+
+describe('readTaskTile', () => {
+  test('reads all features of the fixture tiles as the MVT decoder does', async () => {
+    let checked = 0;
+    for (const style of fixtureStyles) {
+      for (const tile of style.tiles) {
+        const features = await decodeOnMainThread(tile, style.sourceLayers);
+        for (const mvt of [
+          getDecodeOptions(tile, style.sourceLayers),
+          // All layers, in the order of the tile, with the source layer name.
+          {...getDecodeOptions(tile, style.sourceLayers), layers: undefined, sourceLayer: true}
+        ]) {
+          const expected =
+            mvt.layers === undefined
+              ? ((await parse(tile.bytes.slice(0), MVTLoader, {mvt, core: {worker: false}} as any)) as any)
+                  .features
+              : features;
+          const read = readTaskTile(tile.bytes.slice(0), mvt)!;
+          expect(read, `${style.name} ${tile.name}`).not.toBeNull();
+          const actual = read.features.map(({type: _type, ...feature}, index) => {
+            const {id, properties, sourceLayer} = feature;
+            const result: any = {type: 'Feature', geometry: read.getGeometry(index), properties};
+            if (id !== undefined) result.id = id;
+            if (sourceLayer !== undefined) result.sourceLayer = sourceLayer;
+            return result;
+          });
+          expect(serialize(actual), `${style.name} ${tile.name}`).toBe(serialize(expected));
+          // The same geometry without nested arrays: lengths depth first, then the positions.
+          const lengths: number[] = [];
+          const positions: number[] = [];
+          const types = read.features.map((_, index) => read.writeGeometry(index, lengths, positions));
+          const expectedLengths: number[] = [];
+          const expectedPositions: number[] = [];
+          const flatten = (value: any): void => {
+            if (typeof value[0] === 'number') {
+              expectedPositions.push(value[0], value[1]);
+              return;
+            }
+            expectedLengths.push(value.length);
+            value.forEach(flatten);
+          };
+          for (const {geometry} of expected) {
+            if (geometry.type === 'Point') {
+              expectedPositions.push(...geometry.coordinates);
+            } else {
+              flatten(geometry.coordinates);
+            }
+          }
+          expect(types.map(type => GEOMETRY_TYPES[type])).toEqual(expected.map(({geometry}: any) => geometry.type));
+          expect(lengths).toEqual(expectedLengths);
+          expect(positions).toEqual(expectedPositions);
+          checked += actual.length;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(10000);
+  });
+
+  test('reads only the keys that the filters read, and writes all properties', async () => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-liberty')!;
+    const keys = getFilterPropertyKeys(getTileTaskGroups(style.layers));
+    expect(keys).not.toBeNull();
+    expect(keys!.has('class')).toBe(true);
+    for (const tile of style.tiles) {
+      const expected = await decodeOnMainThread(tile, style.sourceLayers);
+      const read = readTaskTile(tile.bytes.slice(0), getDecodeOptions(tile, style.sourceLayers), keys)!;
+      read.features.forEach((feature, index) => {
+        const all = expected[index].properties;
+        // The filters read the same values.
+        for (const key of [...keys!, 'layerName']) {
+          expect(feature.properties[key]).toBe(all[key]);
+        }
+        const pairs: number[] = [];
+        read.writeProperties(index, pairs);
+        const {keys: keyTable, values} = read.getTables();
+        const properties: Record<string, unknown> = {};
+        for (let i = 0; i < pairs.length; i += 2) {
+          properties[keyTable[pairs[i]]] = values[pairs[i + 1]];
+        }
+        expect(serialize([properties])).toBe(serialize([all]));
+      });
+    }
+  });
+
+  test('reads all properties for a filter that can read any key', () => {
+    const group = (filter: unknown) => ({key: JSON.stringify(filter), filter, fill: false});
+    expect(getFilterPropertyKeys([group(['==', 'class', 'a']), group(['has', 'b'])])).toEqual(
+      new Set(['==', 'class', 'a', 'has', 'b'])
+    );
+    expect(getFilterPropertyKeys([group(['==', ['get', 'class'], 'a'])])).toEqual(new Set(['==', 'get', 'class', 'a']));
+    expect(getFilterPropertyKeys([group(['==', ['get', ['concat', 'na', 'me']], 'a'])])).toBeNull();
+    expect(getFilterPropertyKeys([group(['has', ['global-state', 'key']])])).toBeNull();
+    expect(getFilterPropertyKeys([group(['==', ['get', 'class', ['properties']], 'a'])])).toBeNull();
+    expect(getFilterPropertyKeys([group(undefined)])).toEqual(new Set());
+  });
+
+  test('leaves other coordinates and data that it does not read to the decoder', () => {
+    const tile = fixtureStyles[0].tiles[0];
+    const mvt = getDecodeOptions(tile, fixtureStyles[0].sourceLayers);
+    expect(readTaskTile(tile.bytes.slice(0), {...mvt, coordinates: 'wgs84'})).toBeNull();
+    expect(() => readTaskTile(new Uint8Array([0x1a, 0xff, 0xff, 0xff]).buffer, mvt)).toThrow();
+    expect(readTaskTile(new ArrayBuffer(0), mvt)!.features).toEqual([]);
+  });
+});
+
+describe('TileTask filters that the worker did not run', () => {
+  test('filters all features on the main thread, with the objects made before', async () => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-liberty')!;
+    const tile = style.tiles[style.tiles.length - 1];
+    const features = await decodeOnMainThread(tile, style.sourceLayers);
+    const content = loadWithTask(tile, style);
+    const zoom = tile.index.z + 1;
+    const road = style.layers.find(layer => layer['source-layer'] === 'transportation' && layer.filter);
+    const drawn = new TileFilters().forTile(content).filter(road, zoom);
+    // A new style changes the filter after the tile loaded.
+    const changed = {...road, filter: ['has', 'class']};
+    const expected = new TileFilters().forTile(features).filter(changed, zoom);
+    const actual = new TileFilters().forTile(content).filter(changed, zoom);
+    expect(actual).toEqual(expected);
+    expect(actual.length).toBeGreaterThan(drawn.length);
+    for (const feature of drawn) {
+      expect(actual).toContain(feature);
+    }
+  });
+
+  test('runs a filter that reads the zoom at the zooms of the tile, and others here', async () => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-liberty')!;
+    const tile = style.tiles.find(({index}) => index.z >= 12)!;
+    const features = await decodeOnMainThread(tile, style.sourceLayers);
+    const zoomLayer = {
+      id: 'zoom-roads',
+      type: 'line',
+      source: 'openmaptiles',
+      'source-layer': 'transportation',
+      filter: ['all', ['==', ['get', 'class'], 'minor'], ['>=', ['zoom'], tile.index.z + 1]]
+    };
+    const content = loadWithTask(tile, {...style, layers: [...style.layers, zoomLayer]});
+    for (const zoom of [tile.index.z + 0.5, tile.index.z + 1.5, tile.index.z + 4.5]) {
+      const expected = new TileFilters().forTile(features).filter(zoomLayer as any, zoom);
+      expect(new TileFilters().forTile(content).filter(zoomLayer as any, zoom)).toEqual(expected);
+    }
+    // The zoom 4 levels up was filtered on the main thread.
+    expect((content as any).all).not.toBeNull();
+  });
+
+  test('leaves the style layers that do not draw at the tile zooms to the main thread', async () => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-liberty')!;
+    const tile = style.tiles.find(({index}) => index.z >= 12)!;
+    const features = await decodeOnMainThread(tile, style.sourceLayers);
+    const late = {
+      id: 'late-roads',
+      type: 'line',
+      source: 'openmaptiles',
+      'source-layer': 'transportation',
+      minzoom: tile.index.z + 3,
+      filter: ['has', 'class']
+    };
+    const zooms = [tile.index.z, tile.index.z + 1, tile.index.z + 2];
+    expect(getTileTaskGroups([late], zooms)).toEqual([]);
+    expect(getTileTaskGroups([{...late, minzoom: tile.index.z + 2.5}], zooms)).toHaveLength(1);
+    expect(getTileTaskGroups([{...late, minzoom: undefined, maxzoom: tile.index.z}], zooms)).toEqual([]);
+    const content = loadWithTask(tile, {...style, layers: [...style.layers, late]});
+    const zoom = tile.index.z + 3.5;
+    const expected = new TileFilters().forTile(features).filter(late as any, zoom);
+    expect(expected.length).toBeGreaterThan(0);
+    expect(new TileFilters().forTile(content).filter(late as any, zoom)).toEqual(expected);
+    expect((content as any).all).not.toBeNull();
+  });
+
+  test('runs filters that read the global state with the state bound to them', async () => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-liberty')!;
+    const tile = style.tiles.find(({index}) => index.z >= 12)!;
+    const features = await decodeOnMainThread(tile, style.sourceLayers);
+    const stateLayer = (id: string, roadClass: string) => {
+      const layer = {
+        id,
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        filter: ['==', ['get', 'class'], ['global-state', 'roadClass']]
+      };
+      bindStyleGlobalState(layer.filter, {roadClass});
+      return layer;
+    };
+    const layers = [stateLayer('minor', 'minor'), stateLayer('primary', 'primary')];
+    const content = loadWithTask(tile, {...style, layers: [...style.layers, ...layers]});
+    for (const layer of layers) {
+      const expected = new TileFilters().forTile(features).filter(layer as any, tile.index.z + 1);
+      expect(expected.length).toBeGreaterThan(0);
+      expect(new TileFilters().forTile(content).filter(layer as any, tile.index.z + 1)).toEqual(expected);
+    }
+    expect((content as any).all).toBeNull();
+  });
+
+  test('leaves a filter to the main thread when JSON cannot keep its global state', async () => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-liberty')!;
+    const tile = style.tiles.find(({index}) => index.z >= 12)!;
+    const features = await decodeOnMainThread(tile, style.sourceLayers);
+    const stateLayer = (id: string, globalState: Record<string, unknown>) => {
+      const layer = {
+        id,
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        // JSON makes `NaN`, `Infinity` and `-Infinity` null; `["to-string", null]` is "".
+        filter: ['==', ['to-string', ['global-state', 'value']], '']
+      };
+      bindStyleGlobalState(layer.filter, globalState);
+      return layer;
+    };
+    const layers = [
+      stateLayer('nan', {value: Number.NaN}),
+      stateLayer('infinity', {value: Number.POSITIVE_INFINITY})
+    ];
+    const zooms = [tile.index.z, tile.index.z + 1, tile.index.z + 2];
+    expect(getTileTaskGroups(layers as any[], zooms)).toEqual([]);
+    const content = loadWithTask(tile, {...style, layers: [...style.layers, ...layers]});
+    for (const layer of layers) {
+      const expected = new TileFilters().forTile(features).filter(layer as any, tile.index.z + 1);
+      expect(expected).toEqual([]);
+      expect(new TileFilters().forTile(content).filter(layer as any, tile.index.z + 1)).toEqual(expected);
+    }
+    // A state that JSON keeps is still sent to the worker.
+    expect(getTileTaskGroups([stateLayer('null', {value: null})] as any[], zooms)).toHaveLength(1);
+    expect(getTileTaskGroups([stateLayer('array', {value: ['minor']})] as any[], zooms)).toHaveLength(1);
+  });
+
+  test('leaves a filter to the main thread when its global state has custom JSON output', () => {
+    const stateLayer = (id: string, value: unknown) => {
+      const layer = {
+        id,
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        filter: ['==', ['typeof', ['global-state', 'value']], 'null']
+      };
+      bindStyleGlobalState(layer.filter, {value});
+      return layer;
+    };
+    class List extends Array<string> {}
+    const layers = [
+      // JSON calls `toJSON`, so the worker would read `{value: null}`.
+      stateLayer('own-to-json', Object.assign(['minor'], {toJSON: () => null})),
+      stateLayer('nested-to-json', [Object.assign(['minor'], {toJSON: () => null})]),
+      stateLayer('subclass', List.from(['minor'])),
+      // JSON makes the hole null.
+      stateLayer('sparse', ['minor', , 'major'])
+    ];
+    for (const layer of layers) {
+      expect(getTileTaskGroups([layer] as any[], [12]), layer.id).toEqual([]);
+    }
+  });
+});
+
+describe('TileTask results', () => {
+  test('are typed arrays and tables that a worker can transfer or clone', () => {
+    const style = fixtureStyles[0];
+    const tile = style.tiles[0];
+    const result = processTileTask({
+      bytes: tile.bytes.slice(0),
+      mvt: getDecodeOptions(tile, style.sourceLayers),
+      groups: getTileTaskGroups(style.layers),
+      zooms: [tile.index.z]
+    });
+    if ('error' in result) throw new Error(result.error);
+    expect(result.features.positions).toBeInstanceOf(Float64Array);
+    expect(result.features.keys.every(key => typeof key === 'string')).toBe(true);
+    expect(() => structuredClone(result)).not.toThrow();
+  });
+
+  test('report a tile that the decoder cannot read', () => {
+    const result = TileTask.process({
+      bytes: new Uint8Array([0x1a, 0xff, 0xff, 0xff]).buffer,
+      mvt: {coordinates: 'local', layerProperty: 'layerName'},
+      groups: [],
+      zooms: [0]
+    });
+    expect('error' in result).toBe(true);
+  });
+});
+
+describe('querySourceFeaturesInTiles', () => {
+  test('reads the tiles that the tile worker decoded as the arrays of the main thread', async () => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-liberty')!;
+    const tile = style.tiles.find(({index}) => index.z >= 12)!;
+    const features = await decodeOnMainThread(tile, style.sourceLayers);
+    const content = loadWithTask(tile, style);
+    const source = {type: 'vector', tiles: ['https://example.com/{z}/{x}/{y}.pbf']} as any;
+    const options = {sourceLayer: 'transportation', filter: ['==', ['get', 'class'], 'minor']};
+    const expected = querySourceFeaturesInTiles(
+      [{index: tile.index, contentReady: true, content: features}], 'openmaptiles', source, options
+    );
+    expect(expected.length).toBeGreaterThan(0);
+    expect(
+      querySourceFeaturesInTiles([{index: tile.index, contentReady: true, content}], 'openmaptiles', source, options)
+    ).toEqual(expected);
+  });
+});

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {SharedMVTLayer} from '@deck.gl-community/layers/geo-layers';
 import {Layer, type LayerProps} from '@deck.gl/core';
 import {load, parse, type LoaderOptions} from '@loaders.gl/core';
 
@@ -255,7 +254,7 @@ export function getBasemapLayerFetch(
         if (loadOptions && (fetchOption || loadOptions.fetchOptions || loadOptions.mimeType)) {
           const options = getTileLoaderOptions(loadOptions, context.signal);
           const hasCustomFetch = typeof options.core?.fetch === 'function';
-          // SharedMVTLayer always spreads core.fetch as request options, dropping function overrides.
+          // The default MVT loader spreads core.fetch as request options, dropping function overrides.
           if (hasCustomFetch && nextFetch === DEFAULT_MVT_FETCH) {
             return load(url, context.loaders || context.layer.props.loaders, options);
           }
@@ -278,8 +277,12 @@ export function getBasemapLayerFetch(
 export const DEFAULT_LAYER_FETCH = (Layer.defaultProps as {fetch: {value: BasemapLayerFetch}})
   .fetch.value;
 
-/** `SharedMVTLayer`'s default `fetch`, which also loads without a deck.gl context. */
-export const DEFAULT_MVT_FETCH = (SharedMVTLayer.defaultProps as {fetch: BasemapLayerFetch}).fetch;
+/** Load vector tiles before the layer has a deck.gl context. */
+export const DEFAULT_MVT_FETCH: BasemapLayerFetch = (url, {layer, loadOptions, signal}) =>
+  load(url, layer.props.loaders, {
+    ...loadOptions,
+    core: {...loadOptions?.core, fetch: {...loadOptions?.core?.fetch, signal}}
+  });
 
 /** Whether a layer `fetch` loads with the global `fetch`, which cannot load a custom scheme. */
 function isDefaultLayerFetch(layerFetch: BasemapLayerFetch): boolean {

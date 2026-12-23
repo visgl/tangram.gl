@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {type Deck, MapView} from '@deck.gl/core';
+import {Deck, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
@@ -137,5 +137,72 @@ describe('center-first tile loads', () => {
     expect(requested[0]).toBe(center);
     expect(loaded[0]).toBe(center);
     expect(firstDrawn).toContain(center);
+  });
+
+  test('the center tile draws first and alone when its response ends after the others', async () => {
+    setFillWorkerEnabled(false);
+    const ended: string[] = [];
+    const loaded: string[] = [];
+    let firstDrawn: string[] | null = null;
+    const viewState = {longitude: 23.625, latitude: -1.125, zoom: 4.6};
+    const getCenter = (key: string) => getTileAt(viewState.longitude, viewState.latitude, Number(key.split('/')[0]));
+    parent = document.createElement('div');
+    document.body.append(parent);
+    // The tile results are handed over on animation frames. This deck must draw on the same frames,
+    // as an app does: with the timer of `FixtureDeck`, the other tiles can come before a draw.
+    deck = new Deck({
+      parent,
+      width: 512,
+      height: 512,
+      useDevicePixels: false,
+      deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
+      views: new MapView({id: 'map'}),
+      viewState,
+      layers: [
+        new BasemapLayer({
+          id: 'basemap',
+          mode: 'map',
+          style,
+          fetch: async (url: string) => {
+            const key = url.match(/(\d+\/\d+\/\d+)\.mvt/)![1];
+            // The center tile is the largest response: it ends 150 ms after the others.
+            await new Promise(resolve => setTimeout(resolve, key === getCenter(key) ? 150 : 0));
+            ended.push(key);
+            return square;
+          },
+          onTileLoad: tile => loaded.push(getKey(tile.index))
+        })
+      ],
+      onAfterRender: () => {
+        const drawn = new Set<string>();
+        for (const layer of (deck as any)?.layerManager?.getLayers() ?? []) {
+          let tileLayer = layer;
+          while (tileLayer && !tileLayer.props.tile) {
+            tileLayer = tileLayer.parent;
+          }
+          if (tileLayer && !layer.isComposite) {
+            drawn.add(getKey(tileLayer.props.tile.index));
+          }
+        }
+        if (!firstDrawn && drawn.size > 0) {
+          firstDrawn = [...drawn];
+        }
+      },
+      onError: error => {
+        throw error;
+      }
+    });
+    await vi.waitFor(
+      () => {
+        expect(ended.length).toBeGreaterThan(1);
+        expect(loaded).toHaveLength(ended.length);
+      },
+      {timeout: 30_000}
+    );
+    await vi.waitFor(() => expect(firstDrawn).not.toBeNull(), {timeout: 30_000});
+    const center = getCenter(ended[0]);
+    expect(ended.at(-1)).toBe(center);
+    expect(loaded[0]).toBe(center);
+    expect(firstDrawn).toEqual([center]);
   });
 });

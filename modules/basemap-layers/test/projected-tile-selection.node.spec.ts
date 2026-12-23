@@ -7,7 +7,7 @@ import {
   _CustomProjectionViewport as CustomProjectionViewport,
   WebMercatorViewport
 } from '@deck.gl/core';
-import {sharedTile2DDeckAdapter} from '@deck.gl-community/layers/geo-layers';
+import {tile2DDeckAdapter} from '@deck.gl/geo-layers';
 import {_Tileset2D as Tileset2D} from '@deck.gl/geo-layers';
 import {projectionEngine} from '@math.gl/geospatial/projection';
 import {
@@ -778,10 +778,10 @@ describe('basemapTilesetAdapter', () => {
   test('selects as deck.gl does in a Web Mercator view', () => {
     const viewport = new WebMercatorViewport({longitude: 10.5, latitude: 48, zoom: 12.4, width: WIDTH, height: HEIGHT});
     expect(basemapTilesetAdapter.getTileIndices({...context, viewState: viewport})).toEqual(
-      sharedTile2DDeckAdapter.getTileIndices({...context, viewState: viewport})
+      tile2DDeckAdapter.getTileIndices({...context, viewState: viewport})
     );
     expect(basemapTilesetAdapter.getTileBoundingBox({viewState: viewport, tileSize: 512}, {x: 1, y: 1, z: 1})).toEqual(
-      sharedTile2DDeckAdapter.getTileBoundingBox({viewState: viewport, tileSize: 512}, {x: 1, y: 1, z: 1})
+      tile2DDeckAdapter.getTileBoundingBox({viewState: viewport, tileSize: 512}, {x: 1, y: 1, z: 1})
     );
   });
 });

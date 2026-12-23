@@ -800,7 +800,8 @@ export default class Scene {
         for (let id=0; id < this.num_workers; id++) {
             let url = this.worker_url || getWorkerURL();
             if (!url) {
-                const fallbackValue: unknown = Reflect.get(Tangram, 'workerURL');
+                // Only the built bundle sets `globalThis.Tangram`; source imports do not.
+                const fallbackValue = (globalThis as {Tangram?: {workerURL?: unknown}}).Tangram?.workerURL;
                 url = typeof fallbackValue === 'string' ? fallbackValue : undefined;
             }
             if (!url) throw new Error('Scene has no worker URL');

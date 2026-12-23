@@ -2,18 +2,17 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {afterEach, describe, expect, test} from 'vitest';
+import {afterEach, describe, expect, test, vi} from 'vitest';
 import {
   WebMercatorViewport,
   _CustomProjectionViewport as CustomProjectionViewport,
   _GlobeViewport as GlobeViewport
 } from '@deck.gl/core';
 import {projectionEngine} from '@math.gl/geospatial/projection';
-import {SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
+import {Tile2D, Tileset2D, type TileIndex} from '@loaders.gl/tiles/tileset-2d';
 import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {BasemapLayer} from '../src/basemap-layer';
 import type {DemTile} from '../src/hillshade-layer';
-import {basemapTilesetAdapter} from '../src/projected-tileset';
 import {createTerrainMesh, getStyleTerrain, TerrainTileLayer} from '../src/terrain-layer';
 
 const DEM_SOURCE = {
@@ -186,7 +185,7 @@ function demTileAt(x: number, y: number, z: number, content: DemTile) {
     index: {x, y, z},
     bbox: {west: (x / count) * 360 - 180, east: ((x + 1) / count) * 360 - 180, north: latitudeAt(y), south: latitudeAt(y + 1)},
     content,
-    isLoaded: true
+    contentReady: true
   };
 }
 
@@ -407,13 +406,86 @@ describe('BasemapLayer terrain', () => {
     expect(surface.props.exaggeration).toBe(3);
     expect(surface.props.tileSize).toBe(256);
     // The surface shares the decoded tiles of the source with its hillshade layers.
-    expect(surface.props.data).toBeInstanceOf(SharedTileset2D);
+    expect(surface.props.data).toBeInstanceOf(Tileset2D);
     expect(basemap.state.tilesets.get(style.sources.dem)).toBe(surface.props.data);
     expect(others.length).toBeGreaterThan(0);
     for (const layer of others) {
       expect(layer.props.extensions.map((extension: any) => extension.constructor.extensionName)).toContain(
         'TerrainExtension'
       );
+    }
+  });
+
+  test.each(['failed', 'empty', 'populated'])('terrain surface for a %s DEM request', async result => {
+    const style = getStyle({source: 'dem'});
+    style.sources.dem = {...DEM_SOURCE, maxzoom: 0};
+    const onError = vi.fn();
+    const onTileLoad = vi.fn();
+    const {layers} = renderBasemap(style, viewport, {onError, onTileLoad});
+    const onTileError = vi.fn(layers[0].props.onTileError);
+    const surface = layers[0].clone({onTileError});
+    const tileset = surface.props.data;
+    const error = new Error('DEM fixture');
+    const dem = demOf(2, () => 100);
+    tileset.setOptions({getTileData: async () => {
+      if (result === 'failed') throw error;
+      return result === 'empty' ? null : dem;
+    }});
+    surface.context = {viewport};
+    surface.initializeState();
+    surface.setState = (state: object) => Object.assign(surface.state, state);
+    const update = () => surface.updateState({changeFlags: {}});
+    const hasFlatSurface = () => surface.renderLayers().flat().some(
+      (layer: {id: string} | undefined) => layer?.id === 'test:terrain-flat'
+    );
+    try {
+      update();
+      expect(hasFlatSurface()).toBe(true);
+      const [tile] = tileset.tiles;
+      expect(tile).toBeInstanceOf(Tile2D);
+      await tile.whenReady();
+      update();
+      expect(surface.getTileLoadingState(viewport.id)).toEqual({
+        loaded: result === 'failed' ? 0 : 1, failed: result === 'failed' ? 1 : 0, pending: 0
+      });
+      if (result === 'failed') {
+        expect(tile.contentState).toBe('failed');
+        expect(tile.contentReady).toBe(false);
+        expect(tile.error).toBe(error);
+        expect(onTileError).toHaveBeenCalledExactlyOnceWith(error, tile);
+        expect(onError).toHaveBeenCalledTimes(1);
+        const reported = onError.mock.calls[0][0];
+        expect(reported.cause).toBe(error);
+        expect(reported.kind).toBe('tile');
+        expect(reported.sourceId).toBe('dem');
+        expect(reported.tile).toEqual({x: 0, y: 0, z: 0});
+        expect(onTileLoad).not.toHaveBeenCalled();
+        expect(surface.isLoaded).toBe(true);
+        expect(hasFlatSurface()).toBe(true);
+        expect(surface.state.tileLayers.get(tile.id)).toEqual([]);
+      } else {
+        expect(tile.contentReady).toBe(true);
+        expect(onError).not.toHaveBeenCalled();
+        expect(onTileLoad).toHaveBeenCalledTimes(1);
+        const header = onTileLoad.mock.calls[0][0];
+        expect(header.isLoaded).toBe(true);
+        expect(header.content).toBe(tile.content);
+        expect(surface.isLoaded).toBe(result === 'empty');
+        expect(hasFlatSurface()).toBe(result === 'populated');
+        const meshes = surface.state.tileLayers.get(tile.id);
+        expect(meshes).toHaveLength(1);
+        // Node has no GPU. Simulate deck.gl finishing the mesh model.
+        vi.spyOn(meshes[0], 'isLoaded', 'get').mockReturnValue(true);
+        expect(surface.isLoaded).toBe(true);
+        expect(hasFlatSurface()).toBe(false);
+        surface.state.tileLayers.set(tile.id, []);
+        expect(surface.isLoaded).toBe(true);
+        header.setNeedsReload();
+        expect(tile.contentState).toBe('expired');
+        expect(header.isLoaded).toBe(false);
+      }
+    } finally {
+      surface.finalizeState();
     }
   });
 
@@ -437,9 +509,9 @@ describe('BasemapLayer terrain', () => {
     const flat = (surface as any).renderFlatSurface();
     const globe = new GlobeViewport({longitude: 0, latitude: 80, zoom: -3, width: 512, height: 512});
     const {tileSize, minZoom, maxZoom, extent} = flat.props;
-    const indices = basemapTilesetAdapter.getTileIndices({viewState: globe, tileSize, minZoom, maxZoom, extent});
+    const indices = flat.props.adapter.getTileIndices({viewState: globe, tileSize, minZoom, maxZoom, extent});
     expect(indices.length).toBeGreaterThan(0);
-    expect(indices.every(index => index.z === 0)).toBe(true);
+    expect(indices.every((index: TileIndex) => index.z === 0)).toBe(true);
   });
 
   test('draws flat without terrain', () => {

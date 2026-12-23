@@ -14,7 +14,9 @@ import {
     Utf8,
     vectorFromArray,
 } from "apache-arrow";
-import { describe, expect, test, vi } from "vitest";
+import { WebMercatorViewport } from "@deck.gl/core";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { BasemapLayer } from "../src/basemap-layer";
 import { getSourceLoadOptions } from "../src/globe-layers";
 import { resolveBasemapStyle } from "../src/style-resolver";
 import {
@@ -22,6 +24,17 @@ import {
     getVectorTileLoadOptions,
     isMLTSource,
 } from "../src/vector-tile-format";
+
+/** The tile worker pool: it takes each task and cannot run it. */
+const runTileTask = vi.hoisted(() => vi.fn(async () => null));
+vi.mock("../src/fill-worker", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../src/fill-worker")>()),
+    getTileTaskPool: () => ({ run: runTileTask }),
+}));
+
+afterEach(() => {
+    runTileTask.mockClear();
+});
 
 const MLT_SOURCE = {
     type: "vector",
@@ -153,6 +166,65 @@ describe("MLT vector sources", () => {
         expect(
             table.features.map((feature) => feature.properties.layerName),
         ).toEqual(["housenumber"]);
+    });
+
+    test("a map view decodes MLT tiles without the tile worker, which reads MVT only", async () => {
+        const { encodeBoxTile } = await import("./fixtures/mvt-test-tile");
+        const load = async (source: any, bytes: ArrayBuffer) => {
+            const style: any = {
+                version: 8,
+                sources: { tiles: source },
+                layers: [
+                    {
+                        id: "shapes",
+                        type: "fill",
+                        source: "tiles",
+                        "source-layer": "shapes",
+                    },
+                ],
+            };
+            const basemap = new BasemapLayer({
+                id: "test",
+                style,
+                mode: "map",
+                fetch: (_url: string, { layer, loadOptions }: any) =>
+                    parse(bytes.slice(0), layer.props.loaders[0], loadOptions),
+            } as any);
+            basemap.initializeState();
+            basemap.state.resolvedStyle = style;
+            const viewport = new WebMercatorViewport({
+                width: 64,
+                height: 64,
+                zoom: 0,
+            });
+            basemap.context = { viewport } as any;
+            const [layer]: any[] = basemap.renderLayers();
+            const tileset = layer.props.data;
+            tileset.getTileIndices({
+                viewState: viewport,
+                minZoom: 0,
+                maxZoom: 0,
+            });
+            const onTileError = vi.fn();
+            tileset.subscribe({ onTileError });
+            const tile = tileset.getTile({ x: 0, y: 0, z: 0 }, true);
+            await vi.waitFor(() => expect(tile.contentState).not.toBe("loading"));
+            expect(onTileError).not.toHaveBeenCalled();
+            const { content } = tile;
+            basemap.finalizeState();
+            return content;
+        };
+        const mlt = await load(MLT_SOURCE, encodeTile(["shapes"]));
+        expect(runTileTask).not.toHaveBeenCalled();
+        expect(mlt).toHaveLength(1);
+        expect(mlt[0].properties.layerName).toBe("shapes");
+        // An MVT tile goes to the worker.
+        const mvt = await load(
+            MVT_SOURCE,
+            encodeBoxTile([-40, -20, 40, 20]).slice().buffer as ArrayBuffer,
+        );
+        expect(runTileTask).toHaveBeenCalledTimes(1);
+        expect(mvt).toHaveLength(1);
     });
 
     test("a PMTiles archive of MLT tiles resolves to an MLT source", async () => {

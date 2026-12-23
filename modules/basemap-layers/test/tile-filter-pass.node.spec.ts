@@ -195,6 +195,7 @@ const FILTERS: unknown[] = [
   ['==', '$type', 'LineString'],
   ['==', '$type', 'Polygon'],
   ['in', 'class', 'primary', 'secondary'],
+  ['in', 'class', 'secondary', 'primary', 'secondary'],
   ['in', 'class'],
   ['in', '$type', 'Point', 'Polygon'],
   ['all', ['==', '$type', 'LineString'], ['in', 'class', 'primary', '1']],
@@ -241,6 +242,18 @@ describe('TileFilterPass conditions', () => {
         filterOneByOne(ROADS, styleLayer, 10)
       );
     }
+    vi.restoreAllMocks();
+  });
+
+  test('select what the full filter selects, with one pass for all filters', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const pass = new TileFilters().forTile(ROADS);
+    FILTERS.forEach((filter, index) => {
+      const styleLayer = {id: `roads-${index}`, type: 'line', 'source-layer': 'roads', filter};
+      expect(pass.filter(styleLayer as any, 10), JSON.stringify(filter)).toEqual(
+        filterOneByOne(ROADS, styleLayer, 10)
+      );
+    });
     vi.restoreAllMocks();
   });
 

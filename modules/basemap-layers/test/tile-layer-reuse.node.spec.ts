@@ -4,6 +4,7 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {describe, expect, test} from 'vitest';
+import {getStyleSubLayers} from './geometry-layers';
 import {PathStyleExtension} from '@deck.gl/extensions';
 import {getBasemapLayers} from '../src/index.ts';
 import {isSameProps} from '../src/globe-layers';
@@ -106,7 +107,7 @@ function renderAt(
   };
   // An update of the tile layer's triggers drops every tile's sublayers.
   tileLayer.state.tileLayers.clear();
-  const layers: any[] = tileLayer.renderLayers();
+  const layers: any[] = getStyleSubLayers(tileLayer.renderLayers());
   return {state: tileLayer.state, layers: new Map(layers.map(layer => [layer.id, layer]))};
 }
 
