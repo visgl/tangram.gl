@@ -2,16 +2,18 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {lineDashWGSL} from './line-style-wgsl';
+import {createDataTable, writeDataTable} from './data-table';
+import type {DataTable} from './data-table';
+import {createLineDashWGSL} from './line-style-wgsl';
 import {LayerExtension, log} from '@deck.gl/core';
 import type {Layer} from '@deck.gl/core';
-import type {Device, Texture} from '@luma.gl/core';
+import type {Device} from '@luma.gl/core';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
 /** The most dash intervals a pattern can store before it falls back to one dash and gap. */
 export const MAX_DASH_INTERVALS = 32;
 const MAX_DASH_ROWS = 4096;
-const TEXTURE_WIDTH = 1 + MAX_DASH_INTERVALS / 2;
+const TABLE_WIDTH = 1 + MAX_DASH_INTERVALS / 2;
 
 type DashArray = readonly [number, number];
 type DashPattern = {
@@ -22,7 +24,7 @@ type DashPattern = {
 
 const patternRows = new Map<string, number>();
 const patterns: DashPattern[] = [];
-const patternTextures = new WeakMap<Device, {texture: Texture; rows: number}>();
+const patternTables = new WeakMap<Device, {table: DataTable; rows: number}>();
 let warnedAboutFullAtlas = false;
 
 /**
@@ -70,34 +72,28 @@ export function getDashPattern(row: number): DashPattern | undefined {
   return patterns[row];
 }
 
-function getPatternTexture(device: Device): Texture {
-  const previous = patternTextures.get(device);
+function getPatternTable(device: Device): DataTable {
+  const previous = patternTables.get(device);
   const rows = patterns.length;
   if (previous?.rows === rows) {
-    return previous.texture;
+    return previous.table;
   }
 
   const height = 2 ** Math.ceil(Math.log2(Math.max(rows, 1)));
-  const data = new Float32Array(TEXTURE_WIDTH * height * 4);
+  const data = new Float32Array(TABLE_WIDTH * height * 4);
   patterns.forEach(({intervals, period, dashLength}, row) => {
-    const start = row * TEXTURE_WIDTH * 4;
+    const start = row * TABLE_WIDTH * 4;
     data.set([intervals.length, period, dashLength, 0], start);
     intervals.forEach((interval, index) => data.set(interval, start + 4 + index * 2));
   });
-  const texture = device.createTexture({
-    // WebGPU cannot filter rgba32float on all devices. Read the same bits as integers.
-    format: device.type === 'webgpu' ? 'rgba32uint' : 'rgba32float',
-    width: TEXTURE_WIDTH,
-    height,
-    mipLevels: 1,
-    sampler: {minFilter: 'nearest', magFilter: 'nearest'}
-  });
-  texture.writeData(device.type === 'webgpu' ? new Uint32Array(data.buffer) : data);
-  previous?.texture.destroy();
-  patternTextures.set(device, {texture, rows});
-  return texture;
+  const table = createDataTable(device, 'rgba32float', TABLE_WIDTH, height);
+  writeDataTable(table, data);
+  previous?.table.destroy();
+  patternTables.set(device, {table, rows});
+  return table;
 }
 
+const LINE_DASH_PLUGIN_WGSL = createLineDashWGSL(TABLE_WIDTH);
 const LINE_DASH_PLUGIN = createShaderInjectionPlugin({
   name: 'lineDash',
   vs: /* glsl */ `
@@ -242,7 +238,7 @@ flat in float lineDash_offset;
  * a layer that also has `PathStyleExtension({dash: true, dashMode: 'path'})`, listed after it.
  * `getDashArray` returns `[period, -(row + 1)]` (see `getDashPatternRow`): it takes no vertex
  * attribute of its own, as a dashed path with offsets has none left. The negative gap turns
- * deck.gl's own dash test off; the pattern's dashes come from a data texture shared by the
+ * deck.gl's own dash test off; the pattern's dashes come from a data table shared by the
  * device's layers. Dashes are box-filtered along the path, and end in semicircles with round
  * caps, so a zero-length dash draws a dot. A gap of 0 or more is drawn by deck.gl as before.
  */
@@ -261,7 +257,7 @@ export class LineDashExtension extends LayerExtension {
   draw(this: Layer, params: unknown, extension: this) {
     if (extension.isEnabled(this)) {
       this.setShaderModuleProps({
-        lineDash: {lineDash_patterns: getPatternTexture(this.context.device)}
+        lineDash: {lineDash_patterns: getPatternTable(this.context.device)}
       });
     }
   }
@@ -271,6 +267,6 @@ export class LineDashExtension extends LayerExtension {
     if (!extension.isEnabled(this)) {
       return {};
     }
-    return {plugins: [this.context.device.type === 'webgpu' ? lineDashWGSL : LINE_DASH_PLUGIN]};
+    return {plugins: [this.context.device.type === 'webgpu' ? LINE_DASH_PLUGIN_WGSL : LINE_DASH_PLUGIN]};
   }
 }

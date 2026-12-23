@@ -165,12 +165,15 @@ lineBlur_values = vec3<f32>(lineBlur.blur * project.devicePixelRatio, 0.0, 0.0);
   };
 }
 
-/** A negative gap encodes the row of the dash atlas and disables PathStyle's single interval. */
-export const lineDashWGSL: ShaderPlugin = {
+/**
+ * A negative gap encodes the row of the dash table and disables PathStyle's single interval.
+ * A row holds `rowLength` vectors: a header and two dash intervals in each other vector.
+ */
+export const createLineDashWGSL = (rowLength: number): ShaderPlugin => ({
   name: 'lineDash',
   module: {
     name: 'lineDash',
-    source: '@group(0) @binding(auto) var lineDash_patterns: texture_2d<u32>;'
+    source: '@group(0) @binding(auto) var<storage, read> lineDash_patterns: array<vec4<f32>>;'
   },
   injections: {
     // Reuse PathStyle's varyings. A dashed, offset path already uses all 16 locations.
@@ -196,7 +199,7 @@ export const lineDashWGSL: ShaderPlugin = {
   var nearest = period;
   var duty = 1.0;
   if (row >= 0 && period > 0.0) {
-    let header = bitcast<vec4<f32>>(textureLoad(lineDash_patterns, vec2<i32>(0, row), 0));
+    let header = lineDash_patterns[row * ${rowLength}];
     let scale = period / header.y;
     let phase = pathStyle_mod(along, period);
     let low = phase - 0.5 * filterWidth;
@@ -209,7 +212,7 @@ export const lineDashWGSL: ShaderPlugin = {
     var previous = 0.0;
     var caps = 0.0;
     for (var index = 0; index < i32(header.x); index++) {
-      let pair = bitcast<vec4<f32>>(textureLoad(lineDash_patterns, vec2<i32>(1 + index / 2, row), 0));
+      let pair = lineDash_patterns[row * ${rowLength} + 1 + index / 2];
       let interval = select(pair.xy, pair.zw, index % 2 == 1) * scale;
       let delta = vec2<f32>(interval.x - phase, phase - interval.y);
       if (rounded) {
@@ -255,7 +258,7 @@ export const lineDashWGSL: ShaderPlugin = {
 #endif
 `
   }
-};
+});
 
 /** Test the actual offset joins instead of the wider path that encloses the stroke. */
 export const lineOffsetWGSL: ShaderPlugin = {

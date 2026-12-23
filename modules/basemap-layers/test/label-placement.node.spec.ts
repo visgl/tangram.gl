@@ -615,13 +615,13 @@ describe('LabelPlacement', () => {
   });
 });
 
-test('WebGPU labels reuse the fallback texture when placement is disabled and release it on removal', () => {
+test('WebGPU labels reuse the fallback table when placement is disabled and release it on removal', () => {
   const extension = new LabelPlacementExtension();
-  const device = {...fakeDevice(), type: 'webgpu'};
-  const createTexture = vi.spyOn(device, 'createTexture');
+  const createBuffer = vi.fn(() => ({write: vi.fn(), destroy() {}}));
+  const device = {type: 'webgpu', createBuffer};
   const state = {};
   const model = {};
-  const uniforms: {part?: number; labelPlacementTexture?: unknown} = {};
+  const uniforms: {part?: number; labelPlacementTable?: unknown} = {};
   // deck.gl transfers the state and models when a layer receives new props.
   function draw(labelPlacement: LabelPlacement | null) {
     const layer = Object.assign(
@@ -641,22 +641,22 @@ test('WebGPU labels reuse the fallback texture when placement is disabled and re
   }
 
   draw(null);
-  expect(createTexture).toHaveBeenCalledTimes(1);
-  expect(createTexture).toHaveBeenCalledWith({width: 1, height: 1, format: 'rgba8unorm'});
-  const fallback = createTexture.mock.results[0].value;
+  expect(createBuffer).toHaveBeenCalledTimes(1);
+  expect(createBuffer).toHaveBeenCalledWith(expect.objectContaining({byteLength: 4}));
+  const fallback = createBuffer.mock.results[0].value;
   const destroyFallback = vi.spyOn(fallback, 'destroy');
-  expect(uniforms).toEqual({part: -1, labelPlacementTexture: fallback});
+  expect(uniforms).toEqual({part: -1, labelPlacementTable: fallback});
 
   const placement = new LabelPlacement();
   draw(placement);
-  expect(createTexture).toHaveBeenCalledTimes(2);
-  const active = createTexture.mock.results[1].value;
+  expect(createBuffer).toHaveBeenCalledTimes(2);
+  const active = createBuffer.mock.results[1].value;
   const destroyActive = vi.spyOn(active, 'destroy');
-  expect(uniforms).toEqual({part: 1, labelPlacementTexture: active});
+  expect(uniforms).toEqual({part: 1, labelPlacementTable: active});
 
   const layer = draw(null);
-  expect(createTexture).toHaveBeenCalledTimes(2);
-  expect(uniforms).toEqual({part: -1, labelPlacementTexture: fallback});
+  expect(createBuffer).toHaveBeenCalledTimes(2);
+  expect(uniforms).toEqual({part: -1, labelPlacementTable: fallback});
   expect(destroyFallback).not.toHaveBeenCalled();
   extension.finalizeState.call(layer);
   extension.finalizeState.call(layer);
