@@ -30,6 +30,12 @@ const PLACEMENT_CELL_SIZE = 25;
 export const DEFAULT_PLACEMENT_INTERVAL = 300;
 
 /**
+ * The view is at rest when it stays the same for this time, in ms. One unchanged frame is not
+ * enough: on a display that is faster than the input, every second frame of a pan is unchanged.
+ */
+const PLACEMENT_REST_DELAY = 100;
+
+/**
  * A symbol part's collision shape in grid pixels (screen pixels moved by
  * `PLACEMENT_VIEWPORT_PADDING`): a box `[x1, y1, x2, y2]`, or circles `[x, y, radius, ...]` for
  * text along a line.
@@ -229,7 +235,7 @@ export interface PlacementLayer {
     slotBase: number,
     out: PlacementSymbol[]
   ): SymbolPlacementRules | null;
-  /** Requests another frame, while a placement waits for the throttle. */
+  /** Requests a frame, for a placement that waited until the view rests. */
   setNeedsRedraw(): void;
   /**
    * The deck layer the layer is drawn under (its topmost parent, or itself), and the deck's layers
@@ -275,6 +281,10 @@ type ViewPlacement = {
   frame: number;
   frameViewport: Viewport | null;
   lastViewport: Viewport | null;
+  /** The time of the last frame that changed the view. */
+  movedAt: number;
+  /** The timer of the frame that places the view when it rests, while its placement waits. */
+  frameTimer?: ReturnType<typeof setTimeout>;
   /** The anchor each symbol with variable anchors had its text placed at (see `textAnchors`). */
   anchors: WeakMap<object, number>;
 };
@@ -397,6 +407,7 @@ export class LabelPlacement {
         frame: Number.NaN,
         frameViewport: null,
         lastViewport: null,
+        movedAt: Number.NEGATIVE_INFINITY,
         anchors: new WeakMap()
       };
       this.views.set(viewport.id, view);
@@ -426,24 +437,35 @@ export class LabelPlacement {
       const slotLayout = this.getSlotLayout();
       const changed =
         revision !== view.revision || !view.viewport || !view.viewport.equals(viewport);
-      // A view at rest (the same as at the frame before) is placed at once; a moving one at most
-      // every `interval`, as MapLibre places while the map moves. Symbols in other slots than at
-      // the last placement are placed at once, whether the view moves or not: their slots hold
-      // the visibility of other symbols, or of none.
-      const resting = Boolean(view.lastViewport?.equals(viewport));
+      if (view.lastViewport && !view.lastViewport.equals(viewport)) {
+        view.movedAt = now;
+      }
+      // A view at rest is placed at once; a moving one at most every `interval`, as MapLibre places
+      // while the map moves. Symbols in other slots than at the last placement are placed at once,
+      // whether the view moves or not: their slots hold the visibility of other symbols, or of none.
+      const restDelay = view.movedAt + PLACEMENT_REST_DELAY - now;
+      clearTimeout(view.frameTimer);
       if (changed) {
-        if (resting || slotLayout !== view.slotLayout || now - view.placedAt >= this.interval) {
+        if (restDelay <= 0 || slotLayout !== view.slotLayout || now - view.placedAt >= this.interval) {
           this.place(view, viewport, revision, slotLayout, now);
         } else {
-          // Another frame, so that the view is placed once it rests.
-          for (const layer of this.layers.keys()) {
-            layer.setNeedsRedraw();
-            break;
-          }
+          view.frameTimer = this.requestFrame(restDelay);
         }
       }
     }
     return this.getTable(device, view);
+  }
+
+  /**
+   * Requests a frame after `delay` ms, so that a view that moved is placed when it rests. Each
+   * frame of the view clears its request, and makes a new one only while its placement waits: a
+   * moving view draws no frames of its own, and each view has its own time.
+   */
+  private requestFrame(delay: number): ReturnType<typeof setTimeout> {
+    return setTimeout(() => {
+      const [layer] = this.layers.keys();
+      layer?.setNeedsRedraw();
+    }, delay);
   }
 
   /**
@@ -586,6 +608,7 @@ export class LabelPlacement {
   /** Releases the tables. */
   destroy(): void {
     for (const view of this.views.values()) {
+      clearTimeout(view.frameTimer);
       view.table?.destroy();
     }
     this.views.clear();
