@@ -2629,17 +2629,18 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
    * Where the fill can draw the worker's triangles: `null` for a flat fill of tile-local
    * positions, which a map view draws without converting them on the CPU; the signature of the
    * projection of a projected view, for a flat fill of longitude/latitude positions; else
-   * `undefined`. A globe, an extrusion and WebGPU draw the fill from deck.gl's triangles.
+   * `undefined`. A globe, an extrusion and a projected view on WebGPU draw the fill from deck.gl's
+   * triangles.
    */
   private getWorkerTrianglesProjection(): string | null | undefined {
     const {filled, extruded, coordinateSystem} = this.props;
-    if (!filled || extruded || this.context.device?.type === 'webgpu') {
+    if (!filled || extruded) {
       return undefined;
     }
     if (coordinateSystem === 'cartesian') {
       return null;
     }
-    if (coordinateSystem === 'lnglat') {
+    if (coordinateSystem === 'lnglat' && this.context.device?.type !== 'webgpu') {
       return getFillProjection(this.context.viewport)?.crs;
     }
     return undefined;
