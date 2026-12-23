@@ -8,6 +8,14 @@ Copyright (c) 2013-2016 Brett Camper and Mapzen
 
 All notable changes to the Tangram layers packages are documented here.
 
+## 10.0.0-alpha.5
+
+- Fix `BasemapLayer` lines on WebGPU that used more than 16 inter-stage
+  locations. Zoom paint, line blur, line shape and the path range clip use
+  fewer vertex outputs. All line styles now fit without terrain, and dashed
+  lines also fit next to a deck.gl `TerrainExtension` layer. Offset, pattern
+  and gradient lines next to terrain can still pass the WebGPU limit.
+
 ## 10.0.0-alpha.4
 
 - Align with deck.gl 10.0.0-rc.2, luma.gl 10.0.6, math.gl 5.0.7 and
