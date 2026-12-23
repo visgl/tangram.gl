@@ -107,6 +107,94 @@ describe('TileResultQueue', () => {
     expect(await step()).toBe(false);
   });
 
+  test('a fast device: each step hands over the nearest results that fit in one frame', async () => {
+    const tiles = [0, 1, 2, 3, 4, 5, 6, 7].map(tile);
+    const {add, step, groups, setTime} = createQueue(tiles);
+    for (const x of [7, 5, 3, 1, 6, 4, 2, 0]) {
+      add(tiles[x]);
+    }
+    await step();
+    // The frame of tile 0 took 40 ms: only one tile fits in the next one.
+    setTime(40);
+    await step();
+    // The frame of tile 1 took 20 ms: two tiles fit.
+    setTime(60);
+    await step();
+    // The frame of two tiles took 30 ms: three tiles fit.
+    setTime(90);
+    await step();
+    setTime(120);
+    await step();
+    expect(groups).toEqual([
+      ['4/0/0'],
+      ['4/1/0'],
+      ['4/2/0', '4/3/0'],
+      ['4/4/0', '4/5/0', '4/6/0'],
+      ['4/7/0']
+    ]);
+    expect(await step()).toBe(false);
+  });
+
+  test('a fast device: the results that come after the center tile was alone also fit in one frame', async () => {
+    const tiles = [0, 1, 2, 3, 4, 5].map(tile);
+    const {add, step, groups, setTime} = createQueue(tiles);
+    // The center tile ends first: no other result waits when it is handed over.
+    add(tiles[0]);
+    await step();
+    // The others end during its frame, which took 20 ms: two tiles fit in the next one.
+    for (const x of [5, 3, 1, 4, 2]) {
+      add(tiles[x]);
+    }
+    setTime(20);
+    await step();
+    setTime(60);
+    await step();
+    setTime(100);
+    await step();
+    expect(groups).toEqual([['4/0/0'], ['4/1/0', '4/2/0'], ['4/3/0', '4/4/0'], ['4/5/0']]);
+    expect(await step()).toBe(false);
+  });
+
+  test('the wait for a later result is not part of the time of the tiles before it', async () => {
+    const tiles = [0, 1, 2, 3].map(tile);
+    const {add, step, groups, setTime} = createQueue(tiles);
+    add(tiles[0]);
+    await step();
+    // The frame of tile 0 took 25 ms. No result waits then, and the next ones come much later.
+    setTime(25);
+    expect(await step()).toBe(true);
+    expect(await step()).toBe(false);
+    setTime(900);
+    for (const x of [1, 2, 3]) {
+      add(tiles[x]);
+    }
+    await step();
+    expect(groups).toEqual([['4/0/0'], ['4/1/0', '4/2/0']]);
+  });
+
+  test('a slow device: all waiting results go together after the first one', async () => {
+    const tiles = [0, 1, 2, 3].map(tile);
+    const {add, step, groups, setTime} = createQueue(tiles);
+    tiles.forEach(add);
+    await step();
+    setTime(2400);
+    await step();
+    expect(groups).toEqual([['4/0/0'], ['4/1/0', '4/2/0', '4/3/0']]);
+    expect(await step()).toBe(false);
+  });
+
+  test('a result that no view shows any more does not wait for its frame', async () => {
+    const tiles = [0, 1, 2, 3].map(tile);
+    const {add, step, groups, setTime, setView} = createQueue(tiles);
+    tiles.forEach(add);
+    await step();
+    setTime(40);
+    setView(3, [tiles[3]]);
+    await step();
+    expect(groups.map(group => group.length)).toEqual([1, 3]);
+    expect(await step()).toBe(false);
+  });
+
   test('the view load goes on while a visible tile loads, also when the queue is empty', async () => {
     const tiles = [0, 1, 2].map(tile);
     const {add, step, groups} = createQueue(tiles);
@@ -202,6 +290,9 @@ describe('TileResultQueue', () => {
     add(tiles[0]);
     await step();
     expect(groups).toEqual([['4/0/0']]);
+    // Tile 1 still loads: one more step measures the frame of tile 0.
+    expect(await step()).toBe(true);
+    expect(groups).toHaveLength(1);
     expect(await step()).toBe(false);
   });
 
