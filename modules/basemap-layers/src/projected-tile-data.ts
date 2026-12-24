@@ -153,22 +153,36 @@ function cutLine(source: number[][], range: WorldRange): number[][][] {
     .filter(part => part.length > 1);
 }
 
-/** Whether a position is in a closed ring. */
-function isInRing([x, y]: number[], ring: number[][]): boolean {
-  let inside = false;
+/** The x positions where a closed ring crosses a horizontal line, in ascending order. */
+function getCrossings(ring: number[][], y: number): number[] {
+  const crossings: number[] = [];
   for (let i = 1; i < ring.length; i++) {
     const [x0, y0] = ring[i - 1];
     const [x1, y1] = ring[i];
-    if (y0 > y !== y1 > y && x < x0 + ((y - y0) / (y1 - y0)) * (x1 - x0)) inside = !inside;
+    if (y0 > y !== y1 > y) crossings.push(x0 + ((y - y0) / (y1 - y0)) * (x1 - x0));
   }
-  return inside;
+  return crossings.sort((a, b) => a - b);
+}
+
+/** A position inside a closed ring. A vertex of a hole can be on the side of its outer ring. */
+function getPositionInRing(ring: number[][]): number[] {
+  const [y0, y1] = [...new Set(ring.map(position => position[1]))].sort((a, b) => a - b);
+  const y = (y0 + y1) / 2;
+  const [x0, x1] = getCrossings(ring, y);
+  return [(x0 + x1) / 2, y];
+}
+
+/** Whether a position is in a closed ring. */
+function isInRing([x, y]: number[], ring: number[][]): boolean {
+  return getCrossings(ring, y).filter(crossing => crossing > x).length % 2 === 1;
 }
 
 /**
- * The polygons that are left of a polygon on one side of `edge`. The polygon covers the edge
- * between its first and second crossing, its third and fourth, and so on: the parts of the rings
- * are joined there. A hole at the edge is then a part of the outer ring. As a ring of its own it
- * would have a side in common with the outer ring, and the two sides differ in a projection
+ * The polygons that are left of a polygon on one side of `edge`: the side where `isInside` is
+ * true, which does not include the edge. The polygon covers the edge between its first and second
+ * crossing, its third and fourth, and so on: the parts of the rings are joined there. A hole that
+ * goes past the edge, or has a side on it, is then a part of the outer ring. As a ring of its own
+ * it would have a side in common with the outer ring, and the two sides differ in a projection
  * that curves the edge.
  */
 function cutPolygonAtEdge(
@@ -176,14 +190,17 @@ function cutPolygonAtEdge(
   edge: number,
   isInside: (x: number) => boolean
 ): number[][][][] {
+  // A ring that only touches the edge at a point stays as it is.
+  const isCut = (ring: number[][]) =>
+    ring.some(([x], i) => !isInside(x) && (x !== edge || (i > 0 && ring[i - 1][0] === edge)));
   const outerRings: number[][][] = [];
   const holes: number[][][] = [];
   const parts: number[][][] = [];
   rings.forEach((ring, index) => {
-    const start = ring.findIndex(([x]) => !isInside(x));
-    if (start < 0) {
+    if (!isCut(ring)) {
       (index === 0 ? outerRings : holes).push(ring);
     } else {
+      const start = ring.findIndex(([x]) => !isInside(x));
       // Start outside, so that no part goes on past the end of the ring.
       const closed = [...ring.slice(start, -1), ...ring.slice(0, start + 1)];
       parts.push(...cutLineAtEdge(closed, edge, isInside));
@@ -205,28 +222,26 @@ function cutPolygonAtEdge(
   const used = new Set<number>();
   for (let first = 0; first < parts.length; first++) {
     if (used.has(first)) continue;
-    let ring: number[][] = [];
+    const ring: number[][] = [];
     for (let end = 2 * first; !used.has(end >> 1); end = joined[end ^ 1]) {
       const part = parts[end >> 1];
-      ring = ring.concat(end & 1 ? [...part].reverse() : part);
+      for (const position of end & 1 ? [...part].reverse() : part) ring.push(position);
       used.add(end >> 1);
     }
     ring.push(ring[0]);
     outerRings.push(ring);
   }
-  return outerRings.map(outer => [
-    outer,
-    ...holes.filter(hole => outerRings.length === 1 || isInRing(hole[0], outer))
-  ]);
+  if (outerRings.length === 1) return [[...outerRings, ...holes]];
+  const positions = holes.map(getPositionInRing);
+  return outerRings.map(outer => [outer, ...holes.filter((_, i) => isInRing(positions[i], outer))]);
 }
 
 /** The polygons that are left of a polygon inside the world. */
 function cutPolygon(source: number[][][], range: WorldRange): number[][][][] {
   const {min, max} = range;
   const rings = source.map(ring => snapToEdge(ring, range));
-  if (rings.every(ring => ring.every(([x]) => x >= min && x <= max))) return [rings];
-  return cutPolygonAtEdge(rings, min, x => x >= min).flatMap(polygon =>
-    cutPolygonAtEdge(polygon, max, x => x <= max)
+  return cutPolygonAtEdge(rings, min, x => x > min).flatMap(polygon =>
+    cutPolygonAtEdge(polygon, max, x => x < max)
   );
 }
 

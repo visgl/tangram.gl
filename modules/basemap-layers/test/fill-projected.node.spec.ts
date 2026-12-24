@@ -511,4 +511,19 @@ describe('a polygon of the whole world', () => {
     const {triangles, rings} = getAreas(polygons, resolved.converter.WGS84, resolved.signature);
     expect(triangles / rings).toBeCloseTo(1, 2);
   });
+
+  test.each([
+    ['in the buffer of the tile', 0.016],
+    ['at the antimeridian', 0]
+  ])('keeps holes that end at the antimeridian, with the outer ring %s', async (_title, buffer) => {
+    const resolved = await projectionEngine.getCRS('+proj=eqearth +lon_0=0 +datum=WGS84 +units=m');
+    const [west, east] = [-buffer, 1 + buffer];
+    const outer = [[west, 0.01], [east, 0.01], [east, 0.99], [west, 0.99], [west, 0.01]];
+    // Each hole has a side on the 180 degree meridian, which the projection curves.
+    const holes = [square(0, 200, 230, true), square(770, 130, 230, true), square(900, 610, 100, true)];
+    const getArea = (rings: number[][][]) =>
+      getAreas(toLngLat([rings], {x: 0, y: 0, z: 0}), resolved.converter.WGS84, resolved.signature).triangles;
+    const land = holes.reduce((area, hole) => area + getArea([hole]), 0);
+    expect(getArea([outer, ...holes]) / (getArea([outer]) - land)).toBeCloseTo(1, 3);
+  });
 });

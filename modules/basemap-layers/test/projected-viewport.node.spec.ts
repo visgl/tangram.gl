@@ -383,6 +383,11 @@ describe('getTileFeaturesInLngLat', () => {
       const geometry = convert({type: 'Polygon', coordinates: [outer, hole]});
       expect(geometry.type).toBe('MultiPolygon');
       expect(geometry.coordinates.map((rings: number[][][]) => rings.length)).toEqual([1, 2]);
+      // A hole that touches the edge at a point.
+      const touching = [[0, 0.7], [0.2, 0.8], [0.3, 0.7], [0, 0.7]];
+      expect(
+        convert({type: 'Polygon', coordinates: [outer, touching]}).coordinates.map((rings: number[][][]) => rings.length)
+      ).toEqual([1, 2]);
     });
 
     test('keeps lines and polygons that end exactly at the antimeridian', () => {
