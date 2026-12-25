@@ -42,7 +42,7 @@ export default function BasemapLiveExample({split = false, example = split ? 'sp
     };
   }, [example]);
   return (
-    <div style={{position: 'relative', height: '100%', minHeight: 480}}>
+    <div className="basemap-example-embed">
       <div ref={host} style={{position: 'absolute', inset: 0}} />
       {error ? <p role="alert">Unable to load example: {error}</p> : null}
     </div>

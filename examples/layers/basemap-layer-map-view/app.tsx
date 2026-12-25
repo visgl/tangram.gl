@@ -304,7 +304,7 @@ export function mountBasemapLayerMapViewExample(container: HTMLElement): () => v
             id: 'summary',
             title: '',
             markdown: [
-              'This example validates both the flat `MapView` path and the experimental globe path.',
+              'A `BasemapLayer` draws a MapLibre style in a `MapView` or an experimental `GlobeView`.',
               '',
               `- View: **${state.settings.view.mode === 'globe' ? 'GlobeView' : 'MapView'}**`,
               `- Resolved style: **${escapeMarkdown(status.activeStyleName)}**`,

@@ -241,6 +241,8 @@ export function mountBasemapMaskedByDataExample(container: HTMLElement): () => v
 
   const deck = new Deck({
     parent: rootElement,
+    // The mask extension has GLSL shaders only.
+    deviceProps: {type: 'webgl'},
     views: new MapView({repeat: true}),
     controller: true,
     initialViewState: INITIAL_VIEW_STATE,
