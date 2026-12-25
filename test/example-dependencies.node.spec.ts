@@ -41,10 +41,10 @@ const lumaVersion = rendererPackage.dependencies['@luma.gl/core'];
 test.each(globSync(['package.json', 'modules/*/package.json', 'examples/**/package.json', 'website/package.json'], {
   cwd: new URL('../', import.meta.url),
   exclude: ['**/node_modules/**']
-}))('%s pins the matching deck.gl rc.3 dependency stack', filename => {
+}))('%s pins the matching deck.gl 10.0.0 dependency stack', filename => {
   const manifest = JSON.parse(readFileSync(new URL(`../${filename}`, import.meta.url), 'utf8'));
   const versions = {
-    '@deck.gl/': '10.0.0-rc.3',
+    '@deck.gl/': '10.0.0',
     '@deck.gl-community/': '10.0.0-alpha.4',
     '@luma.gl/': '10.0.7',
     '@loaders.gl/': '5.0.11',
@@ -54,9 +54,9 @@ test.each(globSync(['package.json', 'modules/*/package.json', 'examples/**/packa
     for (const [name, version] of Object.entries(manifest[section] || {})) {
       for (const [scope, expected] of Object.entries(versions)) {
         if (!name.startsWith(scope)) continue;
-        // Published packages accept loaders.gl and luma.gl patch releases, as deck.gl does.
+        // Published packages accept deck.gl, loaders.gl and luma.gl patch releases, as deck.gl does.
         const isPublicRange = filename.startsWith('modules/') && section !== 'devDependencies';
-        const rangePrefix = isPublicRange ? {'@loaders.gl/': '^', '@luma.gl/': '~'}[scope] || '' : '';
+        const rangePrefix = isPublicRange ? {'@deck.gl/': '~', '@loaders.gl/': '^', '@luma.gl/': '~'}[scope] || '' : '';
         expect(version, `${filename}: ${section}.${name}`).toBe(`${rangePrefix}${expected}`);
       }
     }

@@ -8,7 +8,7 @@ Copyright (c) vis.gl contributors
 
 ## Dependency compatibility
 
-The development line uses deck.gl `10.0.0-rc.3`, deck.gl-community
+The development line uses deck.gl `10.0.0`, deck.gl-community
 `10.0.0-alpha.4`, luma.gl `10.0.7`, math.gl `5.0.7` and loaders.gl `5.0.11`.
 The packages and examples share the same math, device and loader runtimes;
 the production YAML and MVT parser selection is unchanged.
