@@ -71,6 +71,23 @@ relative archive URL resolves against the style URL. No TileJSON is fetched.
 
 [pmtiles]: https://github.com/protomaps/PMTiles/blob/main/spec/v3/spec.md
 
+### ArcGIS vector tile services
+
+The styles of an ArcGIS `VectorTileServer`, such as its `resources/styles/root.json`, use version
+8 of the style specification. Give the style URL to `BasemapLayer` as for any other style.
+
+- The style's `vector` source usually has a relative `url`, such as `"../../"`, that resolves to
+  the service root. The service JSON at that root is read as a TileJSON. Its relative `tiles`
+  template, `tile/{z}/{y}/{x}.pbf`, resolves below the service root, also when the root URL has no
+  trailing slash.
+- Relative `sprite` and `glyphs` URLs, such as `../sprites/sprite`, resolve against the style URL.
+- Tiles whose layers use an extent other than 4096, such as 16384 or 32768, draw at the correct
+  positions, because each layer is decoded with its own extent.
+- The service's `tilemap` resource is not read. Every tile in view is requested. A tile that the
+  service does not have fails as any other tile fails.
+- The service's `tileInfo` is not read. The service must use the Web Mercator tiling scheme (WKID
+  3857 or 102100) with the standard zoom levels.
+
 ## Source tiles
 
 These properties of `vector`, `raster` and `raster-dem` sources apply as in MapLibre GL JS, from the style or from a TileJSON.
