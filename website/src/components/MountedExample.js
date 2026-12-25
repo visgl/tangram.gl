@@ -66,7 +66,7 @@ export default function MountedExample({kind}) {
     <div className="native-example-embed">
       <div ref={host} className="native-example-host" />
       {loading ? (
-        <p className="native-example-message" role="status">
+        <p className="native-example-message" role="status" style={{pointerEvents: 'none'}}>
           Loading example…
         </p>
       ) : null}
