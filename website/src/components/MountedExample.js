@@ -5,6 +5,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {useHistory} from '@docusaurus/router';
 import useBaseUrl from '@docusaurus/useBaseUrl';
+import {keepPageStill} from './example-wheel';
 import '../../../examples/mounted-example.css';
 
 /** Load a browser runtime only on its route, then mount it inside Docusaurus. */
@@ -14,6 +15,8 @@ export default function MountedExample({kind}) {
   const workerPath = useBaseUrl(kind === 'terrain' || kind === 'first-person-terrain' || kind === 'globe-terrain' ? '/examples/terrain/terrain-task-worker.js' : '/modules/tangram-renderer/dist/projected-basemaps-worker.js');
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => keepPageStill(host.current), []);
 
   useEffect(() => {
     let cancelled = false;

@@ -3,11 +3,13 @@
 // Copyright (c) vis.gl contributors
 
 import {useEffect, useRef, useState} from 'react';
+import {keepPageStill} from './example-wheel';
 
 /** Mount the offline terrain contract example in the website. */
 export default function TerrainContractExample() {
   const host = useRef(null);
   const [error, setError] = useState(null);
+  useEffect(() => keepPageStill(host.current), []);
   useEffect(() => {
     let cancelled = false;
     let dispose;

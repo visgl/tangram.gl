@@ -244,6 +244,8 @@ export function mountBasemapLayerMapViewExample(container: HTMLElement): () => v
 
   const deck = new Deck({
     parent: rootElement,
+    // WebGPU compiles pipelines during the first zoom and freezes the map. Use `?device=webgpu` to compare.
+    deviceProps: {type: new URLSearchParams(location.search).get('device') === 'webgpu' ? 'webgpu' : 'webgl'},
     views: getView(state.settings, flatView, globeView),
     initialViewState: getViewState(state.settings),
     controller: true,

@@ -277,6 +277,8 @@ export function mountBasemapNativeCrsRasterExample(container: HTMLElement): () =
 
   const deck = new Deck({
     parent: rootElement,
+    // WebGPU compiles pipelines during the first zoom and freezes the map. Use `?device=webgpu` to compare.
+    deviceProps: {type: new URLSearchParams(location.search).get('device') === 'webgpu' ? 'webgpu' : 'webgl'},
     // The view changes between the two kinds when the projection setting changes.
     views: mapView as MapView | CustomProjectionView,
     viewState: {longitude: 0, latitude: 0, zoom: 1},
