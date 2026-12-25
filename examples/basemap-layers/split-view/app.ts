@@ -278,6 +278,8 @@ export function mountBasemapSplitViewExample(container: HTMLElement): () => void
   try {
     deck = new Deck<MapView | FirstPersonView | _GlobeView>({
       parent: deckPane,
+      // WebGPU compiles pipelines during the first zoom and freezes the map. Use `?device=webgpu` to compare.
+      deviceProps: {type: new URLSearchParams(location.search).get('device') === 'webgpu' ? 'webgpu' : 'webgl'},
       // The published widget uses Deck's default view generic, but supports
       // every view used here; bridge the invariant generic at this boundary.
       widgets: [infoWidget as unknown as Widget<WidgetProps, MapView | FirstPersonView | _GlobeView>],
