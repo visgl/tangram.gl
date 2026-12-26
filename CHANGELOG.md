@@ -8,15 +8,18 @@ Copyright (c) 2013-2016 Brett Camper and Mapzen
 
 All notable changes to the Tangram layers packages are documented here.
 
+## Unreleased
+
+- Make `TangramLayer` maps with many labels faster while the view moves. The
+  label layout reads the data of each mesh once per frame, and it places only
+  the labels on the screen.
+
 ## 10.0.0-beta.2
 
 - Read scene files with `js-yaml` 5 from npm. Before, the renderer installed a
   fork of version 3.5.3 from GitHub. Scene values keep their types, with two
   exceptions. A fraction such as `-.5` is now a number, not text. A tab as
   indentation is now an error.
-- Make `TangramLayer` maps with many labels faster while the view moves. The
-  label layout reads the data of each mesh once per frame, and it places only
-  the labels on the screen.
 - Install `topojson-client` 3 from npm, not from a GitHub fork. With both changes, an
   install of the packages needs no Git access.
 - Prepare the 3D buildings of `BasemapLayer` in the worker in projected views on
