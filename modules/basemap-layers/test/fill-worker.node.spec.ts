@@ -440,14 +440,17 @@ describe('getVectorTileLoader', () => {
     const features = [squareFeature('wood', 0)];
     const loader = {getTileData: async () => features} as any;
     const pathSourceLayers = vi.fn(() => new Set(['wood']));
+    // Only a projected view draws extrusions from the worker's triangles.
+    const sourceLayers = vi.fn((projected: boolean) => new Set(projected ? ['wood', 'building'] : ['wood']));
     for (const target of [{projection: null}, {projection}]) {
       await layers.getVectorTileLoader(source, loader, undefined, {
         target: () => target,
-        sourceLayers: () => new Set(['wood']),
+        sourceLayers,
         pathSourceLayers
       })({index: {x: 135, y: 72, z: 8}} as any);
     }
     expect(pathSourceLayers).toHaveBeenCalledTimes(1);
+    expect(sourceLayers.mock.calls).toEqual([[false], [true]]);
     const inputs = workers.flatMap(worker => worker.inputs) as any[];
     expect(inputs.map(input => Boolean(input.paths))).toEqual([false, true]);
   });

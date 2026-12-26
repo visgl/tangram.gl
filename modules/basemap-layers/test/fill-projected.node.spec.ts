@@ -92,10 +92,17 @@ function toLngLat(polygons: number[][][][], tile: TileIndex): number[][][][] {
   return getTileFillPolygons(getTileFeaturesInLngLat(features, tile), null);
 }
 
+/** UTM zone 32N with coordinates and heights in feet. */
+const FOOT_VIEW: (typeof VIEWS)[number] = {
+  ...VIEWS[0],
+  title: 'a projection in feet',
+  crs: UTM_32N.replace('+units=m', '+units=us-ft +vunits=us-ft')
+};
+
 const viewports = new Map<string, any>();
 
 beforeAll(async () => {
-  for (const {crs, center, zoom} of VIEWS) {
+  for (const {crs, center, zoom} of [...VIEWS, FOOT_VIEW]) {
     const resolved = await projectionEngine.getCRS(crs);
     viewports.set(
       crs,
@@ -346,14 +353,21 @@ function initializeProjectedFill(
       const tesselator = fill.state.polygonTesselator;
       const attributes = fill.getAttributeManager().attributes;
       const positions = attributes.vertexPositions?.value ?? tesselator.get('positions');
-      const size = fill.props.data.attributes ? 2 : 3;
+      const size = fill.props.data.attributes?.getPolygon ? 2 : 3;
       fills.push({
         props: fill.props,
         positions: Array.from(positions as Float64Array)
           .slice(0, tesselator.instanceCount * size)
           .filter((_, index) => size === 2 || index % 3 !== 2),
         indices: Array.from(attributes.indices.value),
-        vertexCount: tesselator.vertexCount
+        vertexCount: tesselator.vertexCount,
+        // What the walls of an extrusion are drawn from.
+        walls: {
+          positions: Array.from(positions as Float64Array).slice(0, tesselator.instanceCount * size),
+          vertexValid: Array.from(tesselator.get('vertexValid')).slice(0, tesselator.instanceCount),
+          vertexStarts: Array.from(tesselator.vertexStarts),
+          elevations: Array.from(attributes.elevations.value ?? []).slice(0, tesselator.instanceCount)
+        }
       });
     }
   };
@@ -455,15 +469,51 @@ describe('a fill sublayer in a projected view', () => {
     expect(next.indices.length).toBeGreaterThan(0);
   });
 
-  test('leaves an extruded fill on the main thread', async () => {
+  const EXTRUSION = {
+    id: 'wood',
+    type: 'fill-extrusion',
+    paint: {'fill-extrusion-color': '#0f0', 'fill-extrusion-height': ['+', 10, ['id']]}
+  };
+  /** The base of the features 1 and 2; the feature 0, which has holes, stands on the ground. */
+  const RAISED = {
+    ...EXTRUSION,
+    paint: {...EXTRUSION.paint, 'fill-extrusion-base': ['*', 3, ['id']]}
+  };
+  const RAISED_WITH_HOLES = {
+    ...EXTRUSION,
+    paint: {...EXTRUSION.paint, 'fill-extrusion-base': 5}
+  };
+
+  for (const view of [...VIEWS, FOOT_VIEW]) {
+    test.each([
+      ['on the ground', EXTRUSION],
+      ['at the base of each feature', RAISED],
+      ['with holes above the ground', RAISED_WITH_HOLES]
+    ])(`extrudes the worker triangles %s in ${view.title}, as the main thread does`, async (_title, styleLayer) => {
+      const features = getFeatures();
+      await triangulate(features, view);
+      const extrusion = initializeProjectedFill(features, styleLayer, view);
+      const mainThread = initializeProjectedFill(getFeatures(), styleLayer, view);
+      expect(extrusion.props.data.attributes.indices).toBeInstanceOf(Uint32Array);
+      expect(mainThread.props.data.attributes).toBeUndefined();
+      expect(extrusion.indices).toEqual(mainThread.indices);
+      expect(extrusion.vertexCount).toBe(mainThread.vertexCount);
+      // The end of each hole has no wall to the next ring.
+      expect(mainThread.walls.vertexValid.filter((valid: number) => valid === 0)).toHaveLength(24);
+      expect(extrusion.walls).toEqual(mainThread.walls);
+    });
+  }
+
+  test('extrudes the rows on the main thread when the view changes its projection', async () => {
     const features = getFeatures();
     await triangulate(features, VIEWS[0]);
-    const extrusion = initializeProjectedFill(
-      features,
-      {id: 'wood', type: 'fill-extrusion', paint: {'fill-extrusion-color': '#0f0'}},
-      VIEWS[0]
-    );
-    expect(extrusion.props.data.attributes).toBeUndefined();
+    const [extrusion, next] = initializeProjectedFill(features, RAISED, VIEWS[0], VIEWS[1]);
+    const [, mainThread] = initializeProjectedFill(getFeatures(), RAISED, VIEWS[0], VIEWS[1]);
+    expect(extrusion.props.data.attributes).toBeDefined();
+    expect(next.props.data.attributes).toBeUndefined();
+    expect(next.props.coordinateSystem).toBe('lnglat');
+    expect(next.indices).toEqual(mainThread.indices);
+    expect(next.walls).toEqual(mainThread.walls);
   });
 });
 

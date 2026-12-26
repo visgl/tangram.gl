@@ -370,3 +370,115 @@ export function getFillPolygonData<RowT extends PolygonRow>(
   data.attributes = {getPolygon: {value: positions, size: 2}, indices};
   return data;
 }
+
+/** The polygon rings that raised rings were made from (see `setRaisedPolygonSource`). */
+const raisedPolygonSources = new WeakMap<object, object>();
+
+/**
+ * Records that `raised` holds the rings of `source` at another height, so that an extrusion of
+ * `raised` can draw the worker's triangles of `source`.
+ */
+export function setRaisedPolygonSource(raised: object, source: object): void {
+  raisedPolygonSources.set(raised, source);
+}
+
+/** A polygon as `SolidPolygonLayer` takes it with `_normalize: false`. */
+type ExtrusionPolygon = {positions: Float64Array; holeIndices?: number[]};
+
+/**
+ * The rows of an extrusion sublayer with the triangles of the worker. The positions come from
+ * `getPolygon`, not from a binary attribute as for a flat fill: deck.gl needs the hole indices of
+ * each polygon, or it draws a wall from the end of one ring to the start of the next.
+ */
+export type ExtrusionPolygonData<RowT> = {
+  data: RowT[] & {attributes: {indices: Uint32Array}};
+  getPolygon: (row: RowT) => ExtrusionPolygon;
+};
+
+/**
+ * The start of each hole in the worker's positions of a polygon, in vertices. The worker leaves
+ * out empty rings and closes open ones (see `triangulateFillPolygons`).
+ * @returns null if the rings do not have `vertexCount` positions
+ */
+function getHoleStarts(rings: readonly number[][][], vertexCount: number): number[] | null {
+  const starts: number[] = [];
+  let vertex = 0;
+  for (const ring of rings) {
+    if (ring.length === 0) {
+      continue;
+    }
+    if (vertex > 0) {
+      starts.push(vertex);
+    }
+    const first = ring[0];
+    const last = ring[ring.length - 1];
+    const closed =
+      (first?.[0] || 0) === (last?.[0] || 0) && (first?.[1] || 0) === (last?.[1] || 0);
+    vertex += ring.length + (closed ? 0 : 1);
+  }
+  return vertex === vertexCount ? starts : null;
+}
+
+/**
+ * The rows of an extrusion sublayer with the worker's triangles for `projection`, or null if a row
+ * has none (see `getFillPolygonData`). Each polygon lies at the height of its first position,
+ * which `projectHeight` converts to the projection.
+ */
+export function getExtrusionPolygonData<RowT extends PolygonRow>(
+  rows: readonly RowT[],
+  projection: string,
+  projectHeight: (position: number[]) => number
+): ExtrusionPolygonData<RowT> | null {
+  if (rows.length === 0) {
+    return null;
+  }
+  const polygons = new Map<RowT, ExtrusionPolygon>();
+  const parts: {triangles: FillTriangles; index: number; firstVertex: number}[] = [];
+  let vertex = 0;
+  let indexCount = 0;
+  for (const row of rows) {
+    const coordinates = row.geometry?.coordinates;
+    if (!isRings(coordinates)) {
+      return null;
+    }
+    const entry = fillTriangles.get(raisedPolygonSources.get(coordinates) ?? coordinates);
+    if (!entry || entry.triangles.projection !== projection) {
+      return null;
+    }
+    const {triangles, index} = entry;
+    const start = triangles.vertexStarts[index];
+    const vertexCount = triangles.vertexStarts[index + 1] - start;
+    const rings = getFillRings(coordinates);
+    const holeStarts = getHoleStarts(rings, vertexCount);
+    if (!holeStarts) {
+      return null;
+    }
+    const first = rings.find(ring => ring.length > 0)?.[0];
+    const height = first?.[2] ? projectHeight(first) : 0;
+    const positions = new Float64Array(vertexCount * 3);
+    for (let i = 0; i < vertexCount; i++) {
+      positions[i * 3] = triangles.positions[(start + i) * 2];
+      positions[i * 3 + 1] = triangles.positions[(start + i) * 2 + 1];
+      positions[i * 3 + 2] = height;
+    }
+    polygons.set(
+      row,
+      holeStarts.length > 0
+        ? {positions, holeIndices: holeStarts.map(hole => hole * 3)}
+        : {positions}
+    );
+    parts.push({triangles, index, firstVertex: vertex});
+    vertex += vertexCount;
+    indexCount += triangles.indexStarts[index + 1] - triangles.indexStarts[index];
+  }
+  const indices = new Uint32Array(indexCount);
+  let offset = 0;
+  for (const {triangles, index, firstVertex} of parts) {
+    for (let i = triangles.indexStarts[index]; i < triangles.indexStarts[index + 1]; i++) {
+      indices[offset++] = triangles.indices[i] + firstVertex;
+    }
+  }
+  const data = rows.slice() as ExtrusionPolygonData<RowT>['data'];
+  data.attributes = {indices};
+  return {data, getPolygon: row => polygons.get(row)!};
+}
