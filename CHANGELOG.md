@@ -8,14 +8,17 @@ Copyright (c) 2013-2016 Brett Camper and Mapzen
 
 All notable changes to the Tangram layers packages are documented here.
 
+## Unreleased
+
+- Update labels faster when the visible tiles change. The text of a label is
+  built once, not each time that it is read.
+
 ## 10.0.0-beta.2
 
 - Read scene files with `js-yaml` 5 from npm. Before, the renderer installed a
   fork of version 3.5.3 from GitHub. Scene values keep their types, with two
   exceptions. A fraction such as `-.5` is now a number, not text. A tab as
   indentation is now an error.
-- Update labels faster when the visible tiles change. The text of a label is
-  built once, not each time that it is read.
 - Install `topojson-client` 3 from npm, not from a GitHub fork. With both changes, an
   install of the packages needs no Git access.
 - Prepare the 3D buildings of `BasemapLayer` in the worker in projected views on
