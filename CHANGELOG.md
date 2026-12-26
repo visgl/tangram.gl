@@ -13,6 +13,8 @@ All notable changes to the Tangram layers packages are documented here.
 - Make `TangramLayer` maps with many labels faster while the view moves. The
   label layout reads the data of each mesh once per frame, and it places only
   the labels on the screen.
+- Update labels faster when the visible tiles change. The text of a label is
+  built once, not each time that it is read.
 
 ## 10.0.0-beta.2
 
