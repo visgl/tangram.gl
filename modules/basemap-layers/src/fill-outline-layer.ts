@@ -405,7 +405,9 @@ fn fragmentMain(varyings: Varyings) -> @location(0) vec4<f32> {
  * The array type of the segment ends: `Float32Array` when every position is a 32-bit float, as
  * the tile-local positions of a map are. deck.gl then reads the low part of a double-precision
  * attribute as the constant 0 on WebGL, in place of a buffer that holds only zeros: the vertex
- * buffers are half as large, and the shader gets the same values.
+ * buffers are half as large, and the shader gets the same values. WebGPU always uses
+ * `Float64Array`: there deck.gl stores a low part also for 32-bit values, but does not count it
+ * when it decides if the old buffer is large enough for a new value.
  */
 type OutlinePositions = Float32Array | Float64Array;
 
@@ -525,14 +527,14 @@ function pushObjectEnd(outline: OutlineGeometry, segment: number) {
  * segment's ends, in the order of the tesselator's objects. Each segment of the tesselator joins
  * one of its positions to the next; the segments between two paths are left out.
  */
-function getOutlineGeometry(paths: TesselatedPaths): OutlineGeometry {
+function getOutlineGeometry(paths: TesselatedPaths, allowFloat32: boolean): OutlineGeometry {
   let segmentCount = 0;
   for (let index = 0; index + 1 < paths.instanceCount; index++) {
     if (paths.segmentTypes[index] < INVALID_SEGMENT) {
       segmentCount++;
     }
   }
-  const outline = allocateOutline(segmentCount, hasFloat32Positions(paths));
+  const outline = allocateOutline(segmentCount, allowFloat32 && hasFloat32Positions(paths));
   let segment = 0;
   for (let object = 0; object < paths.objectCount; object++) {
     segment = writeSegments(outline, paths, object, segment);
@@ -695,7 +697,7 @@ export class FillOutlineLayer extends PathLayer<any> {
         objectCount: pathTesselator.vertexStarts.length - 1
       };
       const partial = changed !== true && previous ? updateOutlineGeometry(previous, paths, changed) : null;
-      const outline = partial ?? getOutlineGeometry(paths);
+      const outline = partial ?? getOutlineGeometry(paths, this.context.device.type !== 'webgpu');
       // Accessors fill each object's range of vertices.
       this.setState({
         outline,
@@ -757,7 +759,7 @@ export class FillOutlineLayer extends PathLayer<any> {
 /** Gives a position attribute the segment ends of each vertex. */
 function setOutlinePositions(attribute: Attribute, outline: OutlineGeometry | undefined, value?: OutlinePositions) {
   attribute.startIndices = outline?.vertexStarts ?? null;
-  const positions = value ?? new Float32Array(0);
+  const positions = value ?? new Float64Array(0);
   // deck.gl writes a new value into the old buffer, with the old layout, when the buffer is large
   // enough. A 64-bit value interleaves a low part with each position and a 32-bit value does not,
   // so a new array type sets the value with a new layout.

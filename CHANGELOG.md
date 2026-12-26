@@ -15,6 +15,9 @@ All notable changes to the Tangram layers packages are documented here.
   the labels on the screen.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
+- Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
+  could need more space than the buffer had, and WebGPU rejected the data. This
+  fault was new in 10.0.0-beta.2.
 
 ## 10.0.0-beta.2
 
