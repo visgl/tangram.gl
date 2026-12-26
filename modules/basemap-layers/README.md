@@ -20,7 +20,7 @@ helpers are exported from `@tangram.gl/basemap-layers/map-style`.
 Install the eight peer dependencies alongside this package:
 
 ```sh
-npm install @tangram.gl/basemap-layers@10.0.0-beta.1 \
+npm install @tangram.gl/basemap-layers@10.0.0-beta.2 \
   @deck.gl/core@10.0.0 @deck.gl/layers@10.0.0 \
   @deck.gl/geo-layers@10.0.0 @deck.gl/extensions@10.0.0 \
   @deck.gl/mesh-layers@10.0.0 \
