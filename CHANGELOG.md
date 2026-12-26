@@ -8,6 +8,18 @@ Copyright (c) 2013-2016 Brett Camper and Mapzen
 
 All notable changes to the Tangram layers packages are documented here.
 
+## 10.0.0-beta.1
+
+- Align with deck.gl 10.0.0 and luma.gl 10.0.7. The peer ranges are now
+  `~10.0.0` for deck.gl and `~10.0.7` for luma.gl, so the packages accept
+  patch releases of both. Before, they accepted one exact version only.
+- Fix `BasemapLayer` in projected views at zoom 0: the ocean no longer covers
+  the land. Lines and polygons of tiles at the antimeridian now end there.
+- Fix `TangramLayer` maps that stopped before all tiles were shown. A label
+  task that must wait now requests a frame.
+- Add the `maximumResolution` option to `selectTerrainMeshResolution`, to limit
+  the detail of the terrain mesh.
+
 ## 10.0.0-alpha.6
 
 - Make fast zooms smoother in `BasemapLayer`. Fast devices build loaded tiles
