@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {Attribute, AttributeManager, Layer, UpdateParameters} from '@deck.gl/core';
+import {AttributeManager, type Attribute, type Layer, type UpdateParameters} from '@deck.gl/core';
 import {PathLayer} from '@deck.gl/layers';
 import {skipsDrapedGeometry} from './draped-geometry';
 import {Model} from '@luma.gl/engine';
@@ -71,14 +71,17 @@ const float FILL_OUTLINE_REACH = 1.05;
 vec4 fillOutline_getClipPosition(vec3 position, vec3 position64Low) {
   geometry.worldPosition = position;
   vec3 tileOffset = ${tiled ? 'vec3(instancePathTile.yz, 0.0)' : 'vec3(0.0)'};
-  // Use the same projection as an ordinary tile for a zero offset. On Metal,
+  // Project once: each inlined \`project_position\` copy costs link time on mobile GPUs.
+  vec3 commonPosition = project_position(position, position64Low);
+  // Use the same projection as an ordinary tile for a zero offset: add no offset. On Metal,
   // a variable zero offset can move an outline across a tile edge at pitch.
-  vec4 clipPosition;
-  if (all(equal(tileOffset, vec3(0.0)))) {
-    clipPosition = project_position_to_clipspace(position, position64Low, vec3(0.0), geometry.position);
-  } else {
-    clipPosition = project_position_to_clipspace(position, position64Low, tileOffset, geometry.position);
+  if (!all(equal(tileOffset, vec3(0.0)))) {
+    // The offset is east-north-up. On a globe, rotate it onto the surface.
+    mat3 rotation;
+    commonPosition += project_needs_rotation(commonPosition, rotation) ? rotation * tileOffset : tileOffset;
   }
+  geometry.position = vec4(commonPosition, 1.0);
+  vec4 clipPosition = project_common_position_to_clipspace(geometry.position);
   DECKGL_FILTER_GL_POSITION(clipPosition, geometry);
   return clipPosition;
 }
@@ -117,13 +120,16 @@ void main() {
   float side = corner % 2 == 0 ? -1.0 : 1.0;
 
   // The other end first, so that \`geometry\` holds this vertex's own end for the later hooks.
-  vec4 other = isEnd
-    ? fillOutline_getClipPosition(outlineStartPositions, outlineStartPositions64Low)
-    : fillOutline_getClipPosition(outlineEndPositions, outlineEndPositions64Low);
+  // Select the inputs, not the calls: one inlined projection for each end.
+  vec4 other = fillOutline_getClipPosition(
+    isEnd ? outlineStartPositions : outlineEndPositions,
+    isEnd ? outlineStartPositions64Low : outlineEndPositions64Low
+  );
   vec3 otherCommon = geometry.position.xyz;
-  vec4 own = isEnd
-    ? fillOutline_getClipPosition(outlineEndPositions, outlineEndPositions64Low)
-    : fillOutline_getClipPosition(outlineStartPositions, outlineStartPositions64Low);
+  vec4 own = fillOutline_getClipPosition(
+    isEnd ? outlineEndPositions : outlineStartPositions,
+    isEnd ? outlineEndPositions64Low : outlineStartPositions64Low
+  );
   // Both ends give the same sum, so the four vertices of a strip agree.
   bool isFarSide = fillOutline_isFarSide(geometry.position.xyz + otherCommon);
   bool isVisible = own.w >= EPSILON || other.w >= EPSILON;
@@ -314,18 +320,16 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   let isEnd = corner >= 2u;
   let side = select(1.0, -1.0, corner % 2u == 0u);
 
-  var other: vec4<f32>;
-  var own: vec4<f32>;
-  var otherCommon: vec3<f32>;
-  if (isEnd) {
-    other = fillOutline_getClipPosition(attributes.outlineStartPositions, attributes.outlineStartPositions64Low);
-    otherCommon = geometry.position.xyz;
-    own = fillOutline_getClipPosition(attributes.outlineEndPositions, attributes.outlineEndPositions64Low);
-  } else {
-    other = fillOutline_getClipPosition(attributes.outlineEndPositions, attributes.outlineEndPositions64Low);
-    otherCommon = geometry.position.xyz;
-    own = fillOutline_getClipPosition(attributes.outlineStartPositions, attributes.outlineStartPositions64Low);
-  }
+  // Select the inputs, not the calls: one projection for each end.
+  var other = fillOutline_getClipPosition(
+    select(attributes.outlineEndPositions, attributes.outlineStartPositions, isEnd),
+    select(attributes.outlineEndPositions64Low, attributes.outlineStartPositions64Low, isEnd)
+  );
+  let otherCommon = geometry.position.xyz;
+  var own = fillOutline_getClipPosition(
+    select(attributes.outlineStartPositions, attributes.outlineEndPositions, isEnd),
+    select(attributes.outlineStartPositions64Low, attributes.outlineEndPositions64Low, isEnd)
+  );
   let isFarSide = fillOutline_isFarSide(geometry.position.xyz + otherCommon);
   let isVisible = own.w >= EPSILON || other.w >= EPSILON;
   own = fillOutline_clip(own, other);
@@ -397,12 +401,20 @@ fn fragmentMain(varyings: Varyings) -> @location(0) vec4<f32> {
 }
 `;
 
+/**
+ * The array type of the segment ends: `Float32Array` when every position is a 32-bit float, as
+ * the tile-local positions of a map are. deck.gl then reads the low part of a double-precision
+ * attribute as the constant 0 on WebGL, in place of a buffer that holds only zeros: the vertex
+ * buffers are half as large, and the shader gets the same values.
+ */
+type OutlinePositions = Float32Array | Float64Array;
+
 /** The vertices and indices of the strips of a layer's segments. */
 type OutlineGeometry = {
   /** Each vertex's segment start, 3 values per vertex. */
-  startPositions: Float64Array;
+  startPositions: OutlinePositions;
   /** Each vertex's segment end, 3 values per vertex. */
-  endPositions: Float64Array;
+  endPositions: OutlinePositions;
   /** The two triangles of each segment, 6 indices per segment. */
   indices: Uint32Array;
   /** The first vertex of each object's segments, and their end. */
@@ -465,11 +477,31 @@ function writeSegments(outline: OutlineGeometry, paths: TesselatedPaths, object:
   return segment;
 }
 
-/** Strip arrays for `segmentCount` segments, with the strips of `previous` copied in. */
-function allocateOutline(segmentCount: number, previous?: OutlineGeometry): OutlineGeometry {
+/** Whether each position of the tesselated paths is a 32-bit float: `Math.fround` keeps it. */
+function hasFloat32Positions({positions, instanceCount}: TesselatedPaths): boolean {
+  if (positions instanceof Float32Array) {
+    return true;
+  }
+  const end = Math.min(instanceCount * 3, positions.length);
+  for (let index = 0; index < end; index++) {
+    if (Math.fround(positions[index]) !== positions[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Strip arrays for `segmentCount` segments, with the strips of `previous` copied in. The
+ * positions are 32-bit when `float32` is true, else 64-bit, as those of `previous` are.
+ */
+function allocateOutline(segmentCount: number, float32: boolean, previous?: OutlineGeometry): OutlineGeometry {
+  const Positions = (previous ? previous.startPositions.constructor : float32 ? Float32Array : Float64Array) as
+    | Float32ArrayConstructor
+    | Float64ArrayConstructor;
   const outline = {
-    startPositions: new Float64Array(segmentCount * 12),
-    endPositions: new Float64Array(segmentCount * 12),
+    startPositions: new Positions(segmentCount * 12),
+    endPositions: new Positions(segmentCount * 12),
     indices: new Uint32Array(segmentCount * 6),
     vertexStarts: previous ? previous.vertexStarts.slice() : [0],
     indexStarts: previous ? previous.indexStarts.slice() : [0]
@@ -500,7 +532,7 @@ function getOutlineGeometry(paths: TesselatedPaths): OutlineGeometry {
       segmentCount++;
     }
   }
-  const outline = allocateOutline(segmentCount);
+  const outline = allocateOutline(segmentCount, hasFloat32Positions(paths));
   let segment = 0;
   for (let object = 0; object < paths.objectCount; object++) {
     segment = writeSegments(outline, paths, object, segment);
@@ -513,7 +545,8 @@ function getOutlineGeometry(paths: TesselatedPaths): OutlineGeometry {
  * Lays out only the objects of a partial update, as a persistent fill packs only its new ranges.
  * A changed object keeps its strips in place: it must have as many segments as before. New
  * objects follow the old ones. Returns null when the layout must start again: when objects were
- * removed, or a changed object has another number of segments.
+ * removed, a changed object has another number of segments, or the strips hold 32-bit positions
+ * and a position is not a 32-bit float.
  */
 function updateOutlineGeometry(
   previous: OutlineGeometry,
@@ -521,7 +554,7 @@ function updateOutlineGeometry(
   ranges: readonly {startRow: number; endRow?: number}[]
 ): OutlineGeometry | null {
   const oldCount = previous.vertexStarts.length - 1;
-  if (paths.objectCount < oldCount) {
+  if (paths.objectCount < oldCount || (previous.startPositions instanceof Float32Array && !hasFloat32Positions(paths))) {
     return null;
   }
   const segmentsOf = (object: number) =>
@@ -545,7 +578,7 @@ function updateOutlineGeometry(
     segmentCount += countSegments(paths, object);
     added.push(segmentCount);
   }
-  const outline = allocateOutline(segmentCount, previous);
+  const outline = allocateOutline(segmentCount, false, previous);
   for (const object of changed) {
     writeSegments(outline, paths, object, outline.vertexStarts[object] / 4);
   }
@@ -555,6 +588,21 @@ function updateOutlineGeometry(
     pushObjectEnd(outline, added[object - oldCount]);
   }
   return outline;
+}
+
+/** An attribute manager that adds every attribute with a value per vertex. */
+class VertexAttributeManager extends AttributeManager {
+  add(attributes: Parameters<AttributeManager['add']>[0]): void {
+    super.add(
+      Object.fromEntries(
+        Object.entries(attributes).map(([name, options]) => [name, {...options, stepMode: 'vertex'}])
+      )
+    );
+  }
+
+  addInstanced(attributes: Parameters<AttributeManager['addInstanced']>[0]): void {
+    this.add(attributes);
+  }
 }
 
 /**
@@ -587,16 +635,10 @@ export class FillOutlineLayer extends PathLayer<any> {
     return {...super.getShaders(), vs: outlineVS(tiled), fs: FILL_OUTLINE_FS, source: outlineWGSL(tiled)};
   }
 
-  /** The layer's attributes, each of which holds a value per vertex: this layer draws no instances. */
-  getAttributeManager(): AttributeManager | null {
-    const attributeManager = super.getAttributeManager();
-    for (const attribute of Object.values(attributeManager?.attributes ?? {})) {
-      // The settings are sealed: they are replaced.
-      if (attribute.settings.stepMode !== 'vertex') {
-        attribute.settings = {...attribute.settings, stepMode: 'vertex'};
-      }
-    }
-    return attributeManager;
+  /** This layer draws no instances: each attribute, also of an extension, holds a value per vertex. */
+  protected _getAttributeManager(): AttributeManager {
+    const {device, stats, timeline} = this.context;
+    return new VertexAttributeManager(device, {id: this.props.id, stats, timeline});
   }
 
   initializeState() {
@@ -704,12 +746,23 @@ export class FillOutlineLayer extends PathLayer<any> {
   }
 
   protected calculateOutlineStartPositions(attribute: Attribute) {
-    attribute.startIndices = this.state.outline?.vertexStarts ?? null;
-    attribute.value = this.state.outline?.startPositions ?? new Float64Array(0);
+    setOutlinePositions(attribute, this.state.outline, this.state.outline?.startPositions);
   }
 
   protected calculateOutlineEndPositions(attribute: Attribute) {
-    attribute.startIndices = this.state.outline?.vertexStarts ?? null;
-    attribute.value = this.state.outline?.endPositions ?? new Float64Array(0);
+    setOutlinePositions(attribute, this.state.outline, this.state.outline?.endPositions);
   }
+}
+
+/** Gives a position attribute the segment ends of each vertex. */
+function setOutlinePositions(attribute: Attribute, outline: OutlineGeometry | undefined, value?: OutlinePositions) {
+  attribute.startIndices = outline?.vertexStarts ?? null;
+  const positions = value ?? new Float32Array(0);
+  // deck.gl writes a new value into the old buffer, with the old layout, when the buffer is large
+  // enough. A 64-bit value interleaves a low part with each position and a 32-bit value does not,
+  // so a new array type sets the value with a new layout.
+  if (attribute.value && attribute.value.constructor !== positions.constructor) {
+    attribute.setData({value: positions});
+  }
+  attribute.value = positions;
 }

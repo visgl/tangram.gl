@@ -233,7 +233,10 @@ export function mountBasemapLayerMapViewExample(container: HTMLElement): () => v
       return response;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (isTileRequest || isTileMetadataRequest) {
+      // The layer cancels requests for tiles that a zoom or pan no longer needs.
+      const isCancelled =
+        init?.signal?.aborted || (error instanceof Error && error.name === 'AbortError');
+      if (!isCancelled && (isTileRequest || isTileMetadataRequest)) {
         status.tileErrors += 1;
         status.lastError = `${url} failed: ${message}`;
         syncInfoWidget();
@@ -244,6 +247,8 @@ export function mountBasemapLayerMapViewExample(container: HTMLElement): () => v
 
   const deck = new Deck({
     parent: rootElement,
+    // WebGPU compiles pipelines during the first zoom and freezes the map. Use `?device=webgpu` to compare.
+    deviceProps: {type: new URLSearchParams(location.search).get('device') === 'webgpu' ? 'webgpu' : 'webgl'},
     views: getView(state.settings, flatView, globeView),
     initialViewState: getViewState(state.settings),
     controller: true,
@@ -302,7 +307,7 @@ export function mountBasemapLayerMapViewExample(container: HTMLElement): () => v
             id: 'summary',
             title: '',
             markdown: [
-              'This example validates both the flat `MapView` path and the experimental globe path.',
+              'A `BasemapLayer` draws a MapLibre style in a `MapView` or an experimental `GlobeView`.',
               '',
               `- View: **${state.settings.view.mode === 'globe' ? 'GlobeView' : 'MapView'}**`,
               `- Resolved style: **${escapeMarkdown(status.activeStyleName)}**`,

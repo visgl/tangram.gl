@@ -133,6 +133,16 @@ describe('flat path dash distances', () => {
     }
   });
 
+  test('a view change of a flat tile path does not calculate the projection scale', () => {
+    const scale = vi.spyOn(PathLayer.prototype as any, 'getPathProjectionScale');
+    route(VIEWS.slice(0, 1));
+    const first = scale.mock.calls.length;
+    expect(first).toBeGreaterThan(0);
+    scale.mockClear();
+    route(VIEWS);
+    expect(scale.mock.calls.length).toBe(first);
+  });
+
   test('a prop change after kept views uses the last viewport and calculates once', () => {
     const calculate = vi.spyOn(DASH_PROTOTYPE, 'calculateDashMetrics');
     let values: number[] = [];

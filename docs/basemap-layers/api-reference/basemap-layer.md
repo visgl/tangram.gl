@@ -25,11 +25,11 @@ Recommended example:
 The package has eight peer dependencies. Install them with it:
 
 ```sh
-yarn add @tangram.gl/basemap-layers@10.0.0-alpha.5 \
-  @deck.gl/core@10.0.0-rc.2 @deck.gl/layers@10.0.0-rc.2 \
-  @deck.gl/geo-layers@10.0.0-rc.2 @deck.gl/extensions@10.0.0-rc.2 \
-  @deck.gl/mesh-layers@10.0.0-rc.2 \
-  @luma.gl/core@10.0.6 @luma.gl/engine@10.0.6 \
+yarn add @tangram.gl/basemap-layers@10.0.0-beta.2 \
+  @deck.gl/core@10.0.0 @deck.gl/layers@10.0.0 \
+  @deck.gl/geo-layers@10.0.0 @deck.gl/extensions@10.0.0 \
+  @deck.gl/mesh-layers@10.0.0 \
+  @luma.gl/core@10.0.7 @luma.gl/engine@10.0.7 \
   @loaders.gl/core@5.0.11
 ```
 
@@ -48,7 +48,7 @@ import {BasemapLayer} from '@tangram.gl/basemap-layers';
 - accepts a style URL or parsed style object
 - resolves TileJSON-backed sources, and fetches the data of GeoJSON sources given by URL
 - cuts GeoJSON sources into vector tiles on the client, in a web worker
-- in a map view and a projected view, triangulates the `fill` polygons of vector tiles in web workers (on the main thread where none can start)
+- in a map view and a projected view, triangulates the `fill` polygons of vector tiles in web workers, and in a projected view the `fill-extrusion` polygons too (on the main thread where none can start)
 - generates sublayers for the `background`, `fill`, `line`, `symbol`, `circle`, `fill-extrusion`, `raster` and `hillshade` style layers
 - supports flat map rendering, globe rendering, and rendering in a projected view (`_CustomProjectionView`)
 - reads `["feature-state", ...]` from its `featureState` prop, and names its picked features (see [Picking](#picking))

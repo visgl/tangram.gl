@@ -458,7 +458,7 @@ describe('TileTask on hand-encoded tiles', () => {
     const polygons = getTileFillPolygons(decoded, null);
     expect(getFillRings(decoded[0].geometry.coordinates)).toHaveLength(MAX_FILL_RINGS);
     const expected = triangulateFillPolygons(flattenFillPolygons(polygons));
-    const {fills} = (content as any).result;
+    const {fills} = (content as any).parts[0].result;
     expect(Array.from(fills.triangles.indices)).toEqual(Array.from(expected.indices));
     expect(Array.from(fills.triangles.positions)).toEqual(Array.from(expected.positions));
   });

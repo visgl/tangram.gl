@@ -128,8 +128,8 @@ matches its contents; using `loaders-mlt` on an MVT archive is invalid.
 | Example | Acquisition | Decoder |
 | --- | --- | --- |
 | [OpenFreeMap MVT](/tangram.gl/examples/classic?scene=styles/loaders-mvt.yaml) | TileJSON/XYZ service | `loaders-mvt` |
-| [Protomaps PMTiles](/tangram.gl/examples/classic?scene=styles/loaders-pmtiles.yaml) | `tile_provider: loaders-pmtiles` | `loaders-mvt` (the example archive contains MVT) |
-| [MapLibre MLT](/tangram.gl/examples/classic?scene=styles/loaders-mlt.yaml) | XYZ MLT service | `loaders-mlt` |
+| [Protomaps PMTiles](/tangram.gl/examples/classic?scene=styles/loaders-pmtiles.yaml#15/43.769/11.256) | `tile_provider: loaders-pmtiles` | `loaders-mvt` (the example archive contains MVT) |
+| [MapLibre MLT](/tangram.gl/examples/classic?scene=styles/loaders-mlt.yaml#4/47/10) | XYZ MLT service | `loaders-mlt` |
 
 All three examples load the optional worker and use public demo data. Service
 availability, data schemas and licenses are independent of format support.

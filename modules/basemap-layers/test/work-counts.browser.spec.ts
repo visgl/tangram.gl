@@ -20,6 +20,13 @@ import BUDGETS from './work-counts.json';
 // that a change adds, not slower work. Fixed rules say what must never happen. Budgets in
 // `work-counts.json` are upper limits for each device and step. A change that raises a count must
 // change that file, so that the change shows in review.
+//
+// The number of tiles in one frame follows from the time that the frame before took (see
+// `TileResultQueue`). Each frame with new tiles also updates the layers that the tiles share. The
+// budgets of the zoom step are for one tile per frame, the most work.
+// In the cold step, the center tile often draws one frame before the others. On WebGPU, the text of
+// the other tiles then makes compute shaders and font atlas mipmaps in that second frame too: up to
+// 27 shaders, not 22. The budget is for the two frames.
 
 declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
 const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;

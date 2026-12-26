@@ -22,7 +22,7 @@ This structure lets us measure compatibility before changing runtime behavior:
 
 | Procedure | Production implementation | Candidate | Current result |
 | --- | --- | --- | --- |
-| Scene YAML | Tangram's `js-yaml` fork | `@loaders.gl/documents/yaml-loader` beta.8 | Classic scenes and flow merges match; timestamp and scientific scalar syntax still differ |
+| Scene YAML | `js-yaml` 5 with the value rules of Tangram scenes | `@loaders.gl/documents/yaml-loader` beta.8 | Classic scenes and flow merges match; timestamp and scientific scalar syntax still differ |
 | Vector tiles | `pbf` and `@mapbox/vector-tile` | `@loaders.gl/tiles/mvt-geojson-loader` beta.8 | Points, lines, polygons, extents, IDs and `parse_json` match; an authored `__tangram_layer` property is still overwritten by the candidate |
 | Archive loading | Optional worker provider | `@loaders.gl/tiles/pmtiles` beta.8 | Hermetic 16 KB PMTiles v3 fixture checks range requests, raw bytes, metadata, credits and both MVT decoders |
 | Web Mercator | `@math.gl/geospatial/web-mercator` plus Tangram meter adapter | Tangram projection formulas | Edge-domain round trips and tile selection match within numeric tolerance |

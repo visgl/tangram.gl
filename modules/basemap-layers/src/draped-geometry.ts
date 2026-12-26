@@ -16,6 +16,8 @@ type FlatPathState = {
   pathTesselator?: {get(name: string): ArrayLike<number> | null | undefined};
   subdivisionStep?: number;
   pathProjectionScale?: unknown;
+  /** The last viewport that kept the distances, if PathLayer did not see it. */
+  keptViewport?: unknown;
 };
 
 /** Whether all z values of the tessellated positions (x, y, z per vertex) are zero. */
@@ -62,26 +64,30 @@ export class DrapedPathLayer extends PathLayer {
    * changed. Every other change uses the PathLayer update.
    */
   shouldUpdateState(params: UpdateParameters<this>): boolean {
-    if (!super.shouldUpdateState(params)) {
-      return false;
-    }
     const {changeFlags} = params;
     const state = this.state as FlatPathState;
-    if (changeFlags.propsOrDataChanged || changeFlags.extensionsChanged || !this.keepsDashDistances() ||
-      state.subdivisionStep !== this.getSubdivisionStep()) {
-      return true;
+    // Test this first. PathLayer calculates the projection uniforms of the layer to compare its key.
+    if (!changeFlags.propsOrDataChanged && !changeFlags.extensionsChanged && this.keepsDashDistances() &&
+      state.subdivisionStep === this.getSubdivisionStep()) {
+      state.keptViewport = this.context.viewport;
+      return false;
     }
-    // Record the new viewport key. A later prop update then compares with this viewport and
-    // does not calculate the distances again for a viewport change that it did not see.
-    state.pathProjectionScale = (this as unknown as {getPathProjectionScale(viewport: unknown): unknown})
-      .getPathProjectionScale(this.context.viewport);
-    return false;
+    return super.shouldUpdateState(params);
   }
 
   updateState(params: UpdateParameters<this>) {
+    const state = this.state as FlatPathState;
+    if (state.keptViewport) {
+      // Record the key of the last viewport that kept the distances. PathLayer then does not
+      // calculate them again for a viewport change that it did not see.
+      if (this.keepsDashDistances()) {
+        state.pathProjectionScale = (this as unknown as {getPathProjectionScale(viewport: unknown): unknown})
+          .getPathProjectionScale(state.keptViewport);
+      }
+      state.keptViewport = undefined;
+    }
     super.updateState(params);
     const {changeFlags} = params;
-    const state = this.state as FlatPathState;
     state.mercatorUpdate = this.context.viewport instanceof WebMercatorViewport;
     if (state.flatPaths === undefined || changeFlags.dataChanged || changeFlags.propsChanged ||
       changeFlags.updateTriggersChanged || changeFlags.extensionsChanged) {

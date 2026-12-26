@@ -6,7 +6,7 @@ import {readFileSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {describe, expect, it} from 'vitest';
 import {MVTWriter} from '@loaders.gl/tiles/mvt/bundled';
-import {parseSceneYamlLegacy} from '../modules/tangram-renderer/src/procedures/scene-yaml-legacy.js';
+import {parseSceneYamlLegacy, safeLoad} from '../modules/tangram-renderer/src/procedures/scene-yaml-legacy.js';
 import {parseSceneYamlWithLoaders} from '../modules/tangram-renderer/src/procedures/scene-yaml-loaders.js';
 import {parseMvtWithLegacy} from '../modules/tangram-renderer/src/procedures/mvt-legacy.js';
 import {parseMvtWithLoaders} from '../modules/tangram-renderer/src/procedures/mvt-loaders.js';
@@ -19,6 +19,7 @@ import {
   unprojectMetersToLngLatWithMath
 } from '../modules/tangram-renderer/src/procedures/web-mercator-math.js';
 import Geo from '../modules/tangram-renderer/src/utils/geo.js';
+import mergeObjects from '../modules/tangram-renderer/src/utils/merge.js';
 
 const CLASSIC_EXAMPLES_DIRECTORY = join(process.cwd(), 'examples/classic');
 
@@ -74,6 +75,65 @@ describe('vis.gl procedure conformance', () => {
       expect(parseSceneYamlWithLoaders('value: 1e3\n')).toEqual({value: 1000});
       expect(parseSceneYamlLegacy('date: 2026-10-04\n')).toEqual({date: new Date('2026-10-04')});
       expect(parseSceneYamlWithLoaders('date: 2026-10-04\n')).toEqual({date: '2026-10-04'});
+    });
+  });
+
+  describe('scene value rules of the js-yaml 3.5.3 fork', () => {
+    it.each<[string, unknown]>([
+      // Filters compare feature text with these words.
+      ['yes', 'yes'],
+      ['no', 'no'],
+      ['on', 'on'],
+      ['off', 'off'],
+      ['True', true],
+      ['~', null],
+      ['', null],
+      ['012', 10],
+      ['0o14', '0o14'],
+      ['0b11', 3],
+      ['1_000', 1000],
+      ['1:30', 90],
+      ['1e4', '1e4'],
+      ['1.5e+3', 1500],
+      ['.5', 0.5],
+      ['1,000', '1,000'],
+      ["'#fff'", '#fff']
+    ])('reads %s', (source, value) => {
+      expect(parseSceneYamlLegacy(`value: ${source}\n`)).toEqual({value});
+    });
+
+    it('reads a negative fraction without a leading zero as a number', () => {
+      // The fork returned the text '-.5' for light directions such as this one.
+      expect(parseSceneYamlLegacy('direction: [0, 1, -.5]\n')).toEqual({direction: [0, 1, -0.5]});
+    });
+
+    it('merges a list of mappings and keeps local keys', () => {
+      const source = 'a: &a {width: 1, order: 1}\nb: &b {width: 2, color: red}\nc:\n  order: 3\n  <<: [*a, *b]\n';
+      expect(parseSceneYamlLegacy(source)).toMatchObject({c: {order: 3, width: 1, color: 'red'}});
+    });
+
+    it('accepts duplicate keys in a scene and rejects them by default', () => {
+      expect(parseSceneYamlLegacy('a: 1\na: 2\n')).toEqual({a: 2});
+      expect(() => safeLoad('a: 1\na: 2\n')).toThrow('duplicated mapping key');
+    });
+
+    it.each([
+      ['YAML', parseSceneYamlLegacy('__proto__: {polluted: 1}\nlayers: {__proto__: {polluted: 1}, water: {}}\n')],
+      ['JSON', JSON.parse('{"__proto__": {"polluted": 1}, "layers": {"__proto__": {"polluted": 1}, "water": {}}}')]
+    ])('does not change Object.prototype when it merges a %s scene', (_, scene) => {
+      try {
+        const merged = mergeObjects({}, scene as object);
+        expect(Object.prototype).not.toHaveProperty('polluted');
+        expect(merged).toEqual({layers: {water: {}}});
+      } finally {
+        Reflect.deleteProperty(Object.prototype, 'polluted');
+      }
+    });
+
+    it('returns no value for an empty source and rejects a second document', () => {
+      expect(parseSceneYamlLegacy('')).toBeUndefined();
+      expect(parseSceneYamlLegacy('# only a comment\n')).toBeUndefined();
+      expect(() => parseSceneYamlLegacy('a: 1\n---\nb: 2\n')).toThrow('single document');
     });
   });
 

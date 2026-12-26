@@ -6,6 +6,29 @@ Copyright (c) vis.gl contributors
 
 # What's new
 
+## 10.0.0 (in development)
+
+This line follows deck.gl 10. The packages are prereleases on npm, under the `beta` tag.
+For each `BasemapLayer` change, see [What's new in basemap-layers](./basemap-layers/whats-new.md).
+
+- The packages use deck.gl `10.0.0`, luma.gl `10.0.7`, math.gl `5.0.7` and loaders.gl
+  `5.0.11`. The deck.gl peer range is `~10.0.0`, so deck.gl patch releases are accepted.
+
+- `BasemapLayer` draws more of the MapLibre style specification: the root `terrain`,
+  `state` and `global-state` expressions, `text-translate`, `icon-translate`,
+  `fill-sort-key` and SDF icons with halos.
+
+- `BasemapLayer` draws on WebGPU as on WebGL for more styles: zoom-dependent paint, line
+  gradients and patterns, heatmaps, dashes, blur, halos and raster tile fades.
+
+- Basemaps in a map view are faster. Workers decode vector tiles and triangulate fills,
+  tiles share draws, and loaded tiles are built over several frames after a fast zoom.
+
+- `BasemapLayer` loads tiles with deck.gl `_Tile2DLayer` and loaders.gl `Tileset2D`.
+  `@deck.gl-community/layers` is no longer a peer dependency.
+
+- In projected views, basemap tiles end at the antimeridian.
+
 ## 1.0.0-alpha.0 — vis.gl integration line
 
 - `BasemapLayer` draws `fill-extrusion-pattern` on WebGL and WebGPU. The sprite

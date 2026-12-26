@@ -98,8 +98,10 @@ export function selectTerrainMeshResolution(grids: readonly TerrainHeightGrid[],
     pixelsPerGlobeUnit?: number;
     /** Prior dyadic resolution supplies a 20% coarsening deadband. */
     previousResolution?: number;
+    /** Finest resolution to select; default 64. The error is the one of the selected resolution. */
+    maximumResolution?: number;
 }): {resolution: number; projectedError: number; limited: boolean; complete: boolean} {
-    const target = options.targetPixels ?? 2, globeScale = options.pixelsPerGlobeUnit ?? 0;
+    const target = options.targetPixels ?? 2, globeScale = options.pixelsPerGlobeUnit ?? 0, maximum = options.maximumResolution ?? 64;
     if (![target, options.pixelsPerMeter, globeScale].every(Number.isFinite) || target <= 0 || options.pixelsPerMeter < 0 || globeScale < 0) throw new Error('Invalid projected terrain error scale');
     const envelopes = grids.map(measureTerrainError);
     // Canonical terrain averages touching-edge samples. Independent flat tiles
@@ -124,9 +126,9 @@ export function selectTerrainMeshResolution(grids: readonly TerrainHeightGrid[],
         const error = boundTerrainMeshError(envelope, resolution);
         return Math.max(error.heightError, includeSeams ? seamErrors[index] : 0) * options.pixelsPerMeter + error.globeCurvatureError * globeScale;
     }));
-    let resolution = options.previousResolution ?? 2;
+    let resolution = Math.min(options.previousResolution ?? 2, maximum);
     boundTerrainMeshError({minimumHeight: 0, maximumHeight: 0, eastSlope: 0, northSlope: 0, width: 1, height: 1, complete: true}, resolution);
-    while (resolution < 64 && errorAt(resolution) > target) resolution *= 2;
+    while (resolution * 2 <= maximum && errorAt(resolution) > target) resolution *= 2;
     while (resolution > 2 && errorAt(resolution / 2) < target * 0.8) resolution /= 2;
     // More vertices cannot reduce a conservative shared-edge uncertainty bound.
     const projectedError = errorAt(resolution, true), complete = envelopes.every(envelope => envelope.complete);

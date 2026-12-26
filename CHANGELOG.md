@@ -8,6 +8,45 @@ Copyright (c) 2013-2016 Brett Camper and Mapzen
 
 All notable changes to the Tangram layers packages are documented here.
 
+## 10.0.0-beta.2
+
+- Read scene files with `js-yaml` 5 from npm. Before, the renderer installed a
+  fork of version 3.5.3 from GitHub. Scene values keep their types, with two
+  exceptions. A fraction such as `-.5` is now a number, not text. A tab as
+  indentation is now an error.
+- Install `topojson-client` 3 from npm, not from a GitHub fork. With both changes, an
+  install of the packages needs no Git access.
+- Prepare the 3D buildings of `BasemapLayer` in the worker in projected views on
+  WebGL. The long pause in the first zoom of these views is shorter.
+- Use less GPU memory for the outlines of polygons in `BasemapLayer` map views on
+  WebGL: 38 bytes for each vertex, not 62.
+- Draw the center tile of `BasemapLayer` first more often on slow devices. There,
+  the other tiles now wait up to 2 seconds for it, not 0.5 seconds.
+
+## 10.0.0-beta.1
+
+- Align with deck.gl 10.0.0 and luma.gl 10.0.7. The peer ranges are now
+  `~10.0.0` for deck.gl and `~10.0.7` for luma.gl, so the packages accept
+  patch releases of both. Before, they accepted one exact version only.
+- Fix `BasemapLayer` in projected views at zoom 0: the ocean no longer covers
+  the land. Lines and polygons of tiles at the antimeridian now end there.
+- Fix `TangramLayer` maps that stopped before all tiles were shown. A label
+  task that must wait now requests a frame.
+- Add the `maximumResolution` option to `selectTerrainMeshResolution`, to limit
+  the detail of the terrain mesh.
+
+## 10.0.0-alpha.6
+
+- Make fast zooms smoother in `BasemapLayer`. Fast devices build loaded tiles
+  over several frames, and the main thread decodes fewer vector tiles again
+  after a zoom.
+- Fix fills on WebGPU in a map view: they now use the triangles from the fill
+  worker. Before, the main thread triangulated the same polygons again.
+- Shorten the first visit. Outline and line shape shaders project each point
+  one time, and on WebGPU the shader data tables are in storage buffers.
+- Do less work in each frame: place labels and check dash scales only when
+  needed, and set the step mode of outline attributes one time.
+
 ## 10.0.0-alpha.5
 
 - Fix `BasemapLayer` lines on WebGPU that used more than 16 inter-stage

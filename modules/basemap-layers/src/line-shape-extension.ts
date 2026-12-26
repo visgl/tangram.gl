@@ -72,9 +72,11 @@ in vec2 lineShape_cut;
     bool endVertex = positions.x > 0.0;
     // PathLayer has the previous, current and next points of this vertex. The segment's other
     // joint takes the point beyond the segment's other end.
-    vec3 otherPosition = endVertex
-      ? project_position(instanceLeftPositions, instanceLeftPositions64Low)
-      : project_position(instanceRightPositions, instanceRightPositions64Low);
+    // Select the inputs, not the calls: one inlined projection, not two.
+    vec3 otherPosition = project_position(
+      endVertex ? instanceLeftPositions : instanceRightPositions,
+      endVertex ? instanceLeftPositions64Low : instanceRightPositions64Low
+    );
     vec3 left = endVertex ? otherPosition : prevPosition;
     vec3 start = endVertex ? prevPosition : currPosition;
     vec3 end = endVertex ? currPosition : nextPosition;
@@ -306,9 +308,11 @@ float lineOffset_getCoverage(
   float lineOffset_halfWidth = width.x / (abs(instanceOffsets * 2.0) + 1.0);
   if (!path.billboard && lineOffset_halfWidth > 0.0) {
     bool endVertex = positions.x > 0.0;
-    vec3 otherPosition = endVertex
-      ? project_position(instanceLeftPositions, instanceLeftPositions64Low)
-      : project_position(instanceRightPositions, instanceRightPositions64Low);
+    // Select the inputs, not the calls: one inlined projection, not two.
+    vec3 otherPosition = project_position(
+      endVertex ? instanceLeftPositions : instanceRightPositions,
+      endVertex ? instanceLeftPositions64Low : instanceRightPositions64Low
+    );
     vec3 left = endVertex ? otherPosition : prevPosition;
     vec3 start = endVertex ? prevPosition : currPosition;
     vec3 end = endVertex ? currPosition : nextPosition;

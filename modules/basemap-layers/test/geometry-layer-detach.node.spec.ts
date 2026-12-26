@@ -321,7 +321,10 @@ describe('one-child geometry layers in the tree', () => {
     const update = vi.spyOn(Layer.prototype, '_update');
     tiles.release();
     await settle();
-    const updates = update.mock.calls.length;
+    // The time that each step takes sets how many update passes the arrival needs. The basemap
+    // layer updates once per pass, so the updates per pass do not change from run to run.
+    const passes = update.mock.contexts.filter(layer => layer instanceof BasemapLayer).length;
+    const updates = update.mock.calls.length / passes;
     update.mockRestore();
     const arrived = modelsOf();
     expect(arrived.size).toBeGreaterThan(panned.size);
@@ -332,6 +335,7 @@ describe('one-child geometry layers in the tree', () => {
         expect(next!.models[index], id).toBe(model);
       }
     }
+    expect(passes).toBeGreaterThan(0);
     expect(updates).toBeGreaterThan(0);
     // The tree of each mode, for the comparison below.
     (globalThis as any).__detachUpdates ??= {};
@@ -483,7 +487,8 @@ describe('geometry layers that stay in the tree', () => {
     const after = await mountCollectingErrors(true, {fetch});
     expect(before.errors.length).toBeGreaterThan(0);
     expect(before.errors.every(error => error.includes('StyledGeoJsonLayer'))).toBe(true);
-    expect(after.errors).toEqual(before.errors);
+    // The order of the errors follows the frames in which the tiles arrive, which depend on time.
+    expect([...after.errors].sort()).toEqual([...before.errors].sort());
     expect(after.drawing).toEqual(before.drawing);
     expect(after.drawing.length).toBeGreaterThan(10);
   });

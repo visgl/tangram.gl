@@ -194,6 +194,8 @@ export default class Scene {
     declare webgl_context_scope: SceneOptions['webGLContextScope'];
     /** Host notification used instead of an owned render loop. */
     declare redraw_callback: (() => void) | undefined;
+    /** Requests a frame for a waiting task. Its own function, because scenes can share a host callback. */
+    declare task_wait_listener: (() => void) | undefined;
     /** Whether classic shader state uses uniform blocks. */
     declare enable_uniform_buffers: boolean;
     /** Whether shader allocation is delegated to the device factory. */
@@ -429,6 +431,10 @@ export default class Scene {
         this.owns_gl = !this.external_gl && !this.portable_rendering;
         this.webgl_context_scope = options.webGLContextScope;
         this.redraw_callback = options.requestRedraw;
+        if (this.redraw_callback && !this.render_loop) {
+            this.task_wait_listener = () => this.redraw_callback?.();
+            Task.waitListeners.add(this.task_wait_listener);
+        }
         this.enable_uniform_buffers = options.enableUniformBuffers === true;
         this.device_shader_compilation = options.deviceShaderCompilation === true;
         this.uniform_buffer_factory = options.uniformBufferFactory;
@@ -573,6 +579,7 @@ export default class Scene {
         if (this.projectionTarget) WorkerBroker.removeTarget(this.projectionTarget);
         this.initialized = false;
         this.render_loop_stop = true; // schedule render loop to stop
+        if (this.task_wait_listener) Task.waitListeners.delete(this.task_wait_listener);
 
         this.destroyListeners();
         this.destroyFeatureSelection();

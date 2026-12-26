@@ -14,11 +14,58 @@ Copyright (c) vis.gl contributors
 Explore the runnable Tangram integrations. Each example is a first-class Docusaurus
 page, so the examples sidebar stays visible while you move between demos.
 
+## @tangram.gl/basemap-layers
+
+<div className="example-tile-grid">
+  <a className="example-tile" href="/tangram.gl/examples/basemap-layers/map-view">
+    <img className="example-tile__image" src="/tangram.gl/img/examples/basemap-map-view.webp" alt="" loading="eager" />
+    <span className="example-tile__eyebrow">BasemapLayer</span>
+    <strong>BasemapLayer</strong>
+    <span>Draw a MapLibre style with deck.gl layers in a MapView or a GlobeView.</span>
+  </a>
+  <a className="example-tile" href="/tangram.gl/examples/basemap-layers/split-view">
+    <img className="example-tile__image" src="/tangram.gl/img/examples/basemap-split-view.webp" alt="" loading="lazy" />
+    <span className="example-tile__eyebrow">BasemapLayer · MapLibre GL JS</span>
+    <strong>MapLibre comparison</strong>
+    <span>Compare BasemapLayer and MapLibre GL JS with the same style and camera.</span>
+  </a>
+  <a className="example-tile" href="/tangram.gl/examples/basemap-layers/draped-terrain">
+    <img className="example-tile__image" src="/tangram.gl/img/examples/basemap-draped-terrain.webp" alt="" loading="lazy" />
+    <span className="example-tile__eyebrow">BasemapLayer · terrain</span>
+    <strong>Draped on terrain</strong>
+    <span>Drape the basemap on a 3D terrain of land and seabed, with deck.gl data layers in the same depth buffer.</span>
+  </a>
+  <a className="example-tile" href="/tangram.gl/examples/basemap-layers/masked-by-data">
+    <img className="example-tile__image" src="/tangram.gl/img/examples/basemap-masked-by-data.webp" alt="" loading="lazy" />
+    <span className="example-tile__eyebrow">BasemapLayer · extension</span>
+    <strong>Basemap masked by data</strong>
+    <span>Mask, filter and restyle the basemap with a deck.gl data layer.</span>
+  </a>
+  <a className="example-tile" href="/tangram.gl/examples/basemap-layers/custom-projection">
+    <img className="example-tile__image" src="/tangram.gl/img/examples/basemap-custom-projection.webp" alt="" loading="lazy" />
+    <span className="example-tile__eyebrow">CustomProjectionView · experimental</span>
+    <strong>CustomProjectionView</strong>
+    <span>Draw the basemap in UTM, Conus Albers or south polar stereographic coordinates.</span>
+  </a>
+  <a className="example-tile" href="/tangram.gl/examples/basemap-layers/native-crs-raster">
+    <img className="example-tile__image" src="/tangram.gl/img/examples/basemap-native-crs-raster.webp" alt="" loading="lazy" />
+    <span className="example-tile__eyebrow">CustomProjectionView · experimental</span>
+    <strong>Native CRS raster</strong>
+    <span>Draw a Cloud Optimized GeoTIFF and the basemap in the coordinate reference system of the GeoTIFF.</span>
+  </a>
+  <a className="example-tile" href="/tangram.gl/examples/basemap-layers/terrain-contract">
+    <img className="example-tile__image" src="/tangram.gl/img/examples/basemap-terrain-queries.webp" alt="" loading="lazy" />
+    <span className="example-tile__eyebrow">Terrain queries · offline</span>
+    <strong>Terrain queries</strong>
+    <span>Compare the physical and the displayed terrain height on a small offline mesh.</span>
+  </a>
+</div>
+
 ## @tangram.gl/tangram-layers
 
 <div className="example-tile-grid">
   <a className="example-tile" href="/tangram.gl/examples/deck">
-    <img className="example-tile__image" src="/tangram.gl/img/examples/deck-mapview-perspective.webp" alt="" loading="eager" />
+    <img className="example-tile__image" src="/tangram.gl/img/examples/deck-mapview-perspective.webp" alt="" loading="lazy" />
     <span className="example-tile__eyebrow">TangramLayer</span>
     <strong>MapView perspective</strong>
     <span>deck.gl owns the pitched camera and supplies its matrices to the Tangram renderer.</span>
@@ -42,21 +89,25 @@ page, so the examples sidebar stays visible while you move between demos.
     <span>Explore Tangram from deck.gl’s ground-aware first-person camera.</span>
   </a>
   <a className="example-tile" href="/tangram.gl/examples/deck-projected">
+    <img className="example-tile__image" src="/tangram.gl/img/examples/deck-projected.webp" alt="" loading="lazy" />
     <span className="example-tile__eyebrow">OrthographicView · experimental</span>
     <strong>Projected basemaps</strong>
     <span>Worker-projected Equal Earth, Albers, equirectangular, Mercator and Web Mercator polygons and raster meshes.</span>
   </a>
   <a className="example-tile" href="/tangram.gl/examples/deck-terrain">
+    <img className="example-tile__image" src="/tangram.gl/img/examples/deck-terrain.webp" alt="" loading="lazy" />
     <span className="example-tile__eyebrow">Terrain reference · experimental</span>
     <strong>Mercator terrain</strong>
     <span>Mapterhorn elevation decoded by loaders.gl, rendered by deck.gl, with matching Tangram triangle queries.</span>
   </a>
   <a className="example-tile" href="/tangram.gl/examples/deck-globe-terrain">
+    <img className="example-tile__image" src="/tangram.gl/img/examples/deck-globe-terrain.webp" alt="" loading="lazy" />
     <span className="example-tile__eyebrow">GlobeView · experimental</span>
     <strong>Globe terrain</strong>
     <span>Displaced global Mapterhorn elevation with zoom-aware 100× relief and physical-meter picking.</span>
   </a>
   <a className="example-tile" href="/tangram.gl/examples/deck-first-person-terrain">
+    <img className="example-tile__image" src="/tangram.gl/img/examples/deck-first-person-terrain.webp" alt="" loading="lazy" />
     <span className="example-tile__eyebrow">FirstPersonView · experimental</span>
     <strong>FirstPerson terrain</strong>
     <span>Walk through loaded terrain with physical-height picking, bounded eye-centered streaming and a point-eye floor constraint.</span>
@@ -96,6 +147,7 @@ page, so the examples sidebar stays visible while you move between demos.
 
 <div className="example-tile-grid">
   <a className="example-tile" href="/tangram.gl/examples/classic?scene=styles/mapterhorn.yaml">
+    <img className="example-tile__image" src="/tangram.gl/img/examples/renderer-mapterhorn.webp" alt="" loading="lazy" />
     <span className="example-tile__eyebrow">WebGL 2 · terrain POC</span>
     <strong>Mapterhorn hillshade</strong>
     <span>Terrarium elevation tiles shaded on the GPU, with OpenFreeMap water, roads and places.</span>
@@ -212,16 +264,19 @@ add-on and public demo data sources.
 
 <div className="example-tile-grid example-tile-grid--compact">
   <a className="example-tile" href="/tangram.gl/examples/classic?scene=styles/loaders-mvt.yaml">
+    <img className="example-tile__image" src="/tangram.gl/img/examples/renderer-loaders-mvt.webp" alt="" loading="lazy" />
     <span className="example-tile__eyebrow">MVT · TileJSON</span>
     <strong>OpenFreeMap vector tiles</strong>
     <span>A direct MVT baseline from the keyless OpenFreeMap planet tiles.</span>
   </a>
-  <a className="example-tile" href="/tangram.gl/examples/classic?scene=styles/loaders-pmtiles.yaml">
+  <a className="example-tile" href="/tangram.gl/examples/classic?scene=styles/loaders-pmtiles.yaml#15/43.769/11.256">
+    <img className="example-tile__image" src="/tangram.gl/img/examples/renderer-loaders-pmtiles.webp" alt="" loading="lazy" />
     <span className="example-tile__eyebrow">MVT · PMTiles archive</span>
     <strong>Protomaps PMTiles</strong>
     <span>Load raw MVT tile bytes by Z/X/Y from one cloud-hosted archive.</span>
   </a>
-  <a className="example-tile" href="/tangram.gl/examples/classic?scene=styles/loaders-mlt.yaml">
+  <a className="example-tile" href="/tangram.gl/examples/classic?scene=styles/loaders-mlt.yaml#4/47/10">
+    <img className="example-tile__image" src="/tangram.gl/img/examples/renderer-loaders-mlt.webp" alt="" loading="lazy" />
     <span className="example-tile__eyebrow">MLT · Tile service</span>
     <strong>MapLibre Tile demo</strong>
     <span>Decode MapLibre's public MLT demo tiles with the optional worker.</span>

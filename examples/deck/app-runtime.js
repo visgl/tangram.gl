@@ -109,7 +109,7 @@ export function initializeDeckExample({
     },
     globe: {
       label: 'GlobeView — experimental',
-      view: new GlobeView({id: 'main', controller: true}),
+      view: new GlobeView({id: 'main', controller: true, resolution: 36}),
       initialViewState: {
         longitude: mapViewState.longitude,
         latitude: mapViewState.latitude,
@@ -156,8 +156,9 @@ export function initializeDeckExample({
     {name: 'San Francisco', coordinates: [-122.4194, 37.7749]}
   ];
 
-  const globePath = globeLandmarks.map((landmark) => landmark.coordinates);
-  globePath.push(globePath[0]);
+  // The route goes east around the globe, so longitudes after Tokyo continue past 180 degrees.
+  const [newYork, london, tokyo, sanFrancisco] = globeLandmarks.map((landmark) => landmark.coordinates);
+  const globePath = [newYork, london, tokyo, ...[sanFrancisco, newYork].map(([lng, lat]) => [lng + 360, lat])];
 
   const overlayParameters = {
     depthCompare: 'always',

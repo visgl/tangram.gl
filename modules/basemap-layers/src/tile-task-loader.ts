@@ -10,7 +10,7 @@ import {getFilterZoom} from './style-accessor';
 import type {ResolvedBasemapStyleLayer as BasemapStyleLayer} from './style-resolver';
 import {getBoundGlobalState} from './style-expression';
 import type {TileDecodeOptions} from './tile-decode';
-import {TileFeatures} from './tile-features';
+import {TileFeatures, type TileZoomLoader} from './tile-features';
 import {getTileFilterKey, TileFilters} from './tile-filter';
 import type {TileTaskFilterGroup} from './tile-task';
 
@@ -109,17 +109,28 @@ function isDrawnAtFilterZooms(styleLayer: BasemapStyleLayer, zooms: readonly num
 
 /**
  * The integer zooms at which the worker runs the filters for a tile of zoom `z`. With the style
- * zoom of the view when the tile was requested (`viewZoom`), the filter zoom of that view and the
- * next one: the tile draws first at that zoom, and then perhaps after a zoom in. Without it, the
- * tile's zoom and the next two. At other zooms the filters run on the main thread.
+ * zoom of the view when the tile was requested (`viewZoom`), the filter zoom of that view, the two
+ * before it and the three after it: during a fast zoom, a tile also draws in the place of tiles that
+ * have not loaded. Without it, the tile's zoom and the next two. At other zooms the filters run on the
+ * main thread.
+ *
+ * A tile of the source's last zoom (`isLastZoom`) stays for all higher zooms, and its
+ * detailed style layers select many more features. So that they do not delay its first draw, only
+ * the next zoom is in the list, and the worker runs the others later (see
+ * `TileFeatures.prepareForZoom`).
  */
-export function getTileFilterZooms(z: number, viewZoom?: number): number[] {
+export function getTileFilterZooms(z: number, viewZoom?: number, isLastZoom = false): number[] {
   if (viewZoom !== undefined && Number.isFinite(viewZoom)) {
     const zoom = getFilterZoom(viewZoom);
-    return [zoom, zoom + 1];
+    const minZoom = Math.max(0, zoom - 2);
+    const maxZoom = zoom + (isLastZoom ? 1 : 3);
+    return Array.from({length: maxZoom - minZoom + 1}, (_, index) => minZoom + index);
   }
   return [z, z + 1, z + 2];
 }
+
+/** The priority of a worker task for a later zoom: larger than the distance of any tile. */
+const PREPARE_PRIORITY = Number.MAX_VALUE;
 
 /** Whether the warning of `canSendToWorker` was given. */
 let warnedUncloneableOptions = false;
@@ -154,16 +165,18 @@ function canSendToWorker(mvt: TileDecodeOptions): boolean {
  */
 export async function loadTileWithTask(
   data: TileBytes,
-  styleLayers: readonly BasemapStyleLayer[],
+  getStyleLayers: () => readonly BasemapStyleLayer[],
   signal?: AbortSignal,
   getPriority?: () => number,
-  viewZoom?: number
+  {viewZoom, sourceMaxZoom}: {viewZoom?: number; sourceMaxZoom?: number} = {}
 ): Promise<TileFeatures | any[] | null> {
   const mvt = (data.options.mvt || {}) as TileDecodeOptions;
   const pool = data.bytes.byteLength > 0 && canSendToWorker(mvt) ? getTileTaskPool() : null;
   if (pool) {
-    const zooms = getTileFilterZooms(mvt.tileIndex?.z ?? 0, viewZoom);
-    const groups = getTileTaskGroups(styleLayers, zooms);
+    const z = mvt.tileIndex?.z ?? 0;
+    const isLastZoom = sourceMaxZoom === undefined || z >= sourceMaxZoom;
+    const zooms = getTileFilterZooms(z, viewZoom, isLastZoom);
+    const groups = getTileTaskGroups(getStyleLayers(), zooms);
     // The main thread keeps the bytes; the worker gets a copy.
     const result = await pool.run(
       () => ({bytes: data.bytes.slice(0), mvt, groups, zooms}),
@@ -174,7 +187,25 @@ export async function loadTileWithTask(
       return null;
     }
     if (result && !('error' in result)) {
-      return new TileFeatures(data.bytes, mvt, result);
+      const loadZooms: TileZoomLoader = async (nextZooms, skippedKeys, prepareSignal) => {
+        const nextGroups = getTileTaskGroups(getStyleLayers(), nextZooms).filter(
+          group => !skippedKeys.has(group.key)
+        );
+        const nextResult =
+          nextGroups.length > 0
+            ? await getTileTaskPool()?.run(
+                () => ({bytes: data.bytes.slice(0), mvt, groups: nextGroups, zooms: nextZooms}),
+                prepareSignal,
+                // After the tiles that have nothing to draw yet.
+                () => PREPARE_PRIORITY
+              )
+            : null;
+        return nextResult && !('error' in nextResult) ? nextResult : null;
+      };
+      return new TileFeatures(data.bytes, mvt, result, {
+        loadZooms: isLastZoom ? loadZooms : null,
+        maxZoom: zooms[zooms.length - 1]
+      });
     }
   }
   // Decoded as before. A tile that the decoder cannot read fails here, as before.

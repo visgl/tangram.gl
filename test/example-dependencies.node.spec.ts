@@ -36,17 +36,17 @@ const packageImports = collectPackageImports(new URL('../modules/tangram-layers/
 const webXRPackageImports = collectPackageImports(new URL('../modules/tangram-layers/src/experimental/webxr/index.ts', import.meta.url));
 const rendererPackage = JSON.parse(readFileSync(new URL('../modules/tangram-renderer/package.json', import.meta.url), 'utf8'));
 const mathVersion = rendererPackage.dependencies['@math.gl/core'];
-const lumaVersion = rendererPackage.dependencies['@luma.gl/core'].replace(/^\^/, '');
+const lumaVersion = rendererPackage.dependencies['@luma.gl/core'];
 
 test.each(globSync(['package.json', 'modules/*/package.json', 'examples/**/package.json', 'website/package.json'], {
   cwd: new URL('../', import.meta.url),
   exclude: ['**/node_modules/**']
-}))('%s pins the matching deck.gl rc.2 dependency stack', filename => {
+}))('%s pins the matching deck.gl 10.0.0 dependency stack', filename => {
   const manifest = JSON.parse(readFileSync(new URL(`../${filename}`, import.meta.url), 'utf8'));
   const versions = {
-    '@deck.gl/': '10.0.0-rc.2',
+    '@deck.gl/': '10.0.0',
     '@deck.gl-community/': '10.0.0-alpha.4',
-    '@luma.gl/': '10.0.6',
+    '@luma.gl/': '10.0.7',
     '@loaders.gl/': '5.0.11',
     '@math.gl/': '5.0.7'
   };
@@ -54,10 +54,10 @@ test.each(globSync(['package.json', 'modules/*/package.json', 'examples/**/packa
     for (const [name, version] of Object.entries(manifest[section] || {})) {
       for (const [scope, expected] of Object.entries(versions)) {
         if (!name.startsWith(scope)) continue;
-        // Published packages accept loaders.gl patch releases, as deck.gl does.
-        const publicLoadersRange =
-          scope === '@loaders.gl/' && filename.startsWith('modules/') && section !== 'devDependencies';
-        expect(version, `${filename}: ${section}.${name}`).toBe(publicLoadersRange ? `^${expected}` : expected);
+        // Published packages accept deck.gl, loaders.gl and luma.gl patch releases, as deck.gl does.
+        const isPublicRange = filename.startsWith('modules/') && section !== 'devDependencies';
+        const rangePrefix = isPublicRange ? {'@deck.gl/': '~', '@loaders.gl/': '^', '@luma.gl/': '~'}[scope] || '' : '';
+        expect(version, `${filename}: ${section}.${name}`).toBe(`${rangePrefix}${expected}`);
       }
     }
   }
@@ -71,7 +71,7 @@ test('renderer, layer peers and WebXR use one luma release, including the lazy W
     if (name.startsWith('@luma.gl/')) expect(version).toBe(lumaVersion);
   }
   for (const [name, version] of Object.entries(xrPackage.dependencies)) {
-    if (name.startsWith('@luma.gl/')) expect(version).toBe(lumaVersion);
+    if (name.startsWith('@luma.gl/')) expect(version).toBe(lumaVersion.replace(/^~/, ''));
   }
   const adapter = readFileSync(new URL('../examples/deck/app-runtime.js', import.meta.url), 'utf8');
   expect(adapter).toContain("from '@luma.gl/core/webgpu'");

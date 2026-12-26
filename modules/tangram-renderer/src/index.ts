@@ -42,12 +42,12 @@ import {
     WebMercatorVisibilityAdapter
 } from './scene/visibility_adapter';
 
-import yaml from 'js-yaml';
+import {safeLoad} from './procedures/scene-yaml-legacy';
 
 // Make some modules accessible for debugging
 const debug = {
     log,
-    yaml,
+    yaml: {safeLoad},
     Utils,
     Geo,
     Vector,

@@ -22,6 +22,10 @@ export default function mergeObjects<Destination extends object>(
     }
 
     for (const key in source) {
+      // Parsed scenes can have this key. A merge into it would change `Object.prototype`.
+      if (key === '__proto__') {
+        continue;
+      }
       const sourceRecord = source as MutableRecord;
       const value = sourceRecord[key];
 

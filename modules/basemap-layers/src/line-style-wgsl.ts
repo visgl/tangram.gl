@@ -35,6 +35,31 @@ function jointCutWGSL(name: string): string {
 }
 
 /**
+ * Projects the first `count` of these points: segment start, segment end, and the points before and
+ * after the segment.
+ *
+ * A GPU compiler inlines each projection call, and each copy makes the first visit slower: on Metal
+ * a street line pipeline needs 1.4 s with ten copies. A loop needs one copy, but the compiler
+ * unrolls a loop with a constant limit. The joint type is 0 or 1, but the compiler cannot know this.
+ */
+function projectPointsWGSL(name: string): string {
+  return /* wgsl */ `fn ${name}(p: Attributes, count: u32) -> array<vec3<f32>, 4> {
+  var points = array<vec3<f32>, 4>(
+    p.instanceStartPositions, p.instanceEndPositions, p.instanceLeftPositions, p.instanceRightPositions
+  );
+  var low = array<vec3<f32>, 4>(
+    p.instanceStartPositions64Low, p.instanceEndPositions64Low,
+    p.instanceLeftPositions64Low, p.instanceRightPositions64Low
+  );
+  let limit = count + u32(path.jointType < 0.0);
+  for (var i = 0u; i < limit; i++) {
+    points[i] = project_position_vec3_f64(points[i], low[i]);
+  }
+  return points;
+}`;
+}
+
+/**
  * Keep the cap extension out of the length that sets the dash phase. An offset path keeps its
  * cut in `lineOffsetWGSL`, so the cut of this plugin needs no inter-stage location there.
  */
@@ -48,6 +73,7 @@ struct LineShapeUniforms { squareCap: f32 };
 @group(0) @binding(auto) var<uniform> lineShape: LineShapeUniforms;
 
 ${jointCutWGSL('lineShape_cut')}
+${projectPointsWGSL('lineShape_projectPoints')}
 `,
       uniformTypes: {squareCap: 'f32'}
     },
@@ -63,8 +89,13 @@ ${jointCutWGSL('lineShape_cut')}
   let p = lineShape_input;
   let width = lineShape_width;
   if (path.billboard == 0 && width > 0.0) {
-    let start = project_position_vec3_f64(p.instanceStartPositions, p.instanceStartPositions64Low);
-    let end = project_position_vec3_f64(p.instanceEndPositions, p.instanceEndPositions64Low);
+#ifdef PATH_STYLE_OFFSET
+    let points = lineShape_projectPoints(p, 2u);
+#else
+    let points = lineShape_projectPoints(p, 4u);
+#endif
+    let start = points[0];
+    let end = points[1];
     let first = p.instanceTypes == 1.0 || p.instanceTypes == 3.0;
     let last = p.instanceTypes == 2.0 || p.instanceTypes == 3.0;
     let atEnd = p.positions.x > 0.0;
@@ -82,8 +113,8 @@ ${jointCutWGSL('lineShape_cut')}
       *position += project.viewProjectionMatrix * vec4<f32>(extension, 0.0);
     }
 #ifndef PATH_STYLE_OFFSET
-    let left = project_position_vec3_f64(p.instanceLeftPositions, p.instanceLeftPositions64Low);
-    let right = project_position_vec3_f64(p.instanceRightPositions, p.instanceRightPositions64Low);
+    let left = points[2];
+    let right = points[3];
     lineShape_distance = vec2<f32>(
       lineShape_cut(((start-left)*local).xy, segment, ((geometry.position.xyz-start)*local).xy / width, first),
       lineShape_cut(segment, ((right-end)*local).xy, ((geometry.position.xyz-end)*local).xy / width, last)
@@ -165,12 +196,15 @@ lineBlur_values = vec3<f32>(lineBlur.blur * project.devicePixelRatio, 0.0, 0.0);
   };
 }
 
-/** A negative gap encodes the row of the dash atlas and disables PathStyle's single interval. */
-export const lineDashWGSL: ShaderPlugin = {
+/**
+ * A negative gap encodes the row of the dash table and disables PathStyle's single interval.
+ * A row holds `rowLength` vectors: a header and two dash intervals in each other vector.
+ */
+export const createLineDashWGSL = (rowLength: number): ShaderPlugin => ({
   name: 'lineDash',
   module: {
     name: 'lineDash',
-    source: '@group(0) @binding(auto) var lineDash_patterns: texture_2d<u32>;'
+    source: '@group(0) @binding(auto) var<storage, read> lineDash_patterns: array<vec4<f32>>;'
   },
   injections: {
     // Reuse PathStyle's varyings. A dashed, offset path already uses all 16 locations.
@@ -196,7 +230,7 @@ export const lineDashWGSL: ShaderPlugin = {
   var nearest = period;
   var duty = 1.0;
   if (row >= 0 && period > 0.0) {
-    let header = bitcast<vec4<f32>>(textureLoad(lineDash_patterns, vec2<i32>(0, row), 0));
+    let header = lineDash_patterns[row * ${rowLength}];
     let scale = period / header.y;
     let phase = pathStyle_mod(along, period);
     let low = phase - 0.5 * filterWidth;
@@ -209,7 +243,7 @@ export const lineDashWGSL: ShaderPlugin = {
     var previous = 0.0;
     var caps = 0.0;
     for (var index = 0; index < i32(header.x); index++) {
-      let pair = bitcast<vec4<f32>>(textureLoad(lineDash_patterns, vec2<i32>(1 + index / 2, row), 0));
+      let pair = lineDash_patterns[row * ${rowLength} + 1 + index / 2];
       let interval = select(pair.xy, pair.zw, index % 2 == 1) * scale;
       let delta = vec2<f32>(interval.x - phase, phase - interval.y);
       if (rounded) {
@@ -255,7 +289,7 @@ export const lineDashWGSL: ShaderPlugin = {
 #endif
 `
   }
-};
+});
 
 /** Test the actual offset joins instead of the wider path that encloses the stroke. */
 export const lineOffsetWGSL: ShaderPlugin = {
@@ -267,6 +301,7 @@ struct LineOffsetUniforms { capRing: f32 };
 @group(0) @binding(auto) var<uniform> lineOffset: LineOffsetUniforms;
 
 ${jointCutWGSL('lineOffset_cut')}
+${projectPointsWGSL('lineOffset_projectPoints')}
 fn lineOffset_corner(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
   let scale = 1.0 + dot(a, b);
   let axis = select(a, (a + b) / max(scale, 0.000002), scale > 0.000002);
@@ -289,10 +324,11 @@ fn lineOffset_corner(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
   let center = 2.0 * instanceOffsets;
   let width = halfWidth / (abs(center) + 1.0);
   if (path.billboard == 0 && width > 0.0) {
-    let left = project_position_vec3_f64(p.instanceLeftPositions, p.instanceLeftPositions64Low);
-    let start = project_position_vec3_f64(p.instanceStartPositions, p.instanceStartPositions64Low);
-    let end = project_position_vec3_f64(p.instanceEndPositions, p.instanceEndPositions64Low);
-    let right = project_position_vec3_f64(p.instanceRightPositions, p.instanceRightPositions64Low);
+    let points = lineOffset_projectPoints(p, 4u);
+    let start = points[0];
+    let end = points[1];
+    let left = points[2];
+    let right = points[3];
     let rotation = project_needs_rotation(select(start, end, p.positions.x > 0.0));
     var local = mat3x3<f32>(1,0,0,0,1,0,0,0,1);
     if (rotation.needsRotation) { local = rotation.transform; }

@@ -10,10 +10,10 @@ Copyright (c) vis.gl contributors
 
 ```sh
 yarn add @tangram.gl/basemap-layers \
-  @deck.gl/core@10.0.0-rc.2 @deck.gl/layers@10.0.0-rc.2 \
-  @deck.gl/geo-layers@10.0.0-rc.2 @deck.gl/extensions@10.0.0-rc.2 \
-  @deck.gl/mesh-layers@10.0.0-rc.2 \
-  @luma.gl/core@10.0.6 @luma.gl/engine@10.0.6 \
+  @deck.gl/core@10.0.0 @deck.gl/layers@10.0.0 \
+  @deck.gl/geo-layers@10.0.0 @deck.gl/extensions@10.0.0 \
+  @deck.gl/mesh-layers@10.0.0 \
+  @luma.gl/core@10.0.7 @luma.gl/engine@10.0.7 \
   @loaders.gl/core@5.0.11
 ```
 
