@@ -91,7 +91,8 @@ function createDeck(layer: unknown, viewState: Record<string, number>): void {
     width: WIDTH,
     height: HEIGHT,
     useDevicePixels: false,
-    deviceProps: {adapters: [webgl2Adapter]},
+    deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
+    onDeviceInitialized: device => expect(device.type).toBe('webgl'),
     views: new MapView({id: 'map'}),
     viewState: viewState as any,
     layers: [layer as any],
@@ -189,5 +190,6 @@ describe('labels while the map rotates', () => {
     // Tiles came into view, and with them new label rows, while the view moved.
     expect(rowsChanged).toBeGreaterThan(0);
     expect(lost).toEqual([]);
-  }, 60_000);
+    // 180 frames, each read back in full. The coverage build in CI needs more than 60 s.
+  }, 120_000);
 });

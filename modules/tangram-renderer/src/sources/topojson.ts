@@ -6,7 +6,7 @@
 import DataSource from './data_source';
 import {GeoJSONSource, GeoJSONTileSource} from './geojson';
 
-import * as topojson from 'topojson-client';
+import {feature as toGeoJSONFeature} from 'topojson-client';
 
 type SourceConfig = Record<string, any>;
 
@@ -50,7 +50,7 @@ export class TopoJSONSource extends GeoJSONSource {
 }
 
 function getTopoJSONFeature (topology: any, object: any): any {
-    let feature = topojson.feature(topology, object);
+    let feature = toGeoJSONFeature(topology, object);
 
     // Convert single feature to a feature collection
     if (feature.type === 'Feature') {
@@ -59,7 +59,20 @@ function getTopoJSONFeature (topology: any, object: any): any {
             features: [feature]
         };
     }
+
+    // The converter can put one point array in several geometries, for example along a shared border.
+    // Tile sources transform points in place, so each geometry needs its own points.
+    for (const {geometry} of feature.features) {
+        if (geometry?.coordinates) {
+            geometry.coordinates = copyCoordinates(geometry.coordinates);
+        }
+    }
     return feature;
+}
+
+/** Copies a point, or nested arrays of points. */
+function copyCoordinates (coordinates: any[]): any[] {
+    return Array.isArray(coordinates[0]) ? coordinates.map(copyCoordinates) : coordinates.slice();
 }
 
 

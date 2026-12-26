@@ -11,7 +11,7 @@ scene:
 sources:
   map:
     type: MVT
-    url: https://demo-bucket.protomaps.com/v4.pmtiles
+    url: https://pmtiles.io/protomaps(vector)ODbL_firenze.pmtiles
     tile_provider: loaders-pmtiles
     decoder: loaders-mvt
     tile_size: 256

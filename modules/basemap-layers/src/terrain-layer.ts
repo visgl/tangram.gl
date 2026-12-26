@@ -4,7 +4,7 @@
 
 import type {FilterContext, Layer, LayersList, Viewport} from '@deck.gl/core';
 import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
-import {SharedTile2DLayer} from '@deck.gl-community/layers/geo-layers';
+import {_Tile2DLayer as Tile2DLayer} from '@deck.gl/geo-layers';
 import {SimpleMeshLayer} from '@deck.gl/mesh-layers';
 import {
   DemTileLayer,
@@ -14,7 +14,7 @@ import {
   type DemTileHeader,
   type DemTileLayerProps
 } from './hillshade-layer';
-import {basemapTilesetAdapter} from './projected-tileset';
+import {demAdapter} from './projected-tileset';
 import {isTerrainTileInCullRect} from './terrain-culling';
 import {isProjectedViewport, lngLatToMercatorWorld, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {type SourceTileBounds, WORLD_TILE_EXTENT} from './source-tiles';
@@ -420,6 +420,10 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     return (
       !this.isLoaded ||
       !view?.selectedTiles?.length ||
+      // All views share this layer. Any failed selection needs a surface under it.
+      Array.from(this.state.tilesetViews.values()).some(
+        current => current.selectedTiles?.some(tile => tile.contentState === 'failed')
+      ) ||
       Boolean(sourceBounds && !isWorldBounds(sourceBounds))
     );
   }
@@ -452,8 +456,8 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     const loaded = this.getLoadedDemTiles();
     // Only the meshes that the picked view draws: a cached tile of another zoom has other heights.
     const view = this.state.tilesetViews?.get(viewport.id || 'default');
-    const tiles = ((this.state.tileset?.tiles || []) as DemTileHeader[])
-      .filter(tile => tile.content && (!view || view.isTileVisible(tile as any)))
+    const tiles = (this.state.tileset?.tiles || [])
+      .filter(tile => tile.contentReady && tile.content && (!view || view.isTileVisible(tile)))
       .sort((a, b) => b.index.z - a.index.z)
       .map(tile => ({tile, mesh: this.getTileMesh(tile, tile.content as DemTile, loaded)}));
     let top = 1;
@@ -536,8 +540,8 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     const dem = props.data as DemTile | null;
     const tile = props.tile as DemTileHeader;
     const bbox = tile.bbox as TileBox;
-    // A tile without data, or one that failed to load, is flat, as in MapLibre GL JS: the
-    // basemap still shows there.
+    // The flat surface covers failures. A successful empty tile gets its own sea-level mesh.
+    if (tile.contentState === 'failed') return null;
     const mesh = dem
       ? this.getTileMesh(tile, dem)
       : createTerrainMesh(FLAT_DEM, bbox, 0, undefined, getMeshOrigin(tile.index.z, bbox));
@@ -550,10 +554,11 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
 }
 
 /** The tiles of the flat surface, selected as the tiles of the DEM source. */
-class FlatSurfaceTileLayer extends SharedTile2DLayer<null> {
+class FlatSurfaceTileLayer extends Tile2DLayer<null> {
   static layerName = 'FlatSurfaceTileLayer';
   static defaultProps = {
-    ...SharedTile2DLayer.defaultProps,
+    ...Tile2DLayer.defaultProps,
+    adapter: {type: 'object', value: demAdapter},
     // The tiles need no data.
     getTileData: {type: 'function', value: () => null}
   };
@@ -565,10 +570,6 @@ class FlatSurfaceTileLayer extends SharedTile2DLayer<null> {
       // Only the faces toward the camera: the far side of a globe does not show through.
       parameters: {depthWriteEnabled: false, depthCompare: 'less-equal', cullMode: 'back'}
     } as any);
-  }
-
-  _getTilesetOptions() {
-    return {...super._getTilesetOptions(), adapter: basemapTilesetAdapter};
   }
 }
 

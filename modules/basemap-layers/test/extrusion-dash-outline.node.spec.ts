@@ -366,7 +366,7 @@ describe('line-dasharray', () => {
     const [period, marker] = sublayer.props.getDashArray;
     expect(period).toBe(8);
     expect(getDashPattern(-marker - 1)).toEqual({
-      period: 8, intervals: [[0, 4], [6, 8]], dashLength: 6, merged: [6, 2]
+      period: 8, intervals: [[0, 4], [6, 8]], dashLength: 6
     });
     // A single length is all dash: a solid line.
     const single = renderStyleLayer({id: 'path', type: 'line', paint: {'line-dasharray': [3]}}, [
@@ -383,7 +383,7 @@ describe('line-dasharray', () => {
     const [period, marker] = sublayer.props.getDashArray;
     expect(period).toBe(10);
     expect(getDashPattern(-marker - 1)).toEqual({
-      period: 10, intervals: [[0, 4], [6, 8]], dashLength: 6, merged: [6, 4]
+      period: 10, intervals: [[0, 4], [6, 8]], dashLength: 6
     });
     expect(getDashArray(['2', 1, 1, 1])).toEqual([period, marker]);
   });
@@ -392,7 +392,7 @@ describe('line-dasharray', () => {
     const [period, marker] = getDashArray([0, 2]);
     expect(period).toBe(4);
     expect(getDashPattern(-marker - 1)).toEqual({
-      period: 4, intervals: [[0, 0]], dashLength: 0, merged: [0, 4]
+      period: 4, intervals: [[0, 0]], dashLength: 0
     });
   });
 
@@ -404,7 +404,7 @@ describe('line-dasharray', () => {
     expect(getDashArray([...pattern, 1])).toEqual([2 * (MAX_DASH_INTERVALS + 1), 4 * MAX_DASH_INTERVALS]);
   });
 
-  test('substitutes merged dashes on WebGPU, keeping scale and update triggers', () => {
+  test('keeps the dash atlas row on WebGPU, keeping scale and update triggers', () => {
     const [period, marker] = getDashArray([4, 1, 1, 1]);
     const extension = new LineDashExtension();
     const updateTriggers = {getDashArray: 15};
@@ -418,12 +418,12 @@ describe('line-dasharray', () => {
     expect(typeof webgpu.getDashArray).toBe('function');
     if (typeof webgpu.getDashArray === 'function') {
       const context = {index: 0, data: [], target: []};
-      expect(webgpu.getDashArray({dashed: true}, context)).toEqual([5, 2]);
+      expect(webgpu.getDashArray({dashed: true}, context)).toEqual([period / 2, marker]);
       expect(webgpu.getDashArray({dashed: false}, context)).toEqual([0, 0]);
     }
     expect(webgpu.updateTriggers).toEqual(updateTriggers);
     expect(extension.getSubLayerProps.call(composite('webgpu', [period, marker]), extension).getDashArray)
-      .toEqual([10, 4]);
+      .toEqual([period, marker]);
     expect(extension.getSubLayerProps.call(composite('webgl', accessor), extension).getDashArray)
       .toBe(accessor);
   });

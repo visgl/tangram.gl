@@ -36,28 +36,28 @@ const packageImports = collectPackageImports(new URL('../modules/tangram-layers/
 const webXRPackageImports = collectPackageImports(new URL('../modules/tangram-layers/src/experimental/webxr/index.ts', import.meta.url));
 const rendererPackage = JSON.parse(readFileSync(new URL('../modules/tangram-renderer/package.json', import.meta.url), 'utf8'));
 const mathVersion = rendererPackage.dependencies['@math.gl/core'];
-const lumaVersion = rendererPackage.dependencies['@luma.gl/core'].replace(/^\^/, '');
+const lumaVersion = rendererPackage.dependencies['@luma.gl/core'];
 
 test.each(globSync(['package.json', 'modules/*/package.json', 'examples/**/package.json', 'website/package.json'], {
   cwd: new URL('../', import.meta.url),
   exclude: ['**/node_modules/**']
-}))('%s pins the matching deck.gl alpha.3 dependency stack', filename => {
+}))('%s pins the matching deck.gl 10.0.0 dependency stack', filename => {
   const manifest = JSON.parse(readFileSync(new URL(`../${filename}`, import.meta.url), 'utf8'));
   const versions = {
-    '@deck.gl/': '10.0.0-alpha.3',
+    '@deck.gl/': '10.0.0',
     '@deck.gl-community/': '10.0.0-alpha.4',
-    '@luma.gl/': '10.0.0',
-    '@loaders.gl/': '5.0.3',
-    '@math.gl/': '5.0.5'
+    '@luma.gl/': '10.0.7',
+    '@loaders.gl/': '5.0.11',
+    '@math.gl/': '5.0.7'
   };
   for (const section of ['dependencies', 'devDependencies', 'peerDependencies']) {
     for (const [name, version] of Object.entries(manifest[section] || {})) {
       for (const [scope, expected] of Object.entries(versions)) {
         if (!name.startsWith(scope)) continue;
-        // Published packages accept loaders.gl patch releases, as deck.gl does.
-        const publicLoadersRange =
-          scope === '@loaders.gl/' && filename.startsWith('modules/') && section !== 'devDependencies';
-        expect(version, `${filename}: ${section}.${name}`).toBe(publicLoadersRange ? `^${expected}` : expected);
+        // Published packages accept deck.gl, loaders.gl and luma.gl patch releases, as deck.gl does.
+        const isPublicRange = filename.startsWith('modules/') && section !== 'devDependencies';
+        const rangePrefix = isPublicRange ? {'@deck.gl/': '~', '@loaders.gl/': '^', '@luma.gl/': '~'}[scope] || '' : '';
+        expect(version, `${filename}: ${section}.${name}`).toBe(`${rangePrefix}${expected}`);
       }
     }
   }
@@ -71,7 +71,7 @@ test('renderer, layer peers and WebXR use one luma release, including the lazy W
     if (name.startsWith('@luma.gl/')) expect(version).toBe(lumaVersion);
   }
   for (const [name, version] of Object.entries(xrPackage.dependencies)) {
-    if (name.startsWith('@luma.gl/')) expect(version).toBe(lumaVersion);
+    if (name.startsWith('@luma.gl/')) expect(version).toBe(lumaVersion.replace(/^~/, ''));
   }
   const adapter = readFileSync(new URL('../examples/deck/app-runtime.js', import.meta.url), 'utf8');
   expect(adapter).toContain("from '@luma.gl/core/webgpu'");
@@ -111,13 +111,11 @@ test('renderer loaders use one pinned stable v5 release and layer math peers mat
   expect(xrPackage.dependencies['@math.gl/core']).toBe(mathVersion);
 });
 
-test('community geo-layers shares luma, loaders and math runtimes with deck.gl', () => {
-  const deckRequire = createRequire(createRequire(new URL('../modules/basemap-layers/package.json', import.meta.url))
-    .resolve('@deck.gl/core'));
+test('basemap-layers shares the loaders.gl tileset and the math runtimes with deck.gl geo-layers', () => {
   const basemapRequire = createRequire(new URL('../modules/basemap-layers/package.json', import.meta.url));
-  const communityRequire = createRequire(basemapRequire.resolve('@deck.gl-community/layers/geo-layers'));
-  for (const entry of ['@luma.gl/shaders', '@loaders.gl/tiles/mvt', '@loaders.gl/raster', '@math.gl/core/matrix', '@math.gl/geospatial/web-mercator']) {
-    expect(communityRequire.resolve(entry)).toBe(deckRequire.resolve(entry));
+  const geoLayersRequire = createRequire(basemapRequire.resolve('@deck.gl/geo-layers'));
+  for (const entry of ['@loaders.gl/tiles/tileset-2d', '@loaders.gl/tiles/mvt', '@math.gl/core/matrix', '@math.gl/geospatial/web-mercator']) {
+    expect(basemapRequire.resolve(entry)).toBe(geoLayersRequire.resolve(entry));
   }
 });
 

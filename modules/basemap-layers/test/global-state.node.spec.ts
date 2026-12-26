@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {describe, expect, test} from 'vitest';
+import {getStyleSubLayers} from './geometry-layers';
 import {BasemapLayer} from '../src/basemap-layer';
 import {
   createGlobalStateCache,
@@ -221,7 +222,7 @@ function render(tileLayer: any, state?: any) {
     }
   };
   tileLayer.state.tileLayers.clear();
-  const layers: any[] = tileLayer.renderLayers();
+  const layers: any[] = getStyleSubLayers(tileLayer.renderLayers());
   return {state: tileLayer.state, layers};
 }
 
@@ -282,7 +283,7 @@ describe('BasemapLayer', () => {
   test('reads the global state in the filter of querySourceFeatures', () => {
     const carto = {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']};
     const visibleTiles: QueriedTile[] = [
-      {index: {x: 0, y: 0, z: 0}, isLoaded: true, content: [point('a'), point('b')]}
+      {index: {x: 0, y: 0, z: 0}, contentReady: true, content: [point('a'), point('b')]}
     ];
     const query = (globalState: Record<string, unknown> | null) => {
       const layer = new BasemapLayer({id: 'basemap', style: null, globalState} as any);
@@ -354,7 +355,7 @@ describe('a change of global state without a filter that reads it', () => {
     if (!state) {
       result.state.tileset.tiles[0].content = content;
       result.state.tileLayers.clear();
-      return {state: result.state, layers: tileLayer.renderLayers()};
+      return {state: result.state, layers: getStyleSubLayers(tileLayer.renderLayers())};
     }
     return result;
   }

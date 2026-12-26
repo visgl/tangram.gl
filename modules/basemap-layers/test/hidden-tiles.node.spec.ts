@@ -4,6 +4,7 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {describe, expect, test, vi} from 'vitest';
+import {getStyleSubLayers} from './geometry-layers';
 import {getBasemapLayers} from '../src/index.ts';
 
 const STYLE: any = {
@@ -32,7 +33,7 @@ function createTile(x: number, isVisible: boolean) {
     index: {x, y: 0, z: 12},
     bbox: {left: 0, top: 0, right: 1, bottom: 1},
     isVisible,
-    isLoaded: true,
+    isSettled: true,
     content: FEATURES
   };
 }
@@ -67,7 +68,7 @@ function createTileLayer(tiles: any[]) {
   /** Renders after a `renderSubLayers` update, which clears every tile's sublayers. */
   const renderAfterUpdate = () => {
     tileLayers.clear();
-    return layer.renderLayers();
+    return getStyleSubLayers(layer.renderLayers());
   };
   return {layer, renderSubLayers, renderAfterUpdate, layersOf};
 }
@@ -117,7 +118,7 @@ describe('hidden tiles', () => {
     const tiles = [tile];
     const {layer, renderSubLayers, renderAfterUpdate, layersOf} = createTileLayer(tiles);
     renderAfterUpdate();
-    // `reloadAll` drops the tile; deck.gl finalizes its sublayers. Later a new tile of the same id,
+    // The cache drops the tile; deck.gl finalizes its sublayers. Later a new tile of the same id,
     // hidden, takes its place.
     tiles.length = 0;
     layer.renderLayers();
@@ -144,7 +145,7 @@ describe('hidden tiles', () => {
     const tiles = [createTile(0, true)];
     const {renderSubLayers, renderAfterUpdate, layersOf} = createTileLayer(tiles);
     renderAfterUpdate();
-    // Between two renders, `reloadAll` drops the tile and a new, hidden one takes its id.
+    // Between two renders, the cache drops the tile and a new, hidden one takes its id.
     tiles[0] = createTile(0, false);
     renderSubLayers.mockClear();
     renderAfterUpdate();
@@ -185,17 +186,18 @@ describe('hidden tiles', () => {
   });
 
   test.each([
-    ['another tileset', (state: any) => (state.tileset = {tiles: state.tileset.tiles})],
-    ['a switch between a map and a globe', (state: any) => (state.geographic = !state.geographic)]
-  ])('%s drops the kept sublayers', (_, change) => {
+    'another tileset',
+    'a switch between a map and a globe'
+  ])('%s drops the kept sublayers', change => {
     const tile = createTile(0, true);
     const {layer, renderSubLayers, renderAfterUpdate, layersOf} = createTileLayer([tile]);
     renderAfterUpdate();
     tile.isVisible = false;
-    // The vector tile layer's own update: here it only makes the change.
+    layer.state.geographic = false;
+    if (change === 'a switch between a map and a globe') layer.context.viewport.projectionMode = 2;
     const parent = Object.getPrototypeOf(Object.getPrototypeOf(layer));
     const updateState = vi.spyOn(parent, 'updateState').mockImplementation(function (this: any) {
-      change(this.state);
+      if (change === 'another tileset') this.state.tileset = {tiles: this.state.tileset.tiles};
     });
     try {
       layer.updateState({props: layer.props, oldProps: layer.props, changeFlags: {}});
@@ -209,15 +211,10 @@ describe('hidden tiles', () => {
     expect(layersOf(tile)).toEqual([]);
   });
 
-  /**
-   * Updates the layer for a viewport of `projectionMode`, with `SharedMVTLayer`'s own update, which
-   * drops every tile's sublayers when the projection mode changes. The tileset update below it does
-   * nothing here.
-   */
+  /** Run the projection update without a tileset traversal. */
   function updateForProjectionMode(layer: any, projectionMode: number) {
     layer.context = {viewport: {zoom: 12, projectionMode}};
-    const sharedMVTLayer = Object.getPrototypeOf(Object.getPrototypeOf(layer));
-    const tileLayer = Object.getPrototypeOf(sharedMVTLayer);
+    const tileLayer = Object.getPrototypeOf(Object.getPrototypeOf(layer));
     const updateState = vi.spyOn(tileLayer, 'updateState').mockImplementation(() => {});
     try {
       layer.updateState({props: layer.props, oldProps: layer.props, changeFlags: {}});
@@ -249,7 +246,7 @@ describe('hidden tiles', () => {
     for (const projectionMode of [WEB_MERCATOR_AUTO_OFFSET, WEB_MERCATOR, WEB_MERCATOR_AUTO_OFFSET]) {
       renderSubLayers.mockClear();
       updateForProjectionMode(layer, projectionMode);
-      const drawn = layer.renderLayers();
+      const drawn = getStyleSubLayers(layer.renderLayers());
       // No tile is regenerated, and both tiles keep their sublayer instances in the layer tree:
       // deck.gl neither finalizes nor initializes a sublayer.
       expect(renderSubLayers.calls).toBe(0);

@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {SDF_ICON_WGSL_PATCHES, SdfIconExtension} from './sdf-icon-extension';
 import {LayerExtension, project} from '@deck.gl/core';
+import {IconLayer, _TextBackgroundLayer as TextBackgroundLayer} from '@deck.gl/layers';
 import type {Layer} from '@deck.gl/core';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
@@ -70,5 +72,65 @@ export class GlobeHorizonExtension extends LayerExtension {
       return {};
     }
     return {plugins: [globeHorizonModule]};
+  }
+}
+
+
+/**
+ * deck.gl tests the anchor before the position hook. Replace that test so an orthographic
+ * view keeps the full visible hemisphere. Perspective views keep the native test.
+ */
+export function withGlobeHorizonWGSL(source: string): string {
+  const test = 'project_globe_is_occluded(anchorCommon)';
+  if (!source.includes(test)) {
+    throw new Error('The WGSL billboard horizon test has changed');
+  }
+  return source.replace(test, 'label_isOccluded(anchorCommon)') + /* wgsl */ `
+fn label_isOccluded(anchor: vec3<f32>) -> bool {
+  let m = project.viewProjectionMatrix;
+  let w = vec3<f32>(m[0][3], m[1][3], m[2][3]);
+  if (project.projectionMode == PROJECTION_MODE_GLOBE && dot(w, w) == 0.0) {
+    let depth = vec3<f32>(m[0][2], m[1][2], m[2][2]);
+    return dot(anchor, depth) > 0.0;
+  }
+  return project_globe_is_occluded(anchor);
+}
+`;
+}
+
+/** Applies `patches` to a shader source, throwing if one does not match: deck.gl changed it. */
+export function patchIconShader(source: string, patches: [RegExp, string][]): string {
+  return patches.reduce((patched, [pattern, replacement]) => {
+    if (!pattern.test(patched)) {
+      throw new Error(`LabelIconLayer: the IconLayer shader no longer matches ${pattern}`);
+    }
+    return patched.replace(pattern, replacement);
+  }, source);
+}
+
+export class LabelIconLayer<DataT = unknown, ExtraProps extends {} = {}> extends IconLayer<DataT, ExtraProps> {
+  static layerName = 'LabelIconLayer';
+
+  getShaders() {
+    const shaders = super.getShaders();
+    if (this.context.device.type !== 'webgpu') {
+      return shaders;
+    }
+    let source = withGlobeHorizonWGSL(shaders.source);
+    if (this.props.extensions.some(extension => extension instanceof SdfIconExtension)) {
+      source = patchIconShader(source, SDF_ICON_WGSL_PATCHES);
+    }
+    return {...shaders, source};
+  }
+}
+
+export class LabelBackgroundLayer extends TextBackgroundLayer {
+  static layerName = 'LabelBackgroundLayer';
+
+  getShaders() {
+    const shaders = super.getShaders();
+    return this.context.device.type === 'webgpu'
+      ? {...shaders, source: withGlobeHorizonWGSL(shaders.source)}
+      : shaders;
   }
 }

@@ -7,6 +7,7 @@ import sampleTopoJSONResponse from './fixtures/sample-topojson-response.json';
 import {GeoJSONSource} from '../src/sources/geojson';
 import {TopoJSONSource} from '../src/sources/topojson';
 import {decodeMultiPolygon} from '../src/sources/mvt';
+import Geo from '../src/utils/geo';
 
 describe('renderer source normalization', () => {
   test('normalizes GeoJSON feature shapes into named layers', () => {
@@ -67,5 +68,45 @@ describe('renderer source normalization', () => {
     const polygon = decodeMultiPolygon({type: 'Polygon', coordinates: [[[0, 0], [4, 0], [4, 4], [0, 4]]] } as any);
     expect(polygon!.type).toBe('Polygon');
     expect(polygon!.coordinates).toHaveLength(1);
+  });
+
+  test('gives each TopoJSON geometry its own points', () => {
+    // Two squares share an arc, and the arcs have no quantization transform.
+    const topology = {
+      type: 'Topology',
+      arcs: [
+        [[1, 0], [1, 1]],
+        [[1, 1], [0, 1], [0, 0], [1, 0]],
+        [[1, 0], [2, 0], [2, 1], [1, 1]]
+      ],
+      objects: {
+        squares: {
+          type: 'GeometryCollection',
+          geometries: [
+            {type: 'Polygon', arcs: [[0, 1]]},
+            {type: 'Polygon', arcs: [[2, -1]]},
+            {type: 'MultiPolygon', arcs: [[[0, 1]], [[2, -1]]]},
+            // An arc of two points makes a ring that repeats its first point.
+            {type: 'Polygon', arcs: [[0]]},
+            {type: 'Point', coordinates: [5, 6]},
+            {type: null}
+          ]
+        }
+      }
+    };
+    const source = new TopoJSONSource({name: 'topojson', url: 'data.json'});
+    const {features} = source.toGeoJSON(topology);
+    const before = structuredClone(features);
+
+    const seen = new Set<number[]>();
+    for (const {geometry} of features) {
+      Geo.transformGeometry(geometry, coord => {
+        expect(seen.has(coord as number[])).toBe(false);
+        seen.add(coord as number[]);
+        coord[0] += 10;
+      });
+    }
+    expect(features[1].geometry.coordinates).toEqual([[[11, 0], [12, 0], [12, 1], [11, 1], [11, 0]]]);
+    expect(source.toGeoJSON(topology).features).toEqual(before);
   });
 });

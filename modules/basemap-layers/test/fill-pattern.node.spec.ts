@@ -8,6 +8,7 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {afterEach, describe, expect, test, vi} from 'vitest';
+import {getStyleSubLayers} from './geometry-layers';
 import {
   MAX_PATTERN_ATLAS_SIZE,
   bleedIntoTransparentPixels,
@@ -464,7 +465,7 @@ describe('fill-pattern in the style draw order', () => {
       tileLayers: new Map(),
       tileset: {tiles: [tile('a', 0), tile('b', 1)]}
     };
-    return tileLayer.renderLayers();
+    return getStyleSubLayers(tileLayer.renderLayers());
   }
 
   test('the per-sprite sublayers of each tile draw in style order, after the extrusion', () => {

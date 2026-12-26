@@ -8,6 +8,7 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {describe, expect, test, vi} from 'vitest';
+import {getStyleSubLayers} from './geometry-layers';
 import {testLayerAsync} from '@deck.gl/test-utils/vitest';
 import {
   DEFAULT_FILL_EXTRUSION_LIGHT,
@@ -387,8 +388,7 @@ describe('extrusionLighting on a mounted BasemapLayer', () => {
     });
     // The sublayers of the loaded tiles for one style layer (`renderSubLayers` output).
     const tileLayers = (layer: any, styleLayerId: string) =>
-      layer.context.layerManager
-        .getLayers()
+      getStyleSubLayers<any>(layer.context.layerManager.getLayers())
         .filter((sublayer: any) => sublayer.id.endsWith(JSON.stringify(styleLayerId)));
     const checks: string[] = [];
     const expectMode = (layer: any, mode: 'style' | 'deck') => {

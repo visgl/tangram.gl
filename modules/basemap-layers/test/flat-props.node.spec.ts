@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {SharedMVTLayer} from '@deck.gl-community/layers/geo-layers';
+import {StyledMVTLayer} from '../src/globe-layers';
 import {_GlobeViewport as GlobeViewport, log} from '@deck.gl/core';
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
@@ -33,8 +33,8 @@ function getDecodedLayers(layer: any): string[] {
   layer.updateSourceTilesets(STYLE);
   const tileset = layer.state.tilesets.get(SOURCES.tiles);
   let layers: string[] = [];
-  const spy = vi.spyOn(SharedMVTLayer.prototype, 'getTileData').mockImplementation(function (
-    this: SharedMVTLayer
+  const spy = vi.spyOn(StyledMVTLayer.prototype, 'getTileData').mockImplementation(function (
+    this: StyledMVTLayer
   ) {
     layers = (this.props.loadOptions as any)?.mvt?.layers;
     return Promise.resolve([]);

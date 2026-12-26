@@ -9,6 +9,7 @@
 import {Deck, OrthographicView} from '@deck.gl/core';
 import {TextLayer} from '@deck.gl/layers';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test} from 'vitest';
 import {
   LabelCharactersLayer,
@@ -17,6 +18,10 @@ import {
 } from '../src/label-text-layer';
 import {getLabelFontRenderer} from '../src/label-font-renderer';
 import {LabelPlacement, LabelPlacementExtension} from '../src/label-placement';
+
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
+const deviceProps = {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]};
 
 const WIDTH = 320;
 const HEIGHT = 64;
@@ -46,7 +51,8 @@ function renderPixels(layer: any, next?: any): Promise<Uint8ClampedArray> {
       width: WIDTH,
       height: HEIGHT,
       useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps,
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       views: new OrthographicView({id: 'text-test'}),
       initialViewState: {target: [0, 0, 0], zoom: 0},
       layers: [layer],
@@ -95,10 +101,12 @@ const PROPS = {
  * `TextLayer` with `LabelTextLayer`'s glyph layer, which antialiases edges as MapLibre GL JS: what
  * `LabelTextLayer` draws, but for its letter spacing, justification and shared font atlas texture.
  */
-function referenceTextLayer(props: Record<string, unknown>): any {
+function referenceTextLayer(props: typeof PROPS): any {
   return new TextLayer({
     id: 'text',
     ...props,
+    // Use the same packing order so that the pixel comparison includes identical mip samples.
+    characterSet: Array.from(props.data.map(row => row.text).join('')).sort(),
     // The glyphs of `LabelTextLayer`'s atlas keep their overhang: a default atlas would place them apart.
     _getFontRenderer: getLabelFontRenderer,
     _subLayerProps: {
@@ -200,7 +208,8 @@ describe('LabelTextLayer in the browser', () => {
         width: WIDTH * 2,
         height: HEIGHT,
         useDevicePixels: false,
-        deviceProps: {adapters: [webgl2Adapter]},
+        deviceProps,
+        onDeviceInitialized: device => expect(device.type).toBe(deviceType),
         views: [
           new OrthographicView({id: 'main', x: 0, width: WIDTH}),
           new OrthographicView({id: 'mini', x: WIDTH, width: WIDTH})
@@ -310,7 +319,8 @@ describe('LabelTextLayer in the browser', () => {
         width: WIDTH,
         height: HEIGHT,
         useDevicePixels: false,
-        deviceProps: {adapters: [webgl2Adapter]},
+        deviceProps,
+        onDeviceInitialized: device => expect(device.type).toBe(deviceType),
         views: new OrthographicView({id: 'text-test'}),
         viewState: {target: [0, 0, 0], zoom: 0},
         layers: [layer],
@@ -416,7 +426,8 @@ describe('LabelTextLayer in the browser', () => {
         width: WIDTH,
         height: HEIGHT,
         useDevicePixels: false,
-        deviceProps: {adapters: [webgl2Adapter]},
+        deviceProps,
+        onDeviceInitialized: device => expect(device.type).toBe(deviceType),
         views: new OrthographicView({id: 'text-test'}),
         viewState: {target: [0, 0, 0], zoom},
         layers: [layer],
@@ -462,6 +473,8 @@ describe('LabelTextLayer in the browser', () => {
     const props = {
       ...PROPS,
       pickable: true,
+      // Only straight text uses this offset. The glyph positions already include their offsets.
+      getPixelOffset: [0, HEIGHT * 2],
       getLineGlyphs: (d: any) => {
         const count = Array.from(d.text as string).length;
         const glyphs = new Float32Array(count * 4);
@@ -475,19 +488,42 @@ describe('LabelTextLayer in the browser', () => {
     const pixels = await renderPixels(new LabelTextLayer({id: 'text', ...props} as any));
     // Ink right of the middle; the left half of the straight label's box is empty.
     let inkRight = 0;
+    let inkX = -1;
     for (let y = 0; y < HEIGHT; y++) {
       for (let x = WIDTH / 2 + 20; x < WIDTH; x++) {
-        inkRight += pixels[(y * WIDTH + x) * 4 + 3] > 128 ? 1 : 0;
+        if (pixels[(y * WIDTH + x) * 4 + 3] > 128) {
+          inkRight++;
+          if (y === HEIGHT / 2) {
+            inkX = x;
+          }
+        }
       }
     }
     expect(inkRight).toBeGreaterThan(20);
-    const pick = (x: number) =>
-      (deck as any).pickObject({x, y: HEIGHT / 2, radius: 0})?.object ?? null;
-    expect(pick(WIDTH / 2 - 30)).toBe(null);
-    let picked = null;
-    for (let x = WIDTH / 2 + 20; x < WIDTH && !picked; x++) {
-      picked = pick(x);
-    }
-    expect(picked).toBe(props.data[0]);
+    const pick = async (x: number) =>
+      (await deck!.pickObjectAsync({x, y: HEIGHT / 2, radius: 0}))?.object ?? null;
+    expect(await pick(WIDTH / 2 - 30)).toBe(null);
+    expect(inkX).toBeGreaterThan(WIDTH / 2);
+    expect(await pick(inkX)).toBe(props.data[0]);
   });
+});
+
+test('packs the same glyphs at the same positions after opposite tile orders', async () => {
+  async function grow(first: string, family: string) {
+    const layer = (text: string) => new LabelTextLayer({
+      ...PROPS, id: 'order', fontFamily: family, data: [{position: [0, 0], text}]
+    } as any);
+    const final = layer('Z1A0');
+    const pixels = await renderPixels(layer(first), final);
+    const mapping = final.state.fontAtlasManager.mapping;
+    deck?.finalize();
+    parent?.remove();
+    return {mapping, pixels};
+  }
+  const left = await grow('Z1', 'sans-serif, order-left');
+  const right = await grow('A0', 'sans-serif, order-right');
+  expect(Object.keys(left.mapping!)).toHaveLength(4);
+  expect(left.mapping).toEqual(right.mapping);
+  expect(left.pixels.some(value => value > 0)).toBe(true);
+  expect(left.pixels).toEqual(right.pixels);
 });

@@ -131,8 +131,8 @@ Before cross-repository use, the harness gets two changes from the #975 review:
 - Add the module to the WebGL and WebGPU render matrix. Some effects have no WebGPU
   path today: hillshade, halo blur, line blur and extrusion lighting. The WebGPU
   tests record these gaps as known.
-- Keep `@deck.gl-community/layers` as a peer dependency at first. The package
-  uses its `SharedMVTLayer`, `SharedTileset2D` and `SharedTile2DLayer`.
+- The package draws its vector and `raster-dem` tiles with deck.gl `_Tile2DLayer`
+  and the loaders.gl `Tileset2D`. It does not need `@deck.gl-community/layers`.
 
 ### 3. Extract shared map services
 
@@ -156,7 +156,7 @@ These extractions can be prepared alongside the package move.
 ### 4. Merge the parts that overlap
 
 - Converge tile acquisition and residency behind shared contracts, evaluating
-  `TangramTileset2D` and `SharedTileset2D` against them. Preserve cancellation,
+  `TangramTileset2D` and the loaders.gl `Tileset2D` against them. Preserve cancellation,
   resource ownership and style-dependent mesh cache identities. This follows
   batch 7 of
   [the roadmap](./roadmap.md), "Parser and shared tileset production switches".
