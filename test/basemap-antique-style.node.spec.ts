@@ -11,6 +11,7 @@ import {
   ANTIQUE_STYLE_ASSETS,
   ASSET_PREFIX,
   ASSET_URLS,
+  FONT_LICENSE_URL,
   resolveAssetUrl
 } from '../examples/layers/basemap-antique-style/antique-assets';
 import {
@@ -20,6 +21,7 @@ import {
   getAntiqueStyle,
   saturateColor
 } from '../examples/layers/basemap-antique-style/antique-style';
+import {IMAGES} from '../examples/layers/basemap-antique-style/make-sprite.mjs';
 
 type SpriteIndex = Record<string, {x: number; y: number; width: number; height: number; pixelRatio: number}>;
 
@@ -70,7 +72,7 @@ describe('antique style', () => {
   });
 
   test('maps every asset to a file', () => {
-    for (const url of Object.values(ASSET_URLS)) {
+    for (const url of [...Object.values(ASSET_URLS), FONT_LICENSE_URL]) {
       expect(existsSync(fileURLToPath(url)), url).toBe(true);
     }
     expect(resolveAssetUrl(`${ASSET_PREFIX}sprite@2x.json`)).toBe(ASSET_URLS['sprite@2x.json']);
@@ -84,6 +86,22 @@ describe('antique style', () => {
 });
 
 describe('sprite patterns', () => {
+  test.each(Object.entries(IMAGES))('%s repeats exactly at its edges', (_name, {size, draw}) => {
+    const getAlphas = (x: number, y: number) => draw(x, y, 2).map(([, alpha]) => alpha);
+    let largest = 0;
+    for (let step = 0.25; step < size; step += 0.5) {
+      for (const [start, end] of [
+        [getAlphas(0, step), getAlphas(size, step)],
+        [getAlphas(step, 0), getAlphas(step, size)]
+      ]) {
+        start.forEach((alpha, index) => {
+          largest = Math.max(largest, Math.abs(alpha - end[index]));
+        });
+      }
+    }
+    expect(largest).toBeLessThan(1e-9);
+  });
+
   /** The mean color difference between two pixels of the sprite, over RGBA. */
   const difference = (png: PNG, a: [number, number], b: [number, number]) => {
     let sum = 0;

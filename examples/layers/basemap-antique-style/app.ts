@@ -16,7 +16,12 @@ import {BasemapLayer} from '@tangram.gl/basemap-layers';
 import {Map as MapLibreMap, getWorkerUrl, setWorkerUrl} from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import {EXAMPLE_PANEL_STYLE} from '../../utils/panel-theme';
-import {ANTIQUE_STYLE_ASSETS, createAssetFetch, resolveAssetUrl} from './antique-assets';
+import {
+  ANTIQUE_STYLE_ASSETS,
+  FONT_LICENSE_URL,
+  createAssetFetch,
+  resolveAssetUrl
+} from './antique-assets';
 import {DEFAULT_PAPER_PROPS, antiquePaper} from './antique-effect';
 import {getAntiquePalette, getAntiqueStyle} from './antique-style';
 
@@ -94,7 +99,8 @@ export function mountBasemapAntiqueStyleExample(container: HTMLElement): () => v
   attribution.style.cssText =
     'position:absolute;bottom:0;right:0;z-index:2;background:var(--menu-background);color:var(--menu-text);padding:2px 5px;font-size:11px;';
   attribution.innerHTML =
-    '<a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OpenFreeMap</a> · © <a href="https://www.openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>';
+    '<a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OpenFreeMap</a> · © <a href="https://www.openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> · <a target="_blank" rel="noreferrer">Font license</a>';
+  attribution.querySelector<HTMLAnchorElement>('a:last-child')!.href = FONT_LICENSE_URL;
   for (const link of attribution.querySelectorAll('a')) link.style.color = 'inherit';
   deckPane.appendChild(attribution);
 
@@ -227,6 +233,8 @@ export function mountBasemapAntiqueStyleExample(container: HTMLElement): () => v
         style,
         center: [viewState.longitude, viewState.latitude],
         zoom: viewState.zoom,
+        bearing: viewState.bearing,
+        pitch: viewState.pitch,
         attributionControl: {compact: true},
         transformRequest: url => ({url: resolveAssetUrl(url)})
       });

@@ -8,6 +8,7 @@
 // drawing at twice the resolution. A seeded random generator makes the output repeatable.
 
 import {mkdirSync, writeFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
 import {PNG} from 'pngjs';
 
 const OUTPUT = new URL('./assets/', import.meta.url);
@@ -66,7 +67,7 @@ const WHITE = hex('#fff6dc');
  * layers of a pixel, bottom first, as `[rgb, alpha]` pairs. `x` and `y` are in pixels of
  * the pixel ratio 1 image, so a drawing has the same shapes at each pixel ratio.
  */
-const IMAGES = {
+export const IMAGES = {
   // Paper: low-frequency blotches and fine fibres, as a light brown tint over the background color.
   paper: {
     size: 128,
@@ -79,7 +80,7 @@ const IMAGES = {
         const v = y / 128;
         const blotch = 0.55 * blotches[0](u, v) + 0.3 * blotches[1](u, v) + 0.15 * blotches[2](u, v);
         const stain = 0.03 + 0.13 * clamp01((blotch - 0.45) / 0.3);
-        const fibre = clamp01((fibres(u * 0.5 + v, v * 2) - 0.72) * 2.5) * 0.06;
+        const fibre = clamp01((fibres(u + v, v * 2) - 0.72) * 2.5) * 0.06;
         const speck = (grain(u, v) - 0.5) * 0.08;
         return [
           [BROWN, clamp01(stain + fibre + Math.max(0, speck))],
@@ -203,6 +204,9 @@ function writeSprite(pixelRatio) {
   writeFileSync(new URL(`sprite${suffix}.json`, OUTPUT), `${JSON.stringify(index, null, 2)}\n`);
 }
 
-mkdirSync(OUTPUT, {recursive: true});
-writeSprite(1);
-writeSprite(2);
+// Write the files only when this file runs as a script, not when a test imports the drawings.
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  mkdirSync(OUTPUT, {recursive: true});
+  writeSprite(1);
+  writeSprite(2);
+}

@@ -38,6 +38,9 @@ export const ASSET_URLS: Record<string, string> = {
   ).href
 };
 
+/** The license of the glyphs. It must be published together with them. */
+export const FONT_LICENSE_URL = new URL('./assets/glyphs/OFL.txt', import.meta.url).href;
+
 /**
  * The URL to load for a URL of the style. Returns other URLs unchanged. A glyph range that the
  * example does not include resolves to an empty range, so its characters draw nothing, as with a
