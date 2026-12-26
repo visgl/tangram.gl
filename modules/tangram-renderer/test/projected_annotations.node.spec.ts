@@ -223,3 +223,26 @@ test('labels of one mesh share one data view, and labels off screen stay hidden'
         expect(data.getInt16(index * source.length + 18, true), `label ${index + 1}`).toBe(index % 2 ? 1 : 0);
     }
 });
+
+test.each([{name: 'one-way', parentLink: undefined}, {name: 'reciprocal', parentLink: 2}])(
+    'a $name link to a label off screen hides the child until both are on screen', ({parentLink}) => {
+    const parent = tile(1, 1.5, {linked: parentLink});
+    const child = tile(2, 0, {linked: 1});
+    layoutProjectedAnnotations([parent, child], frame());
+    expect(mask(parent)).toEqual([0, 0, 0, 0]);
+    expect(mask(child)).toEqual([0, 0, 0, 0]);
+    // A pan brings both labels to the screen.
+    layoutProjectedAnnotations([parent, child], frame(undefined, -0.75));
+    expect(mask(parent)).toEqual([1, 1, 1, 1]);
+    expect(mask(child)).toEqual([1, 1, 1, 1]);
+});
+
+test('a child off screen still places its parent before a label with a lower rank', () => {
+    const child = tile(1, 5, {linked: 3});
+    const rival = tile(2);
+    const parent = tile(3);
+    layoutProjectedAnnotations([child, rival, parent], frame());
+    expect(mask(child)).toEqual([0, 0, 0, 0]);
+    expect(mask(rival)).toEqual([0, 0, 0, 0]);
+    expect(mask(parent)).toEqual([1, 1, 1, 1]);
+});
