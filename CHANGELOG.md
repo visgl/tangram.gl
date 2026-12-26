@@ -8,6 +8,13 @@ Copyright (c) 2013-2016 Brett Camper and Mapzen
 
 All notable changes to the Tangram layers packages are documented here.
 
+## Unreleased
+
+- Read scene files with `js-yaml` 5 from npm. Before, the renderer installed a
+  fork of version 3.5.3 from GitHub. Scene values keep their types, with two
+  exceptions. A fraction such as `-.5` is now a number, not text. A tab as
+  indentation is now an error.
+
 ## 10.0.0-beta.1
 
 - Align with deck.gl 10.0.0 and luma.gl 10.0.7. The peer ranges are now
