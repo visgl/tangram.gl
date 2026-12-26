@@ -181,3 +181,45 @@ test('large authored padding indexes only visible cells while retaining conserva
     layoutProjectedAnnotations([padded, other], frame());
     expect(mask(other)).toEqual([0, 0, 0, 0]);
 });
+
+test('labels of one mesh share one data view, and labels off screen stay hidden', () => {
+    const value = tile(1);
+    const mesh = value.meshes.points[0];
+    const source = mesh.vertex_data!;
+    const count = 50;
+    const vertices = new Uint8Array(source.length * count);
+    const labels: NonNullable<LabelMesh['labels']> = {};
+    for (let index = 0; index < count; index++) {
+        const start = index * source.length;
+        vertices.set(source, start);
+        // One label at the center of the screen, then one off screen, and so on.
+        const data = new DataView(vertices.buffer, start, source.length);
+        for (let vertex = 0; vertex < 4; vertex++) data.setFloat32(vertex * 24, index % 2 ? 5 : 0, true);
+        const label = Object.values(tile(index + 1, 0, {collide: false}).meshes.points[0].labels!)[0];
+        labels[index + 1] = {...label, ranges: [[start, 4]]};
+    }
+    mesh.vertex_data = vertices;
+    mesh.labels = labels;
+    let views = 0;
+    vi.stubGlobal('DataView', new Proxy(DataView, {
+        construct(target, parameters: ConstructorParameters<typeof DataView>) {
+            views++;
+            return new target(...parameters);
+        }
+    }));
+    try {
+        layoutProjectedAnnotations([value], frame());
+    } finally {
+        vi.unstubAllGlobals();
+    }
+    expect(views).toBe(1);
+    const data = new DataView(vertices.buffer);
+    for (let index = 0; index < count; index++) {
+        expect(data.getInt16(index * source.length + 18, true), `label ${index + 1}`).toBe(index % 2 ? 0 : 1);
+    }
+    // A pan brings the other labels to the screen.
+    layoutProjectedAnnotations([value], frame(undefined, -5));
+    for (let index = 0; index < count; index++) {
+        expect(data.getInt16(index * source.length + 18, true), `label ${index + 1}`).toBe(index % 2 ? 1 : 0);
+    }
+});
