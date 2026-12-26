@@ -30,6 +30,7 @@ import {bindStyleGlobalState} from './style-expression';
 import {
   CompositeLayer,
   log,
+  type Color,
   type DefaultProps,
   type FilterContext,
   type GetPickingInfoParams,
@@ -234,6 +235,11 @@ export type BasemapLayerProps = {
    * sky; add `sky: {}` to the style to draw the default sky and atmosphere.
    */
   atmosphere?: boolean;
+  /**
+   * Colors the globe's north-pole cap with RGB or RGBA channels from 0 to 255. An omitted alpha
+   * defaults to 255. The default `null` uses a guess from the style.
+   */
+  poleColor?: Color | null;
   /**
    * Which lights shade the style's `fill-extrusion` layers. `'style'` (default): the style's
    * `light`, as MapLibre GL JS does. `'deck'`: the deck.gl lights of a `LightingEffect`, as the
@@ -504,10 +510,13 @@ type BasemapLayerState = {
   styleConfig: {
     labels: unknown;
     atmosphere: unknown;
+    poleColor: Color | null;
     globe: unknown;
-    value: {config: Required<BasemapGlobeConfig>};
+    value: BasemapStyleConfig;
   } | null;
 };
+
+type BasemapStyleConfig = {config: Required<BasemapGlobeConfig>; poleColor: Color | null};
 
 /**
  * A deck.gl {@link CompositeLayer} that loads a style document and renders the
@@ -529,6 +538,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     globalState: {type: 'object', value: null, compare: 1},
     labels: true,
     atmosphere: false,
+    poleColor: {type: 'color', value: null, optional: true},
     extrusionLighting: 'style',
     globe: null,
     style: null,
@@ -653,17 +663,17 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
   }
 
   /**
-   * The drawing toggles of the props, in the `{config}` form of the basemap helpers: `labels` and
-   * `atmosphere`, with the fields of the deprecated `globe.config` over them. The object keeps
-   * its identity while these props do not change.
+   * The drawing options for the basemap helpers. The deprecated `globe.config` overrides the
+   * drawing toggles. The object keeps its identity while its inputs do not change.
    */
-  getStyleConfig(): {config: Required<BasemapGlobeConfig>} {
-    const {labels, atmosphere, globe} = this.props;
+  getStyleConfig(): BasemapStyleConfig {
+    const {labels, atmosphere, poleColor, globe} = this.props;
     const cached = this.state?.styleConfig;
     if (
       cached &&
       cached.labels === labels &&
       cached.atmosphere === atmosphere &&
+      cached.poleColor === poleColor &&
       cached.globe === globe
     ) {
       return cached.value;
@@ -681,9 +691,9 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         }
       }
     }
-    const value = {config};
+    const value = {config, poleColor};
     if (this.state) {
-      this.state.styleConfig = {labels, atmosphere, globe, value};
+      this.state.styleConfig = {labels, atmosphere, poleColor, globe, value};
     }
     return value;
   }
@@ -1538,6 +1548,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     this.state.zoomKey = this.getZoomKey(resolvedStyle, viewport);
 
     const insertLayers = this.getValidInsertions(styleWithSourceData);
+    const styleConfig = this.getStyleConfig();
     const layers = getBasemapLayers({
       insertLayers,
       idPrefix: this.props.id,
@@ -1545,7 +1556,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       pickable: this.props.pickable,
       extrusionLighting: this.props.extrusionLighting,
       mode: this.getDrawMode(viewport),
-      globe: this.getStyleConfig(),
+      globe: styleConfig,
+      poleColor: styleConfig.poleColor,
       styleDefinition: resolvedStyle,
       zoom,
       loadOptions: this.props.loadOptions,
