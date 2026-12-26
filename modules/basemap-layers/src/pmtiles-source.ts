@@ -20,7 +20,12 @@ const TILE_TYPES: Record<number, {sourceTypes: string[]; mimeType: string; name:
   [TileType.Png]: {sourceTypes: ['raster', 'raster-dem'], mimeType: 'image/png', name: 'PNG'},
   [TileType.Jpeg]: {sourceTypes: ['raster', 'raster-dem'], mimeType: 'image/jpeg', name: 'JPEG'},
   [TileType.Webp]: {sourceTypes: ['raster', 'raster-dem'], mimeType: 'image/webp', name: 'WebP'},
-  [TileType.Avif]: {sourceTypes: ['raster', 'raster-dem'], mimeType: 'image/avif', name: 'AVIF'}
+  [TileType.Avif]: {sourceTypes: ['raster', 'raster-dem'], mimeType: 'image/avif', name: 'AVIF'},
+  [TileType.Mlt]: {
+    sourceTypes: ['vector'],
+    mimeType: 'application/vnd.maplibre-tile',
+    name: 'MLT'
+  }
 };
 
 /** Tile and directory compressions that the archive reader decompresses. */
@@ -196,7 +201,8 @@ function getArchive(url: string, loadOptions: BasemapLoadOptions | undefined): P
 
 /**
  * The source fields of an archive, read from its header, as MapLibre GL JS's `pmtiles` protocol
- * makes them: a tile template, `minzoom`, `maxzoom` and `bounds`. Throws if the archive cannot be
+ * makes them: a tile template, `minzoom`, `maxzoom` and `bounds`, and `encoding: "mlt"` for an
+ * archive of MapLibre Tiles. Throws if the archive cannot be
  * read, or if its tiles are not of a type that a `sourceType` source draws, or are compressed with
  * a method other than gzip.
  */
@@ -224,7 +230,9 @@ export async function getPMTilesSourceFields(
     tiles: [getPMTilesTileTemplate(archiveUrl)],
     minzoom: header.minZoom,
     maxzoom: header.maxZoom,
-    bounds: [header.minLon, header.minLat, header.maxLon, header.maxLat]
+    bounds: [header.minLon, header.minLat, header.maxLon, header.maxLat],
+    // An archive of MapLibre Tiles needs the MLT loader, as `encoding: "mlt"` selects it
+    ...(header.tileType === TileType.Mlt ? {encoding: 'mlt'} : {})
   };
 }
 
