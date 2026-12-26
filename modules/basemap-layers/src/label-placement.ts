@@ -8,7 +8,9 @@
 
 import {LayerExtension} from '@deck.gl/core';
 import type {Layer, Viewport} from '@deck.gl/core';
-import type {Device, Texture} from '@luma.gl/core';
+import type {Device} from '@luma.gl/core';
+import {createDataTable, writeDataTable} from './data-table';
+import type {DataTable} from './data-table';
 import type {ShaderPlugin} from '@luma.gl/shaders';
 import {GridIndex, type OverlapMode} from './grid-index';
 
@@ -26,6 +28,12 @@ const PLACEMENT_CELL_SIZE = 25;
  * `fadeDuration`. The view the map comes to rest in is always placed.
  */
 export const DEFAULT_PLACEMENT_INTERVAL = 300;
+
+/**
+ * The view is at rest when it stays the same for this time, in ms. One unchanged frame is not
+ * enough: on a display that is faster than the input, every second frame of a pan is unchanged.
+ */
+const PLACEMENT_REST_DELAY = 100;
 
 /**
  * A symbol part's collision shape in grid pixels (screen pixels moved by
@@ -227,7 +235,7 @@ export interface PlacementLayer {
     slotBase: number,
     out: PlacementSymbol[]
   ): SymbolPlacementRules | null;
-  /** Requests another frame, while a placement waits for the throttle. */
+  /** Requests a frame, for a placement that waited until the view rests. */
   setNeedsRedraw(): void;
   /**
    * The deck layer the layer is drawn under (its topmost parent, or itself), and the deck's layers
@@ -257,8 +265,10 @@ type PlacementLayerState = {
 type ViewPlacement = {
   /** Four bytes per slot (an RGBA texel): text, then icon visibility (0 or 255). */
   values: Uint8Array;
-  texture: Texture | null;
-  /** Whether `values` changed since they were written to the texture. */
+  table: DataTable | null;
+  /** The rows of `TABLE_WIDTH` slots that `table` holds. */
+  tableHeight: number;
+  /** Whether `values` changed since they were written to the table. */
   dirty: boolean;
   viewport: Viewport | null;
   revision: string;
@@ -271,17 +281,21 @@ type ViewPlacement = {
   frame: number;
   frameViewport: Viewport | null;
   lastViewport: Viewport | null;
+  /** The time of the last frame that changed the view. */
+  movedAt: number;
+  /** The timer of the frame that places the view when it rests, while its placement waits. */
+  frameTimer?: ReturnType<typeof setTimeout>;
   /** The anchor each symbol with variable anchors had its text placed at (see `textAnchors`). */
   anchors: WeakMap<object, number>;
 };
 
-/** The width of the visibility textures, in slots. */
-const TEXTURE_WIDTH = 1024;
+/** The width of the visibility tables, in slots. */
+const TABLE_WIDTH = 1024;
 
 /**
  * Places the symbols of every registered label layer together, as MapLibre GL JS's `Placement`:
  * greedily, style layers from the top down, each against the symbols placed before it in a grid
- * over the viewport. Each symbol's text and icon visibility is written to a texture that the label
+ * over the viewport. Each symbol's text and icon visibility is written to a table that the label
  * sublayers read (`LabelPlacementExtension`), one per viewport id. Placement runs from the label
  * sublayers' draw: at most every `interval` ms while the view keeps moving, and at once when the
  * view is at rest and the labels or the view changed since the last placement.
@@ -347,7 +361,7 @@ export class LabelPlacement {
 
   /**
    * The first `count` slots that no layer but `growing` uses, past the last layer's slots when no
-   * gap between them is enough. The textures grow to hold them, keeping every slot's visibility.
+   * gap between them is enough. The tables grow to hold them, keeping every slot's visibility.
    */
   private allocate(count: number, growing: PlacementLayer): number {
     const used = [...this.layers]
@@ -361,7 +375,7 @@ export class LabelPlacement {
       }
       base = Math.max(base, end);
     }
-    let capacity = Math.max(this.capacity, TEXTURE_WIDTH);
+    let capacity = Math.max(this.capacity, TABLE_WIDTH);
     while (capacity < base + count) {
       capacity *= 2;
     }
@@ -381,8 +395,9 @@ export class LabelPlacement {
     let view = this.views.get(viewport.id);
     if (!view) {
       view = {
-        values: new Uint8Array(Math.max(this.capacity, TEXTURE_WIDTH) * 4),
-        texture: null,
+        values: new Uint8Array(Math.max(this.capacity, TABLE_WIDTH) * 4),
+        table: null,
+        tableHeight: 0,
         dirty: true,
         viewport: null,
         revision: '',
@@ -392,6 +407,7 @@ export class LabelPlacement {
         frame: Number.NaN,
         frameViewport: null,
         lastViewport: null,
+        movedAt: Number.NEGATIVE_INFINITY,
         anchors: new WeakMap()
       };
       this.views.set(viewport.id, view);
@@ -400,7 +416,7 @@ export class LabelPlacement {
   }
 
   /**
-   * The visibility texture for `viewport`, placing first when a placement is due. `frame` names the
+   * The visibility table for `viewport`, placing first when a placement is due. `frame` names the
    * frame being drawn (deck.gl's timeline time; each call is a frame of its own without it): the
    * label sublayers of a frame all draw with the placement decided at its first one. Picking passes
    * read the last placement and never place.
@@ -411,7 +427,7 @@ export class LabelPlacement {
     isPicking: boolean,
     now: number,
     frame: number = now
-  ): Texture {
+  ): DataTable {
     const view = this.getView(viewport);
     if (!isPicking && frame !== view.frame) {
       view.frame = frame;
@@ -421,24 +437,35 @@ export class LabelPlacement {
       const slotLayout = this.getSlotLayout();
       const changed =
         revision !== view.revision || !view.viewport || !view.viewport.equals(viewport);
-      // A view at rest (the same as at the frame before) is placed at once; a moving one at most
-      // every `interval`, as MapLibre places while the map moves. Symbols in other slots than at
-      // the last placement are placed at once, whether the view moves or not: their slots hold
-      // the visibility of other symbols, or of none.
-      const resting = Boolean(view.lastViewport?.equals(viewport));
+      if (view.lastViewport && !view.lastViewport.equals(viewport)) {
+        view.movedAt = now;
+      }
+      // A view at rest is placed at once; a moving one at most every `interval`, as MapLibre places
+      // while the map moves. Symbols in other slots than at the last placement are placed at once,
+      // whether the view moves or not: their slots hold the visibility of other symbols, or of none.
+      const restDelay = view.movedAt + PLACEMENT_REST_DELAY - now;
+      clearTimeout(view.frameTimer);
       if (changed) {
-        if (resting || slotLayout !== view.slotLayout || now - view.placedAt >= this.interval) {
+        if (restDelay <= 0 || slotLayout !== view.slotLayout || now - view.placedAt >= this.interval) {
           this.place(view, viewport, revision, slotLayout, now);
         } else {
-          // Another frame, so that the view is placed once it rests.
-          for (const layer of this.layers.keys()) {
-            layer.setNeedsRedraw();
-            break;
-          }
+          view.frameTimer = this.requestFrame(restDelay);
         }
       }
     }
-    return this.getTexture(device, view);
+    return this.getTable(device, view);
+  }
+
+  /**
+   * Requests a frame after `delay` ms, so that a view that moved is placed when it rests. Each
+   * frame of the view clears its request, and makes a new one only while its placement waits: a
+   * moving view draws no frames of its own, and each view has its own time.
+   */
+  private requestFrame(delay: number): ReturnType<typeof setTimeout> {
+    return setTimeout(() => {
+      const [layer] = this.layers.keys();
+      layer?.setNeedsRedraw();
+    }, delay);
   }
 
   /**
@@ -491,24 +518,19 @@ export class LabelPlacement {
     return layout;
   }
 
-  private getTexture(device: Device, view: ViewPlacement): Texture {
-    const height = view.values.length / 4 / TEXTURE_WIDTH;
-    if (view.texture?.device !== device || view.texture.height !== height) {
-      view.texture?.destroy();
-      view.texture = device.createTexture({
-        format: 'rgba8unorm',
-        width: TEXTURE_WIDTH,
-        height,
-        mipLevels: 1,
-        sampler: {minFilter: 'nearest', magFilter: 'nearest'}
-      });
+  private getTable(device: Device, view: ViewPlacement): DataTable {
+    const height = view.values.length / 4 / TABLE_WIDTH;
+    if (view.table?.device !== device || view.tableHeight !== height) {
+      view.table?.destroy();
+      view.table = createDataTable(device, 'rgba8unorm', TABLE_WIDTH, height);
+      view.tableHeight = height;
       view.dirty = true;
     }
     if (view.dirty) {
-      view.texture.writeData(view.values);
+      writeDataTable(view.table, view.values);
       view.dirty = false;
     }
-    return view.texture;
+    return view.table;
   }
 
   /** Places every registered layer's symbols for `viewport`. */
@@ -583,10 +605,11 @@ export class LabelPlacement {
       .map(({state}) => state);
   }
 
-  /** Releases the textures. */
+  /** Releases the tables. */
   destroy(): void {
     for (const view of this.views.values()) {
-      view.texture?.destroy();
+      clearTimeout(view.frameTimer);
+      view.table?.destroy();
     }
     this.views.clear();
     this.states.length = 0;
@@ -639,7 +662,7 @@ export type LabelPlacementExtensionProps = {
 const placementModule = {
   name: 'labelPlacement',
   vs: /* glsl */ `\
-uniform highp sampler2D labelPlacementTexture;
+uniform highp sampler2D labelPlacementTable;
 layout(std140) uniform labelPlacementUniforms {
   float part;
 } labelPlacement;
@@ -655,8 +678,8 @@ in float instancePlacementSlots;
   if (instancePlacementSlots >= 0.0) {
     int labelPlacement_slot = int(instancePlacementSlots + 0.5);
     vec2 labelPlacement_value = texelFetch(
-      labelPlacementTexture,
-      ivec2(labelPlacement_slot % ${TEXTURE_WIDTH}, labelPlacement_slot / ${TEXTURE_WIDTH}),
+      labelPlacementTable,
+      ivec2(labelPlacement_slot % ${TABLE_WIDTH}, labelPlacement_slot / ${TABLE_WIDTH}),
       0
     ).rg;
     float labelPlacement_visible = labelPlacement.part < 0.5
@@ -679,7 +702,7 @@ struct LabelPlacementUniforms {
   part: f32,
 };
 @group(1) @binding(auto) var<uniform> labelPlacement: LabelPlacementUniforms;
-@group(1) @binding(auto) var labelPlacementTexture: texture_2d<f32>;
+@group(1) @binding(auto) var<storage, read> labelPlacementTable: array<u32>;
 `,
     uniformTypes: placementModule.uniformTypes
   },
@@ -687,9 +710,7 @@ struct LabelPlacementUniforms {
   injections: {
     'wgsl:vs:DECKGL_FILTER_GL_POSITION': /* wgsl */ `
   if (instancePlacementSlots >= 0.0 && labelPlacement.part >= 0.0) {
-    let slot = i32(instancePlacementSlots + 0.5);
-    let coords = vec2<i32>(slot % ${TEXTURE_WIDTH}, slot / ${TEXTURE_WIDTH});
-    let parts = textureLoad(labelPlacementTexture, coords, 0).rg;
+    let parts = unpack4x8unorm(labelPlacementTable[u32(instancePlacementSlots + 0.5)]);
     if (select(parts.r, parts.g, labelPlacement.part >= 0.5) < 0.5) {
       *position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
     }
@@ -698,25 +719,25 @@ struct LabelPlacementUniforms {
   }
 };
 
-// A WebGPU bind group requires the texture even if placement is off.
-const unplacedTextures = new WeakMap<object, Texture>();
+// A WebGPU bind group requires the table even if placement is off.
+const unplacedTables = new WeakMap<object, DataTable>();
 
-function getUnplacedTexture(device: Device, state: object): Texture {
-  let texture = unplacedTextures.get(state);
-  if (!texture) {
-    texture = device.createTexture({width: 1, height: 1, format: 'rgba8unorm'});
-    unplacedTextures.set(state, texture);
+function getUnplacedTable(device: Device, state: object): DataTable {
+  let table = unplacedTables.get(state);
+  if (!table) {
+    table = createDataTable(device, 'rgba8unorm', 1, 1);
+    unplacedTables.set(state, table);
   }
-  return texture;
+  return table;
 }
 
-/** The texture last handed to each model's shaders. */
-const boundTextures = new WeakMap<object, Texture>();
+/** The table last handed to each model's shaders. */
+const boundTables = new WeakMap<object, DataTable>();
 
 /**
  * Draws a label sublayer's objects only where `labelPlacement` placed their part (text or icon):
  * each object's slot is an attribute (`getPlacementSlot`), and the vertex shader reads its
- * visibility from the placement's texture for the viewport being drawn. Added to a composite layer
+ * visibility from the placement's table for the viewport being drawn. Added to a composite layer
  * such as `TextLayer`, it reaches the character and background sublayers, so a hidden label is
  * neither drawn nor picked.
  */
@@ -760,7 +781,7 @@ export class LabelPlacementExtension extends LayerExtension {
     if (!extension.isEnabled(this)) {
       return;
     }
-    // On WebGPU a negative part disables the lookup while the fallback texture is bound.
+    // On WebGPU a negative part disables the lookup while the fallback table is bound.
     const part = this.context.device.type === 'webgpu' && !this.props.labelPlacement
       ? -1
       : this.props.placementPart ?? 0;
@@ -777,23 +798,23 @@ export class LabelPlacementExtension extends LayerExtension {
     const now = performance.now();
     // The timeline's time is set once per frame by deck.gl's animation loop.
     const frame = this.context.timeline?.getTime();
-    const texture = labelPlacement
+    const table = labelPlacement
       ? labelPlacement.prepare(device, viewport, isPicking, now, frame ?? now)
-      : getUnplacedTexture(device, this.state);
+      : getUnplacedTable(device, this.state);
     const models = this.getModels();
-    if (models.some(model => boundTextures.get(model) !== texture)) {
-      this.setShaderModuleProps({labelPlacement: {labelPlacementTexture: texture}} as any);
+    if (models.some(model => boundTables.get(model) !== table)) {
+      this.setShaderModuleProps({labelPlacement: {labelPlacementTable: table}} as any);
       for (const model of models) {
-        boundTextures.set(model, texture);
+        boundTables.set(model, table);
       }
     }
   }
 
   finalizeState(this: Layer<LabelPlacementExtensionProps>) {
-    const texture = unplacedTextures.get(this.state);
-    if (texture) {
-      texture.destroy();
-      unplacedTextures.delete(this.state);
+    const table = unplacedTables.get(this.state);
+    if (table) {
+      table.destroy();
+      unplacedTables.delete(this.state);
     }
   }
 }

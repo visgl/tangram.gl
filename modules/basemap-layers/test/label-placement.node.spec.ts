@@ -6,7 +6,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {describe, expect, test, vi} from 'vitest';
+import {afterEach, describe, expect, test, vi} from 'vitest';
 import {FirstPersonViewport, _GlobeViewport as GlobeViewport, WebMercatorViewport} from '@deck.gl/core';
 import {IconLayer} from '@deck.gl/layers';
 import {GridIndex, allowsOverlap} from '../src/grid-index.ts';
@@ -32,6 +32,10 @@ import {
   getCharacterWidthMeasurer,
   MAX_CACHED_FONTS
 } from '../src/text-layout.ts';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe('GridIndex', () => {
   test('a box hits a box it overlaps or touches, not one beside it', () => {
@@ -359,7 +363,8 @@ describe('LabelPlacement', () => {
     expect(textVisibility(device, 3)).toEqual([true, false, true]);
   });
 
-  test('while the view keeps changing, places at most every interval, and at once when it rests', () => {
+  test('while the view keeps changing, places at most every interval, and again when it rests', () => {
+    vi.useFakeTimers();
     const placement = new LabelPlacement();
     placement.interval = 300;
     const layer = fakeLayer(1, [0]);
@@ -370,17 +375,94 @@ describe('LabelPlacement', () => {
     placement.prepare(device as any, fakeViewport('map', 1), false, 100);
     placement.prepare(device as any, fakeViewport('map', 2), false, 200);
     expect(place).toHaveBeenCalledTimes(1);
-    // Asked for frames until the view it rests in is placed.
-    expect(layer.redraws).toBe(2);
     placement.prepare(device as any, fakeViewport('map', 3), false, 300);
     expect(place).toHaveBeenCalledTimes(2);
     placement.prepare(device as any, fakeViewport('map', 4), false, 350);
-    expect(place).toHaveBeenCalledTimes(2);
-    // The same view as at the last frame: at rest, placed without waiting for the interval.
+    // An unchanged frame between two inputs is not a view at rest.
     placement.prepare(device as any, fakeViewport('map', 4), false, 360);
+    placement.prepare(device as any, fakeViewport('map', 5), false, 370);
+    expect(place).toHaveBeenCalledTimes(2);
+    // The moving view asked for no frame. It asks for one when it rests.
+    expect(layer.redraws).toBe(0);
+    vi.advanceTimersByTime(99);
+    expect(layer.redraws).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(layer.redraws).toBe(1);
+    // At rest, placed without waiting for the interval.
+    placement.prepare(device as any, fakeViewport('map', 5), false, 470);
     expect(place).toHaveBeenCalledTimes(3);
-    placement.prepare(device as any, fakeViewport('map', 4), false, 700);
+    placement.prepare(device as any, fakeViewport('map', 5), false, 900);
     expect(place).toHaveBeenCalledTimes(3);
+    vi.runAllTimers();
+    expect(layer.redraws).toBe(1);
+  });
+
+  test('each view asks for the frame of its own rest', () => {
+    vi.useFakeTimers();
+    const placement = new LabelPlacement();
+    placement.interval = 300;
+    const layer = fakeLayer(1, [0]);
+    placement.register(layer);
+    const device = fakeDevice();
+    placement.prepare(device as any, fakeViewport('a', 0), false, 0);
+    placement.prepare(device as any, fakeViewport('b', 0), false, 0);
+    placement.prepare(device as any, fakeViewport('a', 1), false, 50);
+    vi.advanceTimersByTime(50);
+    placement.prepare(device as any, fakeViewport('b', 1), false, 100);
+    // View `a` rests 100 ms after its last move, also when view `b` moved later.
+    vi.advanceTimersByTime(49);
+    expect(layer.redraws).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(layer.redraws).toBe(1);
+    // That frame places view `a`; view `b` still waits for its own.
+    placement.prepare(device as any, fakeViewport('a', 1), false, 150);
+    placement.prepare(device as any, fakeViewport('b', 1), false, 150);
+    vi.advanceTimersByTime(49);
+    expect(layer.redraws).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(layer.redraws).toBe(2);
+    placement.prepare(device as any, fakeViewport('a', 1), false, 200);
+    placement.prepare(device as any, fakeViewport('b', 1), false, 200);
+    vi.runAllTimers();
+    expect(layer.redraws).toBe(2);
+  });
+
+  test('a view asks for no frame when nothing is left to place', () => {
+    vi.useFakeTimers();
+    const placement = new LabelPlacement();
+    placement.interval = 300;
+    const layer = fakeLayer(1, [0]);
+    placement.register(layer);
+    const device = fakeDevice();
+    const place = vi.spyOn(placement as any, 'place');
+    placement.prepare(device as any, fakeViewport('map', 0), false, 0);
+    placement.prepare(device as any, fakeViewport('map', 1), false, 50);
+    // New slots are placed at once, for the view as it is now.
+    layer.slotRevision++;
+    placement.prepare(device as any, fakeViewport('map', 1), false, 80);
+    expect(place).toHaveBeenCalledTimes(2);
+    vi.runAllTimers();
+    expect(layer.redraws).toBe(0);
+    // The view moves, and comes back to where it was placed.
+    placement.prepare(device as any, fakeViewport('map', 2), false, 100);
+    placement.prepare(device as any, fakeViewport('map', 1), false, 120);
+    vi.runAllTimers();
+    expect(place).toHaveBeenCalledTimes(2);
+    expect(layer.redraws).toBe(0);
+  });
+
+  test('a released placement asks for no frame', () => {
+    vi.useFakeTimers();
+    const placement = new LabelPlacement();
+    placement.interval = 300;
+    const layer = fakeLayer(1, [0]);
+    placement.register(layer);
+    const device = fakeDevice();
+    placement.prepare(device as any, fakeViewport('map', 0), false, 0);
+    placement.prepare(device as any, fakeViewport('map', 1), false, 50);
+    placement.destroy();
+    vi.runAllTimers();
+    expect(layer.redraws).toBe(0);
   });
 
   test('the label sublayers of one frame all draw by the decision made at its first', () => {
@@ -394,8 +476,8 @@ describe('LabelPlacement', () => {
     placement.prepare(device as any, fakeViewport('map', 1), false, 100, 1);
     placement.prepare(device as any, fakeViewport('map', 1), false, 101, 1);
     expect(place).toHaveBeenCalledTimes(1);
-    // The next frame finds the view as it was: at rest, placed.
-    placement.prepare(device as any, fakeViewport('map', 1), false, 120, 2);
+    // A later frame finds the view at rest: placed.
+    placement.prepare(device as any, fakeViewport('map', 1), false, 200, 2);
     expect(place).toHaveBeenCalledTimes(2);
   });
 
@@ -615,13 +697,13 @@ describe('LabelPlacement', () => {
   });
 });
 
-test('WebGPU labels reuse the fallback texture when placement is disabled and release it on removal', () => {
+test('WebGPU labels reuse the fallback table when placement is disabled and release it on removal', () => {
   const extension = new LabelPlacementExtension();
-  const device = {...fakeDevice(), type: 'webgpu'};
-  const createTexture = vi.spyOn(device, 'createTexture');
+  const createBuffer = vi.fn(() => ({write: vi.fn(), destroy() {}}));
+  const device = {type: 'webgpu', createBuffer};
   const state = {};
   const model = {};
-  const uniforms: {part?: number; labelPlacementTexture?: unknown} = {};
+  const uniforms: {part?: number; labelPlacementTable?: unknown} = {};
   // deck.gl transfers the state and models when a layer receives new props.
   function draw(labelPlacement: LabelPlacement | null) {
     const layer = Object.assign(
@@ -641,22 +723,22 @@ test('WebGPU labels reuse the fallback texture when placement is disabled and re
   }
 
   draw(null);
-  expect(createTexture).toHaveBeenCalledTimes(1);
-  expect(createTexture).toHaveBeenCalledWith({width: 1, height: 1, format: 'rgba8unorm'});
-  const fallback = createTexture.mock.results[0].value;
+  expect(createBuffer).toHaveBeenCalledTimes(1);
+  expect(createBuffer).toHaveBeenCalledWith(expect.objectContaining({byteLength: 4}));
+  const fallback = createBuffer.mock.results[0].value;
   const destroyFallback = vi.spyOn(fallback, 'destroy');
-  expect(uniforms).toEqual({part: -1, labelPlacementTexture: fallback});
+  expect(uniforms).toEqual({part: -1, labelPlacementTable: fallback});
 
   const placement = new LabelPlacement();
   draw(placement);
-  expect(createTexture).toHaveBeenCalledTimes(2);
-  const active = createTexture.mock.results[1].value;
+  expect(createBuffer).toHaveBeenCalledTimes(2);
+  const active = createBuffer.mock.results[1].value;
   const destroyActive = vi.spyOn(active, 'destroy');
-  expect(uniforms).toEqual({part: 1, labelPlacementTexture: active});
+  expect(uniforms).toEqual({part: 1, labelPlacementTable: active});
 
   const layer = draw(null);
-  expect(createTexture).toHaveBeenCalledTimes(2);
-  expect(uniforms).toEqual({part: -1, labelPlacementTexture: fallback});
+  expect(createBuffer).toHaveBeenCalledTimes(2);
+  expect(uniforms).toEqual({part: -1, labelPlacementTable: fallback});
   expect(destroyFallback).not.toHaveBeenCalled();
   extension.finalizeState.call(layer);
   extension.finalizeState.call(layer);

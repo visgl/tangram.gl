@@ -12,6 +12,7 @@ use their fullscreen controls when you need more canvas/editor space.
 
 | Group | Start here |
 | --- | --- |
+| `@tangram.gl/basemap-layers` | [BasemapLayer](/tangram.gl/examples/basemap-layers/map-view), [MapLibre comparison](/tangram.gl/examples/basemap-layers/split-view), [terrain](/tangram.gl/examples/basemap-layers/draped-terrain), [projections](/tangram.gl/examples/basemap-layers/custom-projection) |
 | `@tangram.gl/tangram-layers` | [MapView](/tangram.gl/examples/deck), [GlobeView](/tangram.gl/examples/deck-globe), [FirstPersonView](/tangram.gl/examples/deck-first-person), [projections](/tangram.gl/examples/deck-projected) |
 | `@tangram.gl/tangram-layers` (WebXR) | [Globe](/tangram.gl/examples/webxr), [map](/tangram.gl/examples/webxr-map-view), [first person](/tangram.gl/examples/webxr-first-person), [Thor gestures](/tangram.gl/examples/webxr-thor) |
 | `@tangram.gl/tangram-renderer` | [Classic playground](/tangram.gl/examples/classic) with selectable styles and a schema-driven editor |
