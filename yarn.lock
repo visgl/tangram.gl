@@ -6668,7 +6668,7 @@ __metadata:
     jszip: "npm:^3.10.1"
     pbf: "npm:3.1.0"
     quickselect: "npm:3.0.0"
-    topojson-client: "https://github.com/tangrams/topojson-client.git#read-only"
+    topojson-client: "npm:^3.1.0"
     zod: "npm:^4.1.12"
   peerDependencies:
     "@math.gl/geospatial": 5.0.7
@@ -8295,7 +8295,7 @@ __metadata:
     "@math.gl/geospatial": "npm:5.0.7"
     "@tangram.gl/basemap-layers": "workspace:*"
     maplibre-gl: "npm:6.4.1"
-    vite: "npm:^7.3.1"
+    vite: "npm:^7.3.8"
   languageName: unknown
   linkType: soft
 
@@ -11998,9 +11998,9 @@ __metadata:
   linkType: hard
 
 "http-cache-semantics@npm:^4.1.1":
-  version: 4.2.0
-  resolution: "http-cache-semantics@npm:4.2.0"
-  checksum: 10c0/45b66a945cf13ec2d1f29432277201313babf4a01d9e52f44b31ca923434083afeca03f18417f599c9ab3d0e7b618ceb21257542338b57c54b710463b4a53e37
+  version: 4.3.0
+  resolution: "http-cache-semantics@npm:4.3.0"
+  checksum: 10c0/b9668e271b4a99cba067bfa6f286b12eff1408a24e090ca16f0f5fa826ac07f67b4b8c7aa6e7458596d890683f3c172f647a00ca516a8f0158c80d7e4ebe0316
   languageName: node
   linkType: hard
 
@@ -18998,7 +18998,7 @@ __metadata:
     "@luma.gl/engine": "npm:10.0.7"
     "@luma.gl/shaders": "npm:10.0.7"
     "@tangram.gl/basemap-layers": "workspace:*"
-    vite: "npm:^7.3.1"
+    vite: "npm:^7.3.8"
   languageName: unknown
   linkType: soft
 
@@ -19020,7 +19020,7 @@ __metadata:
     "@luma.gl/engine": "npm:10.0.7"
     "@luma.gl/shaders": "npm:10.0.7"
     "@tangram.gl/basemap-layers": "workspace:*"
-    vite: "npm:^7.3.1"
+    vite: "npm:^7.3.8"
   languageName: unknown
   linkType: soft
 
@@ -19041,7 +19041,7 @@ __metadata:
     "@luma.gl/engine": "npm:10.0.7"
     "@luma.gl/shaders": "npm:10.0.7"
     "@tangram.gl/basemap-layers": "workspace:*"
-    vite: "npm:^7.3.1"
+    vite: "npm:^7.3.8"
   languageName: unknown
   linkType: soft
 
@@ -19062,7 +19062,7 @@ __metadata:
     "@luma.gl/engine": "npm:10.0.7"
     "@luma.gl/shaders": "npm:10.0.7"
     "@tangram.gl/basemap-layers": "workspace:*"
-    vite: "npm:^7.3.1"
+    vite: "npm:^7.3.8"
   languageName: unknown
   linkType: soft
 
@@ -19085,7 +19085,7 @@ __metadata:
     "@luma.gl/shaders": "npm:10.0.7"
     "@tangram.gl/basemap-layers": "workspace:*"
     geotiff: "npm:^2.1.0"
-    vite: "npm:^7.3.1"
+    vite: "npm:^7.3.8"
   languageName: unknown
   linkType: soft
 
@@ -19098,7 +19098,7 @@ __metadata:
     "@math.gl/core": "npm:5.0.7"
     "@math.gl/geospatial": "npm:5.0.7"
     "@tangram.gl/basemap-layers": "workspace:*"
-    vite: "npm:^7.3.1"
+    vite: "npm:^7.3.8"
   languageName: unknown
   linkType: soft
 
@@ -19366,16 +19366,16 @@ __metadata:
   languageName: node
   linkType: hard
 
-"topojson-client@https://github.com/tangrams/topojson-client.git#read-only":
-  version: 2.1.0
-  resolution: "topojson-client@https://github.com/tangrams/topojson-client.git#commit=1068f4f2e03ddf8236499bbc896cec98d7a342b7"
+"topojson-client@npm:^3.1.0":
+  version: 3.1.0
+  resolution: "topojson-client@npm:3.1.0"
   dependencies:
     commander: "npm:2"
   bin:
     topo2geo: bin/topo2geo
     topomerge: bin/topomerge
     topoquantize: bin/topoquantize
-  checksum: 10c0/10ceb647d398a71e69f3c9e5d93150ed65c40dab1e08c38db79b3095f533e1cdc63924c5a60af17f2009393f1866c30c5668aded13027e820c9e106220fb08be
+  checksum: 10c0/da2acba268cbf4d002483d5d81452e0d797b2fff6041fafb1d420e58973fa780a6f42041ce4c2677376ab977e5e1732b89c42a2db3c334a34f6c47f4d94b3eaa
   languageName: node
   linkType: hard
 
@@ -20059,9 +20059,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"vite@npm:^7.3.1":
-  version: 7.3.7
-  resolution: "vite@npm:7.3.7"
+"vite@npm:^7.3.8":
+  version: 7.3.8
+  resolution: "vite@npm:7.3.8"
   dependencies:
     esbuild: "npm:^0.27.0 || ^0.28.0"
     fdir: "npm:^6.5.0"
@@ -20110,7 +20110,7 @@ __metadata:
       optional: true
   bin:
     vite: bin/vite.js
-  checksum: 10c0/6a3f868a33b849383e29c4e39550155563cf0522b5b6504ab60ff5e44dd07ad472ff87a4d5d2c08f1f70cc6602357f95c38d27371b7612d84801cb790f325a7e
+  checksum: 10c0/e08583f065ca3bfd5620120d04829dcc1dd11af0807ddce64fa3fb3fec553179bed95903c64895d164537f97ca91604eecb287221ff5aeaf26438f807880e7a8
   languageName: node
   linkType: hard
 

@@ -66,12 +66,25 @@ const TARGET_FRAME_MS = 50;
  */
 const SLOW_TILE_MS = 100;
 
-/** The time, in milliseconds, after which a step runs when no animation frame comes. */
-const FRAME_FALLBACK_MS = 100;
+/**
+ * The longest time, in milliseconds, that results wait for a nearer tile on a slow device (see
+ * `SLOW_TILE_MS`). There, the frame of the other tiles takes seconds, and a nearer tile that ends
+ * just after the hold draws only after that frame.
+ */
+const MAX_SLOW_CENTER_HOLD_MS = 2000;
+
+/** The time, in milliseconds, after which a step runs in a hidden page: it gets no animation frame. */
+const HIDDEN_FRAME_FALLBACK_MS = 100;
 
 /**
- * Calls `step` in a task after the next animation frame, or after `FRAME_FALLBACK_MS` in a hidden
- * page. After a long task the browser runs the animation frame before the tasks that wait, such as
+ * The same time in a visible page. On a slow GPU the next animation frame can come a second later,
+ * and a step before it would add its results to the frame of the step before.
+ */
+const VISIBLE_FRAME_FALLBACK_MS = 2000;
+
+/**
+ * Calls `step` in a task after the next animation frame, or after a fallback time when no frame
+ * comes. After a long task the browser runs the animation frame before the tasks that wait, such as
  * the worker replies that came during the long task. In a later task, the step also gets the
  * results of those replies, and they go to the tileset in the same frame. Where there are no
  * animation frames (in Node), it calls `step` after the pending tasks.
@@ -89,7 +102,8 @@ function requestFrameStep(step: () => void): void {
       setTimeout(step, 0);
     }
   };
-  const timer = setTimeout(once, FRAME_FALLBACK_MS);
+  const isVisible = typeof document !== 'undefined' && document.visibilityState === 'visible';
+  const timer = setTimeout(once, isVisible ? VISIBLE_FRAME_FALLBACK_MS : HIDDEN_FRAME_FALLBACK_MS);
   requestAnimationFrame(once);
 }
 
@@ -101,7 +115,9 @@ function requestFrameStep(step: () => void): void {
  * each step (one per animation frame) hands them over:
  *
  * - While a tile that a view shows still loads and is nearer the view center than every waiting
- *   result, the results wait for it, for at most `maxHoldMs` after the first result of a burst.
+ *   result, the results wait for it, for at most `maxHoldMs` after the first result of a burst. On
+ *   a slow device they wait for as long as one tile takes to draw, if that is longer (see
+ *   `MAX_SLOW_CENTER_HOLD_MS`).
  * - The first step of a view load (see `ViewLoad`) that hands results over hands over the nearest
  *   result alone when no nearer visible tile still loads: the center tile draws one frame before
  *   the others.
@@ -130,6 +146,8 @@ export class TileResultQueue {
   private lastHandOver: {time: number; count: number} | null = null;
   /** The number of results that one step hands over: all of them until a step was measured. */
   private stepSize = Number.POSITIVE_INFINITY;
+  /** The time per tile, in milliseconds, of the last step that was measured. */
+  private tileTime = 0;
   /** The current view load, or null when none runs. */
   private viewLoad: ViewLoad | null = null;
 
@@ -212,7 +230,7 @@ export class TileResultQueue {
     const nearerLoads = [...visible.values()].some(
       tile => tile.isLoading && !waiting.has(tile.id) && this.getPriority(tile.index) < lowest
     );
-    if (nearerLoads && this.now() - (this.burstStart ?? 0) < this.maxHoldMs) {
+    if (nearerLoads && this.now() - (this.burstStart ?? 0) < this.getHoldTime()) {
       // A nearer tile still loads: wait for it.
       this.scheduleStep();
       return;
@@ -250,13 +268,20 @@ export class TileResultQueue {
   private measureLastHandOver(): void {
     if (this.lastHandOver) {
       const {time, count} = this.lastHandOver;
-      const tileTime = (this.now() - time) / count;
+      this.tileTime = (this.now() - time) / count;
       this.stepSize =
-        tileTime > SLOW_TILE_MS
+        this.tileTime > SLOW_TILE_MS
           ? Number.POSITIVE_INFINITY
-          : Math.max(1, Math.floor(TARGET_FRAME_MS / tileTime));
+          : Math.max(1, Math.floor(TARGET_FRAME_MS / this.tileTime));
       this.lastHandOver = null;
     }
+  }
+
+  /** How long the results wait for a nearer tile that still loads. */
+  private getHoldTime(): number {
+    return this.tileTime > SLOW_TILE_MS
+      ? Math.max(this.maxHoldMs, Math.min(this.tileTime, MAX_SLOW_CENTER_HOLD_MS))
+      : this.maxHoldMs;
   }
 
   private getNearestEntries(count: number): Entry[] {

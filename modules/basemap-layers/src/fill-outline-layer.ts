@@ -401,12 +401,20 @@ fn fragmentMain(varyings: Varyings) -> @location(0) vec4<f32> {
 }
 `;
 
+/**
+ * The array type of the segment ends: `Float32Array` when every position is a 32-bit float, as
+ * the tile-local positions of a map are. deck.gl then reads the low part of a double-precision
+ * attribute as the constant 0 on WebGL, in place of a buffer that holds only zeros: the vertex
+ * buffers are half as large, and the shader gets the same values.
+ */
+type OutlinePositions = Float32Array | Float64Array;
+
 /** The vertices and indices of the strips of a layer's segments. */
 type OutlineGeometry = {
   /** Each vertex's segment start, 3 values per vertex. */
-  startPositions: Float64Array;
+  startPositions: OutlinePositions;
   /** Each vertex's segment end, 3 values per vertex. */
-  endPositions: Float64Array;
+  endPositions: OutlinePositions;
   /** The two triangles of each segment, 6 indices per segment. */
   indices: Uint32Array;
   /** The first vertex of each object's segments, and their end. */
@@ -469,11 +477,31 @@ function writeSegments(outline: OutlineGeometry, paths: TesselatedPaths, object:
   return segment;
 }
 
-/** Strip arrays for `segmentCount` segments, with the strips of `previous` copied in. */
-function allocateOutline(segmentCount: number, previous?: OutlineGeometry): OutlineGeometry {
+/** Whether each position of the tesselated paths is a 32-bit float: `Math.fround` keeps it. */
+function hasFloat32Positions({positions, instanceCount}: TesselatedPaths): boolean {
+  if (positions instanceof Float32Array) {
+    return true;
+  }
+  const end = Math.min(instanceCount * 3, positions.length);
+  for (let index = 0; index < end; index++) {
+    if (Math.fround(positions[index]) !== positions[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Strip arrays for `segmentCount` segments, with the strips of `previous` copied in. The
+ * positions are 32-bit when `float32` is true, else 64-bit, as those of `previous` are.
+ */
+function allocateOutline(segmentCount: number, float32: boolean, previous?: OutlineGeometry): OutlineGeometry {
+  const Positions = (previous ? previous.startPositions.constructor : float32 ? Float32Array : Float64Array) as
+    | Float32ArrayConstructor
+    | Float64ArrayConstructor;
   const outline = {
-    startPositions: new Float64Array(segmentCount * 12),
-    endPositions: new Float64Array(segmentCount * 12),
+    startPositions: new Positions(segmentCount * 12),
+    endPositions: new Positions(segmentCount * 12),
     indices: new Uint32Array(segmentCount * 6),
     vertexStarts: previous ? previous.vertexStarts.slice() : [0],
     indexStarts: previous ? previous.indexStarts.slice() : [0]
@@ -504,7 +532,7 @@ function getOutlineGeometry(paths: TesselatedPaths): OutlineGeometry {
       segmentCount++;
     }
   }
-  const outline = allocateOutline(segmentCount);
+  const outline = allocateOutline(segmentCount, hasFloat32Positions(paths));
   let segment = 0;
   for (let object = 0; object < paths.objectCount; object++) {
     segment = writeSegments(outline, paths, object, segment);
@@ -517,7 +545,8 @@ function getOutlineGeometry(paths: TesselatedPaths): OutlineGeometry {
  * Lays out only the objects of a partial update, as a persistent fill packs only its new ranges.
  * A changed object keeps its strips in place: it must have as many segments as before. New
  * objects follow the old ones. Returns null when the layout must start again: when objects were
- * removed, or a changed object has another number of segments.
+ * removed, a changed object has another number of segments, or the strips hold 32-bit positions
+ * and a position is not a 32-bit float.
  */
 function updateOutlineGeometry(
   previous: OutlineGeometry,
@@ -525,7 +554,7 @@ function updateOutlineGeometry(
   ranges: readonly {startRow: number; endRow?: number}[]
 ): OutlineGeometry | null {
   const oldCount = previous.vertexStarts.length - 1;
-  if (paths.objectCount < oldCount) {
+  if (paths.objectCount < oldCount || (previous.startPositions instanceof Float32Array && !hasFloat32Positions(paths))) {
     return null;
   }
   const segmentsOf = (object: number) =>
@@ -549,7 +578,7 @@ function updateOutlineGeometry(
     segmentCount += countSegments(paths, object);
     added.push(segmentCount);
   }
-  const outline = allocateOutline(segmentCount, previous);
+  const outline = allocateOutline(segmentCount, false, previous);
   for (const object of changed) {
     writeSegments(outline, paths, object, outline.vertexStarts[object] / 4);
   }
@@ -717,12 +746,23 @@ export class FillOutlineLayer extends PathLayer<any> {
   }
 
   protected calculateOutlineStartPositions(attribute: Attribute) {
-    attribute.startIndices = this.state.outline?.vertexStarts ?? null;
-    attribute.value = this.state.outline?.startPositions ?? new Float64Array(0);
+    setOutlinePositions(attribute, this.state.outline, this.state.outline?.startPositions);
   }
 
   protected calculateOutlineEndPositions(attribute: Attribute) {
-    attribute.startIndices = this.state.outline?.vertexStarts ?? null;
-    attribute.value = this.state.outline?.endPositions ?? new Float64Array(0);
+    setOutlinePositions(attribute, this.state.outline, this.state.outline?.endPositions);
   }
+}
+
+/** Gives a position attribute the segment ends of each vertex. */
+function setOutlinePositions(attribute: Attribute, outline: OutlineGeometry | undefined, value?: OutlinePositions) {
+  attribute.startIndices = outline?.vertexStarts ?? null;
+  const positions = value ?? new Float32Array(0);
+  // deck.gl writes a new value into the old buffer, with the old layout, when the buffer is large
+  // enough. A 64-bit value interleaves a low part with each position and a 32-bit value does not,
+  // so a new array type sets the value with a new layout.
+  if (attribute.value && attribute.value.constructor !== positions.constructor) {
+    attribute.setData({value: positions});
+  }
+  attribute.value = positions;
 }

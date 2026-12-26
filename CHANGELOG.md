@@ -16,6 +16,8 @@ All notable changes to the Tangram layers packages are documented here.
   indentation is now an error.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
+- Install `topojson-client` 3 from npm, not from a GitHub fork. With both changes, an
+  install of the packages needs no Git access.
 
 ## 10.0.0-beta.1
 
