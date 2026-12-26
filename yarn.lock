@@ -6664,7 +6664,7 @@ __metadata:
     fontfaceobserver: "npm:2.0.7"
     geojson-vt: "npm:3.2.1"
     gl-shader-errors: "npm:1.0.3"
-    js-yaml: "https://github.com/tangrams/js-yaml.git#read-only"
+    js-yaml: "npm:^5.6.1"
     jszip: "npm:^3.10.1"
     pbf: "npm:3.1.0"
     quickselect: "npm:3.0.0"
@@ -8024,12 +8024,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"argparse@npm:^1.0.2":
-  version: 1.0.10
-  resolution: "argparse@npm:1.0.10"
-  dependencies:
-    sprintf-js: "npm:~1.0.2"
-  checksum: 10c0/b2972c5c23c63df66bca144dbc65d180efa74f25f8fd9b7d9a0a6c88ae839db32df3d54770dcb6460cf840d232b60695d1a6b1053f599d84e73f7437087712de
+"argparse@npm:^3.0.3":
+  version: 3.0.5
+  resolution: "argparse@npm:3.0.5"
+  checksum: 10c0/8f2b05d17ebe7e8a45efdc95153ff34934945dc69d095e02af71670f8adcfd820f48a3dbb7512529c8a3e0abcf53b3373d4f4cfa9234a8b14aa7935770bba27d
   languageName: node
   linkType: hard
 
@@ -10534,16 +10532,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"esprima@npm:^2.6.0":
-  version: 2.7.3
-  resolution: "esprima@npm:2.7.3"
-  bin:
-    esparse: ./bin/esparse.js
-    esvalidate: ./bin/esvalidate.js
-  checksum: 10c0/6e1e99f280eed2ecd521ae28217c5f7c7a03fd0a1ac913bffd4a4ba278caf32cb8d9fc01e41d4b4bc904617282873dea297d60e1f93ea20156f29994c348a04f
-  languageName: node
-  linkType: hard
-
 "estree-util-attach-comments@npm:^3.0.0":
   version: 3.0.0
   resolution: "estree-util-attach-comments@npm:3.0.0"
@@ -12826,18 +12814,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"js-yaml@https://github.com/tangrams/js-yaml.git#read-only":
-  version: 3.5.3
-  resolution: "js-yaml@https://github.com/tangrams/js-yaml.git#commit=1637976c6f593bed33ed088aedb6d01390a947c0"
-  dependencies:
-    argparse: "npm:^1.0.2"
-    esprima: "npm:^2.6.0"
-  bin:
-    js-yaml: bin/js-yaml.js
-  checksum: 10c0/4c0b6bf5432b2f95b119eca0213eb11288fdc511a0b50876bfe4f3348446f13762a215e04e86e98655a0dc087fd4561e4cf7db289148e27e806c5478e0c1af21
-  languageName: node
-  linkType: hard
-
 "js-yaml@npm:4.3.0":
   version: 4.3.0
   resolution: "js-yaml@npm:4.3.0"
@@ -12857,6 +12833,17 @@ __metadata:
   bin:
     js-yaml: bin/js-yaml.js
   checksum: 10c0/dedd34c2e8fef1d504687f1bc94ed0ee1311a1f78770fa2800352c6d59c635ccf555009d74e9afe529ae62199da2b1ccef30e53dc84dcd8d2d8187c22574bc97
+  languageName: node
+  linkType: hard
+
+"js-yaml@npm:^5.6.1":
+  version: 5.6.1
+  resolution: "js-yaml@npm:5.6.1"
+  dependencies:
+    argparse: "npm:^3.0.3"
+  bin:
+    js-yaml: bin/js-yaml.mjs
+  checksum: 10c0/6b73683797aa43b6cc2aacbf6ab1fb1e3e59d9731ebf83d516921ccb2c5b05f19d4ccd296be8b2d3a70d517182cf68acb69a995bc1925cdf284442b16da36fc9
   languageName: node
   linkType: hard
 
@@ -18710,13 +18697,6 @@ __metadata:
   version: 3.2.3
   resolution: "splaytree@npm:3.2.3"
   checksum: 10c0/b37e0dc4555b018142e0142e5cf576fd2eec7ababb5149947b731f7137728fe799da2fad60b110709aec44f3a7986451d9a9e451c9559601b8ce1d1195dace1a
-  languageName: node
-  linkType: hard
-
-"sprintf-js@npm:~1.0.2":
-  version: 1.0.3
-  resolution: "sprintf-js@npm:1.0.3"
-  checksum: 10c0/ecadcfe4c771890140da5023d43e190b7566d9cf8b2d238600f31bec0fc653f328da4450eb04bd59a431771a8e9cc0e118f0aa3974b683a4981b4e07abc2a5bb
   languageName: node
   linkType: hard
 
