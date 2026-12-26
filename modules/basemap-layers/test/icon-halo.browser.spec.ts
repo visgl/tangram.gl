@@ -4,10 +4,14 @@
 
 import {Deck, OrthographicView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, beforeAll, describe, expect, test} from 'vitest';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
 import {loadSpriteAtlases} from '../src/sprite';
 import type {SpriteAtlas} from '../src/sprite';
+
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
 
 const SIZE = 64;
 const IMAGE = 32;
@@ -85,7 +89,8 @@ function renderCenterRow(
       width: SIZE,
       height: SIZE,
       useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       views: new OrthographicView({id: 'icon-halo-test'}),
       initialViewState: {target: [0, 0, 0], zoom: 0},
       layers: [

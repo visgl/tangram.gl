@@ -4,7 +4,7 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {readFileSync} from 'node:fs';
-import {SharedTileset2D} from '@deck.gl-community/layers/geo-layers';
+import {Tileset2D} from '@loaders.gl/tiles/tileset-2d';
 import {log} from '@deck.gl/core';
 import {afterEach, describe, expect, expectTypeOf, test, vi} from 'vitest';
 import {
@@ -57,7 +57,7 @@ describe('root exports', () => {
 
 describe('getGlobeBaseLayers (deprecated)', () => {
   test('passes every option on, as getBasemapLayers with mode globe does', () => {
-    const tileset = new SharedTileset2D({getTileData: () => null} as any);
+    const tileset = new Tileset2D({getTileData: () => null} as any);
     const tilesets = new Map([[SOURCE, tileset]]);
     const fetch = vi.fn();
     const options = {styleDefinition: STYLE, zoom: 4, tilesets, fetch, projectedMaxStretch: 16};

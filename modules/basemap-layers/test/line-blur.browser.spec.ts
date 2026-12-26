@@ -8,8 +8,12 @@
 
 import {Deck, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test} from 'vitest';
 import {getBasemapLayers} from '../src/index';
+
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
 
 const SIZE = 128;
 const CENTER = SIZE / 2;
@@ -108,7 +112,8 @@ function render(layers: unknown[], pixelRatio = 1) {
       width: SIZE,
       height: SIZE,
       useDevicePixels: pixelRatio === 1 ? false : pixelRatio,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType === 'webgpu' ? 'webgpu' : 'webgl'),
       views: new MapView({id: 'map'}),
       initialViewState: {longitude: 0, latitude: 0, zoom: ZOOM},
       layers: layers as any,

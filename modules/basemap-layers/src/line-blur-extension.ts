@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {getLineBlurWGSL, hasPathOffset} from './line-style-wgsl';
 import {LayerExtension} from '@deck.gl/core';
 import type {Layer, UpdateParameters} from '@deck.gl/core';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
@@ -43,8 +44,7 @@ layout(std140) uniform lineBlurUniforms {
  * drawn half a device pixel wider on each side, with their dashes scaled back to the line's width,
  * and faded from their own edge. The fade follows round caps and joins, as in MapLibre. Other
  * sublayers, and
- * layers drawn without `antialiasing`, are left unchanged. WebGL only; on WebGPU lines draw
- * without blur.
+ * layers drawn without `antialiasing`, are left unchanged.
  *
  * `blurGapSide` serves the two lines of a `line-gap-width`, drawn with `PathStyleExtension`'s
  * offsets: 1 or -1, the side of the gap's center that this line is on (as `getLineOffset`'s
@@ -93,6 +93,9 @@ export class LineBlurExtension extends LayerExtension<LineBlurExtensionOptions> 
   getShaders(this: Layer, extension: this) {
     if (!isBlurredPathLayer(this)) {
       return {};
+    }
+    if (this.context.device.type === 'webgpu') {
+      return {plugins: [getLineBlurWGSL(extension.opts.perFeature, hasPathOffset(this))]};
     }
     // deck.gl appends these to the layer's and other extensions' code for the same hooks.
     // `edgePixels` is PathLayer's signed distance to the stroke's edge in device pixels, and
@@ -224,7 +227,7 @@ in float lineBlur_padPixels;
 }
 
 function isBlurredPathLayer(layer: Layer): boolean {
-  return layer.context.device.type !== 'webgpu' && 'pathTesselator' in (layer.state || {});
+  return 'pathTesselator' in (layer.state || {});
 }
 
 /**

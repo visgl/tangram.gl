@@ -6,10 +6,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, MapView} from '@deck.gl/core';
+import {type Deck, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer, type BasemapLayerProps} from '../src/basemap-layer';
+import {setFillWorkerEnabled} from '../src/fill-worker';
+import {FixtureDeck} from './fixture-deck';
 import {createStableFrameWait} from './stable-frame';
 
 // A tile that is hidden while the style changes, then shown again, draws as a fresh basemap draws
@@ -32,7 +34,10 @@ function cleanup() {
   stableFrames.cancel();
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  setFillWorkerEnabled(true);
+  cleanup();
+});
 
 /** Each tile holds a square and four labelled points, in tile-local coordinates. */
 const fetchTile = async (url: string) => {
@@ -122,12 +127,13 @@ function createDeck(layer: unknown, viewState: ViewState): Promise<ImageData> {
   parent = document.createElement('div');
   document.body.append(parent);
   const frame = nextFrame();
-  deck = new Deck({
+  deck = new FixtureDeck({
     parent,
     width: SIZE,
     height: SIZE,
     useDevicePixels: false,
-    deviceProps: {adapters: [webgl2Adapter]},
+    deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
+    onDeviceInitialized: device => expect(device.type).toBe('webgl'),
     views: new MapView({id: 'map'}),
     viewState: viewState as any,
     layers: [layer as any],
@@ -185,6 +191,9 @@ describe('a hidden tile shown again after a style change', () => {
   ])(
     'after %s, draws as a fresh basemap of the same view, with its labels',
     async (_, before, zoomBefore, after, zoomAfter) => {
+      // This fixture checks style changes on retained tiles. Draw its squares on the
+      // main thread so the first frame does not have to wait for fill worker startup.
+      setFillWorkerEnabled(false);
       const first = basemap(style(before));
       const initial = await createDeck(first, {...HERE, zoom: zoomBefore});
       // Hide the tiles, change the style while they are hidden, then show them again.

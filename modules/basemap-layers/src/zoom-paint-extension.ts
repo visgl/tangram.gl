@@ -4,7 +4,10 @@
 
 import {LayerExtension} from '@deck.gl/core';
 import type {Accessor, AttributeManager, Layer, LayerContext, UpdateParameters} from '@deck.gl/core';
-import type {Device, Texture} from '@luma.gl/core';
+import type {Device} from '@luma.gl/core';
+import type {ShaderPlugin} from '@luma.gl/shaders';
+import {createDataTable, writeDataTable} from './data-table';
+import type {DataTable} from './data-table';
 import {getStyleZoom} from './projected-viewport';
 import {getZoomBucket, getZoomPaintZoom} from './style-accessor';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
@@ -18,7 +21,7 @@ export const ZOOM_PAINT_LINE_COLOR_ROW = 1;
 export const ZOOM_PAINT_FILL_COLOR_ROW = 2;
 /** The row of blend factors for composite width, line color and fill color. */
 export const ZOOM_PAINT_INTERPOLATION_ROW = 3;
-/** The number of rows in the paint texture. */
+/** The number of rows in the paint table. */
 const ZOOM_PAINT_ROWS = 4;
 
 /**
@@ -51,16 +54,16 @@ export function getZoomPaintOffset(row: number, part: number): number {
 }
 
 /**
- * The paint of the style layers drawn by a layer, and the texture that hands it to the shaders,
+ * The paint of the style layers drawn by a layer, and the table that hands it to the shaders,
  * which `destroy` releases.
  */
 export class ZoomPaint {
-  private texture: Texture | null = null;
+  private table: DataTable | null = null;
   private written: ZoomPaintValues | null = null;
 
   /**
    * `evaluate` returns the values at the viewport zoom and attribute bucket, the same array
-   * while they are unchanged. `partCount` is the number of style layers using the texture.
+   * while they are unchanged. `partCount` is the number of style layers using the table.
    */
   constructor(
     private readonly evaluate: (zoom: number, bucket: number) => ZoomPaintValues,
@@ -89,33 +92,26 @@ export class ZoomPaint {
   }
 
   /**
-   * The texture of the current values, created on first use. The viewport zoom gives the
+   * The table of the current values, created on first use. The viewport zoom gives the
    * layer-wide values, and the attributes' bucket gives the lower endpoint of each blend.
    */
-  getTexture(device: Device, zoom: number, bucket?: number): Texture {
-    if (this.texture?.device !== device) {
+  getTable(device: Device, zoom: number, bucket?: number): DataTable {
+    if (this.table?.device !== device) {
       this.destroy();
-      this.texture = device.createTexture({
-        format: 'rgba32float',
-        width: MAX_ZOOM_PAINT_PARTS,
-        height: ZOOM_PAINT_ROWS,
-        mipLevels: 1,
-        // Float textures cannot be filtered without an extension; the shader reads exact texels.
-        sampler: {minFilter: 'nearest', magFilter: 'nearest'}
-      });
+      this.table = createDataTable(device, 'rgba32float', MAX_ZOOM_PAINT_PARTS, ZOOM_PAINT_ROWS);
     }
-    // Layers that share the texture share the values, so it is written once per change.
+    // Layers that share the table share the values, so it is written once per change.
     const values = this.getValues(zoom, bucket);
     if (this.written !== values) {
-      this.texture.writeData(values);
+      writeDataTable(this.table, values);
       this.written = values;
     }
-    return this.texture;
+    return this.table;
   }
 
   destroy(): void {
-    this.texture?.destroy();
-    this.texture = null;
+    this.table?.destroy();
+    this.table = null;
     this.written = null;
   }
 }
@@ -142,13 +138,13 @@ export type ZoomPaintExtensionProps = {
 /** Declares the sampler shared by the path and polygon shader variants. */
 const zoomPaintModule = {
   name: 'zoomPaint',
-  vs: /* glsl */ `uniform highp sampler2D zoomPaintTexture;`
+  vs: /* glsl */ `uniform highp sampler2D zoomPaintTable;`
 } as const;
 
 /** Reads the texels belonging to the current object's style layer. */
 const DECLARATIONS = /* glsl */ `
 vec4 zoomPaint_get(int row) {
-  return texelFetch(zoomPaintTexture, ivec2(int(ZOOM_PAINT_PART + 0.5), row), 0);
+  return texelFetch(zoomPaintTable, ivec2(int(ZOOM_PAINT_PART + 0.5), row), 0);
 }
 
 vec4 zoomPaint_color(vec4 color, int row) {
@@ -158,6 +154,10 @@ vec4 zoomPaint_color(vec4 color, int row) {
 `;
 
 /** Reads the style part from its own vertex input. */
+const TILE_PART = /* glsl */ `
+in vec4 instancePathTile;
+#define ZOOM_PAINT_PART instancePathTile.x
+`;
 const STYLE_PART = /* glsl */ `
 in float instanceStyleParts;
 #define ZOOM_PAINT_PART instanceStyleParts
@@ -195,7 +195,7 @@ export function packZoomPaintColor(color: number[]): [number, number] {
 }
 
 /** Applies per-part widths and colors to a path or flat polygon. */
-function createPaintPlugin(path: boolean, composite = false, packed = false) {
+function createPaintPlugin(path: boolean, composite = false, packed = false, tiled = false) {
   const colorRow = path ? ZOOM_PAINT_LINE_COLOR_ROW : ZOOM_PAINT_FILL_COLOR_ROW;
   const nextColor = path ? 'ZOOM_PAINT_NEXT_COLOR' : 'nextFillColors';
   const colorFactor = path ? 'g' : 'b';
@@ -203,7 +203,7 @@ function createPaintPlugin(path: boolean, composite = false, packed = false) {
     ...zoomPaintModule,
     inject: {
       'vs:#decl':
-        (packed ? PACKED_PATH_NEXT : STYLE_PART) +
+        (packed ? PACKED_PATH_NEXT : tiled ? TILE_PART : STYLE_PART) +
         DECLARATIONS +
         (path && composite ? 'float zoomPaint_currentWidth;\n' : '') +
         (composite && !packed ? (path ? PATH_NEXT : 'in vec4 nextFillColors;') : ''),
@@ -255,6 +255,97 @@ function createPaintPlugin(path: boolean, composite = false, packed = false) {
   });
 }
 
+/** WebGPU paint for flat polygons, their outlines and paths with continuous paint. */
+function createPaintPluginWGSL(path: boolean, composite = false, packed = false, tiled = false): ShaderPlugin {
+  const part = tiled ? 'instancePathTile.x' : packed ? 'instanceNextDashedPaint.x' : 'instanceStyleParts';
+  const width = packed ? 'instanceNextDashedPaint.y' : 'instanceNextLineWidths';
+  const color = packed ? 'zoomPaint_unpackColor(instanceNextDashedPaint.zw)' :
+    path ? 'instanceNextLineColors' : 'nextFillColors';
+  const load = (row: number) =>
+    `zoomPaintTable[${row * MAX_ZOOM_PAINT_PARTS} + i32(${part} + 0.5)]`;
+  const vertexInputs: NonNullable<ShaderPlugin['vertexInputs']> = packed
+    ? {instanceNextDashedPaint: 'vec4<f32>'}
+    : tiled ? {instancePathTile: 'vec4<f32>'} : {instanceStyleParts: 'f32'};
+  if (composite && !packed) {
+    if (path) {
+      vertexInputs.instanceNextLineWidths = 'f32';
+      vertexInputs.instanceNextLineColors = 'vec4<f32>';
+    } else {
+      vertexInputs.nextFillColors = 'vec4<f32>';
+    }
+  }
+  const colorRow = path ? ZOOM_PAINT_LINE_COLOR_ROW : ZOOM_PAINT_FILL_COLOR_ROW;
+  return {
+    name: 'zoomPaint',
+    module: {
+      name: 'zoomPaint',
+      source: /* wgsl */ `
+@group(0) @binding(auto) var<storage, read> zoomPaintTable: array<vec4<f32>>;
+${packed ? /* wgsl */ `
+fn zoomPaint_unpackColor(bytes: vec2<f32>) -> vec4<f32> {
+  let high = floor(bytes / 256.0);
+  let low = bytes - high * 256.0;
+  return vec4<f32>(high.x, low.x, high.y, low.y) / 255.0;
+}
+` : ''}
+`
+    },
+    vertexInputs,
+    // A path can need all 16 inter-stage locations of WebGPU. It clips a transparent part in the
+    // vertex shader, as the GLSL variant does, and so takes no location.
+    ...(path ? {} : {interStageVariables: {zoomPaintAlpha: {type: 'f32', interpolation: 'flat'}}}),
+    injections: [
+      ...(path ? [{
+        stage: 'vertex' as const,
+        target: 'DECKGL_FILTER_SIZE',
+        order: -1,
+        // The path hook receives the half width in pixels. Blend directly so zero can grow.
+        wgsl: (composite ? /* wgsl */ `
+  let halfWidth = mix((*size).x, ${width} * 0.5, ${load(ZOOM_PAINT_INTERPOLATION_ROW)}.r);
+  *size = vec3<f32>(halfWidth, halfWidth, 0.0);
+` : '') + `*size *= ${load(ZOOM_PAINT_WIDTH_ROW)}.r;`
+      }] : []),
+      {
+        stage: 'vertex',
+        target: path ? 'DECKGL_FILTER_PATH_COLOR_VERTEX' : 'DECKGL_FILTER_COLOR',
+        wgsl: /* wgsl */ `
+  ${composite ? /* wgsl */ `
+  let nextColor = ${color};
+  let blend = ${load(ZOOM_PAINT_INTERPOLATION_ROW)}.${path ? 'g' : 'b'};
+  *color = mix(*color, vec4<f32>(nextColor.rgb, nextColor.a * layer.opacity), blend);
+` : ''}
+  let paint = ${load(colorRow)};
+  ${path ? '' : 'zoomPaintAlpha = paint.a;'}
+  if (paint.a >= 0.0) {
+    *color = vec4<f32>(paint.rgb, paint.a * layer.opacity);
+  }
+`
+      },
+      // A transparent part can share a batch with visible parts. Clip it in both color and
+      // picking passes, so that it writes neither depth nor a picking color.
+      path ? {
+        stage: 'vertex' as const,
+        target: 'DECKGL_FILTER_GL_POSITION',
+        // After the hooks of other extensions, which can move the position.
+        order: 1,
+        wgsl: `if (${load(colorRow)}.a == 0.0) { *position = vec4<f32>(0.0, 0.0, 2.0, 1.0); }`
+      } : {
+        stage: 'fragment' as const,
+        target: 'DECKGL_FILTER_COLOR',
+        wgsl: 'if (zoomPaintAlpha == 0.0) { discard; }'
+      }
+    ]
+  };
+}
+
+const COMPOSITE_PATH_PLUGIN_WGSL = createPaintPluginWGSL(true, true);
+const PACKED_PATH_PLUGIN_WGSL = createPaintPluginWGSL(true, true, true);
+const COMPOSITE_POLYGON_PLUGIN_WGSL = createPaintPluginWGSL(false, true);
+const MAP_PATH_WGSL = createPaintPluginWGSL(true, false, false, true);
+const MAP_PATH = createPaintPlugin(true, false, false, true);
+const PATH_PLUGIN_WGSL = createPaintPluginWGSL(true);
+const POLYGON_PLUGIN_WGSL = createPaintPluginWGSL(false);
+
 /** `PathLayer`: widths and line colors. */
 const PATH_PLUGIN = createPaintPlugin(true);
 /** The path variant that also blends upper endpoint widths and colors. */
@@ -277,21 +368,21 @@ function getLayerType(layer: Layer): 'path' | 'polygon' | null {
   return null;
 }
 
-/** The texture last handed to each model's shaders. */
-const boundTextures = new WeakMap<object, Texture>();
+/** The table last handed to each model's shaders. */
+const boundTables = new WeakMap<object, DataTable>();
 
 /**
  * Takes the zoom-dependent paint of the style layers a `PathLayer` or flat `SolidPolygonLayer`
- * draws from a texture instead of attributes: per style layer, its line width and, when they are
- * the same for all of its features, its colors. It also uses the texture's blend factors to
+ * draws from a table instead of attributes: per style layer, its line width and, when they are
+ * the same for all of its features, its colors. It also uses the table's blend factors to
  * interpolate per-feature paint between attributes evaluated at the enclosing zoom steps.
- * The values are read when the layer draws, so zooming within a step changes a small texture,
+ * The values are read when the layer draws, so zooming within a step changes a small table,
  * shared by every layer with the same `zoomPaint`. The layers' props, and so their attributes,
  * stay the same. Each object's style layer is an attribute, which
  * changes only with the data.
  *
  * The width factor applies after `widthMinPixels` and `widthMaxPixels`, which must not clamp.
- * The owner of a `ZoomPaint` destroys its texture. WebGL only.
+ * The owner of a `ZoomPaint` destroys its table.
  */
 export class ZoomPaintExtension extends LayerExtension<{composite: boolean; packedPath: boolean}> {
   static extensionName = 'ZoomPaintExtension';
@@ -321,6 +412,16 @@ export class ZoomPaintExtension extends LayerExtension<{composite: boolean; pack
       return null;
     }
     const {composite, packedPath} = extension.opts;
+    if (type === 'path' && !composite && 'getPathTile' in this.props) {
+      return {plugins: [this.context.device.type === 'webgpu' ? MAP_PATH_WGSL : MAP_PATH]};
+    }
+    if (this.context?.device?.type === 'webgpu') {
+      if (composite) {
+        const pathPlugin = packedPath ? PACKED_PATH_PLUGIN_WGSL : COMPOSITE_PATH_PLUGIN_WGSL;
+        return {plugins: [type === 'path' ? pathPlugin : COMPOSITE_POLYGON_PLUGIN_WGSL]};
+      }
+      return {plugins: [type === 'path' ? PATH_PLUGIN_WGSL : POLYGON_PLUGIN_WGSL]};
+    }
     const pathPlugin = packedPath ? PACKED_PATH_PLUGIN : COMPOSITE_PATH_PLUGIN;
     const compositePlugin = type === 'path' ? pathPlugin : COMPOSITE_POLYGON_PLUGIN;
     const basePlugin = type === 'path' ? PATH_PLUGIN : POLYGON_PLUGIN;
@@ -341,7 +442,9 @@ export class ZoomPaintExtension extends LayerExtension<{composite: boolean; pack
       ? {
           instanceNextDashedPaint: {size: 4, stepMode: 'instance', accessor: 'getNextDashedPaint'}
         }
-      : {
+      : type === 'path' && !composite && 'getPathTile' in layer.props
+        ? {instancePathTile: {size: 4, stepMode: 'instance', accessor: 'getPathTile'}}
+        : {
           instanceStyleParts: {size: 1, stepMode: 'dynamic', accessor: 'getStylePart', defaultValue: 0}
         };
     if (composite && !packed) {
@@ -354,7 +457,7 @@ export class ZoomPaintExtension extends LayerExtension<{composite: boolean; pack
     }
     const attributes = manager.getAttributes();
     const removed = [
-      'instanceNextDashedPaint', 'instanceStyleParts', 'instanceNextLineWidths',
+      'instanceNextDashedPaint', 'instancePathTile', 'instanceStyleParts', 'instanceNextLineWidths',
       'instanceNextLineColors', 'nextFillColors'
     ].filter(name => attributes[name] && !desired[name]);
     const added = Object.entries(desired).filter(([name]) => !attributes[name]);
@@ -389,16 +492,16 @@ export class ZoomPaintExtension extends LayerExtension<{composite: boolean; pack
     if (!zoomPaint || !extension.isEnabled(this)) {
       return;
     }
-    const texture = zoomPaint.getTexture(
+    const table = zoomPaint.getTable(
       this.context.device,
       getZoomPaintZoom(getStyleZoom(this.context.viewport), zoomPaintGeneration?.zoom),
       zoomPaintBucket ?? undefined
     );
     const models = this.getModels();
-    if (models.some(model => boundTextures.get(model) !== texture)) {
-      this.setShaderModuleProps({zoomPaint: {zoomPaintTexture: texture}} as any);
+    if (models.some(model => boundTables.get(model) !== table)) {
+      this.setShaderModuleProps({zoomPaint: {zoomPaintTable: table}} as any);
       for (const model of models) {
-        boundTextures.set(model, texture);
+        boundTables.set(model, table);
       }
     }
   }

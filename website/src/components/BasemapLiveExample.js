@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {useEffect, useRef, useState} from 'react';
+import {keepPageStill} from './example-wheel';
 
 const EXAMPLES = {
   map: () => import('../../../examples/layers/basemap-layer-map-view/app')
@@ -23,6 +24,7 @@ const EXAMPLES = {
 export default function BasemapLiveExample({split = false, example = split ? 'split' : 'map'}) {
   const host = useRef(null);
   const [error, setError] = useState(null);
+  useEffect(() => keepPageStill(host.current), []);
   useEffect(() => {
     let cancelled = false;
     let dispose;
@@ -40,7 +42,7 @@ export default function BasemapLiveExample({split = false, example = split ? 'sp
     };
   }, [example]);
   return (
-    <div style={{position: 'relative', height: '100%', minHeight: 480}}>
+    <div className="basemap-example-embed">
       <div ref={host} style={{position: 'absolute', inset: 0}} />
       {error ? <p role="alert">Unable to load example: {error}</p> : null}
     </div>

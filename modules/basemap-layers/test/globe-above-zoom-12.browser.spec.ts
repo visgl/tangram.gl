@@ -12,6 +12,7 @@ import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {lngLatToWorld} from '@math.gl/geospatial/web-mercator';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
+import {getStyleSubLayers} from './geometry-layers';
 
 // Above zoom 12 `GlobeView` draws with a Web Mercator viewport.
 
@@ -208,7 +209,8 @@ function createDeck(layers: unknown[], viewState: ViewState): Promise<Extent> {
     width: SIZE,
     height: SIZE,
     useDevicePixels: false,
-    deviceProps: {adapters: [webgl2Adapter]},
+    deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
+    onDeviceInitialized: device => expect(device.type).toBe('webgl'),
     views: new GlobeView({resolution: 36, id: 'globe'}),
     viewState: viewState as any,
     layers: layers as any,
@@ -300,8 +302,7 @@ describe('a globe basemap above zoom 12', () => {
       const layer = () =>
         (deck as any).layerManager.getLayers().find((each: any) => each.id === 'basemap');
       const drawn = () =>
-        (deck as any).layerManager
-          .getLayers()
+        getStyleSubLayers<any>((deck as any).layerManager.getLayers())
           .filter((each: any) => each.id.endsWith('"building"'))
           .map((each: any) => each.props.parameters.cullMode);
       const hasPole = () =>

@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {Attribute, AttributeManager, UpdateParameters} from '@deck.gl/core';
+import {AttributeManager, type Attribute, type Layer, type UpdateParameters} from '@deck.gl/core';
 import {PathLayer} from '@deck.gl/layers';
+import {skipsDrapedGeometry} from './draped-geometry';
 import {Model} from '@luma.gl/engine';
 
 // Each segment of a path is drawn on its own as an aliased line, one device pixel across, as
@@ -42,7 +43,7 @@ import {Model} from '@luma.gl/engine';
  * The vertex shader. The four vertices of a segment are, by their index modulo 4: its start below
  * and above the segment along the minor axis, then its end below and above.
  */
-const FILL_OUTLINE_VS = /* glsl */ `\
+const outlineVS = (tiled: boolean) => /* glsl */ `\
 #version 300 es
 #define SHADER_NAME fill-outline-layer-vertex-shader
 
@@ -69,7 +70,18 @@ const float FILL_OUTLINE_REACH = 1.05;
 /** A position in clip space, as the layer's extensions move it. Sets \`geometry.position\`. */
 vec4 fillOutline_getClipPosition(vec3 position, vec3 position64Low) {
   geometry.worldPosition = position;
-  vec4 clipPosition = project_position_to_clipspace(position, position64Low, vec3(0.0), geometry.position);
+  vec3 tileOffset = ${tiled ? 'vec3(instancePathTile.yz, 0.0)' : 'vec3(0.0)'};
+  // Project once: each inlined \`project_position\` copy costs link time on mobile GPUs.
+  vec3 commonPosition = project_position(position, position64Low);
+  // Use the same projection as an ordinary tile for a zero offset: add no offset. On Metal,
+  // a variable zero offset can move an outline across a tile edge at pitch.
+  if (!all(equal(tileOffset, vec3(0.0)))) {
+    // The offset is east-north-up. On a globe, rotate it onto the surface.
+    mat3 rotation;
+    commonPosition += project_needs_rotation(commonPosition, rotation) ? rotation * tileOffset : tileOffset;
+  }
+  geometry.position = vec4(commonPosition, 1.0);
+  vec4 clipPosition = project_common_position_to_clipspace(geometry.position);
   DECKGL_FILTER_GL_POSITION(clipPosition, geometry);
   return clipPosition;
 }
@@ -108,13 +120,16 @@ void main() {
   float side = corner % 2 == 0 ? -1.0 : 1.0;
 
   // The other end first, so that \`geometry\` holds this vertex's own end for the later hooks.
-  vec4 other = isEnd
-    ? fillOutline_getClipPosition(outlineStartPositions, outlineStartPositions64Low)
-    : fillOutline_getClipPosition(outlineEndPositions, outlineEndPositions64Low);
+  // Select the inputs, not the calls: one inlined projection for each end.
+  vec4 other = fillOutline_getClipPosition(
+    isEnd ? outlineStartPositions : outlineEndPositions,
+    isEnd ? outlineStartPositions64Low : outlineEndPositions64Low
+  );
   vec3 otherCommon = geometry.position.xyz;
-  vec4 own = isEnd
-    ? fillOutline_getClipPosition(outlineEndPositions, outlineEndPositions64Low)
-    : fillOutline_getClipPosition(outlineStartPositions, outlineStartPositions64Low);
+  vec4 own = fillOutline_getClipPosition(
+    isEnd ? outlineEndPositions : outlineStartPositions,
+    isEnd ? outlineEndPositions64Low : outlineStartPositions64Low
+  );
   // Both ends give the same sum, so the four vertices of a strip agree.
   bool isFarSide = fillOutline_isFarSide(geometry.position.xyz + otherCommon);
   bool isVisible = own.w >= EPSILON || other.w >= EPSILON;
@@ -217,7 +232,7 @@ void main(void) {
 `;
 
 /** The WGSL of the same shaders. WGSL interpolates `linear` varyings in screen space. */
-const FILL_OUTLINE_WGSL = /* wgsl */ `\
+const outlineWGSL = (tiled: boolean) => /* wgsl */ `\
 const EPSILON: f32 = 0.001;
 const FILL_OUTLINE_REACH: f32 = 1.05;
 const FILL_OUTLINE_NUDGE = vec2<f32>(1.0 / 32.0, 1.0 / 1024.0);
@@ -243,7 +258,8 @@ struct Varyings {
 
 fn fillOutline_getClipPosition(position: vec3<f32>, position64Low: vec3<f32>) -> vec4<f32> {
   geometry.worldPosition = position;
-  let projection = project_position_to_clipspace_and_commonspace(position, position64Low, vec3<f32>(0.0));
+  let tileOffset = ${tiled ? 'vec3<f32>(instancePathTile.yz, 0.0)' : 'vec3<f32>(0.0)'};
+  let projection = project_position_to_clipspace_and_commonspace(position, position64Low, tileOffset);
   geometry.position = projection.commonPosition;
   var clipPosition = projection.clipPosition;
   DECKGL_FILTER_GL_POSITION(&clipPosition, geometry);
@@ -304,18 +320,16 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   let isEnd = corner >= 2u;
   let side = select(1.0, -1.0, corner % 2u == 0u);
 
-  var other: vec4<f32>;
-  var own: vec4<f32>;
-  var otherCommon: vec3<f32>;
-  if (isEnd) {
-    other = fillOutline_getClipPosition(attributes.outlineStartPositions, attributes.outlineStartPositions64Low);
-    otherCommon = geometry.position.xyz;
-    own = fillOutline_getClipPosition(attributes.outlineEndPositions, attributes.outlineEndPositions64Low);
-  } else {
-    other = fillOutline_getClipPosition(attributes.outlineEndPositions, attributes.outlineEndPositions64Low);
-    otherCommon = geometry.position.xyz;
-    own = fillOutline_getClipPosition(attributes.outlineStartPositions, attributes.outlineStartPositions64Low);
-  }
+  // Select the inputs, not the calls: one projection for each end.
+  var other = fillOutline_getClipPosition(
+    select(attributes.outlineEndPositions, attributes.outlineStartPositions, isEnd),
+    select(attributes.outlineEndPositions64Low, attributes.outlineStartPositions64Low, isEnd)
+  );
+  let otherCommon = geometry.position.xyz;
+  var own = fillOutline_getClipPosition(
+    select(attributes.outlineStartPositions, attributes.outlineEndPositions, isEnd),
+    select(attributes.outlineStartPositions64Low, attributes.outlineEndPositions64Low, isEnd)
+  );
   let isFarSide = fillOutline_isFarSide(geometry.position.xyz + otherCommon);
   let isVisible = own.w >= EPSILON || other.w >= EPSILON;
   own = fillOutline_clip(own, other);
@@ -345,6 +359,7 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   varyings.vPixel = ownPixels + offsetPixels;
   varyings.vEnds = vec4<f32>(startPixels, endPixels);
   varyings.vColor = vec4<f32>(attributes.instanceColors.rgb, attributes.instanceColors.a * layer.opacity);
+  DECKGL_FILTER_PATH_COLOR_VERTEX(&varyings.vColor, vec2<f32>(0.0), 0.0);
   varyings.pickingColor = geometry.pickingColor;
 
   if (size.x <= 0.0 || majorLength == 0.0 || !isVisible) {
@@ -386,16 +401,35 @@ fn fragmentMain(varyings: Varyings) -> @location(0) vec4<f32> {
 }
 `;
 
+/**
+ * The array type of the segment ends: `Float32Array` when every position is a 32-bit float, as
+ * the tile-local positions of a map are. deck.gl then reads the low part of a double-precision
+ * attribute as the constant 0 on WebGL, in place of a buffer that holds only zeros: the vertex
+ * buffers are half as large, and the shader gets the same values.
+ */
+type OutlinePositions = Float32Array | Float64Array;
+
 /** The vertices and indices of the strips of a layer's segments. */
 type OutlineGeometry = {
   /** Each vertex's segment start, 3 values per vertex. */
-  startPositions: Float64Array;
+  startPositions: OutlinePositions;
   /** Each vertex's segment end, 3 values per vertex. */
-  endPositions: Float64Array;
+  endPositions: OutlinePositions;
   /** The two triangles of each segment, 6 indices per segment. */
   indices: Uint32Array;
   /** The first vertex of each object's segments, and their end. */
   vertexStarts: number[];
+  /** The first index of each object's segments, and their end. */
+  indexStarts: number[];
+};
+
+/** The positions of a path tesselator, by object. */
+type TesselatedPaths = {
+  positions: ArrayLike<number>;
+  segmentTypes: ArrayLike<number>;
+  instanceCount: number;
+  objectStarts: ArrayLike<number>;
+  objectCount: number;
 };
 
 /** The `segmentTypes` of a path tesselator that marks no segment: the gap between two paths. */
@@ -403,49 +437,172 @@ const INVALID_SEGMENT = 4;
 /** The two triangles of a segment's strip, by corner: start below, start above, end below, end above. */
 const STRIP_INDICES = [0, 1, 2, 2, 1, 3];
 
+/** The tesselated positions of an object, from its first to the start of its last segment. */
+function objectSpan({instanceCount, objectStarts}: TesselatedPaths, object: number): [number, number] {
+  return [objectStarts[object], Math.min(objectStarts[object + 1] ?? instanceCount, instanceCount - 1)];
+}
+
+/** The number of segments of an object: each joins one of its positions to the next. */
+function countSegments(paths: TesselatedPaths, object: number): number {
+  const [start, end] = objectSpan(paths, object);
+  let count = 0;
+  for (let index = start; index < end; index++) {
+    if (paths.segmentTypes[index] < INVALID_SEGMENT) {
+      count++;
+    }
+  }
+  return count;
+}
+
+/** Writes the strips of an object's segments from `segment` on. Returns the segment after them. */
+function writeSegments(outline: OutlineGeometry, paths: TesselatedPaths, object: number, segment: number) {
+  const {startPositions, endPositions, indices} = outline;
+  const {positions, segmentTypes} = paths;
+  const [start, end] = objectSpan(paths, object);
+  for (let index = start; index < end; index++) {
+    if (segmentTypes[index] >= INVALID_SEGMENT) {
+      continue;
+    }
+    for (let corner = 0; corner < 4; corner++) {
+      for (let axis = 0; axis < 3; axis++) {
+        startPositions[segment * 12 + corner * 3 + axis] = positions[index * 3 + axis];
+        endPositions[segment * 12 + corner * 3 + axis] = positions[index * 3 + 3 + axis];
+      }
+    }
+    for (let corner = 0; corner < 6; corner++) {
+      indices[segment * 6 + corner] = segment * 4 + STRIP_INDICES[corner];
+    }
+    segment++;
+  }
+  return segment;
+}
+
+/** Whether each position of the tesselated paths is a 32-bit float: `Math.fround` keeps it. */
+function hasFloat32Positions({positions, instanceCount}: TesselatedPaths): boolean {
+  if (positions instanceof Float32Array) {
+    return true;
+  }
+  const end = Math.min(instanceCount * 3, positions.length);
+  for (let index = 0; index < end; index++) {
+    if (Math.fround(positions[index]) !== positions[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Strip arrays for `segmentCount` segments, with the strips of `previous` copied in. The
+ * positions are 32-bit when `float32` is true, else 64-bit, as those of `previous` are.
+ */
+function allocateOutline(segmentCount: number, float32: boolean, previous?: OutlineGeometry): OutlineGeometry {
+  const Positions = (previous ? previous.startPositions.constructor : float32 ? Float32Array : Float64Array) as
+    | Float32ArrayConstructor
+    | Float64ArrayConstructor;
+  const outline = {
+    startPositions: new Positions(segmentCount * 12),
+    endPositions: new Positions(segmentCount * 12),
+    indices: new Uint32Array(segmentCount * 6),
+    vertexStarts: previous ? previous.vertexStarts.slice() : [0],
+    indexStarts: previous ? previous.indexStarts.slice() : [0]
+  };
+  if (previous) {
+    outline.startPositions.set(previous.startPositions);
+    outline.endPositions.set(previous.endPositions);
+    outline.indices.set(previous.indices);
+  }
+  return outline;
+}
+
+/** Appends the end of the next object's strips, at the end of segment `segment`. */
+function pushObjectEnd(outline: OutlineGeometry, segment: number) {
+  outline.vertexStarts.push(segment * 4);
+  outline.indexStarts.push(segment * 6);
+}
+
 /**
  * Lays out the segments of a path tesselator as strips: four vertices per segment, with the
  * segment's ends, in the order of the tesselator's objects. Each segment of the tesselator joins
  * one of its positions to the next; the segments between two paths are left out.
  */
-function getOutlineGeometry(
-  positions: ArrayLike<number>,
-  segmentTypes: ArrayLike<number>,
-  instanceCount: number,
-  objectStarts: ArrayLike<number>,
-  objectCount: number
-): OutlineGeometry {
+function getOutlineGeometry(paths: TesselatedPaths): OutlineGeometry {
   let segmentCount = 0;
-  for (let index = 0; index + 1 < instanceCount; index++) {
-    if (segmentTypes[index] < INVALID_SEGMENT) {
+  for (let index = 0; index + 1 < paths.instanceCount; index++) {
+    if (paths.segmentTypes[index] < INVALID_SEGMENT) {
       segmentCount++;
     }
   }
-  const startPositions = new Float64Array(segmentCount * 12);
-  const endPositions = new Float64Array(segmentCount * 12);
-  const indices = new Uint32Array(segmentCount * 6);
-  const vertexStarts: number[] = [0];
+  const outline = allocateOutline(segmentCount, hasFloat32Positions(paths));
   let segment = 0;
-  for (let object = 0; object < objectCount; object++) {
-    const end = Math.min(objectStarts[object + 1] ?? instanceCount, instanceCount - 1);
-    for (let index = objectStarts[object]; index < end; index++) {
-      if (segmentTypes[index] >= INVALID_SEGMENT) {
-        continue;
-      }
-      for (let corner = 0; corner < 4; corner++) {
-        for (let axis = 0; axis < 3; axis++) {
-          startPositions[segment * 12 + corner * 3 + axis] = positions[index * 3 + axis];
-          endPositions[segment * 12 + corner * 3 + axis] = positions[index * 3 + 3 + axis];
-        }
-      }
-      for (let corner = 0; corner < 6; corner++) {
-        indices[segment * 6 + corner] = segment * 4 + STRIP_INDICES[corner];
-      }
-      segment++;
-    }
-    vertexStarts.push(segment * 4);
+  for (let object = 0; object < paths.objectCount; object++) {
+    segment = writeSegments(outline, paths, object, segment);
+    pushObjectEnd(outline, segment);
   }
-  return {startPositions, endPositions, indices, vertexStarts};
+  return outline;
+}
+
+/**
+ * Lays out only the objects of a partial update, as a persistent fill packs only its new ranges.
+ * A changed object keeps its strips in place: it must have as many segments as before. New
+ * objects follow the old ones. Returns null when the layout must start again: when objects were
+ * removed, a changed object has another number of segments, or the strips hold 32-bit positions
+ * and a position is not a 32-bit float.
+ */
+function updateOutlineGeometry(
+  previous: OutlineGeometry,
+  paths: TesselatedPaths,
+  ranges: readonly {startRow: number; endRow?: number}[]
+): OutlineGeometry | null {
+  const oldCount = previous.vertexStarts.length - 1;
+  if (paths.objectCount < oldCount || (previous.startPositions instanceof Float32Array && !hasFloat32Positions(paths))) {
+    return null;
+  }
+  const segmentsOf = (object: number) =>
+    (previous.vertexStarts[object + 1] - previous.vertexStarts[object]) / 4;
+  const changed: number[] = [];
+  for (const {startRow, endRow = Infinity} of ranges) {
+    for (let object = Math.max(startRow, 0); object < Math.min(endRow, oldCount); object++) {
+      if (countSegments(paths, object) !== segmentsOf(object)) {
+        return null;
+      }
+      changed.push(object);
+    }
+  }
+  // The last old object ends before the first new one: its last position starts no segment.
+  if (oldCount && paths.objectCount > oldCount && countSegments(paths, oldCount - 1) !== segmentsOf(oldCount - 1)) {
+    return null;
+  }
+  let segmentCount = previous.vertexStarts[oldCount] / 4;
+  const added: number[] = [];
+  for (let object = oldCount; object < paths.objectCount; object++) {
+    segmentCount += countSegments(paths, object);
+    added.push(segmentCount);
+  }
+  const outline = allocateOutline(segmentCount, false, previous);
+  for (const object of changed) {
+    writeSegments(outline, paths, object, outline.vertexStarts[object] / 4);
+  }
+  let segment = previous.vertexStarts[oldCount] / 4;
+  for (let object = oldCount; object < paths.objectCount; object++) {
+    segment = writeSegments(outline, paths, object, segment);
+    pushObjectEnd(outline, added[object - oldCount]);
+  }
+  return outline;
+}
+
+/** An attribute manager that adds every attribute with a value per vertex. */
+class VertexAttributeManager extends AttributeManager {
+  add(attributes: Parameters<AttributeManager['add']>[0]): void {
+    super.add(
+      Object.fromEntries(
+        Object.entries(attributes).map(([name, options]) => [name, {...options, stepMode: 'vertex'}])
+      )
+    );
+  }
+
+  addInstanced(attributes: Parameters<AttributeManager['addInstanced']>[0]): void {
+    this.add(attributes);
+  }
 }
 
 /**
@@ -466,24 +623,22 @@ export class FillOutlineLayer extends PathLayer<any> {
   declare state: PathLayer['state'] & {
     /** The strips of the segments, laid out at the last change of the tesselated paths. */
     outline?: OutlineGeometry;
-    /** Whether the tesselated paths changed since the strips were laid out. */
-    outlineChanged?: boolean;
+    /**
+     * Whether the tesselated paths changed since the strips were laid out: `true` for all
+     * objects, or the object ranges of a partial update.
+     */
+    outlineChanged?: boolean | {startRow: number; endRow?: number}[];
   };
 
   getShaders() {
-    return {...super.getShaders(), vs: FILL_OUTLINE_VS, fs: FILL_OUTLINE_FS, source: FILL_OUTLINE_WGSL};
+    const tiled = 'getPathTile' in this.props;
+    return {...super.getShaders(), vs: outlineVS(tiled), fs: FILL_OUTLINE_FS, source: outlineWGSL(tiled)};
   }
 
-  /** The layer's attributes, each of which holds a value per vertex: this layer draws no instances. */
-  getAttributeManager(): AttributeManager | null {
-    const attributeManager = super.getAttributeManager();
-    for (const attribute of Object.values(attributeManager?.attributes ?? {})) {
-      // The settings are sealed: they are replaced.
-      if (attribute.settings.stepMode !== 'vertex') {
-        attribute.settings = {...attribute.settings, stepMode: 'vertex'};
-      }
-    }
-    return attributeManager;
+  /** This layer draws no instances: each attribute, also of an extension, holds a value per vertex. */
+  protected _getAttributeManager(): AttributeManager {
+    const {device, stats, timeline} = this.context;
+    return new VertexAttributeManager(device, {id: this.props.id, stats, timeline});
   }
 
   initializeState() {
@@ -514,26 +669,33 @@ export class FillOutlineLayer extends PathLayer<any> {
         update: this.calculateOutlineEndPositions
       }
     });
-    // Lays the strips out again whenever `PathLayer` tesselates its paths again.
+    // Lays the strips out again whenever `PathLayer` tesselates its paths again: only the
+    // changed objects for a partial update of its data.
     const {pathTesselator} = this.state;
     const updateGeometry = pathTesselator.updateGeometry;
     pathTesselator.updateGeometry = options => {
       updateGeometry.call(pathTesselator, options);
-      this.state.outlineChanged = true;
+      const pending = this.state.outlineChanged;
+      const {dataChanged} = options;
+      this.state.outlineChanged =
+        Array.isArray(dataChanged) && pending !== true ? [...(pending || []), ...dataChanged] : true;
     };
   }
 
   updateState(params: UpdateParameters<this>) {
     super.updateState(params);
-    if (this.state.outlineChanged) {
-      const {pathTesselator} = this.state;
-      const outline = getOutlineGeometry(
-        pathTesselator.get('positions') ?? [],
-        pathTesselator.get('segmentTypes') ?? [],
-        pathTesselator.instanceCount,
-        pathTesselator.vertexStarts,
-        pathTesselator.vertexStarts.length - 1
-      );
+    const changed = this.state.outlineChanged;
+    if (changed) {
+      const {pathTesselator, outline: previous} = this.state;
+      const paths: TesselatedPaths = {
+        positions: pathTesselator.get('positions') ?? [],
+        segmentTypes: pathTesselator.get('segmentTypes') ?? [],
+        instanceCount: pathTesselator.instanceCount,
+        objectStarts: pathTesselator.vertexStarts,
+        objectCount: pathTesselator.vertexStarts.length - 1
+      };
+      const partial = changed !== true && previous ? updateOutlineGeometry(previous, paths, changed) : null;
+      const outline = partial ?? getOutlineGeometry(paths);
       // Accessors fill each object's range of vertices.
       this.setState({
         outline,
@@ -541,7 +703,14 @@ export class FillOutlineLayer extends PathLayer<any> {
         numInstances: outline.vertexStarts[outline.vertexStarts.length - 1],
         startIndices: outline.vertexStarts
       });
-      this.getAttributeManager()!.invalidateAll();
+      // `Layer.updateState` has invalidated the rows of a partial update in every attribute.
+      // New objects get their values also when the data diff leaves them out.
+      const oldCount = (previous?.vertexStarts.length ?? 1) - 1;
+      if (!partial) {
+        this.getAttributeManager()!.invalidateAll();
+      } else if (paths.objectCount > oldCount) {
+        this.getAttributeManager()!.invalidateAll({startRow: oldCount, endRow: paths.objectCount});
+      }
     }
   }
 
@@ -551,7 +720,10 @@ export class FillOutlineLayer extends PathLayer<any> {
       : (this.getAttributeManager()?.getBounds(['outlineStartPositions']) ?? null);
   }
 
-  draw(options: {uniforms: any}) {
+  draw(options: Parameters<Layer['draw']>[0]) {
+    if (skipsDrapedGeometry(this, options)) {
+      return;
+    }
     this.state.model?.setVertexCount(this.state.outline?.indices.length ?? 0);
     super.draw(options);
   }
@@ -568,16 +740,29 @@ export class FillOutlineLayer extends PathLayer<any> {
   }
 
   protected calculateOutlineIndices(attribute: Attribute) {
+    // A partial update writes the indices of its objects' segments.
+    attribute.startIndices = this.state.outline?.indexStarts ?? null;
     attribute.value = this.state.outline?.indices ?? new Uint32Array(0);
   }
 
   protected calculateOutlineStartPositions(attribute: Attribute) {
-    attribute.startIndices = this.state.outline?.vertexStarts ?? null;
-    attribute.value = this.state.outline?.startPositions ?? new Float64Array(0);
+    setOutlinePositions(attribute, this.state.outline, this.state.outline?.startPositions);
   }
 
   protected calculateOutlineEndPositions(attribute: Attribute) {
-    attribute.startIndices = this.state.outline?.vertexStarts ?? null;
-    attribute.value = this.state.outline?.endPositions ?? new Float64Array(0);
+    setOutlinePositions(attribute, this.state.outline, this.state.outline?.endPositions);
   }
+}
+
+/** Gives a position attribute the segment ends of each vertex. */
+function setOutlinePositions(attribute: Attribute, outline: OutlineGeometry | undefined, value?: OutlinePositions) {
+  attribute.startIndices = outline?.vertexStarts ?? null;
+  const positions = value ?? new Float32Array(0);
+  // deck.gl writes a new value into the old buffer, with the old layout, when the buffer is large
+  // enough. A 64-bit value interleaves a low part with each position and a 32-bit value does not,
+  // so a new array type sets the value with a new layout.
+  if (attribute.value && attribute.value.constructor !== positions.constructor) {
+    attribute.setData({value: positions});
+  }
+  attribute.value = positions;
 }

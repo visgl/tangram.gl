@@ -8,8 +8,13 @@
 
 import {Deck, MapView, _GlobeView as GlobeView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
+
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
+const deviceProps = {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]};
 
 // A straight street label, kept upright (the default), as the view turns half a turn in 2 degree
 // steps without zooming. At every step, the label drawn must lie along the street as the view
@@ -138,7 +143,8 @@ function hasLabels(): boolean {
 async function settle(): Promise<void> {
   for (let i = 0; i < 300; i++) {
     await frames(2);
-    const layers = (deck as any).layerManager.getLayers();
+    // WebGPU can still be creating the device when the first animation frame runs.
+    const layers = (deck as any).layerManager?.getLayers() ?? [];
     if (layers.length > 1 && layers.every((layer: any) => layer.isLoaded) && hasLabels()) {
       await frames(10);
       return;
@@ -205,7 +211,8 @@ async function turn(scene: Scene): Promise<string[]> {
     width: size,
     height: size,
     useDevicePixels: false,
-    deviceProps: {adapters: [webgl2Adapter]},
+    deviceProps,
+    onDeviceInitialized: device => expect(device.type).toBe(deviceType),
     views: scene.mode === 'globe' ? new GlobeView({resolution: 36, id: 'view'}) : new MapView({id: 'view'}),
     viewState: {...viewState, bearing: 30},
     layers: [

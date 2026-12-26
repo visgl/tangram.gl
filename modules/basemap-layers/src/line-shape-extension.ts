@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {getLineShapeWGSL, hasPathOffset, lineOffsetWGSL} from './line-style-wgsl';
 import {LayerExtension} from '@deck.gl/core';
 import type {Accessor, CompositeLayer, Layer, LayerContext, UpdateParameters} from '@deck.gl/core';
 import {PathStyleExtension} from '@deck.gl/extensions';
@@ -71,9 +72,11 @@ in vec2 lineShape_cut;
     bool endVertex = positions.x > 0.0;
     // PathLayer has the previous, current and next points of this vertex. The segment's other
     // joint takes the point beyond the segment's other end.
-    vec3 otherPosition = endVertex
-      ? project_position(instanceLeftPositions, instanceLeftPositions64Low)
-      : project_position(instanceRightPositions, instanceRightPositions64Low);
+    // Select the inputs, not the calls: one inlined projection, not two.
+    vec3 otherPosition = project_position(
+      endVertex ? instanceLeftPositions : instanceRightPositions,
+      endVertex ? instanceLeftPositions64Low : instanceRightPositions64Low
+    );
     vec3 left = endVertex ? otherPosition : prevPosition;
     vec3 start = endVertex ? prevPosition : currPosition;
     vec3 end = endVertex ? currPosition : nextPosition;
@@ -147,17 +150,18 @@ in vec2 lineShape_cut;
 });
 
 function isPathLayer(layer: Layer): boolean {
-  return layer.context.device.type === 'webgl' && 'pathTesselator' in (layer.state || {});
+  return 'pathTesselator' in (layer.state || {});
 }
+
+const LINE_SHAPE_WGSL = getLineShapeWGSL(false);
+const LINE_SHAPE_OFFSET_WGSL = getLineShapeWGSL(true);
 
 /**
  * Draws a `PathLayer`'s caps and joins as MapLibre GL JS draws `line-cap` and `line-join`, which
  * deck.gl does not: with `lineCapSquare`, each end of a path extends past its endpoint by half
  * the line's width, or by half the gap plus the line width for a gap. A join whose miter exceeds
  * `miterLimit + 1` half widths is bevelled (see `getJointCut`). Set `capRounded: false` for
- * a square cap. Adds no vertex attribute. WebGL
- * only, and not on billboard paths; joins of paths with `PathStyleExtension`'s offsets keep
- * deck.gl's flat cut.
+ * a square cap. Adds no vertex attribute. The shader applies to non-billboard paths.
  */
 export class LineShapeExtension extends LayerExtension {
   static extensionName = 'LineShapeExtension';
@@ -172,7 +176,13 @@ export class LineShapeExtension extends LayerExtension {
 
   /** Install the shape shader on supported PathLayers. */
   getShaders(this: Layer) {
-    return isPathLayer(this) ? {plugins: [LINE_SHAPE_PLUGIN]} : {};
+    if (!isPathLayer(this)) {
+      return {};
+    }
+    if (this.context.device.type !== 'webgpu') {
+      return {plugins: [LINE_SHAPE_PLUGIN]};
+    }
+    return {plugins: [hasPathOffset(this) ? LINE_SHAPE_OFFSET_WGSL : LINE_SHAPE_WGSL]};
   }
 }
 
@@ -298,9 +308,11 @@ float lineOffset_getCoverage(
   float lineOffset_halfWidth = width.x / (abs(instanceOffsets * 2.0) + 1.0);
   if (!path.billboard && lineOffset_halfWidth > 0.0) {
     bool endVertex = positions.x > 0.0;
-    vec3 otherPosition = endVertex
-      ? project_position(instanceLeftPositions, instanceLeftPositions64Low)
-      : project_position(instanceRightPositions, instanceRightPositions64Low);
+    // Select the inputs, not the calls: one inlined projection, not two.
+    vec3 otherPosition = project_position(
+      endVertex ? instanceLeftPositions : instanceRightPositions,
+      endVertex ? instanceLeftPositions64Low : instanceRightPositions64Low
+    );
     vec3 left = endVertex ? otherPosition : prevPosition;
     vec3 start = endVertex ? prevPosition : currPosition;
     vec3 end = endVertex ? currPosition : nextPosition;
@@ -444,7 +456,7 @@ float lineOffset_getCoverage(
  * Carries `getGapEdge` alongside the lateral offset: per path, the pixels from the gap's center to
  * the outer edge of this line of a `line-gap-width`, signed as `getLineOffset`'s `side`, or 0
  * without a gap. It is as far as a square cap reaches past the path's end. WebGL2 only guarantees
- * 16 vertex attributes, all of which a dashed and offset path already uses. On WebGL, the offset
+ * 16 vertex attributes, all of which a dashed and offset path already uses. The offset
  * line's joins and caps are drawn on its own corners (see `OFFSET_JOIN_PLUGIN`). With
  * `offsetCapRing`, the layer draws only the round cap rings of a gap, and `getGapEdge` gives the
  * radius of the gap.
@@ -457,17 +469,17 @@ export class GapCapOffsetExtension extends PathStyleExtension {
     offsetCapRing: false
   };
 
-  /** Pack the lateral offset and the per-feature gap edge into one accessor on WebGL. */
+  /** Pack the lateral offset and the per-feature gap edge into one accessor. */
   getSubLayerProps(this: CompositeLayer, extension: this) {
     const props: {
       getOffset: Accessor<unknown, number>;
       getGapEdge: Accessor<unknown, number>;
       updateTriggers: Record<string, unknown>;
     } = LayerExtension.prototype.getSubLayerProps.call(this, extension);
-    if (this.context.device.type !== 'webgl') {
-      return props;
-    }
     const {getOffset, getGapEdge, updateTriggers} = props;
+    // Constant paint gives both accessors the same tuple. Keep its numbers at the top
+    // level so deck.gl can compare them when a zoom step creates a new tuple.
+    const {getOffset: offsetTrigger, getGapEdge: edgeTrigger} = updateTriggers;
     const packed: Accessor<unknown, [number, number]> = (feature, info) => [
       typeof getOffset === 'function' ? getOffset(feature, info) : getOffset,
       typeof getGapEdge === 'function' ? getGapEdge(feature, info) : getGapEdge
@@ -477,7 +489,10 @@ export class GapCapOffsetExtension extends PathStyleExtension {
       getOffset: packed,
       updateTriggers: {
         ...updateTriggers,
-        getOffset: [updateTriggers.getOffset, updateTriggers.getGapEdge]
+        getOffset:
+          Array.isArray(offsetTrigger) && (edgeTrigger === undefined || edgeTrigger === offsetTrigger)
+            ? offsetTrigger
+            : [offsetTrigger, edgeTrigger]
       }
     };
   }
@@ -529,7 +544,7 @@ export class GapCapOffsetExtension extends PathStyleExtension {
     });
     return {
       ...shaders,
-      plugins: [...plugins, OFFSET_JOIN_PLUGIN],
+      plugins: [...plugins, this.context.device.type === 'webgpu' ? lineOffsetWGSL : OFFSET_JOIN_PLUGIN],
       defines: {...shaders.defines, LINE_SHAPE_GAP_CAP: true}
     };
   }

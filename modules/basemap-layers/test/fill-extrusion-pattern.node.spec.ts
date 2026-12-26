@@ -52,13 +52,18 @@ function building(properties: Record<string, unknown> = {}) {
 function renderExtrusions(
   paint: Record<string, unknown>,
   features: unknown[] = [building()],
-  {zoom = 15, spriteAtlases = SPRITES}: {zoom?: number; spriteAtlases?: SpriteAtlas[] | null} = {}
+  {
+    zoom = 15,
+    spriteAtlases = SPRITES,
+    extrusionLighting
+  }: {zoom?: number; spriteAtlases?: SpriteAtlas[] | null; extrusionLighting?: 'style' | 'deck'} = {}
 ): any[] {
   const vectorLayer: any = getBasemapLayers({
     idPrefix: 'test',
     mode: 'map',
     zoom,
     spriteAtlases,
+    extrusionLighting,
     styleDefinition: {
       version: 8,
       sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
@@ -74,6 +79,7 @@ function renderExtrusions(
   }).find(layer => layer.id === 'test-tiles');
   return [
     vectorLayer.props.renderSubLayers({
+      ...vectorLayer.props,
       id: 'test-tile',
       data: features,
       tile: {index: {x: 0, y: 0, z: Math.floor(zoom)}}
@@ -247,6 +253,25 @@ describe('FillExtrusionPatternExtension', () => {
     ]) {
       const source = plugin.injections.map((injection: any) => injection[language]).join('');
       expect(source).toContain(`fillExtrusionPattern_height * ${scale}`);
+    }
+  });
+});
+
+describe("fill-extrusion-pattern with extrusionLighting: 'deck'", () => {
+  test('keeps the style light, which shades the pattern, and only the drawn pass casts', () => {
+    const sublayers = renderExtrusions({'fill-extrusion-pattern': 'bricks'}, [building()], {
+      extrusionLighting: 'deck'
+    });
+    const depth = sublayers.filter(layer => layer.id.endsWith('-depth'));
+    const drawn = sublayers.filter(layer => !layer.id.endsWith('-depth'));
+    expect(depth.length).toBeGreaterThan(0);
+    expect(drawn.length).toBeGreaterThan(0);
+    for (const layer of drawn) {
+      expect(extensionTypes(layer)).toContain(FillExtrusionLightingExtension);
+      expect(layer.props.shadowEnabled).toBe(true);
+    }
+    for (const layer of depth) {
+      expect(layer.props.shadowEnabled).toBe(false);
     }
   });
 });

@@ -203,25 +203,58 @@ layout(std140) uniform symbolTranslateGlobeUniforms {
   }
 });
 
+/** The WGSL position hook receives the full glyph or icon vertex, including its quad offset. */
+const symbolTranslatePluginWGSL: ShaderPlugin = {
+  name: 'symbolTranslateGlobe',
+  module: {
+    name: 'symbolTranslateGlobe',
+    dependencies: [fillTranslateModuleWGSL],
+    source: /* wgsl */ `struct SymbolTranslateGlobeUniforms {billboard: f32};
+@group(0) @binding(auto) var<uniform> symbolTranslateGlobe: SymbolTranslateGlobeUniforms;`,
+    uniformTypes: {billboard: 'f32'}
+  },
+  injections: [{
+    stage: 'vertex',
+    target: 'DECKGL_FILTER_GL_POSITION',
+    order: -1,
+    wgsl: /* wgsl */ `
+  if (any(fillTranslate.offset != vec2<f32>(0.0)) && (*position).w != 0.0) {
+    let anchor = geometry.position;
+    let moved = fillTranslate_getPosition(anchor);
+    var oldClip = project_common_position_to_clipspace(anchor);
+    var newClip = project_common_position_to_clipspace(moved);
+    if (symbolTranslateGlobe.billboard > 0.5) {
+      oldClip = project_globe_billboard_clipspace(oldClip, anchor.xyz);
+      newClip = project_globe_billboard_clipspace(newClip, moved.xyz);
+    }
+    // Keep the offset of each corner and preserve the hidden vertices of clipped glyphs.
+    if (symbolTranslateGlobe.billboard > 0.5 &&
+        (project_globe_is_occluded(anchor.xyz) || project_globe_is_occluded(moved.xyz))) {
+      *position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    } else {
+      *position += newClip - oldClip;
+    }
+  }
+`
+  }]
+};
+
 /**
  * `text-translate` and `icon-translate` with their anchors for the label sublayers (`IconLayer`,
  * and through `TextLayer` its character and background layers): the offset of
  * `FillTranslateExtension`, which moves a symbol's anchor on the ground, turned with the map or
  * with the viewport, as MapLibre GL JS moves it in tile units. Billboards keep their pixel offsets
- * on screen around the moved anchor. WebGL only: deck.gl's WGSL icon shader calls the position
- * hook after the pixel offset is added, so on WebGPU the extension adds no shader code.
+ * on screen around the moved anchor. The WGSL position hook moves the completed quad by the
+ * difference between its old and new anchors in clip space.
  */
 export class SymbolTranslateExtension extends FillTranslateExtension {
   static extensionName = 'SymbolTranslateExtension';
 
   getShaders(this: Layer) {
-    return {plugins: isGLSLDevice(this) ? [fillTranslateModule, symbolTranslateGlobeModule] : []};
+    return {plugins: isGLSLDevice(this) ? [fillTranslateModule, symbolTranslateGlobeModule] : [symbolTranslatePluginWGSL]};
   }
 
   draw(this: Layer<FillTranslateExtensionProps & {billboard?: boolean}>) {
-    if (!isGLSLDevice(this)) {
-      return;
-    }
     FillTranslateExtension.prototype.draw.call(this);
     this.setShaderModuleProps({
       symbolTranslateGlobe: {billboard: this.props.billboard === false ? 0 : 1}
@@ -383,6 +416,68 @@ in vec4 fillFade_bounds;
   ]
 };
 
+// Sample the previous image before any fragment discard. The fill plugin applies
+// the layer opacity and the background to the mixed image.
+const fillFadeWGSL: ShaderPlugin = {
+  name: 'fillFade',
+  module: {
+    name: 'fillFade',
+    uniformTypes: {enabled: 'i32', zoomIn: 'i32', fromScale: 'f32', t: 'f32'},
+    source: /* wgsl */ `
+struct FillFadeUniforms {
+  enabled: i32,
+  zoomIn: i32,
+  fromScale: f32,
+  t: f32,
+};
+@group(0) @binding(auto) var<uniform> fillFade: FillFadeUniforms;
+`
+  },
+  vertexInputs: {
+    fillPatternFadeInFrames: 'vec4<f32>',
+    fillPatternFadeOutFrames: 'vec4<f32>',
+    fillPatternFadeTransforms: 'vec4<f32>'
+  },
+  interStageVariables: {
+    fillFade_uv: {type: 'vec2<f32>'},
+    fillFade_bounds: {type: 'vec4<f32>'}
+  },
+  injections: {
+    'wgsl:vs:DECKGL_FILTER_GL_POSITION': /* wgsl */ `
+if (fillFade.enabled != 0 && fill.patternEnabled != 0 && fillFade.t < 1.0) {
+  let zoomIn = fillFade.zoomIn != 0;
+  let previous = select(fillPatternFadeOutFrames, fillPatternFadeInFrames, zoomIn);
+  let transform = select(fillPatternFadeTransforms.yw, fillPatternFadeTransforms.xz, zoomIn);
+  let scale = fill.patternUnitScale * fillPatternScales;
+  let toSize = scale * fillPatternFrames.zw;
+  let fromSize = scale * transform.x * fillFade.fromScale * previous.zw;
+  fillFade_uv = (fill_uv - fillPatternOffsets) * (toSize / fromSize);
+  if (project.projectionMode != PROJECTION_MODE_GLOBE &&
+      project.projectionMode != PROJECTION_MODE_GLOBE_METER_OFFSETS) {
+    // Restore the part of the origin that is not a multiple of the previous frame.
+    let dropped = toSize * floor(fill.uvCoordinateOrigin / toSize);
+    fillFade_uv += fract(dropped / fromSize) * vec2<f32>(1.0, select(-1.0, 1.0, fill.flipY != 0));
+  }
+  fillFade_uv.y += transform.y;
+  fillFade_bounds = previous / vec4<f32>(fill.patternTextureSize, fill.patternTextureSize);
+}
+`,
+    'wgsl:fs:#main-start': /* wgsl */ `
+if (fillFade.enabled != 0 && fill.patternEnabled != 0 && fillFade.t < 1.0) {
+  let uv = fillFade_bounds.xy + fillFade_bounds.zw * fract(fillFade_uv);
+  let previous = textureSampleGrad(
+    fill_patternTexture, fill_patternTextureSampler, uv,
+    fillFade_bounds.zw * dpdx(fillFade_uv), fillFade_bounds.zw * dpdy(fillFade_uv)
+  );
+  let current = fill_sampledPattern;
+  let alpha = mix(previous.a, current.a, fillFade.t);
+  let rgb = mix(previous.rgb * previous.a, current.rgb * current.a, fillFade.t);
+  fill_sampledPattern = vec4<f32>(select(current.rgb, rgb / alpha, alpha > 0.0), alpha);
+}
+`
+  }
+};
+
 /** The props of `FillPatternExtension`'s cross-fade, besides `FillStyleExtension`'s. */
 export type FillPatternFadeProps<DataT = any> = {
   /** The image a view that zoomed in fades from; none turns the cross-fade off. */
@@ -414,9 +509,9 @@ export type FillPatternExtensionOptions = {
 /**
  * `FillStyleExtension` with image patterns, on WebGL and WebGPU. On a globe, the pattern is placed
  * by the vertex's Web Mercator position: by `globePatternModule` on WebGL, and by deck.gl's own
- * WGSL on WebGPU. On WebGL, the pattern cross-fades between integer zooms with the "from" images
+ * WGSL on WebGPU. The pattern cross-fades between integer zooms with the "from" images
  * of `getFillPatternFadeIn` and `getFillPatternFadeOut`, as in MapLibre GL JS (see
- * `pattern-crossfade.ts`); on WebGPU, it switches at integer zooms.
+ * `pattern-crossfade.ts`).
  */
 export class FillPatternExtension extends FillStyleExtension {
   static extensionName = 'FillPatternExtension';
@@ -439,9 +534,9 @@ export class FillPatternExtension extends FillStyleExtension {
     (this.opts as FillPatternExtensionOptions).crossfade = crossfade;
   }
 
-  /** Whether the cross-fade draws on a layer: on WebGL, when the extension is enabled. */
+  /** Whether the cross-fade draws on this layer. */
   private hasCrossfade(layer: Layer): boolean {
-    return this.crossfade && isGLSLDevice(layer) && this.isEnabled(layer as any);
+    return this.crossfade && this.isEnabled(layer as any);
   }
 
   getShaders(this: Layer, extension: this): any {
@@ -455,7 +550,7 @@ export class FillPatternExtension extends FillStyleExtension {
               globePatternModule,
               ...(extension.crossfade ? [fillFadeModule] : [])
             ]
-          : (shaders.plugins ?? []).map(fixPatternPluginWGSL)
+          : [...(shaders.plugins ?? []).map(fixPatternPluginWGSL), ...(extension.crossfade ? [fillFadeWGSL] : [])]
       }
     );
   }
@@ -470,18 +565,21 @@ export class FillPatternExtension extends FillStyleExtension {
       fillPatternFadeInFrames: {
         size: 4,
         stepMode: 'dynamic',
+        bufferGroup: 'fillFade',
         accessor: 'getFillPatternFadeIn',
         transform: getPatternFrame
       },
       fillPatternFadeOutFrames: {
         size: 4,
         stepMode: 'dynamic',
+        bufferGroup: 'fillFade',
         accessor: 'getFillPatternFadeOut',
         transform: getPatternFrame
       },
       fillPatternFadeTransforms: {
         size: 4,
         stepMode: 'dynamic',
+        bufferGroup: 'fillFade',
         accessor: 'getFillPatternFadeTransform',
         defaultValue: [1, 1, 0, 0]
       }

@@ -117,7 +117,8 @@ function render(kind: Kind, corners: ImageSourceCorners) {
       width: SIZE,
       height: SIZE,
       useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
+      onDeviceInitialized: device => expect(device.type).toBe('webgl'),
       views: view,
       viewState: viewState as any,
       layers: [

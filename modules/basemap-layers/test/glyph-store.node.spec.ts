@@ -51,6 +51,32 @@ describe('GlyphStore', () => {
     expect(store.load('Noto Sans Regular', ['Paris'])).toBeNull();
   });
 
+  test('checks missing ranges in a label with local and supplementary characters', async () => {
+    const {fetch} = fixtureFetch();
+    const store = new GlyphStore({url: URL_TEMPLATE, fetch});
+    const font = 'Noto Sans Regular';
+    await store.load(font, ['A']);
+    expect(store.hasGlyphs(font, 'AAあ東한🙂A')).toBe(true);
+    expect(store.hasGlyphs(font, 'AAあ東한🙂AΩ')).toBe(false);
+    // The local character and the missing space share a range.
+    expect(store.hasGlyphs(font, 'あ\u3000')).toBe(false);
+  });
+
+  test('checks the loaded range of the current font stack', async () => {
+    const {fetch} = fixtureFetch();
+    const store = new GlyphStore({url: URL_TEMPLATE, fetch});
+    const regular = 'Noto Sans Regular';
+    const bold = 'Noto Sans Bold';
+    await store.load(regular, ['A']);
+    expect(store.hasGlyphs(regular, 'AA')).toBe(true);
+    expect(store.hasGlyphs(bold, 'AA')).toBe(false);
+    const loading = store.load(bold, ['A']);
+    expect(store.hasGlyphs(bold, 'AA')).toBe(false);
+    await loading;
+    expect(store.hasGlyphs(bold, 'AA')).toBe(true);
+    expect(store.hasGlyphs(regular, 'AA')).toBe(true);
+  });
+
   test('keeps a range that fails to load, empty, as MapLibre GL JS leaves its characters out', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const {fetch, urls} = fixtureFetch();

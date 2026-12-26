@@ -16,6 +16,7 @@ import {
   _GlobeView as GlobeView,
   type Layer
 } from '@deck.gl/core';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {BasemapLayer} from '../src/index';
 import {setGeoJsonWorkerEnabled} from '../src/geojson-source';
@@ -28,6 +29,8 @@ import {
   projectConusAlbers
 } from '../../../test/projection-reference';
 
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
 const SIZE = VIEWPORT.width;
 const BACKGROUND = [0x1d, 0x27, 0x33];
 
@@ -72,7 +75,8 @@ function render(layer: Layer, view: any, viewState: Record<string, unknown>) {
       width: SIZE,
       height: SIZE,
       useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       views: view,
       initialViewState: viewState as any,
       layers: [layer],
