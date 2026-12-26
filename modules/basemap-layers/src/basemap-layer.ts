@@ -2,28 +2,36 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {
-  SharedMVTLayer,
-  SharedTile2DLayer,
-  SharedTileset2D,
-  type SharedTile2DHeader,
-  type SharedTileset2DAdapter
-} from '@deck.gl-community/geo-layers';
-import type {RequestScheduler} from '@loaders.gl/core/loader-utils';
-import {TileLayer, type Tile2DHeader} from '@deck.gl/geo-layers';
+import {skipsShadowCaster} from './shadow-props';
+import {Tileset2D, type Tile2D, type Tile2DRequestScheduler, type Tileset2DAdapter} from '@loaders.gl/tiles/tileset-2d';
+import {RequestScheduler} from '@loaders.gl/core/loader-utils';
+import {TileLayer, _Tile2DLayer as Tile2DLayer, _Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
 import {pickTerrainSurface, type TerrainSurface, type TerrainSurfaceHit} from './terrain-query';
 import {isGlobeViewport} from './is-globe-viewport';
+import {TileCenterPriority} from './tile-center-priority';
+import {TileResultQueue} from './tile-result-queue';
 import {ZoomLoadGate} from './zoom-load-gate';
 import {getStyleZoom, isProjectedViewport} from './projected-viewport';
+import {getFillProjection} from './fill-projection';
+import {isGeographicFirstPersonViewport} from './projected-background-layer';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';
 import {DEFAULT_MAX_STRETCH} from './projected-tile-selection';
 import {fetchJson, resolveBasemapStyle, getSourceKey, loadGeoJsonData, type BasemapSource} from './style-resolver';
 import type {BasemapFeatureState} from './feature-state';
 import {
+  createGlobalStateCache,
+  getGlobalStateValues,
+  getStyleWithGlobalState,
+  type BasemapGlobalState,
+  type GlobalStateCache
+} from './global-state';
+import {bindStyleGlobalState} from './style-expression';
+import {
   CompositeLayer,
   log,
   type DefaultProps,
+  type FilterContext,
   type GetPickingInfoParams,
   type Layer,
   type LayersList,
@@ -35,17 +43,23 @@ import {derefLayers, diff, type StyleSpecification} from '@maplibre/maplibre-gl-
 import {getBasemapTileFetch, type BasemapTransformRequest} from './basemap-request';
 import {
   createDemTileset,
+  StyledMVTLayer,
   getBasemapLayers,
+  getFillSourceLayers,
+  getPathSourceLayers,
   getInsertionError,
   getSourceLoadOptions,
   getStyleDefinitionZoomLimits,
   getStyleSourceLayers,
+  getStyleSourceStyleLayers,
   getStyleLayerPropsMap,
   getTilePyramidProps,
   getVectorTileLoader,
   isDrawnStyleLayer,
   isVectorTileSource,
+  reportTileError,
   VECTOR_TILE_ZOOM_OFFSET,
+  type ExtrusionLighting,
   type StyleLayerPropsMap,
   type StyleLayerSubLayerProps,
   withTransformRequest
@@ -59,9 +73,11 @@ import {
 } from './label-placement';
 import {MapStyleLoader, type MapStyleLoaderOptions} from './map-style-loader';
 import {BasemapStyleSchema, ResolvedBasemapStyleSchema} from './map-style-schema';
-import {getDemUnpackVector} from './hillshade-layer';
+import {type DemTileHeader, getDemUnpackVector} from './hillshade-layer';
+import {addTerrainExtension, getStyleTerrain, TerrainTileLayer} from './terrain-layer';
 import {getTileLoadOptions} from './pmtiles-source';
 import {getStyleZoomKey} from './style-accessor';
+import {PaintTransitions} from './style-transition';
 import {getResolvedBasemapStyleBaseUrl, isResolvedBasemapStyle} from './style-resolver';
 import type {
   BasemapLoadOptions,
@@ -70,6 +86,7 @@ import type {
   ResolvedBasemapStyleLayer
 } from './style-resolver';
 import {GlyphStore} from './glyph-store';
+import {TileBytesLoader} from './tile-task-loader';
 import {getSpriteSources, loadSpriteAtlases} from './sprite';
 import type {SpriteAtlas} from './sprite';
 import type {LabelFontFamily} from './text-font';
@@ -120,7 +137,7 @@ function getMapStyleLoaderOptions(
  * on a globe. `BasemapLayer` takes them as the flat `labels` and `atmosphere` props.
  */
 export type BasemapGlobeConfig = {
-  /** Draws the atmosphere in globe mode. Default `false`. */
+  /** Draws the style's `sky`: the sky, the horizon and the atmosphere. Default `false`. */
   atmosphere?: boolean;
   /** Draws the style layers. Default `true`. `false` draws only the atmosphere. */
   basemap?: boolean;
@@ -129,7 +146,7 @@ export type BasemapGlobeConfig = {
 };
 
 /** A tile given to `onTileLoad` and `onViewportLoad`: deck.gl's tile header. */
-export type BasemapTile = Tile2DHeader | SharedTile2DHeader;
+export type BasemapTile = Tile2DHeader;
 
 /**
  * The data of a `geojson` source in {@link BasemapLayerProps.sourceData}: a GeoJSON object, or the
@@ -200,15 +217,31 @@ export type BasemapLayerProps = {
    */
   featureState?: BasemapFeatureState | null;
   /**
+   * Values of the global state, by name, which `["global-state", name]` reads in paint, layout and
+   * filter expressions, as MapLibre GL JS's `setGlobalStateProperty(name, value)` sets them. They
+   * replace the defaults of the style's `state`; a `null` or `undefined` value gives the default.
+   * Only the style layers that read a changed value update, and the tiles do not load again.
+   */
+  globalState?: BasemapGlobalState | null;
+  /**
    * Draws the style's symbol layers (labels and icons). Default `true`. It applies in every mode.
    * With `false`, the tiles do not decode the source layers that only symbol layers read.
    */
   labels?: boolean;
   /**
-   * Draws the atmosphere around the globe in globe mode. Default `false`. The atmosphere layers
-   * are placeholders that draw nothing yet.
+   * Draws the style's `sky`, as MapLibre GL JS does: the sky and the horizon above a pitched map,
+   * and the sky and the atmosphere around a globe. Default `false`. A style without `sky` draws no
+   * sky; add `sky: {}` to the style to draw the default sky and atmosphere.
    */
   atmosphere?: boolean;
+  /**
+   * Which lights shade the style's `fill-extrusion` layers. `'style'` (default): the style's
+   * `light`, as MapLibre GL JS does. `'deck'`: the deck.gl lights of a `LightingEffect`, as the
+   * app's own layers. Then only the extrusions cast deck.gl shadows (`SunLight` or
+   * `DirectionalLight` with `castShadows`); all other basemap layers receive them but do not cast. A
+   * `fill-extrusion-pattern` keeps the style's `light`, which shades its pattern.
+   */
+  extrusionLighting?: ExtrusionLighting;
   /**
    * @deprecated Use the `labels` and `atmosphere` props, and deck.gl's `visible` prop in place of
    * `basemap: false`. A field set here overrides the flat prop of the same name.
@@ -308,7 +341,8 @@ export type BasemapLayerProps = {
    * the function changes, not for each tile. `extensions` are added after the sublayer's own and
    * `updateTriggers` are merged with its own; `id` and `data` are ignored. A fill or line layer
    * with extra props draws in a sublayer of its own, not batched with its neighbors. Pass a
-   * stable function: the tiles regenerate when it changes.
+   * stable function: the tiles regenerate when it changes. The basemap sets its own depth bias on
+   * its sublayers, so an extension that reads the fragment depth sees that bias.
    */
   getStyleLayerProps?:
     | ((styleLayer: ResolvedBasemapStyleLayer) => StyleLayerSubLayerProps | null | undefined)
@@ -403,12 +437,25 @@ type BasemapLayerState = {
   /** The glyphs of the resolved style's `glyphs` URL, or null without one. */
   glyphs: GlyphStore | null;
   /** Decoded data caches owned by this basemap, shared across style runs. */
-  tilesets: Map<BasemapSource, SharedTileset2D>;
+  tilesets: Map<BasemapSource, Tileset2D<any, Viewport>>;
   /**
    * What each tileset decodes: for a vector source its source layers, as JSON (see
    * `getStyleSourceLayers`), for a raster-dem source its encoding.
    */
   tilesetSourceLayers: Map<BasemapSource, string>;
+  /** The source layers that the fill layers of each vector source draw (see `getFillSourceLayers`). */
+  fillSourceLayers: Map<BasemapSource, Set<string> | null>;
+  /** `fillSourceLayers` with the source layers of the extrusions, for a projected view. */
+  projectedFillSourceLayers: Map<BasemapSource, Set<string> | null>;
+  /** The source layers whose paths line layers and fill outlines draw (see `getPathSourceLayers`). */
+  pathSourceLayers: Map<BasemapSource, Set<string> | null>;
+  /** The style layers of each vector source, whose filters the tile worker runs. */
+  sourceStyleLayers: Map<BasemapSource, ResolvedBasemapStyleLayer[]>;
+  /**
+   * Whether the current source caches make their tiles with the tile worker: not while the app
+   * reads tile content with `onTileLoad` or `onViewportLoad` (see `TileFeatures`).
+   */
+  tileTaskEnabled: boolean;
   /** Loading configuration used to construct the current source caches. */
   tileLoadOptions: unknown;
   /** The `projectedMaxStretch` the current source caches select tiles with. */
@@ -417,6 +464,8 @@ type BasemapLayerState = {
   tileFetch: unknown;
   /** Holds the vector tile loads while a view zooms (see `zoomLoadDelay`). */
   zoomLoadGate: ZoomLoadGate;
+  /** Orders the vector tile loads from the view center outward. */
+  tileCenterPriority: TileCenterPriority;
   /** The `loadToken` of the last style load that ended. */
   loadedToken: number;
   /** The resolved style that the current sublayers were generated from. */
@@ -433,6 +482,8 @@ type BasemapLayerState = {
   sourceDataSources: Map<string, SourceDataSource>;
   /** The resolved style with the `sourceData` sources, and the resolved style it was made from. */
   styleWithSourceData: {base: ResolvedBasemapStyle; style: ResolvedBasemapStyle} | null;
+  /** The style with the global state of the `globalState` prop (see `getStyleWithGlobalState`). */
+  globalStateCache: GlobalStateCache;
   /** The extra sublayer props of each style layer, and the style and function they came from. */
   styleLayerProps: {
     style: ResolvedBasemapStyle;
@@ -447,6 +498,8 @@ type BasemapLayerState = {
   reportedErrors: WeakSet<Error>;
   /** The `transformRequest` the current source caches request tiles with. */
   tileTransformRequest: BasemapTransformRequest | null;
+  /** The paint transitions of the last style change by diff (see `updateStyleByDiff`). */
+  paintTransitions: PaintTransitions;
   /** The config `getStyleConfig` last returned, kept while its inputs do not change. */
   styleConfig: {
     labels: unknown;
@@ -472,8 +525,11 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
   static defaultProps: DefaultProps<BasemapLayerProps> = {
     mode: 'auto',
     featureState: null,
+    // Compared by entry: a new object with the same values changes nothing.
+    globalState: {type: 'object', value: null, compare: 1},
     labels: true,
     atmosphere: false,
+    extrusionLighting: 'style',
     globe: null,
     style: null,
     loadOptions: null,
@@ -523,6 +579,11 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       zoomKey: null,
       tilesets: new Map(),
       tilesetSourceLayers: new Map(),
+      fillSourceLayers: new Map(),
+      projectedFillSourceLayers: new Map(),
+      pathSourceLayers: new Map(),
+      sourceStyleLayers: new Map(),
+      tileTaskEnabled: false,
       tileLoadOptions: null,
       tileMaxStretch: null,
       tileFetch: null,
@@ -535,6 +596,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       styleLoadOptions: undefined,
       glyphs: null,
       zoomLoadGate: new ZoomLoadGate(),
+      tileCenterPriority: new TileCenterPriority(),
       loadedToken: 0,
       renderedStyle: null,
       reportedTiles: new WeakMap(),
@@ -542,12 +604,14 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       // No style draws no sources: the first report is the first attribution.
       attributions: '[]',
       sourceData: new Map(),
+      globalStateCache: createGlobalStateCache(),
       sourceDataSources: new Map(),
       styleWithSourceData: null,
       styleLayerProps: null,
       insertedLayers: new Set(),
       insertionError: null,
       reportedErrors: new WeakSet(),
+      paintTransitions: new PaintTransitions(),
       styleConfig: null
     };
   }
@@ -564,6 +628,10 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     // Until the sublayers of the style exist, the sublayers that `super` checks are not its own.
     const {resolvedStyle, spriteAtlases, renderedStyle} = state;
     if (resolvedStyle && (!spriteAtlases || renderedStyle !== resolvedStyle)) {
+      return false;
+    }
+    // As MapLibre GL JS's `loaded()`, false while a paint transition runs.
+    if (state.paintTransitions.isActive) {
       return false;
     }
     return super.isLoaded;
@@ -639,8 +707,10 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
   /** Returns the key of what the sublayers depend on in `viewport`, for a resolved style. */
   getZoomKey(resolvedStyle: ResolvedBasemapStyle, viewport: Viewport | undefined): string {
     const zoomKey = getStyleZoomKey(getStyleZoom(viewport), getFractionalZoomLimits(resolvedStyle));
-    // A projected view draws as a map, with other sublayers: longitude/latitude geometry.
-    const drawMode = isProjectedViewport(viewport) ? 'projected' : this.getDrawMode(viewport);
+    // These views need different background geometry from MapView.
+    const drawMode = isProjectedViewport(viewport)
+      ? 'projected'
+      : isGeographicFirstPersonViewport(viewport) ? 'first-person' : this.getDrawMode(viewport);
     return `${drawMode}:${zoomKey}`;
   }
 
@@ -839,8 +909,23 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       return false;
     }
     logBasemapLayerEvent('Updated basemap style', {commands: commands.length});
+    this.state.paintTransitions.update(resolvedStyle, updatedStyle, this.getTransitionTime());
     this.setState({resolvedStyle: updatedStyle, styleInput: style, styleSnapshot: snapshot});
     return true;
+  }
+
+  /** The time of the frame, in milliseconds, on the clock of deck.gl's transitions. */
+  private getTransitionTime(): number {
+    return this.context.timeline?.getTime() ?? 0;
+  }
+
+  /**
+   * True while a paint transition runs (see `PaintTransitions`): deck.gl then updates the layer at
+   * each frame, as it does for its own uniform transitions, and `renderLayers` draws the paint
+   * values of the frame. Without a transition, no frame updates the layer.
+   */
+  hasUniformTransition(): boolean {
+    return super.hasUniformTransition() || Boolean(this.state?.paintTransitions.isActive);
   }
 
   /**
@@ -861,8 +946,10 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       const loadToken = this.state.loadToken + 1;
       logBasemapLayerEvent('Clearing basemap style');
       this.clearSourceTilesets();
+      // A transition of the cleared style does not run on: `renderLayers` does not draw it.
       this.setState({
         resolvedStyle: null,
+        paintTransitions: new PaintTransitions(),
         styleInput: null,
         styleSnapshot: null,
         loadError: null,
@@ -925,6 +1012,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
           this.clearSourceTilesets();
           this.setState({
             resolvedStyle: null,
+            paintTransitions: new PaintTransitions(),
             styleInput: null,
             styleSnapshot: null,
             loadError: error,
@@ -1049,6 +1137,13 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     if (!tileset) {
       return [];
     }
+    const filter = options?.filter;
+    if (Array.isArray(filter)) {
+      // `["global-state", ...]` in the filter reads the global state, as in MapLibre GL JS.
+      const filterWithState = [...filter];
+      bindStyleGlobalState(filterWithState, getGlobalStateValues(style, this.props.globalState));
+      options = {...options, filter: filterWithState};
+    }
     return querySourceFeaturesInTiles(tileset.visibleTiles, sourceId, source, options || {});
   }
 
@@ -1114,7 +1209,10 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       this.state.tileLoadOptions !== this.props.loadOptions ||
       this.state.tileFetch !== this.props.fetch ||
       this.state.tileTransformRequest !== transformRequest ||
-      this.state.tileMaxStretch !== this.props.projectedMaxStretch;
+      this.state.tileMaxStretch !== this.props.projectedMaxStretch ||
+      // The tiles of the app's callbacks are arrays of features: a callback added or removed
+      // loads the tiles again.
+      this.state.tileTaskEnabled !== this.isTileTaskEnabled();
     // Tiles decode only the source layers the style draws: a style edit or a labels toggle that
     // changes the layers the loader decodes reloads the source's tiles.
     const sourceLayers = getStyleSourceLayers(style, this.getStyleConfig());
@@ -1151,13 +1249,27 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         this.state.tilesetSourceLayers.delete(source);
       }
     }
+    this.state.fillSourceLayers = new Map(
+      [...sources].map(source => [source, getFillSourceLayers(style.layers || [], style, source)])
+    );
+    this.state.projectedFillSourceLayers = new Map(
+      [...sources].map(source => [
+        source,
+        getFillSourceLayers(style.layers || [], style, source, ['fill', 'fill-extrusion'])
+      ])
+    );
+    this.state.pathSourceLayers = new Map(
+      [...sources].map(source => [source, getPathSourceLayers(style.layers || [], style, source)])
+    );
     this.state.tileLoadOptions = this.props.loadOptions;
     this.state.tileFetch = this.props.fetch;
     this.state.tileTransformRequest = transformRequest;
     this.state.tileMaxStretch = this.props.projectedMaxStretch ?? null;
+    this.state.tileTaskEnabled = this.isTileTaskEnabled();
+    this.state.sourceStyleLayers = getStyleSourceStyleLayers(style, this.getStyleConfig());
     for (const source of sources) {
       if (!this.state.tilesets.has(source)) {
-        const loader = new SharedMVTLayer({
+        const loader = new StyledMVTLayer({
           id: `${this.id}-loader`,
           data: getSourceTileTemplates(source)!,
           fetch: getBasemapTileFetch(this.props.fetch, 'arrayBuffer', transformRequest),
@@ -1167,20 +1279,75 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
           )
         });
         loader.context = this.context;
+        // The same requests, with a loader that keeps the tile's bytes for the tile worker.
+        const bytesLoader =
+          source.type === 'vector'
+            ? new StyledMVTLayer({...loader.props, loaders: [TileBytesLoader]} as any)
+            : null;
+        if (bytesLoader) {
+          bytesLoader.context = this.context;
+        }
         const gate = this.state.zoomLoadGate;
-        const loadTile = getVectorTileLoader(source, loader, geoJson);
-        const tileset: SharedTileset2D = new SharedTileset2D({
+        const priority = this.state.tileCenterPriority;
+        const loadTile = getVectorTileLoader(source, loader, geoJson, {
+          // Read when each tile has loaded: a tile loaded in a map view or a projected view draws
+          // the worker's triangles, and one loaded on a globe does not need them.
+          target: () => {
+            const layer = (this.getCurrentLayer() ?? this) as BasemapLayer;
+            const viewport = layer.context?.viewport;
+            if (isProjectedViewport(viewport)) {
+              const projection = getFillProjection(viewport);
+              return projection && {projection};
+            }
+            return layer.getDrawMode(viewport) === 'map' && !isGeographicFirstPersonViewport(viewport)
+              ? {projection: null}
+              : null;
+          },
+          sourceLayers: projected =>
+            (projected ? this.state.projectedFillSourceLayers : this.state.fillSourceLayers).get(source) ?? null,
+          pathSourceLayers: () => this.state.pathSourceLayers.get(source) ?? null,
+          getPriority: index => priority.getPriority(index)
+        }, bytesLoader && this.state.tileTaskEnabled
+          ? {
+              // The callbacks of the current props, as when the tileset was made.
+              enabled: () => this.isTileTaskEnabled(),
+              loader: bytesLoader,
+              styleLayers: () => this.state.sourceStyleLayers.get(source) ?? [],
+              zoom: () => {
+                const viewport = ((this.getCurrentLayer() ?? this) as BasemapLayer).context?.viewport;
+                return viewport ? getStyleZoom(viewport) : undefined;
+              }
+            }
+          : undefined);
+        const tileset: Tileset2D<any[], Viewport> = new Tileset2D({
+          requestScheduler: holdBeforeRequestSlot(() => tileset, gate, priority, loader.props),
           ...loader._getTilesetOptions(),
           adapter: getZoomGatedAdapter(
             gate,
+            priority,
             getBasemapTilesetAdapter(this.props.projectedMaxStretch, getSourceTileBounds(source))
           ),
           ...getTilePyramidProps(source),
           tileSize: source.tileSize || 512,
           zoomOffset: VECTOR_TILE_ZOOM_OFFSET,
-          getTileData: tile => (tile.signal?.aborted ? null : loadTile(tile))
+          getTileData: tile =>
+            tile.signal?.aborted
+              ? null
+              : Promise.resolve(loadTile(tile)).then(async content =>
+                  // The loaded tiles go to the tileset from the view center outward.
+                  content && !(await results.wait(tile)) ? null : content
+                )
         });
-        holdBeforeRequestSlot(tileset, gate);
+        const results = new TileResultQueue({
+          getPriority: index => priority.getPriority(index),
+          // A loaders.gl tile loads while its request waits or runs.
+          getVisibleTiles: () =>
+            tileset.visibleTiles.map(tile => ({
+              id: tile.id,
+              index: tile.index,
+              isLoading: tile.contentState === 'loading'
+            }))
+        });
         this.state.tilesets.set(source, tileset);
         this.state.tilesetSourceLayers.set(source, sourceLayerKeys.get(source)!);
       }
@@ -1196,6 +1363,15 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         this.state.tilesetSourceLayers.set(source, sourceLayerKeys.get(source)!);
       }
     }
+  }
+
+  /**
+   * Whether vector tiles are decoded and filtered by the tile worker (see `TileTask`): not when
+   * the app reads tile content, whose features are then arrays, as before.
+   */
+  private isTileTaskEnabled(): boolean {
+    const {onTileLoad, onViewportLoad} = this.getCurrentProps();
+    return !onTileLoad && !onViewportLoad;
   }
 
   /** The label placement, with the interval of the current props. */
@@ -1276,10 +1452,24 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
    */
   private addTileCallbacks(layers: Layer[]): Layer[] {
     return layers.map(layer => {
-      if (
-        this.state.insertedLayers.has(layer) ||
-        !(layer instanceof TileLayer || layer instanceof SharedTile2DLayer)
-      ) {
+      if (this.state.insertedLayers.has(layer)) return layer;
+      if (layer instanceof Tile2DLayer) {
+        const {data, onTileLoad, onViewportLoad} = layer.props;
+        if (!data || typeof data !== 'object' || !('invalidateTile' in data)) return layer;
+        return layer.clone({
+          onTileLoad: (tile: Tile2D) => {
+            onTileLoad?.(tile);
+            this.reportTileLoad(getCallbackTile(data, tile));
+          },
+          onViewportLoad: (tiles: Tile2D[], viewport: Viewport) => {
+            onViewportLoad?.(tiles, viewport);
+            Promise.resolve().then(() =>
+              (this.getCurrentLayer() as this | null)?.checkViewportLoad()
+            );
+          }
+        });
+      }
+      if (!(layer instanceof TileLayer)) {
         return layer;
       }
       const {onTileLoad, onViewportLoad} = layer.props as {
@@ -1302,32 +1492,58 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     });
   }
 
+  /**
+   * In deck.gl's shadow pass, skips the style runs that do not cast shadows (see
+   * `extrusionLighting`), with all of their sublayers.
+   */
+  filterSubLayer(context: FilterContext): boolean {
+    return !skipsShadowCaster(context) && super.filterSubLayer(context);
+  }
+
   /** Renders the sublayers generated from the resolved style definition. */
   renderLayers() {
     const {resolvedStyle: baseStyle} = this.state;
     const {viewport} = this.context;
     // In a projected view, the zoom of the Web Mercator map of the same scale.
     const zoom = getStyleZoom(viewport);
-    this.updateAttributions(baseStyle, zoom);
     // Recorded without setState: this only tracks what the current sublayers were built from.
     this.state.renderedStyle = baseStyle;
     if (!baseStyle) {
+      this.updateAttributions(null, zoom);
       const insertLayers = this.props.insertLayers || [];
       this.setInsertedLayers(insertLayers);
       return insertLayers.map(insertion => insertion.layers);
     }
-    const resolvedStyle = this.getStyleWithSourceData(baseStyle);
+    const styleWithSourceData = this.getStyleWithSourceData(baseStyle);
+    // The paint values of this frame of the paint transitions, then the global state. The
+    // transitions run first: they follow the style layers of `resolvedStyle` by their objects,
+    // and a style layer that reads the global state is a copy (see `getStyleWithGlobalState`).
+    // A transition step that reads the global state is evaluated with it.
+    const globalStateValues = getGlobalStateValues(styleWithSourceData, this.props.globalState);
+    const resolvedStyle = getStyleWithGlobalState(
+      this.state.paintTransitions.apply(
+        styleWithSourceData,
+        zoom,
+        this.getTransitionTime(),
+        globalStateValues
+      ),
+      this.props.globalState,
+      this.state.globalStateCache
+    );
+    // A `visibility` that reads the global state is evaluated in `resolvedStyle`.
+    this.updateAttributions(resolvedStyle, zoom);
 
     this.state.zoomLoadGate.delay = Math.max(0, Number(this.props.zoomLoadDelay) || 0);
     this.updateSourceTilesets(resolvedStyle);
     this.state.zoomKey = this.getZoomKey(resolvedStyle, viewport);
 
-    const insertLayers = this.getValidInsertions(resolvedStyle);
+    const insertLayers = this.getValidInsertions(styleWithSourceData);
     const layers = getBasemapLayers({
       insertLayers,
       idPrefix: this.props.id,
       featureState: this.props.featureState,
       pickable: this.props.pickable,
+      extrusionLighting: this.props.extrusionLighting,
       mode: this.getDrawMode(viewport),
       globe: this.getStyleConfig(),
       styleDefinition: resolvedStyle,
@@ -1344,21 +1560,59 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       labelPlacement: this.getLabelPlacement(),
       tilesets: this.state.tilesets,
       projected: isProjectedViewport(viewport),
+      firstPerson: isGeographicFirstPersonViewport(viewport),
       projectedMaxStretch: this.props.projectedMaxStretch,
-      styleLayerProps: this.getStyleLayerPropsMap(resolvedStyle)
+      styleLayerProps: getDrawnStyleLayerProps(
+        this.getStyleLayerPropsMap(styleWithSourceData),
+        styleWithSourceData,
+        resolvedStyle
+      )
     });
     this.setInsertedLayers(insertLayers);
+    const terrainLayer = this.getTerrainLayer(resolvedStyle);
     const {extensions} = this.props;
-    if (extensions.length === 0) {
+    if (extensions.length === 0 && !terrainLayer) {
       return this.addTileCallbacks(layers);
     }
     // The inserted layers are the app's: they do not take the extensions of the basemap, and stay
     // the same objects, which picking finds (see `getPickingInfo`).
-    return this.addTileCallbacks(
-      layers.map(layer =>
-        this.state.insertedLayers.has(layer) ? layer : this.addExtensions(layer)
-      )
-    );
+    const basemapLayers = layers.map(layer => {
+      if (this.state.insertedLayers.has(layer)) return layer;
+      const extended = extensions.length ? this.addExtensions(layer) : layer;
+      return terrainLayer ? addTerrainExtension(extended) : extended;
+    });
+    // The surface is drawn first, as MapLibre GL JS draws the terrain under its layers.
+    return this.addTileCallbacks(terrainLayer ? [terrainLayer, ...basemapLayers] : basemapLayers);
+  }
+
+  /**
+   * The surface of the style's `terrain`, or null when the style has none. A projected view draws
+   * the basemap flat: deck.gl's terrain draws on Web Mercator and globe views only.
+   */
+  private getTerrainLayer(style: ResolvedBasemapStyle): Layer | null {
+    const terrain = isProjectedViewport(this.context.viewport) ? null : getStyleTerrain(style);
+    const tileset = terrain && this.state.tilesets.get(terrain.source);
+    if (!terrain || !tileset) {
+      return null;
+    }
+    const {source, sourceId, exaggeration} = terrain;
+    return new TerrainTileLayer({
+      // Not `${id}-${layerId}`, as the style layers: a style layer can have the id `terrain`.
+      id: `${this.props.id}:terrain`,
+      data: tileset,
+      ...getTilePyramidProps(source),
+      tileSize: source.tileSize || 512,
+      exaggeration,
+      sourceBounds: getSourceTileBounds(source),
+      onTileError: (error: unknown, tile?: DemTileHeader) => {
+        reportTileError(error => this.reportError(error), error, tile, {
+          source,
+          sourceId,
+          message: 'DEM tile failed to load',
+          details: {sourceId}
+        });
+      }
+    });
   }
 
   /**
@@ -1428,9 +1682,45 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     const {sourceLayer} = params;
     if (sourceLayer && this.state.insertedLayers.has(sourceLayer)) {
       info.layer = sourceLayer;
+      // The inserted layers are not on the terrain.
+      return info;
+    }
+    // On the terrain, the picked point is on the surface, where the draped feature shows.
+    const terrainLayer = this.getSubLayers().find(layer => layer instanceof TerrainTileLayer);
+    if (terrainLayer && info.viewport && info.coordinate) {
+      const {viewport, x, y} = info;
+      const coordinate = (terrainLayer as TerrainTileLayer).unprojectOnSurface(viewport, [
+        x - viewport.x,
+        y - viewport.y
+      ]);
+      if (coordinate) {
+        info.coordinate = coordinate;
+      }
     }
     return info;
   }
+}
+
+/**
+ * The extra sublayer props of the layers of `drawnStyle`, from those of `style`: a layer that a
+ * paint transition draws in place of a layer of `style` takes the props of that layer.
+ */
+function getDrawnStyleLayerProps(
+  props: StyleLayerPropsMap | null,
+  style: ResolvedBasemapStyle,
+  drawnStyle: ResolvedBasemapStyle
+): StyleLayerPropsMap | null {
+  if (!props || drawnStyle === style) {
+    return props;
+  }
+  const drawnProps = new Map(props);
+  style.layers.forEach((layer, index) => {
+    const layerProps = props.get(layer);
+    if (layerProps) {
+      drawnProps.set(drawnStyle.layers[index], layerProps);
+    }
+  });
+  return drawnProps;
 }
 
 /** Diff commands that load a source, the sprite or the glyphs (see `diff`). */
@@ -1522,76 +1812,125 @@ const MAX_PLACEHOLDER_ZOOMS = 3;
 
 /** Whether a tileset has loaded content for a near ancestor of a tile, which draws in its place. */
 function hasLoadedAncestor(
-  tileset: SharedTileset2D,
+  tileset: Tileset2D<any[], Viewport>,
   index: {x: number; y: number; z: number}
 ): boolean {
   for (let parent = index; parent.z > Math.max(0, index.z - MAX_PLACEHOLDER_ZOOMS); ) {
-    parent = tileset.getParentIndex(parent);
+    const next = tileset.getParentIndex(parent);
+    if (!next) return false;
+    parent = next;
     const ancestor = tileset.getTile(parent);
-    if (ancestor?.isLoaded && ancestor.content) {
+    if (ancestor?.contentReady && ancestor.content) {
       return true;
     }
   }
   return false;
 }
 
-/** A request token that does not take a slot, for a held load that a newer load replaced. */
-const NO_SLOT = {done: () => {}};
+/**
+ * The request scheduler of a vector tileset. It holds the loads in `gate` before they take a
+ * request slot, so that held tiles do not keep a tile with no placeholder from loading. Only a
+ * tile that a loaded ancestor draws, enlarged, meanwhile is held: in a zoom out the new tiles
+ * cover more than the old, and load at once.
+ *
+ * The requests that wait for a slot keep the order of the tileset's request ranks: preloads
+ * first, then the tiles that a view selects or shows, then the tiles kept only for coverage.
+ * Within the rank of the selected and shown tiles, the tiles start from the view center outward
+ * (see `TileCenterPriority`). The scheduler reads the priority each time a slot opens, from the
+ * latest view centers, and equal priorities keep their order. A request whose tile was cancelled
+ * while it waited leaves the queue without a slot.
+ */
+function holdBeforeRequestSlot(
+  getTileset: () => Tileset2D<any[], Viewport>,
+  gate: ZoomLoadGate,
+  priority: TileCenterPriority,
+  {maxRequests, debounceTime}: Pick<StyledMVTLayer['props'], 'maxRequests' | 'debounceTime'>
+): Tile2DRequestScheduler<any[]> {
+  const scheduler = new RequestScheduler({
+    throttleRequests: maxRequests > 0 || debounceTime > 0,
+    maxConcurrency: maxRequests,
+    debounceTimeMs: debounceTime
+  });
+  return {
+    async scheduleRequest(request, getPriority) {
+      const {tile, signal} = request;
+      const held =
+        gate.delay > 0 && (await gate.wait(signal, () => hasLoadedAncestor(getTileset(), tile.index)));
+      if (signal.aborted) return null;
+      if (held && (tile.contentState !== 'loading' || !getTileset().visibleTiles.includes(tile))) {
+        return null;
+      }
+      return scheduler.scheduleRequest(request, () =>
+        getCenterFirstPriority(getPriority(request), priority.getPriority(tile.index))
+      );
+    }
+  };
+}
+
+/** The request rank that `Tileset2D` gives a tile that a view selects or shows. */
+const SELECTED_TILE_RANK = 1;
 
 /**
- * Holds the vector tile loads of `tileset` in `gate` before they take a request slot, so that held
- * tiles do not keep a tile with no placeholder from loading. Only a tile that a loaded ancestor
- * draws, enlarged, meanwhile is held: in a zoom out the new tiles cover more than the old, and
- * load at once. `SharedTileset2D` has no option for its request scheduler, so this wraps its own.
+ * The request priority of a tile: the `Tileset2D` rank (negative cancels), and within the rank
+ * of the selected and shown tiles, the squared distance from the nearest view center, mapped
+ * into the interval from that rank to the next whole rank. Lower values load first.
  */
-function holdBeforeRequestSlot(tileset: SharedTileset2D, gate: ZoomLoadGate): void {
-  const internals = tileset as unknown as {_requestScheduler: RequestScheduler};
-  const scheduler = internals._requestScheduler;
-  if (!scheduler) {
-    throw new Error('SharedTileset2D has no request scheduler to hold zoom loads before.');
+function getCenterFirstPriority(rank: number, centerDistance: number): number {
+  if (rank !== SELECTED_TILE_RANK) {
+    return rank;
   }
-  const requests = new WeakMap<SharedTile2DHeader, number>();
-  internals._requestScheduler = {
-    async scheduleRequest(tile: SharedTile2DHeader, getPriority?: () => number) {
-      const request = (requests.get(tile) ?? 0) + 1;
-      requests.set(tile, request);
-      const isCurrent = () => requests.get(tile) === request;
-      if (
-        gate.delay > 0 &&
-        (await gate.wait(null, () => isCurrent() && hasLoadedAncestor(tileset, tile.index)))
-      ) {
-        if (!isCurrent()) {
-          // A newer load of the tile replaced this one, and aborted its signal: it fetches nothing.
-          return NO_SLOT;
-        }
-        // The view has come to rest: a tile that no view shows or selects now is not loaded.
-        // Cancelled, it loads again if a view selects it later.
-        if (!tile.isLoading || !tileset.visibleTiles.includes(tile)) {
-          return null;
-        }
-      }
-      return scheduler.scheduleRequest(tile, getPriority);
-    }
-  } as RequestScheduler;
+  return rank + centerDistance / (1 + centerDistance);
 }
 
 /**
- * The basemap tile traversal `adapter`, which also records each view's zoom in `gate` at each tile
- * selection. This is the view's own zoom: in a projected view the Web Mercator zoom of the same
- * scale changes with the latitude, so a pan would hold loads as a zoom does.
+ * The basemap tile traversal `adapter`, which also records each view's zoom in `gate` and each
+ * view's center in `priority` at each tile selection. This is the view's own zoom: in a projected
+ * view the Web Mercator zoom of the same scale changes with the latitude, so a pan would hold
+ * loads as a zoom does.
  */
 function getZoomGatedAdapter(
   gate: ZoomLoadGate,
+  priority: TileCenterPriority,
   adapter: ReturnType<typeof getBasemapTilesetAdapter>
-): SharedTileset2DAdapter<unknown> {
+): Tileset2DAdapter<Viewport> {
   return {
+    ...adapter,
     getTileIndices(context) {
-      const viewport = context.viewState as Viewport;
+      const viewport = context.viewState;
       gate.noteZoom(viewport.id, viewport.zoom);
+      priority.noteViewport(viewport);
       return adapter.getTileIndices(context);
-    },
-    getTileBoundingBox: (context, index) => adapter.getTileBoundingBox(context, index)
+    }
   };
+}
+
+// Give all consumers of a tile the same live callback header.
+const callbackTiles = new WeakMap<Tile2D, Tile2DHeader>();
+
+function getCallbackTile(tileset: Tileset2D<any, Viewport>, tile: Tile2D): Tile2DHeader {
+  let header = callbackTiles.get(tile);
+  if (!header) {
+    header = new Tile2DHeader(tile.index);
+    header.id = tile.id;
+    header.zoom = tile.zoom;
+    header.bbox = tile.bbox;
+    header.userData = tile.userData;
+    Object.defineProperties(header, {
+      content: {get: () => tile.content},
+      data: {get: () => tile.contentState === 'loading' ? tile.whenReady() : tile.content},
+      isLoaded: {get: () => tile.contentReady},
+      isLoading: {get: () => tile.contentState === 'loading'},
+      needsReload: {get: () => tile.needsReload},
+      parent: {get: () => tile.parent && getCallbackTile(tileset, tile.parent)},
+      children: {get: () => tile.children.map(child => getCallbackTile(tileset, child))}
+    });
+    header.setNeedsReload = () => tileset.invalidateTile(tile);
+    header.abort = () => {
+      if (tile.contentState === 'loading') tileset.invalidateTile(tile);
+    };
+    callbackTiles.set(tile, header);
+  }
+  return header;
 }
 
 /**
@@ -1603,12 +1942,11 @@ function getLoadedSelectedTiles(layer: Layer): BasemapTile[] | null {
     const tileset = layer.state?.tileset;
     return tileset?.isLoaded ? tileset.selectedTiles! : null;
   }
-  if (layer instanceof SharedTile2DLayer) {
-    const views = [...((layer.state as any)?.tilesetViews?.values() ?? [])];
-    if (!views.length || !views.every(view => view.isLoaded)) {
-      return null;
-    }
-    return views.flatMap(view => view.selectedTiles);
+  if (layer instanceof Tile2DLayer) {
+    const tileset = layer.state?.tileset;
+    const views = Array.from(layer.state?.tilesetViews?.values() ?? []);
+    if (!tileset || !views.length || !views.every(view => view.isLoaded)) return null;
+    return views.flatMap(view => view.selectedTiles?.map(tile => getCallbackTile(tileset, tile)) ?? []);
   }
   return [];
 }

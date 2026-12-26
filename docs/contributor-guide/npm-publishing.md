@@ -24,10 +24,28 @@ repository `tangram.gl`, workflow filename `publish.yml`, and environment `npm`,
 with the publish permission enabled. Configure appropriate reviewers or other
 protection for the GitHub `npm` environment.
 
-For subsequent versions, update all three manifests and the lockfile together,
-verify CI and the packed artifacts, then manually dispatch **Publish npm
-packages** on `master`, supplying the exact version and confirmation `publish`.
+For subsequent versions, follow the vis.gl
+[publish checklist](https://github.com/visgl/tsc/blob/master/developer-process/publish-checklist.md):
+
+1. Merge one commit to `master` that updates `CHANGELOG.md`, all three
+   manifests and the lockfile together. Name the pull request with the version,
+   for example `v10.0.0-alpha.4`.
+2. Verify CI and the packed artifacts on that commit.
+3. Push the tag `v<version>` on that commit, for example
+   `git tag v10.0.0-alpha.4 <commit> && git push origin v10.0.0-alpha.4`.
+4. The tag starts **Publish npm packages**. The workflow checks that the tag is on
+   `master` and that the tag matches the manifest versions. It publishes the three
+   packages and posts a GitHub release with the `CHANGELOG.md` section of the
+   version. A prerelease version gets a GitHub prerelease.
+
+To publish again, for example after a repair of the workflow, dispatch
+**Publish npm packages** by hand on `master`, with the exact version and the
+confirmation `publish`. A manual run posts no GitHub release.
+
 The workflow uses npm's OIDC trusted publishing, not a long-lived npm token.
+Set `publishConfig.tag: "beta"` in all three manifests for prereleases to leave
+`latest` unchanged. For stable releases, remove the tag or set it to `latest`.
+The preflight and packed-artifact checks enforce this before publishing.
 Publishing is not atomic: if a later package fails, inspect which versions were
 published before retrying the remaining packages. npm does not allow
 republishing a version. Use `yarn workspace <package-name> pack --out

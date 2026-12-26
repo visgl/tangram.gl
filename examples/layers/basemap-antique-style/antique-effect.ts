@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {ShaderPass} from '@luma.gl/shaders';
+import type {EffectDefinition} from '@luma.gl/engine';
+import type {ShaderModule} from '@luma.gl/shaders';
 
 /** The settings of the paper effect. */
 export type AntiquePaperProps = {
@@ -60,11 +61,7 @@ vec4 antiquePaper_filterColor_ext(vec4 color, vec2 texSize, vec2 texCoord) {
 }
 `;
 
-/**
- * A post-process shader pass for deck.gl's `PostProcessEffect`: a sepia tone, paper grain, soft
- * stains and a vignette over the whole view. WebGL only.
- */
-export const antiquePaper = {
+const antiquePaperModule = {
   name: 'antiquePaper',
   fs,
   props: {} as AntiquePaperProps,
@@ -80,9 +77,19 @@ export const antiquePaper = {
     stain: 0.08,
     sepia: 0.25,
     vignette: 0.45
-  },
-  passes: [{filter: true}]
-} as const satisfies ShaderPass<AntiquePaperProps, AntiquePaperProps>;
+  }
+} as const satisfies ShaderModule<AntiquePaperProps, AntiquePaperProps>;
+
+/**
+ * An effect for deck.gl's `PostProcessEffect`: a sepia tone, paper grain, soft stains and a
+ * vignette over the whole view. WebGL only.
+ */
+export const antiquePaper: EffectDefinition = {
+  name: 'antiquePaper',
+  passes: [{kind: 'filter', module: antiquePaperModule}]
+};
 
 /** The default settings: light, as the old look comes mostly from the palette. */
-export const DEFAULT_PAPER_PROPS: Required<AntiquePaperProps> = {...antiquePaper.defaultUniforms};
+export const DEFAULT_PAPER_PROPS: Required<AntiquePaperProps> = {
+  ...antiquePaperModule.defaultUniforms
+};

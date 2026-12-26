@@ -17,4 +17,8 @@ for (const packageName of packages) {
   if (manifest.private !== undefined && manifest.private !== false) {
     throw new Error(`${packageName}: publishing is disabled by the private field.`);
   }
+  const expectedTag = version.includes('-') ? 'beta' : 'latest';
+  if ((manifest.publishConfig?.tag ?? 'latest') !== expectedTag) {
+    throw new Error(`${packageName}: publishing must use the ${expectedTag} dist-tag.`);
+  }
 }

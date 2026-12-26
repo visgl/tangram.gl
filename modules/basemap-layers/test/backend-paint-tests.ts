@@ -6,6 +6,7 @@ import {Deck, MapView, OrthographicView, type Layer, type View} from '@deck.gl/c
 import type {Adapter} from '@luma.gl/core';
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {SolidPolygonLayer} from '@deck.gl/layers';
+import {BasemapLayer} from '../src/basemap-layer';
 import {getBasemapLayers} from '../src/index';
 import {
   DEFAULT_FILL_EXTRUSION_LIGHT,
@@ -65,11 +66,12 @@ export function vectorTile(
   styleLayer: Record<string, unknown>,
   features: unknown[],
   deviceType: 'webgl' | 'webgpu',
-  zoom = 5
+  zoom = 5,
+  mode: 'map' | 'globe' = 'map'
 ): any[] {
   const layers = getBasemapLayers({
     idPrefix: 'test',
-    mode: 'map',
+    mode,
     zoom,
     styleDefinition: {
       version: 8,
@@ -305,6 +307,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       height: SIZE,
       useDevicePixels: false,
       deviceProps: {type: deviceType, adapters, webgl: {preserveDrawingBuffer: true}} as any,
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       views: view,
       initialViewState: viewState as any,
       layers: layers as any,
@@ -378,6 +381,152 @@ export function defineBackendPaintTests(options: BackendPaintTestOptions): void 
   const render = createBackendRenderer(options);
 
   const center = (image: ImageData) => pixel(image, SIZE / 2, SIZE / 2);
+
+  describe(`${deviceType}: line images`, () => {
+    async function drawLine(paint: Record<string, unknown>) {
+      const feature = {
+        type: 'Feature',
+        properties: {geojsonvt_clip_start: 0, geojsonvt_clip_end: 1},
+        geometry: {type: 'LineString', coordinates: [[-1, 0], [1, 0]]}
+      };
+      const sprite = new OffscreenCanvas(8, 8);
+      const context = sprite.getContext('2d')!;
+      context.fillStyle = 'red';
+      context.fillRect(0, 0, 8, 4);
+      context.fillStyle = 'lime';
+      context.fillRect(0, 4, 8, 4);
+      const image = await createImageBitmap(sprite);
+      const layers = getBasemapLayers({
+        idPrefix: 'test',
+        mode: 'map',
+        zoom: 6,
+        spriteAtlases: [{
+          id: 'default',
+          image,
+          mapping: {stripe: {x: 0, y: 0, width: 8, height: 8, mask: false, pixelRatio: 1}}
+        }],
+        styleDefinition: {
+          version: 8,
+          sources: {route: {type: 'geojson', data: feature, lineMetrics: true}},
+          layers: [{id: 'route', type: 'line', source: 'route', paint: {'line-width': 12, ...paint}}]
+        } as any
+      });
+      const route: any = layers.find(layer => layer.id === 'test-route');
+      route.context = {device: {type: deviceType}};
+      const paths = route.props.renderSubLayers({
+        ...TILE_PROPS,
+        id: 'test-route-tile',
+        data: [feature],
+        tile: {index: {x: 32, y: 32, z: 6}}
+      });
+      try {
+        return await render(paths, {
+          view: new MapView({id: 'map'}),
+          viewState: {longitude: 0, latitude: 0, zoom: 6}
+        });
+      } finally {
+        image.close();
+      }
+    }
+
+    test('samples the gradient along the line', async () => {
+      const image = await drawLine({
+        'line-gradient': ['interpolate', ['linear'], ['line-progress'], 0, 'red', 1, 'blue']
+      });
+      expectColor(center(image), [127, 0, 128]);
+      expect(pixel(image, 16, 64)[0]).toBeGreaterThan(180);
+      expect(pixel(image, 112, 64)[2]).toBeGreaterThan(180);
+    });
+
+    test('draws the line pattern from the sprite atlas', async () => {
+      const image = await drawLine({'line-pattern': 'stripe'});
+      // The image spans the stroke and half a device pixel on each side.
+      expectColor(pixel(image, 64, 59), [0, 255, 0]);
+      expectColor(center(image), [225, 30, 0]);
+      expectColor(pixel(image, 64, 68), [255, 0, 0]);
+    });
+  });
+
+  describe(`${deviceType}: paint within a style zoom step`, () => {
+    test('interpolates line width between the endpoints', async () => {
+      const style = {
+        version: 8 as const,
+        sources: {tiles: {type: 'vector' as const, tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+        layers: [
+          {id: 'background', type: 'background' as const, paint: {'background-color': '#ffffff'}},
+          {
+            id: 'line',
+            type: 'line' as const,
+            source: 'tiles',
+            'source-layer': 'lines',
+            paint: {'line-color': '#000000', 'line-width': ['interpolate', ['linear'], ['zoom'], 15, 4, 16, 44]}
+          }
+        ]
+      } satisfies NonNullable<ConstructorParameters<typeof BasemapLayer>[0]>['style'];
+      /** Supplies a horizontal line in tile coordinates without fetching a resource. */
+      const fetchTile = async () => [{
+        type: 'Feature',
+        properties: {layerName: 'lines'},
+        geometry: {type: 'LineString', coordinates: [[0.05, 0.5], [0.95, 0.5]]}
+      }];
+      /** Measures the stroke's coverage through its center, including antialiased edges. */
+      const widthAt = async (zoom: number) => {
+        const image = await render(
+          [new BasemapLayer({id: 'basemap', mode: 'map', style, fetch: fetchTile})],
+          {
+            view: new MapView({id: 'map'}),
+            viewState: {
+              longitude: 180 / 2 ** 15,
+              latitude: -Math.atan(Math.sinh(Math.PI / 2 ** 15)) * 180 / Math.PI,
+              zoom
+            }
+          }
+        );
+        let width = 0;
+        for (let y = 0; y < SIZE; y++) {
+          width += 1 - pixel(image, SIZE / 2, y)[0] / 255;
+        }
+        return width;
+      };
+
+      const start = await widthAt(15);
+      const inside = await widthAt(15.1);
+      const end = await widthAt(15.25);
+      expect(Math.abs(start - 4)).toBeLessThan(1);
+      expect(Math.abs(end - 14)).toBeLessThan(1);
+      expect(Math.abs(inside - 8)).toBeLessThan(1);
+    });
+
+    test('interpolates fill color and opacity at the viewport zoom', async () => {
+      const layer = new BasemapLayer({
+        id: 'paint',
+        mode: 'map',
+        style: {
+          version: 8,
+          sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+          layers: [
+            {id: 'white', type: 'background', paint: {'background-color': '#ffffff'}},
+            {id: 'area', type: 'fill', source: 'tiles', 'source-layer': 'areas', paint: {
+              'fill-color': ['interpolate', ['linear'], ['zoom'], 15, '#ff0000', 16, '#0000ff'],
+              'fill-opacity': ['interpolate', ['linear'], ['zoom'], 15, 0.2, 16, 1],
+              'fill-antialias': false
+            }}
+          ]
+        },
+        fetch: async () => [{
+          type: 'Feature', properties: {layerName: 'areas'}, geometry: {
+            type: 'Polygon', coordinates: [[[0, 0], [0, 1], [1, 1], [1, 0], [0, 0]]]
+          }
+        }]
+      });
+      const image = await render([layer], {
+        view: new MapView({id: 'map'}),
+        viewState: {longitude: 0.005, latitude: -0.005, zoom: 15.2}
+      });
+      // At zoom 15.2, RGB (204, 0, 51) at opacity 0.36 blends with white.
+      expectColor(center(image), [237, 163, 182], 3);
+    });
+  });
 
   describe(`${deviceType}: raster color adjustments`, () => {
     const tile = (paint: Record<string, unknown>) =>

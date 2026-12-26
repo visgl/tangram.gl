@@ -6,15 +6,42 @@ Copyright (c) vis.gl contributors
 
 # What's new
 
+## 10.0.0 (in development)
+
+This line follows deck.gl 10. The packages are prereleases on npm, under the `beta` tag.
+For each `BasemapLayer` change, see [What's new in basemap-layers](./basemap-layers/whats-new.md).
+
+- The packages use deck.gl `10.0.0`, luma.gl `10.0.7`, math.gl `5.0.7` and loaders.gl
+  `5.0.11`. The deck.gl peer range is `~10.0.0`, so deck.gl patch releases are accepted.
+
+- `BasemapLayer` draws more of the MapLibre style specification: the root `terrain`,
+  `state` and `global-state` expressions, `text-translate`, `icon-translate`,
+  `fill-sort-key` and SDF icons with halos.
+
+- `BasemapLayer` draws on WebGPU as on WebGL for more styles: zoom-dependent paint, line
+  gradients and patterns, heatmaps, dashes, blur, halos and raster tile fades.
+
+- Basemaps in a map view are faster. Workers decode vector tiles and triangulate fills,
+  tiles share draws, and loaded tiles are built over several frames after a fast zoom.
+
+- `BasemapLayer` loads tiles with deck.gl `_Tile2DLayer` and loaders.gl `Tileset2D`.
+  `@deck.gl-community/layers` is no longer a peer dependency.
+
+- In projected views, basemap tiles end at the antimeridian.
+
 ## 1.0.0-alpha.0 — vis.gl integration line
+
+- `BasemapLayer` draws `fill-extrusion-pattern` on WebGL and WebGPU. The sprite
+  image repeats on the roofs and along and up the walls, as in MapLibre GL JS, and
+  the style's `light` shades it.
 
 - Website examples lazy-load installed workspace modules through Docusaurus.
   Standalone Deck, WebXR, projected and terrain pages bundle their npm dependencies
   normally, without import maps, esm.sh or a separate math.gl asset build.
 
-- math.gl 5.x dependencies and browser imports now use `5.0.0-alpha.18`.
-  Targeted resolutions align loaders.gl's older 5.x alpha pins without overriding
-  deck.gl's math.gl 4.x dependencies. Published BVH conformance covers accepted-hit
+- The development stack uses deck.gl `10.0.0-alpha.3`, community `10.0.0-alpha.4`,
+  luma.gl `10.0.0`, math.gl `5.0.5` and loaders.gl `5.0.3`, without legacy
+  dependency resolutions. Published BVH conformance covers accepted-hit
   filtering and ray-distance rounding; the production terrain index is unchanged.
 
 - Terrain ground drawing, physical queries and camera clearance can share the final
@@ -105,6 +132,10 @@ Copyright (c) vis.gl contributors
   math.gl 5.0.0-alpha.18 and optional loaders.gl 5.0.0-alpha.11 adapters.
   The community playground uses loaders.gl 4.5.3; its Arrow dependency is
   patched to the same release to avoid the older package's stale 4.4 core peer.
+- `BasemapLayer` draws the style's `sky` as MapLibre GL JS does: the sky and the
+  horizon above a pitched map, and the sky and the atmosphere around a globe, on
+  WebGL and WebGPU, when the `atmosphere` prop is `true`. The prop still
+  defaults to `false`. A style without `sky` draws no sky. Fog is not drawn.
 
 This is an alpha boundary. Renderer and adapter APIs may change before a
 stable release.

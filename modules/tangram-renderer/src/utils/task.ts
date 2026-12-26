@@ -35,6 +35,8 @@ export interface TaskManager {
   start_time: number | null;
   elapsed?: number;
   state: TaskState;
+  /** Called when an added task must wait for the next `processAll`, so that an idle host draws a frame. */
+  waitListeners: Set<() => void>;
   add<Value>(task: TaskRecord<Value>): Promise<Value | undefined>;
   remove<Value>(task: TaskRecord<Value>): void;
   process<Value>(task: TaskRecord<Value>): unknown;
@@ -53,6 +55,7 @@ export const Task: TaskManager = {
   max_time: 20,
   start_time: null,
   state: {},
+  waitListeners: new Set(),
 
   add<Value>(task: TaskRecord<Value>): Promise<Value | undefined> {
     task.id = Task.id++;
@@ -72,6 +75,10 @@ export const Task: TaskManager = {
     this.elapsed = performance.now() - this.start_time;
     if (this.elapsed < Task.max_time || task.immediate) {
       this.process(task);
+    }
+
+    if (this.queue.includes(task as TaskRecord)) {
+      for (const listener of this.waitListeners) listener();
     }
 
     return task.promise;

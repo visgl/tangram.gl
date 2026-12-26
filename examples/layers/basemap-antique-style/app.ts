@@ -181,8 +181,9 @@ export function mountBasemapAntiqueStyleExample(container: HTMLElement): () => v
     effectInput.checked
       ? [
           new PostProcessEffect(antiquePaper, {
-            ...DEFAULT_PAPER_PROPS,
-            grain: Number(grainInput.value)
+            uniforms: {
+              antiquePaper: {...DEFAULT_PAPER_PROPS, grain: Number(grainInput.value)}
+            }
           })
         ]
       : [];
@@ -252,6 +253,8 @@ export function mountBasemapAntiqueStyleExample(container: HTMLElement): () => v
 
   deck = new Deck<MapView>({
     parent: deckPane,
+    // The paper effect has only a GLSL shader.
+    deviceProps: {type: 'webgl'},
     widgets: [panelWidget as unknown as Widget<WidgetProps, MapView>],
     views: new MapView({repeat: true}),
     viewState,

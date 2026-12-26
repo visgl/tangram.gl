@@ -111,7 +111,7 @@ function zoom(tileset: any) {
 /** Loads a tile through the tileset, at rest, so that it draws in place of its descendants. */
 async function loadAncestor(tileset: any, index: {x: number; y: number; z: number}) {
   const tile = tileset.getTile(index, true);
-  await vi.waitFor(() => expect(tile.isLoaded).toBe(true));
+  await vi.waitFor(() => expect(tile.contentReady).toBe(true));
   expect(tile.content).toBeTruthy();
   return tile;
 }
@@ -133,7 +133,7 @@ describe('BasemapLayer zoomLoadDelay', () => {
     tileset.updateConsumer(view, [tile], [tile]);
     await settle();
     expect(fetch).toHaveBeenCalledTimes(loads);
-    await vi.waitFor(() => expect(tile.isLoaded).toBe(true));
+    await vi.waitFor(() => expect(tile.contentReady).toBe(true));
     expect(fetch).toHaveBeenCalledTimes(loads + 1);
     basemap.finalizeState();
   });
@@ -144,8 +144,8 @@ describe('BasemapLayer zoomLoadDelay', () => {
     const loads = fetch.mock.calls.length;
     zoom(tileset);
     const tile = tileset.getTile({x: 0, y: 0, z: 2}, true);
-    await vi.waitFor(() => expect(tile.isLoading).toBe(false));
-    expect(tile.isLoaded).toBe(false);
+    await vi.waitFor(() => expect(tile.contentState).toBe('unloaded'));
+    expect(tile.contentReady).toBe(false);
     expect(tile.needsReload).toBe(true);
     expect(fetch).toHaveBeenCalledTimes(loads);
     basemap.finalizeState();
@@ -157,7 +157,7 @@ describe('BasemapLayer zoomLoadDelay', () => {
     const view = Symbol('view');
     tileset.attachConsumer(view);
     const parent = tileset.getTile({x: 0, y: 0, z: 1}, true);
-    await vi.waitFor(() => expect(parent.isLoaded).toBe(true));
+    await vi.waitFor(() => expect(parent.contentReady).toBe(true));
     expect(parent.content).toBeTruthy();
     const loads = fetch.mock.calls.length;
 
@@ -165,14 +165,14 @@ describe('BasemapLayer zoomLoadDelay', () => {
     const index = {x: 1, y: 1, z: 2};
     const tile = tileset.getTile(index, true);
     tileset.updateConsumer(view, [parent], [parent]);
-    await vi.waitFor(() => expect(tile.isLoading).toBe(false));
-    expect(tile.isLoaded).toBe(false);
+    await vi.waitFor(() => expect(tile.contentState).toBe('unloaded'));
+    expect(tile.contentReady).toBe(false);
     expect(tile.needsReload).toBe(true);
     expect(fetch).toHaveBeenCalledTimes(loads);
 
     tileset.updateConsumer(view, [tile], [tile]);
     expect(tileset.getTile(index, true)).toBe(tile);
-    await vi.waitFor(() => expect(tile.isLoaded).toBe(true));
+    await vi.waitFor(() => expect(tile.contentReady).toBe(true));
     expect(fetch).toHaveBeenCalledTimes(loads + 1);
     basemap.finalizeState();
   });
@@ -181,7 +181,7 @@ describe('BasemapLayer zoomLoadDelay', () => {
     const {basemap, fetch, tileset} = createBasemap(10_000);
     zoom(tileset);
     const tile = tileset.getTile({x: 0, y: 0, z: 2}, true);
-    await vi.waitFor(() => expect(tile.isLoaded).toBe(true));
+    await vi.waitFor(() => expect(tile.contentReady).toBe(true));
     expect(fetch).toHaveBeenCalledTimes(1);
     basemap.finalizeState();
   });
@@ -192,12 +192,12 @@ describe('BasemapLayer zoomLoadDelay', () => {
     const loads = fetch.mock.calls.length;
     zoom(tileset);
     const far = tileset.getTile({x: 0, y: 0, z: 5}, true);
-    await vi.waitFor(() => expect(far.isLoaded).toBe(true));
+    await vi.waitFor(() => expect(far.contentReady).toBe(true));
     expect(fetch).toHaveBeenCalledTimes(loads + 1);
 
     const near = tileset.getTile({x: 7, y: 7, z: 4}, true);
     await settle();
-    expect(near.isLoading).toBe(true);
+    expect(near.contentState).toBe('loading');
     expect(fetch).toHaveBeenCalledTimes(loads + 1);
     basemap.finalizeState();
   });
@@ -218,9 +218,9 @@ describe('BasemapLayer zoomLoadDelay', () => {
 
     // Outside the loaded tile: nothing draws in its place, so it must not wait for a slot.
     const uncovered = tileset.getTile({x: 7, y: 7, z: 3}, true);
-    await vi.waitFor(() => expect(uncovered.isLoaded).toBe(true), {timeout: 500});
+    await vi.waitFor(() => expect(uncovered.contentReady).toBe(true), {timeout: 500});
     expect(fetch).toHaveBeenCalledTimes(loads + 1);
-    expect(held.every(tile => tile.isLoading && !tile.isLoaded)).toBe(true);
+    expect(held.every(tile => tile.contentState === 'loading' && !tile.contentReady)).toBe(true);
     basemap.finalizeState();
   });
 
@@ -236,14 +236,14 @@ describe('BasemapLayer zoomLoadDelay', () => {
     zoom(tileset);
     const index = {x: 1, y: 1, z: 2};
     const tile = tileset.getTile(index, true);
-    tile.abort();
+    tileset.invalidateTile(tile);
     expect(tileset.getTile(index, true)).toBe(tile);
     tileset.updateConsumer(view, [tile], [tile]);
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(loads + 1));
     await settle();
     expect(fetch).toHaveBeenCalledTimes(loads + 1);
     expect(scheduler.activeRequestCount).toBe(1);
-    expect(tile.isLoading).toBe(true);
+    expect(tile.contentState).toBe('loading');
     schedule.mockRestore();
     basemap.finalizeState();
   });
@@ -252,7 +252,7 @@ describe('BasemapLayer zoomLoadDelay', () => {
     const {basemap, fetch, tileset} = createBasemap(0);
     zoom(tileset);
     const tile = tileset.getTile({x: 0, y: 0, z: 2}, true);
-    await vi.waitFor(() => expect(tile.isLoaded).toBe(true));
+    await vi.waitFor(() => expect(tile.contentReady).toBe(true));
     expect(fetch).toHaveBeenCalledTimes(1);
     basemap.finalizeState();
   });
@@ -282,4 +282,19 @@ describe('BasemapLayer zoomLoadDelay', () => {
     expect(gate.getRemainingDelay()).toBeGreaterThan(0);
     basemap.finalizeState();
   });
+});
+
+test('a tile with no parent starts during a zoom', async () => {
+  const {basemap, fetch, tileset} = createBasemap(10_000);
+  try {
+    zoom(tileset);
+    const parent = vi.spyOn(tileset, 'getParentIndex').mockReturnValue(null);
+    const tile = tileset.getTile({x: 1, y: 1, z: 2}, true);
+    await tile.whenReady();
+    expect(parent).toHaveBeenCalled();
+    expect(tile.contentReady).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    basemap.finalizeState();
+  }
 });

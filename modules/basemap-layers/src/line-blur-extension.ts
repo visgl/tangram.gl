@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {getLineBlurWGSL, hasPathOffset} from './line-style-wgsl';
 import {LayerExtension} from '@deck.gl/core';
 import type {Layer, UpdateParameters} from '@deck.gl/core';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
@@ -43,8 +44,7 @@ layout(std140) uniform lineBlurUniforms {
  * drawn half a device pixel wider on each side, with their dashes scaled back to the line's width,
  * and faded from their own edge. The fade follows round caps and joins, as in MapLibre. Other
  * sublayers, and
- * layers drawn without `antialiasing`, are left unchanged. WebGL only; on WebGPU lines draw
- * without blur.
+ * layers drawn without `antialiasing`, are left unchanged.
  *
  * `blurGapSide` serves the two lines of a `line-gap-width`, drawn with `PathStyleExtension`'s
  * offsets: 1 or -1, the side of the gap's center that this line is on (as `getLineOffset`'s
@@ -94,6 +94,9 @@ export class LineBlurExtension extends LayerExtension<LineBlurExtensionOptions> 
     if (!isBlurredPathLayer(this)) {
       return {};
     }
+    if (this.context.device.type === 'webgpu') {
+      return {plugins: [getLineBlurWGSL(extension.opts.perFeature, hasPathOffset(this))]};
+    }
     // deck.gl appends these to the layer's and other extensions' code for the same hooks.
     // `edgePixels` is PathLayer's signed distance to the stroke's edge in device pixels, and
     // `fragColor.a` already carries its `smoothedge(0.0, edgePixels)` coverage, which this
@@ -141,7 +144,7 @@ float lineBlur_widthRatio = 1.0;
   // PathStyleExtension measured the dashes in the drawn stroke's widths, MapLibre in the line's.
   // Offset lines are not widened, and keep the dash phase that the offset shader corrects.
   pathStyle_dashArray *= lineBlur_widthRatio;
-#ifdef HIGH_PRECISION_DASH
+#ifdef DASH_MODE_PATH
   float lineBlur_dashUnit = pathStyle_dashArray.x + pathStyle_dashArray.y;
   float lineBlur_dashPeriod = pathStyle.dashAlignMode == 0.0
     ? lineBlur_dashUnit
@@ -204,10 +207,12 @@ in float lineBlur_padPixels;
   }
   lineBlur_edgePixels -= lineBlur_padPixels;
   // Picking colors keep the coverage PathLayer gave them.
+  float lineBlur_fade = lineBlur_coverage;
   if (lineBlur_coverage > 0.0 && !bool(picking.isActive)) {
-    fragColor.a *= clamp(
+    lineBlur_fade = clamp(
       (lineBlur_edgePixels + 0.5) / (lineBlur_blur + 1.0), 0.0, 1.0
-    ) / lineBlur_coverage;
+    );
+    fragColor.a *= lineBlur_fade / lineBlur_coverage;
   }
 #endif
 `
@@ -216,13 +221,13 @@ in float lineBlur_padPixels;
     });
     return {
       plugins: [lineBlur],
-      defines: extension.opts.perFeature ? {LINE_BLUR_PER_FEATURE: true} : {}
+      defines: {LINE_BLUR_ENABLED: true, LINE_BLUR_PER_FEATURE: extension.opts.perFeature}
     };
   }
 }
 
 function isBlurredPathLayer(layer: Layer): boolean {
-  return layer.context.device.type !== 'webgpu' && 'pathTesselator' in (layer.state || {});
+  return 'pathTesselator' in (layer.state || {});
 }
 
 /**

@@ -6,6 +6,7 @@ import {Deck, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
+import {createStableFrameWait} from './stable-frame';
 
 // A new style object keeps the TileJSON, the sprite and the tiles of the sources it shares with
 // the previous style, as MapLibre GL JS's `setStyle(style, {diff: true})` keeps them.
@@ -15,14 +16,20 @@ const HEIGHT = 128;
 
 let deck: Deck<any> | null = null;
 let parent: HTMLDivElement | null = null;
-let onFrame: ((image: ImageData) => void) | null = null;
+// The basemap draws sublayers once its style resolves.
+const stableFrames = createStableFrameWait({
+  getDeck: () => deck,
+  width: WIDTH,
+  height: HEIGHT,
+  minLayers: 3
+});
 
 afterEach(() => {
   deck?.finalize();
   deck = null;
   parent?.remove();
   parent = null;
-  onFrame = null;
+  stableFrames.cancel();
 });
 
 /** The requests of one test: TileJSON and sprite requests, and tile requests. */
@@ -146,6 +153,14 @@ function createStyle({
 
 const VIEW = {longitude: 0, latitude: 0, zoom: 1, pitch: 0, bearing: 0};
 
+/**
+ * The time limit of a `vi.waitFor` for a change that comes in a later deck frame. Deck applies
+ * new layers in its frame loop, not in `setProps`. Concurrent browser test files share one GPU
+ * process, so on a busy CI runner one frame can come later than the 1 s default of `vi.waitFor`.
+ * The test timeout also bounds the wait.
+ */
+const DECK_UPDATE = {timeout: 30_000};
+
 /** The props of one test's layers: the same `loadOptions` and `fetch` for each style. */
 function createProps(requests: Requests) {
   return {
@@ -166,50 +181,33 @@ function createDeck(layer: BasemapLayer): void {
     width: WIDTH,
     height: HEIGHT,
     useDevicePixels: false,
-    deviceProps: {adapters: [webgl2Adapter]},
+    deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
+    onDeviceInitialized: device => expect(device.type).toBe('webgl'),
     views: new MapView({id: 'map'}),
     viewState: VIEW as any,
     layers: [layer],
-    onAfterRender: () => {
-      const all = (deck as any)?.layerManager?.getLayers() || [];
-      // The basemap draws sublayers once its style resolves.
-      if (!onFrame || all.length < 3 || all.some((sublayer: any) => !sublayer.isLoaded)) {
-        return;
-      }
-      const copy = document.createElement('canvas');
-      copy.width = WIDTH;
-      copy.height = HEIGHT;
-      const context = copy.getContext('2d')!;
-      context.drawImage(deck!.getCanvas()!, 0, 0);
-      onFrame(context.getImageData(0, 0, WIDTH, HEIGHT));
-    },
+    ...stableFrames.deckProps,
     onError: error => {
       throw error;
     }
   });
 }
 
+/**
+ * The first frame drawn once every sublayer has loaded. A frame drawn while a layer update is
+ * pending counts, so that this is the first frame after a change.
+ */
 function nextFrame(): Promise<ImageData> {
-  return new Promise((resolve, reject) => {
-    const timeout = window.setTimeout(() => reject(new Error('Timed out rendering')), 30_000);
-    onFrame = image => {
-      onFrame = null;
-      window.clearTimeout(timeout);
-      resolve(image);
-    };
-  });
+  return stableFrames.waitForStableFrame({frames: 1, allowLayerUpdate: true, timeout: 30_000});
 }
 
 /** The frame drawn once it has stopped changing: the style and the tiles load over frames. */
-async function settledFrame(): Promise<ImageData> {
-  let previous: ImageData | null = null;
-  for (let same = 0; same < 5;) {
-    window.setTimeout(() => window.requestAnimationFrame(() => deck?.redraw('settle')), 20);
-    const image = await nextFrame();
-    same = previous && image.data.every((value, i) => value === previous!.data[i]) ? same + 1 : 0;
-    previous = image;
-  }
-  return previous!;
+function settledFrame(): Promise<ImageData> {
+  return stableFrames.waitForStableFrame({
+    frames: 5,
+    isSame: (a, b) => a.data.every((value, i) => value === b.data[i]),
+    timeout: 30_000
+  });
 }
 
 /** The number of pixels of each pure colour. */
@@ -331,7 +329,9 @@ describe('a style update', () => {
     await settledFrame();
     const counts = [requests.resources.length, requests.tiles.length];
 
-    const colors = await frameAfterUpdate(createStyle({water: '#0000ff'}), props);
+    // Without a transition: a paint change by diff otherwise takes 300 ms, as in MapLibre.
+    const style = {...createStyle({water: '#0000ff'}), transition: {duration: 0, delay: 0}};
+    const colors = await frameAfterUpdate(style, props);
     expect(colors.blue).toBeGreaterThan(1000);
     expect(colors.red).toBe(0);
     expect([requests.resources.length, requests.tiles.length]).toEqual(counts);
@@ -413,13 +413,22 @@ describe('a style update by diff', () => {
     const slow = {...props, loadOptions: {fetch: createResourceFetch(requests, {ready})}};
     const previousToken = getBasemapState().loadToken;
     deck!.setProps({layers: [createLayer(style, slow)]});
-    await vi.waitFor(() => expect(getBasemapState().loadToken).toBeGreaterThan(previousToken));
+    await vi.waitFor(
+      () => expect(getBasemapState().loadToken).toBeGreaterThan(previousToken),
+      DECK_UPDATE
+    );
     const paintedLayer = createLayer(createStyle({water: '#0000ff'}), slow);
     deck!.setProps({layers: [paintedLayer]});
-    await vi.waitFor(() => expect((deck as any).layerManager.getLayers()).toContain(paintedLayer));
+    await vi.waitFor(
+      () => expect((deck as any).layerManager.getLayers()).toContain(paintedLayer),
+      DECK_UPDATE
+    );
     release();
     // The load with the new loadOptions ends.
-    await vi.waitFor(() => expect(getBasemapState().styleLoadOptions).toBe(slow.loadOptions));
+    await vi.waitFor(
+      () => expect(getBasemapState().styleLoadOptions).toBe(slow.loadOptions),
+      DECK_UPDATE
+    );
     const colors = countColors(await settledFrame());
     expect([colors.blue > 1000, colors.red]).toEqual([true, 0]);
   }, 60_000);
@@ -439,11 +448,13 @@ describe('a style update by diff', () => {
         }
       };
       createDeck(createLayer(createStyle(), props));
-      // Without its TileJSON, the source draws nothing: wait for the load, not for a frame.
-      await vi.waitFor(() => expect(getBasemapState()?.resolvedStyle).toBeTruthy(), {
-        timeout: 10_000
-      });
-      await new Promise(resolve => setTimeout(resolve, 500));
+      // A failed TileJSON can leave the map empty. Wait for the style and the sprite
+      // result, including an empty atlas list after a failure, before changing the style.
+      await vi.waitFor(() => {
+        const state = getBasemapState();
+        expect(state.resolvedStyle).toBeTruthy();
+        expect(state.spriteAtlases).not.toBeNull();
+      }, DECK_UPDATE);
       expect(requests.resources.filter(url => url.endsWith(failOnce))).toHaveLength(1);
       expect(errors).toHaveLength(1);
       expect(errors[0]?.message).toContain(failOnce);

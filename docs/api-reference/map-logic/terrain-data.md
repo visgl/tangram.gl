@@ -286,8 +286,8 @@ spherical curvature bound for dyadic resolutions 2–64. It deliberately
 overestimates ramps; it is not an RMSE fit or an estimate of unloaded source detail.
 
 `selectTerrainMeshResolution(grids, {pixelsPerMeter, pixelsPerGlobeUnit,
-targetPixels, previousResolution})` chooses a bounded dyadic resolution with a
-20% coarsening deadband. The caller must supply conservative projection scales,
+targetPixels, previousResolution, maximumResolution})` chooses a bounded dyadic
+resolution with a 20% coarsening deadband. `maximumResolution` is 64 by default. The caller must supply conservative projection scales,
 including exaggeration. `limited` remains true when the cap or invalid samples
 prevent satisfying the requested envelope. `boundProjectedDisplacement(matrix,
 minimum, maximum, viewport)` bounds a projective transform over an entire XYZ box;

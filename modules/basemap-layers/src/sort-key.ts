@@ -17,7 +17,7 @@ const sortedFeatureCache = new WeakMap<
 
 /**
  * A tile's features of a style layer in the order of their sort key (`circle-sort-key`,
- * `line-sort-key`), ascending, as MapLibre GL JS orders a bucket: features with a higher key draw
+ * `fill-sort-key`, `line-sort-key`), ascending, as MapLibre GL JS orders a bucket: features with a higher key draw
  * over those with a lower one, and features with the same key keep their tile order. Without a
  * per-feature key, the features are returned as they are. The sorted array is reused while the
  * features, the key and (for a key that depends on zoom) the style zoom are unchanged, so deck.gl
@@ -26,7 +26,7 @@ const sortedFeatureCache = new WeakMap<
 export function sortFeaturesByKey(
   features: any[],
   styleLayer: BasemapStyleLayer,
-  propertyName: 'circle-sort-key' | 'line-sort-key',
+  propertyName: 'circle-sort-key' | 'fill-sort-key' | 'line-sort-key',
   zoom: number
 ): any[] {
   const sortKey = styleLayer.layout?.[propertyName];

@@ -4,7 +4,9 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {LayerExtension, WebMercatorViewport} from '@deck.gl/core';
-import {describe, expect, test} from 'vitest';
+import {worldToLngLat} from '@math.gl/geospatial/web-mercator';
+import {ScatterplotLayer} from '@deck.gl/layers';
+import {describe, expect, test, vi} from 'vitest';
 import {CircleBlurExtension, CircleTranslateExtension} from '../src/circle-layer.ts';
 import {getBasemapLayers} from '../src/index.ts';
 
@@ -28,15 +30,30 @@ function render(
   zoom = 12,
   {
     mode = 'map',
+    bbox,
+    geoJson = false,
     extensions,
-    webgpu = false
-  }: {mode?: 'map' | 'globe'; extensions?: unknown[]; webgpu?: boolean} = {}
+    webgpu = false,
+    styleProps
+  }: {
+    mode?: 'map' | 'globe';
+    geoJson?: boolean;
+    bbox?: {west: number; north: number; east: number; south: number};
+    extensions?: unknown[];
+    webgpu?: boolean;
+    styleProps?: Record<string, unknown>;
+  } = {}
 ): any[] {
   const vectorLayer: any = getBasemapLayers({
     idPrefix: 'test',
     mode,
     zoom,
-    styleDefinition: {version: 8, sources: SOURCES, layers} as any
+    styleLayerProps: styleProps ? new Map([[layers[0], styleProps]]) : undefined,
+    styleDefinition: {
+      version: 8,
+      sources: geoJson ? {tiles: {type: 'geojson', data: {type: 'FeatureCollection', features: []}}} : SOURCES,
+      layers
+    } as any
   }).find(layer => layer.id === 'test-tiles');
   return (
     vectorLayer?.props
@@ -46,7 +63,7 @@ function render(
         extensions,
         // As the vector tile layer tells its tiles on WebGPU.
         ...(webgpu ? {webgpuDevice: true} : {}),
-        tile: {index: {x: 0, y: 0, z: 12}}
+        tile: {index: {x: 0, y: 0, z: 12}, bbox}
       })
       .filter(Boolean) ?? []
   );
@@ -65,7 +82,8 @@ function props(paint = {}, layout = {}): any {
 describe('circle layers', () => {
   test('creates a ScatterplotLayer with pixel units', () => {
     const [layer] = render();
-    expect(layer.constructor.layerName).toBe('ScatterplotLayer');
+    expect(layer).toBeInstanceOf(ScatterplotLayer);
+    expect(layer.constructor.layerName).toBe('ZoomPaintScatterplotLayer');
     expect(layer.props.radiusUnits).toBe('pixels');
     expect(layer.props.lineWidthUnits).toBe('pixels');
   });
@@ -115,6 +133,107 @@ describe('circle layers', () => {
     ).toBe(6);
   });
 
+  test('evaluates layer-wide sizes and colors at the viewport zoom on both devices', () => {
+    const interpolate = (a: unknown, b: unknown) => ['interpolate', ['linear'], ['zoom'], 15, a, 16, b];
+    const layers = [circle({
+      'circle-radius': interpolate(2, 12),
+      'circle-stroke-width': interpolate(0, 20),
+      'circle-color': interpolate('#000000', '#ffffff'),
+      'circle-opacity': interpolate(0, 1),
+      'circle-stroke-color': interpolate('#ff0000', '#00ff00'),
+      'circle-stroke-opacity': interpolate(0, 1)
+    })];
+    const [layer] = render(layers, [point()], 15);
+    const {size, fillColor, lineColor, blend} = layer.props.circleZoomPaint(15.1);
+    expect(size[0]).toBeCloseTo(3);
+    expect(size[1]).toBeCloseTo(2);
+    expect(fillColor[0]).toBeCloseTo(0.1);
+    expect(fillColor[3]).toBeCloseTo(0.1);
+    expect(lineColor[0]).toBeCloseTo(0.9);
+    expect(lineColor[1]).toBeCloseTo(0.1);
+    expect(lineColor[3]).toBeCloseTo(0.1);
+    expect(blend).toEqual([0, 0, 0, 0]);
+    expect(layer.props.stroked).toBe(true);
+    expect(layer.props.getNextCircleSize).toEqual([0, 0]);
+
+    const [webgpu] = render(layers, [point()], 15.1, {webgpu: true});
+    expect(webgpu.props.circleZoomPaint(15.1)).toEqual({size, fillColor, lineColor, blend});
+    expect(webgpu.props.stroked).toBe(true);
+  });
+
+  test('uses the supplied circle paint zoom when the viewport is in another style step', () => {
+    const [layer] = render([circle({
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 2, 6, 10]
+    })], [point()], 5.5);
+    expect(layer.props.circleZoomPaint(0).size[0]).toBe(6);
+    expect(layer.props.circleZoomPaint(5.625).size[0]).toBe(7);
+  });
+
+  test('installs continuous circle shaders and attributes on a WebGPU device', () => {
+    const [layer] = render([circle({
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 15, ['get', 'size'], 16, 8]
+    })], [point({size: 4})], 15);
+    layer.context = {viewport: new WebMercatorViewport(), device: {type: 'webgpu'}, defaultShaderModules: []};
+    const attributeManager = {getAttributes: () => ({}), addInstanced: vi.fn()};
+    const getAttributeManager = vi.spyOn(layer, 'getAttributeManager').mockReturnValue(attributeManager);
+    const updateState = vi.spyOn(ScatterplotLayer.prototype, 'updateState').mockImplementation(() => {});
+    try {
+      expect(layer.props.circleZoomPaint).toBeTypeOf('function');
+      const {plugins, source} = layer.getShaders();
+      expect(source).toContain('var attributes = input;');
+      expect(source).toContain('if (lineWidthPixels == 0.0)');
+      layer.updateState({props: layer.props, changeFlags: {}});
+      expect.soft(plugins?.map(({name}: {name: string}) => name) ?? []).toContain('circleZoomPaint');
+      expect.soft(attributeManager.addInstanced).toHaveBeenCalledOnce();
+    } finally {
+      getAttributeManager.mockRestore();
+      updateState.mockRestore();
+    }
+  });
+
+  test('keeps the next composite samples and their triggers within the attribute zoom step', () => {
+    const datum = point({r0: 4, r1: 24, a0: 0.2, a1: 1});
+    const interpolate = (a: unknown, b: unknown) => ['interpolate', ['linear'], ['zoom'], 15, a, 16, b];
+    const layers = [circle({
+      'circle-radius': interpolate(['get', 'r0'], ['get', 'r1']),
+      'circle-stroke-width': interpolate(0, 20),
+      'circle-opacity': interpolate(['get', 'a0'], ['get', 'a1']),
+      'circle-blur': 0.5,
+      'circle-translate': [3, 4]
+    })];
+    const [first] = render(layers, [datum], 15);
+    const [inside] = render(layers, [datum], 15.2);
+    const [next] = render(layers, [datum], 15.25);
+    expect(first.props.getRadius(datum)).toBe(4);
+    expect(first.props.getNextCircleSize(datum)).toEqual([9, 5]);
+    expect(first.props.getFillColor(datum)).toEqual([0, 0, 0, 51]);
+    expect(first.props.getNextCircleFillColor(datum)).toEqual([0, 0, 0, 102]);
+    expect(first.props.circleZoomPaint(15.1).size[1]).toBeCloseTo(2);
+    const [radius, width, fill, stroke] = first.props.circleZoomPaint(15.1).blend;
+    expect(radius).toBeCloseTo(0.4);
+    expect(fill).toBeCloseTo(0.4);
+    expect(width).toBe(0);
+    expect(stroke).toBe(0);
+    expect(inside.props.updateTriggers).toEqual(first.props.updateTriggers);
+    expect(next.props.updateTriggers.getNextCircleSize).not.toBe(first.props.updateTriggers.getNextCircleSize);
+    expect(next.props.updateTriggers.getNextCircleFillColor).not.toBe(first.props.updateTriggers.getNextCircleFillColor);
+    expect(next.props.getRadius(datum)).toBe(9);
+    expect(next.props.getNextCircleSize(datum)).toEqual([14, 10]);
+    expect(hasBlurExtension(first.props)).toBe(true);
+    expect(first.props.extensions.some((extension: unknown) => extension instanceof CircleTranslateExtension)).toBe(true);
+  });
+
+  test('keeps stepped style paint when the sublayer overrides a paint accessor', () => {
+    const layers = [circle({
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 15, 4, 16, 8],
+      'circle-stroke-width': 2
+    })];
+    const [layer] = render(layers, [point()], 15.1, {styleProps: {getLineColor: [255, 0, 0, 255]}});
+    expect(layer.props.circleZoomPaint).toBeNull();
+    expect(layer.props.getRadius).toBe(5);
+    expect(layer.props.getLineColor).toEqual([255, 0, 0, 255]);
+  });
+
   test('keeps fill and stroke opacity independent', () => {
     const fill = props({'circle-opacity': 0.25, 'circle-stroke-width': 2});
     expect(fill.getFillColor[3]).toBe(64);
@@ -161,6 +280,52 @@ describe('circle layers', () => {
       expect(datum.geometry).toBe(multi.geometry);
     }
     expect(render([circle()], other)).toEqual([]);
+  });
+
+  test('a globe tile owns the west and north edges of its point and multipoint data', () => {
+    const bbox = {west: 0, north: 10, east: 10, south: 0};
+    const corner = point({}, [0, 10]);
+    const multi = {
+      ...point(),
+      geometry: {type: 'MultiPoint', coordinates: [[5, 5], [10, 4], [4, 0], [-1, 2], [2, 11]]}
+    };
+    const features = [corner, multi, point({}, [11, 3])];
+    const layer = circle();
+    const draw = (mode: 'globe' | 'map', bounds = bbox) =>
+      render([layer], features, 12, {mode, bbox: bounds})[0]?.props;
+    const tile = draw('globe');
+    expect(tile.data.map(tile.getPosition)).toEqual([[0, 10], [5, 5]]);
+    expect(tile.data[0]).toBe(corner);
+    expect(tile.data[1].geometry).toBe(multi.geometry);
+    expect(draw('globe').data).toBe(tile.data);
+    expect(draw('map').data).toHaveLength(7);
+    const east = draw('globe', {...bbox, west: 10, east: 20});
+    expect(east.data.map(east.getPosition)).toEqual([[10, 4], [11, 3]]);
+    expect(draw('globe', {...bbox, west: 20, east: 30})).toBeUndefined();
+  });
+
+  test('a vector tile keeps centers on all four outer world edges', () => {
+    // The tile header and the MVT decoder use different inverse Mercator formulas.
+    const limit = Math.atan(Math.sinh(Math.PI)) * (180 / Math.PI);
+    const bbox = {west: -180, east: 180, north: limit, south: -limit};
+    const features = [[0, 256], [512, 256], [256, 512], [256, 0], [256, 0.001]].map(
+      xy => point({}, worldToLngLat(xy))
+    );
+    const [tile] = render([circle()], features, 0, {mode: 'globe', bbox});
+    expect(tile.props.data).toEqual(features);
+    const [corner] = render([circle()], [point({}, [180, -limit]), point({}, [180.01, -limit]), point({}, [170, -limit - 0.01])], 1, {
+      mode: 'globe', bbox: {west: 0, east: 180, north: 0, south: -limit}
+    });
+    expect(corner.props.data.map(corner.props.getPosition)).toEqual([[180, -limit]]);
+  });
+
+  test('the GeoJSON tiler supplies both antimeridian copies, so only the west copy draws', () => {
+    const bbox = {west: -180, east: 180, north: 0, south: -10};
+    const layer = circle();
+    delete layer['source-layer'];
+    const points = [point({}, [-180, 0]), point({}, [180, 0])];
+    const [tile] = render([layer], points, 0, {mode: 'globe', bbox, geoJson: true});
+    expect(tile.props.data.map(tile.props.getPosition)).toEqual([[-180, 0]]);
   });
 
   test.each(['Point', 'MultiPoint'])('reuses %s data across zoom steps', type => {
@@ -261,18 +426,31 @@ describe('circle layers', () => {
     expect(p.getPixelOffset).toEqual([0, 0]);
   });
 
-  test('on WebGPU, translates by pixels with positive style y downward in both alignments', () => {
+  test('on WebGPU, translates on the ground with a viewport anchor in both alignments', () => {
     for (const alignment of ['viewport', 'map']) {
       const [layer] = render(
-        [circle({'circle-translate': [3, 4], 'circle-pitch-alignment': alignment})],
-        [point()],
-        12,
-        {webgpu: true}
+        [
+          circle({
+            'circle-translate': [3, 4],
+            'circle-translate-anchor': 'viewport',
+            'circle-pitch-alignment': alignment
+          })
+        ]
       );
-      expect(layer.props.getPixelOffset).toEqual([3, -4]);
+      layer.context = {
+        viewport: new WebMercatorViewport(),
+        device: {type: 'webgpu'},
+        defaultShaderModules: []
+      };
       expect(
         (layer.props.extensions || []).some((e: unknown) => e instanceof CircleTranslateExtension)
-      ).toBe(false);
+      ).toBe(true);
+      expect(layer.props.fillTranslate).toEqual([3, 4]);
+      expect(layer.props.fillTranslateAnchor).toBe('viewport');
+      expect(layer.props.getPixelOffset).toEqual([0, 0]);
+      expect(layer.getShaders().plugins.map((plugin: {name: string}) => plugin.name)).toContain(
+        'circleTranslate'
+      );
     }
   });
 
@@ -294,11 +472,13 @@ describe('circle layers', () => {
     ]);
   });
 
-  test('disables a constant zero stroke at the evaluation zoom', () => {
+  test('disables a constant zero stroke and keeps a zoom-dependent stroke', () => {
     expect(props({'circle-stroke-width': 0}).stroked).toBe(false);
     const layers = [circle({'circle-stroke-width': ['step', ['zoom'], 0, 13, 2]})];
-    expect(render(layers, [point()], 12)[0].props.stroked).toBe(false);
-    expect(render(layers, [point()], 13)[0].props.stroked).toBe(true);
+    const [layer] = render(layers, [point()], 12, {webgpu: true});
+    expect(layer.props.stroked).toBe(true);
+    expect(layer.props.circleZoomPaint(12).size[1]).toBe(0);
+    expect(render(layers, [point()], 13, {webgpu: true})[0].props.stroked).toBe(true);
   });
 
   test('passes zoom-dependent feature accessor update triggers', () => {
@@ -311,7 +491,8 @@ describe('circle layers', () => {
       'circle-blur': expression
     });
     for (const name of ['getRadius', 'getLineWidth', 'getFillColor', 'getLineColor', 'getBlur']) {
-      expect(p.updateTriggers[name]).toBe(12);
+      // The zoom step, then the style values of the properties.
+      expect(p.updateTriggers[name]).toMatch(/^12\|/);
     }
   });
 
@@ -337,17 +518,43 @@ describe('circle layers', () => {
     }
   });
 
-  test.each(['webgl', 'webgpu'] as const)(
-    'the translate extension adds the globe module only to GLSL plugins on %s',
-    deviceType => {
-      const extension = new CircleTranslateExtension();
-      const layer: any = {context: {device: {type: deviceType}}};
-      const plugins: any[] = extension.getShaders.call(layer).plugins ?? [];
-      const names = plugins.map(plugin => plugin.name);
-      expect(names.includes('circleTranslateGlobe')).toBe(deviceType === 'webgl');
-      expect(plugins).toHaveLength(deviceType === 'webgl' ? 2 : 1);
-    }
-  );
+  test('the translate extension adds the fill and globe GLSL plugins on WebGL', () => {
+    const extension = new CircleTranslateExtension();
+    const layer: any = {context: {device: {type: 'webgl'}}};
+    const {plugins} = extension.getShaders.call(layer);
+    expect(plugins.map(plugin => plugin.name)).toEqual(['fillTranslate', 'circleTranslateGlobe']);
+  });
+
+  test('the translate extension adds the circle WGSL plugin on WebGPU', () => {
+    const extension = new CircleTranslateExtension();
+    const layer: any = {context: {device: {type: 'webgpu'}}};
+    const {plugins} = extension.getShaders.call(layer);
+    expect(plugins.map(plugin => plugin.name)).toEqual(['circleTranslate']);
+    const [plugin] = plugins;
+    expect(plugin.module?.dependencies?.map(module => module.name)).toEqual(['fillTranslate']);
+    expect(plugin.injections).toMatchObject([
+      {stage: 'vertex', target: 'DECKGL_FILTER_SIZE', wgsl: expect.any(String)},
+      {stage: 'vertex', target: 'DECKGL_FILTER_GL_POSITION', order: -1, wgsl: expect.any(String)}
+    ]);
+  });
+
+  test.each([
+    ['webgl', 'circleTranslateGlobe', 'glsl'],
+    ['webgpu', 'circleTranslate', 'wgsl']
+  ] as const)('circle translation clips an occluded moved billboard on %s', (type, name, language) => {
+    const extension = new CircleTranslateExtension();
+    const layer: any = {context: {device: {type}}};
+    const {plugins} = extension.getShaders.call(layer);
+    const plugin = plugins.find(candidate => candidate.name === name);
+    expect(plugin?.injections).toContainEqual(
+      expect.objectContaining({
+        target: 'DECKGL_FILTER_GL_POSITION',
+        [language]: expect.stringMatching(
+          /if \(project_globe_is_occluded\(moved\.xyz\)\)\s*\{\s*\*?position = vec4(?:<f32>)?\(0\.0, 0\.0, 2\.0, 1\.0\);/
+        )
+      })
+    );
+  });
 
   test('the blur extension adds a WGSL plugin on WebGPU', () => {
     const extension = new CircleBlurExtension();
@@ -370,8 +577,39 @@ describe('circle layers', () => {
     expect(layer.props.parameters.depthWriteEnabled).toBe(false);
   });
 
-  test('circles face the viewer on a globe, whatever their pitch alignment', () => {
-    const layers = [circle({'circle-pitch-alignment': 'map'})];
-    expect(render(layers, [point()], 12, {mode: 'globe'})[0].props.billboard).toBe(true);
+  test('on a globe, circles lie on the sphere with a map pitch alignment', () => {
+    const render$ = (paint: Record<string, unknown>) =>
+      render([circle(paint)], [point()], 12, {mode: 'globe'})[0].props;
+    expect(render$({'circle-pitch-alignment': 'map'}).billboard).toBe(false);
+    expect(render$({'circle-pitch-alignment': 'viewport'}).billboard).toBe(true);
+    expect(render$({}).billboard).toBe(true);
+    // Back-face culling hides the circles on the sphere that lie past the horizon.
+    expect(render$({'circle-pitch-alignment': 'map'}).parameters.cullMode).toBe('back');
+  });
+
+  test.each([
+    ['webgl', 'glsl', /size \*= circlePitchScale_center\.w \/ project\.focalDistance;/],
+    ['webgpu', 'wgsl', /\*size = \*size \* \(center\.w \/ project\.focalDistance\);/]
+  ] as const)('a viewport circle-pitch-scale scales the size by the depth of the center on %s', (
+    type,
+    language,
+    source
+  ) => {
+    const pitchScale = (paint: Record<string, unknown>) =>
+      (props(paint).extensions || []).filter(
+        (extension: LayerExtension) =>
+          (extension.constructor as any).extensionName === 'CirclePitchScaleViewportExtension'
+      );
+    expect(pitchScale({})).toEqual([]);
+    expect(pitchScale({'circle-pitch-scale': 'map'})).toEqual([]);
+    const [extension] = pitchScale({'circle-pitch-scale': 'viewport'});
+    // Every sublayer shares one instance, so its extensions do not change between tiles.
+    expect(pitchScale({'circle-pitch-scale': 'viewport', 'circle-radius': 3})[0]).toBe(extension);
+    const layer: any = {context: {device: {type}}};
+    const {plugins} = extension.getShaders.call(layer, extension);
+    expect(plugins.map((plugin: any) => plugin.name)).toEqual(['circlePitchScaleViewport']);
+    expect(plugins[0].injections).toContainEqual(
+      expect.objectContaining({stage: 'vertex', target: 'DECKGL_FILTER_SIZE', [language]: expect.stringMatching(source)})
+    );
   });
 });

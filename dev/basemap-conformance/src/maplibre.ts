@@ -246,6 +246,8 @@ export async function renderMapLibreScene(
     zoom: scene.zoom,
     pitch,
     bearing,
+    // MapLibre clamps the pitch to 60 by default; the sky shows above about 69.
+    maxPitch: 85,
     pixelRatio,
     // Labels at full opacity in the first idle frame.
     fadeDuration: 0,

@@ -8,10 +8,15 @@
 
 import {Deck, OrthographicView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test} from 'vitest';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
 import {getSharedTextureCount} from '../src/shared-texture';
 import type {SpriteAtlas} from '../src/sprite';
+
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
+const deviceProps = {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]};
 
 const SIZE = 64;
 
@@ -78,7 +83,8 @@ function render(layers: any[]): Promise<any[]> {
       width: SIZE,
       height: SIZE,
       useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps,
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       views: new OrthographicView({id: 'texture-test'}),
       initialViewState: {target: [0, 0, 0], zoom: 0},
       layers,
@@ -107,7 +113,7 @@ describe('shared label textures', () => {
         .map(layer => layer.getAttributeManager() && layer.state.iconManager.getTexture());
     // The glyphs of each text layer, and the icon layers.
     const glyphTextures = atlasOf(layer => layer.id.endsWith('-characters'));
-    const iconTextures = atlasOf(layer => layer.constructor.layerName === 'IconLayer');
+    const iconTextures = atlasOf(layer => ['IconLayer', 'LabelIconLayer'].includes(layer.constructor.layerName));
     expect(glyphTextures).toHaveLength(2);
     expect(glyphTextures[0]).toBeTruthy();
     expect(glyphTextures[1]).toBe(glyphTextures[0]);

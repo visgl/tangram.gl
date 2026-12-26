@@ -4,7 +4,7 @@
 
 import {describe, expect, test, vi} from 'vitest';
 import {log, WebMercatorViewport} from '@deck.gl/core';
-import {SharedTileset2D} from '@deck.gl-community/geo-layers';
+import {Tileset2D} from '@loaders.gl/tiles/tileset-2d';
 import {BasemapLayer} from '../src/basemap-layer';
 import {getGeoJsonTileFeatures} from '../src/geojson-source';
 
@@ -56,10 +56,10 @@ function update(basemap: any, props: Record<string, unknown>): any {
 }
 
 /** The tilesets of the basemap after it renders, by the id of their source in the style. */
-function renderTilesets(basemap: any): Record<string, {source: any; tileset: SharedTileset2D}> {
+function renderTilesets(basemap: any): Record<string, {source: any; tileset: Tileset2D}> {
   basemap.renderLayers();
   const sources = basemap.state.styleWithSourceData?.style.sources ?? style.sources;
-  const tilesets: Record<string, {source: any; tileset: SharedTileset2D}> = {};
+  const tilesets: Record<string, {source: any; tileset: Tileset2D}> = {};
   for (const [source, tileset] of basemap.state.tilesets) {
     const sourceId = Object.keys(sources).find(id => sources[id] === source);
     expect(sourceId).toBeDefined();

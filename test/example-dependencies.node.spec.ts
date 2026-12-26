@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {existsSync, readFileSync} from 'node:fs';
+import {existsSync, globSync, readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {transpileModule, ModuleKind} from 'typescript';
@@ -36,7 +36,32 @@ const packageImports = collectPackageImports(new URL('../modules/tangram-layers/
 const webXRPackageImports = collectPackageImports(new URL('../modules/tangram-layers/src/experimental/webxr/index.ts', import.meta.url));
 const rendererPackage = JSON.parse(readFileSync(new URL('../modules/tangram-renderer/package.json', import.meta.url), 'utf8'));
 const mathVersion = rendererPackage.dependencies['@math.gl/core'];
-const lumaVersion = rendererPackage.dependencies['@luma.gl/core'].replace(/^\^/, '');
+const lumaVersion = rendererPackage.dependencies['@luma.gl/core'];
+
+test.each(globSync(['package.json', 'modules/*/package.json', 'examples/**/package.json', 'website/package.json'], {
+  cwd: new URL('../', import.meta.url),
+  exclude: ['**/node_modules/**']
+}))('%s pins the matching deck.gl 10.0.0 dependency stack', filename => {
+  const manifest = JSON.parse(readFileSync(new URL(`../${filename}`, import.meta.url), 'utf8'));
+  const versions = {
+    '@deck.gl/': '10.0.0',
+    '@deck.gl-community/': '10.0.0-alpha.4',
+    '@luma.gl/': '10.0.7',
+    '@loaders.gl/': '5.0.11',
+    '@math.gl/': '5.0.7'
+  };
+  for (const section of ['dependencies', 'devDependencies', 'peerDependencies']) {
+    for (const [name, version] of Object.entries(manifest[section] || {})) {
+      for (const [scope, expected] of Object.entries(versions)) {
+        if (!name.startsWith(scope)) continue;
+        // Published packages accept deck.gl, loaders.gl and luma.gl patch releases, as deck.gl does.
+        const isPublicRange = filename.startsWith('modules/') && section !== 'devDependencies';
+        const rangePrefix = isPublicRange ? {'@deck.gl/': '~', '@loaders.gl/': '^', '@luma.gl/': '~'}[scope] || '' : '';
+        expect(version, `${filename}: ${section}.${name}`).toBe(`${rangePrefix}${expected}`);
+      }
+    }
+  }
+});
 
 test('renderer, layer peers and WebXR use one luma release, including the lazy WebGPU adapter', () => {
   const layerPackage = JSON.parse(readFileSync(new URL('../modules/tangram-layers/package.json', import.meta.url), 'utf8'));
@@ -46,7 +71,7 @@ test('renderer, layer peers and WebXR use one luma release, including the lazy W
     if (name.startsWith('@luma.gl/')) expect(version).toBe(lumaVersion);
   }
   for (const [name, version] of Object.entries(xrPackage.dependencies)) {
-    if (name.startsWith('@luma.gl/')) expect(version).toBe(lumaVersion);
+    if (name.startsWith('@luma.gl/')) expect(version).toBe(lumaVersion.replace(/^~/, ''));
   }
   const adapter = readFileSync(new URL('../examples/deck/app-runtime.js', import.meta.url), 'utf8');
   expect(adapter).toContain("from '@luma.gl/core/webgpu'");
@@ -56,7 +81,7 @@ test('deck.gl and the renderer resolve the same installed luma and math runtimes
   const rendererRequire = createRequire(new URL('../modules/tangram-renderer/package.json', import.meta.url));
   const deckRequire = createRequire(rendererRequire.resolve('@deck.gl/core'));
   expect(deckRequire.resolve('@luma.gl/core')).toBe(rendererRequire.resolve('@luma.gl/core'));
-  expect(deckRequire.resolve('@math.gl/core')).toBe(rendererRequire.resolve('@math.gl/core'));
+  expect(deckRequire.resolve('@math.gl/core/matrix')).toBe(rendererRequire.resolve('@math.gl/core/matrix'));
   const lumaRequire = createRequire(rendererRequire.resolve('@luma.gl/core'));
   const probeVersion = JSON.parse(readFileSync(new URL('../package.json', pathToFileURL(lumaRequire.resolve('probe.gl'))), 'utf8')).version;
   expect(probeVersion).toMatch(/^5\./);
@@ -70,12 +95,12 @@ test('classic playground and deck.gl resolve the same installed loaders core', (
   expect(classicRequire.resolve('@loaders.gl/core')).toBe(deckRequire.resolve('@loaders.gl/core'));
 });
 
-test('renderer loaders use pinned v5 betas and layer math peers match the renderer', () => {
+test('renderer loaders use one pinned stable v5 release and layer math peers match the renderer', () => {
   const loadersVersions = Object.entries(rendererPackage.devDependencies)
     .filter(([name]) => name.startsWith('@loaders.gl/'))
     .map(([, version]) => version);
   expect(loadersVersions.length).toBeGreaterThan(0);
-  for (const version of loadersVersions) expect(version).toMatch(/^5\.0\.0-beta\.\d+$/);
+  for (const version of loadersVersions) expect(version).toMatch(/^5\.\d+\.\d+$/);
   expect(new Set(loadersVersions).size).toBe(1);
   expect(rendererPackage.dependencies['@math.gl/geospatial']).toBe(mathVersion);
   expect(rendererPackage.devDependencies['@math.gl/geospatial']).toBe(mathVersion);
@@ -86,13 +111,11 @@ test('renderer loaders use pinned v5 betas and layer math peers match the render
   expect(xrPackage.dependencies['@math.gl/core']).toBe(mathVersion);
 });
 
-test('math resolutions align only the older v5 alpha', () => {
-  const repositoryPackage = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  const resolutions = Object.entries(repositoryPackage.resolutions).filter(([name]) => name.startsWith('@math.gl/'));
-  expect(resolutions.length).toBeGreaterThan(0);
-  for (const [descriptor, version] of resolutions) {
-    expect(descriptor).toMatch(/^@math\.gl\/[a-z-]+@npm:5\.0\.0-alpha\.15$/);
-    expect(version).toBe(mathVersion);
+test('basemap-layers shares the loaders.gl tileset and the math runtimes with deck.gl geo-layers', () => {
+  const basemapRequire = createRequire(new URL('../modules/basemap-layers/package.json', import.meta.url));
+  const geoLayersRequire = createRequire(basemapRequire.resolve('@deck.gl/geo-layers'));
+  for (const entry of ['@loaders.gl/tiles/tileset-2d', '@loaders.gl/tiles/mvt', '@math.gl/core/matrix', '@math.gl/geospatial/web-mercator']) {
+    expect(basemapRequire.resolve(entry)).toBe(geoLayersRequire.resolve(entry));
   }
 });
 

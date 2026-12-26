@@ -6,8 +6,12 @@ Copyright (c) vis.gl contributors
 
 # Getting started
 
-tangram.gl is experimental. Both module packages are private workspaces, not
-npm releases. Start from a repository clone; use the Node version in `.nvmrc`
+To add a basemap to a deck.gl app, use `BasemapLayer`. Read
+[Get started with BasemapLayer](../basemap-layers/developer-guide/get-started.md).
+This page tells how to run the repository, its examples and the classic renderer.
+
+tangram.gl is experimental. The module packages are published to npm as alpha releases, under the `beta` tag.
+To run the examples, start from a repository clone; use the Node version in `.nvmrc`
 and the Yarn version declared in `package.json`.
 
 ```sh
@@ -27,7 +31,8 @@ the default OpenFreeMap and NASA Blue Marble choices.
 
 | Use case | Entry | Start here |
 | --- | --- | --- |
-| Basemap in a deck.gl application | `@tangram.gl/tangram-layers` | [TangramLayer](../api-reference/tangram-layer.md) |
+| Basemap from a MapLibre or Mapbox style in a deck.gl application | `@tangram.gl/basemap-layers` | [BasemapLayer](../basemap-layers/developer-guide/get-started.md) |
+| Basemap from a classic Tangram scene in a deck.gl application | `@tangram.gl/tangram-layers` | [TangramLayer](../api-reference/tangram-layer.md) |
 | A custom host owns cameras and GPU passes | `@tangram.gl/tangram-renderer/core` | [Renderer](../api-reference/renderer.md) and [HostFrame](../api-reference/host-frame.md) |
 | Classic Tangram scene cameras or Leaflet | Renderer root plus example-local adapter | [Classic API](../api-reference/classic-api.md) |
 | Flat earth projections | `@tangram.gl/tangram-layers/experimental/projected-basemaps` | [Projected basemaps](../developer-guide/projected-basemaps.md) |

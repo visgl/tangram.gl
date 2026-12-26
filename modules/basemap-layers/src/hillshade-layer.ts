@@ -71,16 +71,18 @@
  * EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-import type {Layer, LayersList, UpdateParameters} from '@deck.gl/core';
-import {SharedTile2DLayer, SharedTileset2D} from '@deck.gl-community/geo-layers';
-import type {SharedTile2DLayerProps, SharedTileset2DProps} from '@deck.gl-community/geo-layers';
+import type {FilterContext, Layer, LayersList, UpdateParameters, Viewport} from '@deck.gl/core';
+import {_Tile2DLayer as Tile2DLayer, type Tile2DLayerProps} from '@deck.gl/geo-layers';
+import {Tileset2D, type Tile2D, type Tileset2DProps} from '@loaders.gl/tiles/tileset-2d';
 import {ProjectedBitmapLayer} from './projected-bitmap-layer';
-import {basemapTilesetAdapter} from './projected-tileset';
+import {demAdapter} from './projected-tileset';
 import {getSourceTileTemplates} from './source-tiles';
 import {isProjectedViewport} from './projected-viewport';
+import {getTerrainFilterContext} from './terrain-culling';
 import {getBasemapResourceFetch} from './basemap-request';
 import type {BasemapLoadOptions, BasemapSource} from './style-resolver';
 import {BasemapFetchError} from './basemap-error';
+import {createDemImageBitmap, readDemPixels} from './dem-pixels';
 
 /**
  * `hillshade` style layers over `raster-dem` sources, drawn as MapLibre GL JS draws them.
@@ -737,23 +739,10 @@ class HillshadeBitmapLayer extends ProjectedBitmapLayer<HillshadeBitmapLayerProp
   }
 }
 
-/** Reads the pixels of a decoded image. */
-function readImagePixels(image: ImageBitmap): Uint8ClampedArray {
-  const {width, height} = image;
-  const canvas =
-    typeof OffscreenCanvas === 'undefined'
-      ? Object.assign(document.createElement('canvas'), {width, height})
-      : new OffscreenCanvas(width, height);
-  const context = canvas.getContext('2d', {willReadFrequently: true}) as
-    | CanvasRenderingContext2D
-    | OffscreenCanvasRenderingContext2D;
-  context.drawImage(image, 0, 0);
-  return context.getImageData(0, 0, width, height).data;
-}
-
 /**
  * Fetches and decodes a DEM tile. Colors are read as stored, without color space conversion or
- * premultiplication, which would change the elevations. An empty response is a tile without data.
+ * premultiplication, which would change the elevations, and without the noise that some browsers
+ * add to canvas reads (see `readDemPixels`). An empty response is a tile without data.
  */
 export async function loadDemTile(
   url: string,
@@ -773,12 +762,9 @@ export async function loadDemTile(
   if (blob.size === 0) {
     return null;
   }
-  const image = await createImageBitmap(blob, {
-    premultiplyAlpha: 'none',
-    colorSpaceConversion: 'none'
-  });
+  const image = await createDemImageBitmap(blob);
   try {
-    return decodeDemTile(readImagePixels(image), image.width, image.height, unpack);
+    return decodeDemTile(await readDemPixels(image), image.width, image.height, unpack);
   } finally {
     image.close();
   }
@@ -787,15 +773,10 @@ export async function loadDemTile(
 /** The slope texture of a DEM tile, with the neighbors and the body radius it was prepared with. */
 const preparedTextures = new WeakMap<DemTile, {key: string; image: ImageData}>();
 
-type TileIndex = {x: number; y: number; z: number};
-/** A tile of a `raster-dem` source's tileset. */
-export type DemTileHeader = {
-  id: string;
-  index: TileIndex;
-  bbox: unknown;
-  content: DemTile | null;
-  isLoaded: boolean;
-};
+/** A decoded elevation tile and its request state. */
+export type DemTileHeader = Tile2D<DemTile | null>;
+/** A source cache shared by all layers that use its elevations. */
+export type DemTileset = Tileset2D<DemTile | null, Viewport>;
 
 /**
  * Creates the tileset of a `raster-dem` source: each tile is fetched and decoded once, and shared
@@ -805,21 +786,21 @@ export type DemTileHeader = {
 export function createSharedDemTileset(
   source: BasemapSource,
   loadOptions: BasemapLoadOptions | undefined,
-  tilesetProps: Partial<SharedTileset2DProps<DemTile | null>> = {}
-): SharedTileset2D<DemTile | null> {
+  tilesetProps: Partial<Tileset2DProps<DemTile | null, Viewport>> = {}
+): DemTileset {
   const unpack = getDemUnpackVector(source);
   // Expands the source's URL template for a tile, as the layer does for its own tileset.
-  const loader = new SharedTile2DLayer<DemTile | null>({
+  const loader = new Tile2DLayer<DemTile | null>({
     data: getSourceTileTemplates(source) as string[],
     getTileData: ({url, signal}) => (url ? loadDemTile(url, unpack, {signal, loadOptions}) : null)
   });
-  return new SharedTileset2D<DemTile | null>({
+  return new Tileset2D<DemTile | null, Viewport>({
     ...loader._getTilesetOptions(),
-    adapter: basemapTilesetAdapter,
+    adapter: demAdapter,
     ...tilesetProps,
     tileSize: source.tileSize || 512,
     getTileData: tile => loader.getTileData(tile)
-  } as SharedTileset2DProps<DemTile | null>);
+  });
 }
 
 /**
@@ -827,10 +808,10 @@ export function createSharedDemTileset(
  * them is. `BasemapLayer` owns its sources' tilesets itself; this is for the layers that
  * `getBasemapLayers` creates without it.
  */
-export type DemTilesetOwner = {tileset: SharedTileset2D; consumers: Set<object>};
+export type DemTilesetOwner = {tileset: DemTileset; consumers: Set<object>};
 
 /** Props of a `DemTileLayer`. */
-export type DemTileLayerProps = SharedTile2DLayerProps<DemTile | null> & {
+export type DemTileLayerProps = Tile2DLayerProps<DemTile | null> & {
   /** The owner of a shared `data` tileset that the layer releases when finalized. */
   demTilesetOwner?: DemTilesetOwner | null;
 };
@@ -847,14 +828,15 @@ export type DemTileNeighbors = {getNeighbor: DemNeighbors; key: string};
  */
 export abstract class DemTileLayer<
   PropsT extends DemTileLayerProps = DemTileLayerProps
-> extends SharedTile2DLayer<DemTile | null, PropsT> {
+> extends Tile2DLayer<DemTile | null, PropsT> {
   static layerName = 'DemTileLayer';
   static defaultProps = {
-    ...SharedTile2DLayer.defaultProps,
+    ...Tile2DLayer.defaultProps,
+    adapter: {type: 'object', value: demAdapter},
     demTilesetOwner: {type: 'object', value: null, compare: false}
   };
 
-  declare state: SharedTile2DLayer<DemTile | null>['state'] & {
+  declare state: Tile2DLayer<DemTile | null>['state'] & {
     demTilesetOwner?: DemTilesetOwner;
     /** Stands for this layer among an owner's consumers. */
     demTilesetConsumer?: object;
@@ -885,29 +867,21 @@ export abstract class DemTileLayer<
     }
   }
 
-  /** Tile traversal that also selects tiles in a projected view (see `basemapTilesetAdapter`). */
-  _getTilesetOptions(): SharedTileset2DProps<DemTile | null> {
-    return {...super._getTilesetOptions(), adapter: basemapTilesetAdapter};
-  }
-
-  /**
-   * In a projected view, tiles are not culled by the longitude/latitude box of the screen corners:
-   * a corner can lie outside the projection, and the tile selection has tested each tile already.
-   */
-  filterSubLayer(context: any): boolean {
-    const {tile} = context.layer.props;
+  filterSubLayer(context: FilterContext): boolean {
+    // Keep projected picks until the browser tests verify culling near projection limits.
+    const {tile} = context.layer.props as {tile?: DemTileHeader};
     if (tile && isProjectedViewport(context.viewport)) {
-      const view = this.state.tilesetViews?.get(context.viewport?.id || 'default');
+      const view = this.state.tilesetViews.get(context.viewport.id || 'default');
       return Boolean(view?.isTileVisible(tile));
     }
-    return super.filterSubLayer(context);
+    return super.filterSubLayer(getTerrainFilterContext(context));
   }
 
-  _onTileLoad(tile: any): void {
+  _onTileLoad(tile: DemTileHeader): void {
     // The tiles around it can now take its edge pixels: their sublayers are prepared again.
-    const {x, y, z} = tile.index as TileIndex;
+    const {x, y, z} = tile.index;
     const count = 2 ** z;
-    for (const other of (this.state.tileset?.tiles || []) as DemTileHeader[]) {
+    for (const other of this.state.tileset?.tiles || []) {
       const index = other.index;
       const dx = Math.abs(index.x - x);
       if (
@@ -922,18 +896,33 @@ export abstract class DemTileLayer<
     super._onTileLoad(tile);
   }
 
-  /** The loaded neighbors of a tile, which wrap around the antimeridian. */
-  protected getDemNeighbors(tile: DemTileHeader): DemTileNeighbors {
-    const {x, y, z} = tile.index;
+  /**
+   * The loaded tiles of the tileset by `z/x/y`. Build it once to find the neighbors of many tiles:
+   * each call reads the whole tileset.
+   */
+  protected getLoadedDemTiles(): Map<string, DemTile> {
     const loaded = new Map<string, DemTile>();
-    for (const other of (this.state.tileset?.tiles || []) as DemTileHeader[]) {
-      if (other.index.z === z && other.isLoaded && other.content) {
-        loaded.set(`${other.index.x}/${other.index.y}`, other.content);
+    for (const other of this.state.tileset?.tiles || []) {
+      if (other.contentReady && other.content) {
+        const {x, y, z} = other.index;
+        loaded.set(`${z}/${x}/${y}`, other.content);
       }
     }
+    return loaded;
+  }
+
+  /**
+   * The loaded neighbors of a tile, which wrap around the antimeridian.
+   * @param loaded The loaded tiles from `getLoadedDemTiles`, by default those of the tileset now.
+   */
+  protected getDemNeighbors(
+    tile: DemTileHeader,
+    loaded: Map<string, DemTile> = this.getLoadedDemTiles()
+  ): DemTileNeighbors {
+    const {x, y, z} = tile.index;
     const count = 2 ** z;
     const getNeighbor: DemNeighbors = (dx, dy) =>
-      loaded.get(`${(x + dx + count) % count}/${y + dy}`) ?? null;
+      loaded.get(`${z}/${(x + dx + count) % count}/${y + dy}`) ?? null;
     // Which neighbors are loaded decides the texture's border.
     const key = [-1, 0, 1]
       .flatMap(dy => [-1, 0, 1].map(dx => ((dx || dy) && getNeighbor(dx, dy) ? 1 : 0)))

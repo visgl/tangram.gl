@@ -52,7 +52,7 @@ The page URL can set the start state, for example
   field edges.
 - `BasemapLayer` does not draw `background-pattern` yet. The style draws the paper texture as
   a `fill-pattern` on a GeoJSON polygon that covers the world, which works in both renderers.
-- `antique-effect.ts` is a luma.gl `ShaderPass` for deck.gl's `PostProcessEffect`. The grain
+- `antique-effect.ts` is a luma.gl `EffectDefinition` for deck.gl's `PostProcessEffect`. The grain
   and the stains are fixed to the screen, like a printed sheet. WebGL only.
 
 ## Assets

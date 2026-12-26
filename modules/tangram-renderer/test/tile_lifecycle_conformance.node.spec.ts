@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {expect, test, vi} from 'vitest';
-import {Tileset2D} from '@loaders.gl/tiles';
+import {Tileset2D} from '@loaders.gl/tiles/tileset-2d';
 import TangramTileset2D from '../src/tile/tangram_tileset_2d';
 import TilePyramid from '../src/tile/tile_pyramid';
 import {TileID} from '../src/tile/tile_id';
@@ -39,7 +39,7 @@ test('two consumers protect the same selected data tile; detaching one cannot ev
         tangram.attachConsumer(first); tangram.attachConsumer(second);
         loaders.attachConsumer(first); loaders.attachConsumer(second);
         const shared = loaders.getTile(index, true);
-        const completion = shared.data;
+        const completion = shared.whenReady();
         loaders.updateConsumer(first, [shared], [shared]); loaders.updateConsumer(second, [shared], [shared]);
         tangram.updateConsumer(first, [resident.key], [resident.key]); tangram.updateConsumer(second, [resident.key], [resident.key]);
         await completion;
@@ -59,7 +59,7 @@ test('LRU eviction compares candidate order and unload ownership after equal-siz
     const tangram = new TangramTileset2D<ResourceTile>();
     try {
         for (const index of [first, second]) {
-            tangram.setTile(createResident(index)); await loaders.getTile(index, true).data;
+            tangram.setTile(createResident(index)); await loaders.getTile(index, true).whenReady();
         }
         loaders.setOptions({maxCacheSize: 1}); loaders.updateConsumer(Symbol('empty'), [], []);
         tangram.setOptions({maxCachedTiles: 1});
@@ -78,10 +78,10 @@ test('cache limits intentionally differ: loaders counts all decoded bytes; Tangr
     const index = {x: 0, y: 0, z: 1}, consumer = Symbol('visible');
     const loaders = createLoaders({maxCacheByteSize: 100}), tangram = new TangramTileset2D<ResourceTile>();
     try {
-        const visible = loaders.getTile(index, true); const completion = visible.data;
+        const visible = loaders.getTile(index, true); const completion = visible.whenReady();
         loaders.updateConsumer(consumer, [visible], [visible]); await completion;
         const offscreen = {x: 1, y: 0, z: 1};
-        await loaders.getTile(offscreen, true).data;
+        await loaders.getTile(offscreen, true).whenReady();
         tangram.setTile({...createResident(index), visible: true}); tangram.setTile(createResident(offscreen));
         tangram.setOptions({maxCachedMeshBytes: 100});
         expect(loaders.getTile(offscreen)).toBeUndefined();
@@ -99,12 +99,12 @@ test('both hierarchies retain the nearest loaded ancestor while finer content is
     const pyramid = new TilePyramid(), loaders = createLoaders();
     try {
         pyramid.addTile(parent); pyramid.addTile(child);
-        const loaded = loaders.getTile(parentIndex, true); await loaded.data;
+        const loaded = loaders.getTile(parentIndex, true); await loaded.whenReady();
         const pending = loaders.getTile(childIndex, true); loaders.prepareTiles();
         expect(pyramid.getAncestor(child)?.coords).toEqual(pending.parent?.index);
         expect(pending.parent).toBe(loaded);
         expect(pyramid.getAncestor(child)).toBe(parent);
-        await pending.data;
+        await pending.whenReady();
     } finally { loaders.finalize(); pyramid.removeTile(child); pyramid.removeTile(parent); }
 });
 
@@ -115,7 +115,7 @@ test('published engine deduplicates in-flight XYZ; Tangram retains distinct styl
     try {
         const index = {x: 0, y: 0, z: 1};
         const first = loaders.getTile(index, true), second = loaders.getTile(index, true);
-        expect(second).toBe(first); await first.data; expect(calls).toBe(1);
+        expect(second).toBe(first); await first.whenReady(); expect(calls).toBe(1);
         tangram.setTile({...createResident(index), key: 'world/0/0/1/1'});
         tangram.setTile({...createResident(index), key: 'world/0/0/1/12'});
         expect(tangram.tiles).toHaveLength(2);
@@ -136,11 +136,11 @@ test('a failed published request retries explicitly, while Tangram rejects witho
     loaders.setOptions({getTileData: () => { if (++attempts === 1) throw new Error('decode'); return {byteLength: 100}; }});
     try {
         const index = {x: 0, y: 0, z: 1}, failed = loaders.getTile(index, true);
-        await failed.data; expect(failed.hasError).toBe(true);
+        await failed.whenReady(); expect(failed.contentState).toBe('failed');
         // Failure is a cached state, not an implicit retry loop.
         expect(loaders.getTile(index, true)).toBe(failed); expect(attempts).toBe(1);
-        failed.setNeedsReload(); await loaders.getTile(index, true).data;
-        expect(failed.hasError).toBe(false); expect(attempts).toBe(2);
+        loaders.invalidateTile(failed); await loaders.getTile(index, true).whenReady();
+        expect(failed.contentState).toBe('ready'); expect(attempts).toBe(2);
         let legacyAttempts = 0;
         const source = {load: async (context: TileSourceContext) => {
             if (++legacyAttempts === 1) throw new Error('decode'); context.source_data = {layers: {}}; return context;
@@ -165,9 +165,10 @@ test('AbortSignal from the real tileset reaches legacy cancellation and blocks a
         adapter: new TangramTileTraversalAdapter(new WebMercatorVisibilityAdapter(), new WebMercatorGlobeVisibilityAdapter())});
     try {
         loaders.getTileIndices({viewState: {eyes: []}, zRange: null});
-        const tile = loaders.getTile({x: 0, y: 0, z: 1}, true), completion = tile.data;
+        const tile = loaders.getTile({x: 0, y: 0, z: 1}, true), completion = tile.whenReady();
         await Promise.resolve(); await Promise.resolve();
-        tile.abort();
+        loaders.invalidateTile(tile);
+        expect(tile.contentState).toBe('expired');
         expect(cancel).toHaveBeenCalledExactlyOnceWith(loadedContext);
         loadedContext.source_data = {layers: {roads: {features: []}}}; resolveLoad(loadedContext);
         expect(await completion).toBeNull(); expect(tile.content).toBeNull();
@@ -201,7 +202,7 @@ test('request slots end at decode, while Tangram build slots stay owned through 
         const completions = indices.map(index => {
             const key = TileID.coordKey(index);
             tangram.buildQueue.enqueue({key, token: 'generation', priority: 0, start: () => { started.push(key); }, fail: () => {}});
-            return loaders.getTile(index, true).data;
+            return loaders.getTile(index, true).whenReady();
         });
         await Promise.all(completions);
         expect(requested).toEqual(['0/0/1', '1/0/1']);

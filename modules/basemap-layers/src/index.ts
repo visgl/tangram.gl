@@ -24,6 +24,7 @@ export type {
 
 export {BasemapLoadError} from './basemap-error';
 export type {BasemapLoadErrorDetails, BasemapLoadErrorKind} from './basemap-error';
+export {DemPixelReadError} from './dem-pixels';
 export type {BasemapSourceFeature, QuerySourceFeaturesOptions} from './source-features';
 export {pickTerrainSurface} from './terrain-query';
 export type {TerrainSurface, TerrainSurfaceHit} from './terrain-query';
@@ -33,13 +34,14 @@ export type {
   FeatureState,
   FeatureStates
 } from './feature-state';
+export type {BasemapGlobalState} from './global-state';
 export {
   createDemTileset,
   getBasemapLayers,
   getGlobeBaseLayers,
   getGlobeTopLayers
 } from './globe-layers';
-export type {StyleLayerSubLayerProps} from './globe-layers';
+export type {ExtrusionLighting, StyleLayerSubLayerProps} from './globe-layers';
 export {getSpriteIconMapping, getSpriteSources, loadSpriteAtlases} from './sprite';
 export type {SpriteAtlas, SpriteIconMappingEntry, SpriteSource} from './sprite';
 export {getLabelFont} from './text-font';

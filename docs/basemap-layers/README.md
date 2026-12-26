@@ -13,8 +13,30 @@ import useBaseUrl from '@docusaurus/useBaseUrl';
   <img src="https://img.shields.io/badge/stability-experimental-orange.svg?style=flat-square" alt="experimental" />
 </p>
 
-An implementation of a subset of the [Mapbox Style
-Specification][mapbox_style_spec] using deck.gl layers and helpers.
+`BasemapLayer` gives a deck.gl app a basemap. It reads a MapLibre or Mapbox
+style and draws the style with deck.gl layers. The app needs no second map
+library: deck.gl owns the view, the controller and the canvas. The layer implements a subset of
+the [Mapbox Style Specification][mapbox_style_spec]. The
+[style specification support](./developer-guide/style-specification-support.md)
+page lists each part. To move an app from react-map-gl or MapLibre, read
+[Replace react-map-gl and MapLibre with BasemapLayer](./developer-guide/replace-react-map-gl.md).
+
+```ts
+import {Deck, MapView} from '@deck.gl/core';
+import {BasemapLayer} from '@tangram.gl/basemap-layers';
+
+new Deck({
+  views: new MapView(),
+  initialViewState: {longitude: -122.4194, latitude: 37.7749, zoom: 12},
+  controller: true,
+  layers: [
+    new BasemapLayer({
+      id: 'basemap',
+      style: 'https://tiles.openfreemap.org/styles/liberty'
+    })
+  ]
+});
+```
 
 _A work in progress_.
 
@@ -33,6 +55,24 @@ when you tilt down. Differences in rendering show the module's current style sup
 </div>
 
 <a href={useBaseUrl('/examples/basemap-layers/split-view')}>Open the full split view example</a>.
+
+## Examples on loaders.gl
+
+These loaders.gl website examples draw their basemap with `BasemapLayer` and an
+[OpenFreeMap](https://openfreemap.org/) style. They show it under data from loaders.gl sources.
+The links go to the loaders.gl site for the `master` branch. The released loaders.gl site shows
+these examples on a MapLibre GL JS basemap until the next loaders.gl release.
+
+- [FSQ Places GeoParquet Query](https://loaders.gl/next/examples/geospatial/fsq-places): 104
+  million places from GeoParquet files.
+- [Overture GeoParquet Query](https://loaders.gl/next/examples/geospatial/overture-parquet):
+  Overture Maps features from GeoParquet files.
+- [GeoTIFF Raster Source](https://loaders.gl/next/examples/geospatial/geotiff): Cloud Optimized
+  GeoTIFF rasters.
+- [GeoZarr Raster Source](https://loaders.gl/next/examples/geospatial/geo-zarr): GeoZarr
+  rasters.
+- [WMS](https://loaders.gl/next/examples/tiles/wms) and
+  [WMTS](https://loaders.gl/next/examples/tiles/wmts): OGC map services.
 
 ## Overview
 
@@ -166,7 +206,7 @@ Overview of each key:
 Each supported style layer type is drawn with a deck.gl layer: `background` with a
 `SolidPolygonLayer`, `fill`, `line` and `fill-extrusion` with a `GeoJsonLayer` per vector tile,
 `symbol` with `TextLayer` and `IconLayer`, and `raster` with a `TileLayer` of `BitmapLayer`s.
-See [Style Specification Support](/docs/modules/basemap-layers/developer-guide/style-specification-support)
+See [Style Specification Support](./developer-guide/style-specification-support.md)
 for what is supported in each part of the specification.
 
 The module evaluates styles with [`@maplibre/maplibre-gl-style-spec`][maplibre-style-spec-js], the standalone style-spec package from MapLibre GL JS. It:
@@ -175,12 +215,15 @@ The module evaluates styles with [`@maplibre/maplibre-gl-style-spec`][maplibre-s
 - Evaluates filter expressions for each GeoJSON `Feature` input
 - Evaluates paint expressions given the zoom level
 
-Zoom-dependent paint and layout values are evaluated at the zoom rounded down to a 0.25 step
-(`STYLE_ZOOM_STEP`), and every visible tile uses the same evaluation zoom, so tiles agree at their
-seams. Filters use the integer zoom, as the style spec specifies, and layer visibility uses the
-exact zoom. MapLibre instead evaluates zoom expressions at the integer zooms on either side of
-the current zoom and interpolates on the GPU; moving interpolation to the GPU remains the
-long-term plan.
+Tile sublayers are made again at each 0.25 zoom step (`STYLE_ZOOM_STEP`), and every visible
+tile uses the same step, so tiles agree at their seams. Between steps, on WebGL, the widths,
+colors and opacities of `fill`, `line` and `circle` layers follow the zoom continuously, as in
+MapLibre: paint that depends only on the zoom is evaluated at the exact zoom of each frame and
+sent to the GPU in a small texture or in uniforms, and paint that also depends on the feature is
+evaluated at the two steps around the zoom into vertex attributes and interpolated on the GPU.
+Zooming within a step writes no attributes and makes no sublayers. Other paint, layout values and
+WebGPU use the zoom rounded down to the step. Filters use the integer zoom, as the style spec
+specifies, and layer visibility uses the exact zoom.
 
 ### Label fonts
 
@@ -193,7 +236,7 @@ browser's `sans-serif` font instead (MapLibre's default `localIdeographFontFamil
 24 atlas pixels where MapLibre draws them at twice that. A character missing from its range is not
 drawn. A relative `glyphs` URL resolves against the style URL.
 
-Without `glyphs`, or with the [`fontFamily`](/docs/modules/basemap-layers/api-reference/basemap-layer#fontfamily)
+Without `glyphs`, or with the [`fontFamily`](./api-reference/basemap-layer.md#fontfamily)
 prop set, labels are drawn with the browser's fonts. Each font name of `text-font`, or of the
 style spec's default (`Open Sans Regular`, `Arial Unicode MS Regular`) when the layer does not set
 it, is split into a family and its trailing weight and style words (`Thin`, `Light`, `Regular`,
@@ -234,8 +277,9 @@ Approximations:
   its icon box, each padded by `text-padding` / `icon-padding`. `*-allow-overlap` and `*-overlap`
   (`never`, `always`, `cooperative`), `*-ignore-placement` and `*-optional` follow MapLibre's
   rules. Placement runs when the view or the labels change: at most every
-  `labelPlacementInterval` ms (300) while the view moves, and at once when it rests. Labels
-  switch without MapLibre's fade, and text along lines is straight, so its circles are too.
+  `labelPlacementInterval` ms (300) while the view moves, and again when the view stays the same
+  for 100 ms. Labels switch without MapLibre's fade, and text along lines is straight, so its
+  circles are too.
 - `icon-text-fit` stretches icons over their labels, with the sprite's `stretchX`, `stretchY` and
   `content`. With `text-variable-anchor`, a fitted icon stays at the first anchor.
 
@@ -264,22 +308,18 @@ Approximations:
 - `fill-extrusion-opacity` scales each surface's opacity. MapLibre composites the layer as a
   whole, so with an opacity below 1 MapLibre hides the walls behind a building, which deck.gl can
   show.
-- deck.gl draws one dash and one gap per period. A pattern longer than two values keeps its period
-  and its total dash length, but its dashes merge into one. In an odd-length pattern the last
-  dash runs into the first, as in MapLibre.
-- deck.gl has no square cap or bevel join. A `square` cap is drawn as `butt`, so the line ends
-  half its width short, and a zero-length dash, which MapLibre draws as a square, draws nothing.
-  A `bevel` join is cut flat half the line width from the vertex, which reaches slightly further
-  than a bevel at sharp corners. A `miter` join sharper than `line-miter-limit` is cut flat at the
-  limit, where MapLibre bevels it. `line-round-limit` is not applied, which makes no visible
-  difference.
+- On WebGL, dash patterns have up to 32 dashes and share an atlas of 4,096 distinct patterns
+  per loaded module. Longer patterns, new patterns beyond the atlas limit and WebGPU patterns
+  draw one dash and one gap per period with the same total dash and gap lengths.
+- On WebGL, a square cap extends half the line width past an endpoint, or half the gap plus
+  the line width for `line-gap-width`. Bevel joins and miters beyond `line-miter-limit` use
+  MapLibre's bevel on paths without offsets. On WebGPU, square caps draw as butt caps and
+  bevel joins are cut flat at 1.05 half widths. The renderer uses deck.gl's round joins at every
+  angle for `line-join: round`.
 - A flat layer that comes after a `fill-extrusion` layer in the style is hidden behind the
   buildings; MapLibre draws it over them.
 - MapLibre cross-fades a zoom-dependent `line-dasharray` between integer zooms; here it switches
   at each integer zoom.
 - The outline is 1 CSS pixel wide; MapLibre's is one device pixel.
-- `fill-translate`, `line-translate` and `fill-extrusion-translate` (and their `-anchor`
-  properties) are not applied. They offset geometry in screen pixels, which deck.gl's polygon
-  and path layers have no prop for.
 
 [maplibre-style-spec-js]: https://github.com/maplibre/maplibre-style-spec

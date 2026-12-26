@@ -18,19 +18,19 @@ import LayerLiveExample from '@site/src/components/docs/layer-live-example';
 
 Recommended example:
 
-- [BasemapLayer MapView](/examples/layers/basemap-layer-map-view) for validating the standard 2D `MapView` render path
+- [BasemapLayer MapView](/examples/basemap-layers/map-view) for validating the standard 2D `MapView` render path
 
 ## Installation
 
 The package has eight peer dependencies. Install them with it:
 
 ```sh
-yarn add @tangram.gl/basemap-layers \
-  @deck.gl/core@10.0.0-alpha.1 @deck.gl/layers@10.0.0-alpha.1 \
-  @deck.gl/geo-layers@10.0.0-alpha.1 @deck.gl/extensions@10.0.0-alpha.1 \
-  @deck.gl-community/geo-layers@10.0.0-alpha.1 \
-  @luma.gl/core@10.0.0-alpha.14 @luma.gl/engine@10.0.0-alpha.14 \
-  @loaders.gl/core@5.0.0-beta.8
+yarn add @tangram.gl/basemap-layers@10.0.0-beta.2 \
+  @deck.gl/core@10.0.0 @deck.gl/layers@10.0.0 \
+  @deck.gl/geo-layers@10.0.0 @deck.gl/extensions@10.0.0 \
+  @deck.gl/mesh-layers@10.0.0 \
+  @luma.gl/core@10.0.7 @luma.gl/engine@10.0.7 \
+  @loaders.gl/core@5.0.11
 ```
 
 ## Main Export
@@ -48,9 +48,11 @@ import {BasemapLayer} from '@tangram.gl/basemap-layers';
 - accepts a style URL or parsed style object
 - resolves TileJSON-backed sources, and fetches the data of GeoJSON sources given by URL
 - cuts GeoJSON sources into vector tiles on the client, in a web worker
+- in a map view and a projected view, triangulates the `fill` polygons of vector tiles in web workers, and in a projected view the `fill-extrusion` polygons too (on the main thread where none can start)
 - generates sublayers for the `background`, `fill`, `line`, `symbol`, `circle`, `fill-extrusion`, `raster` and `hillshade` style layers
 - supports flat map rendering, globe rendering, and rendering in a projected view (`_CustomProjectionView`)
 - reads `["feature-state", ...]` from its `featureState` prop, and names its picked features (see [Picking](#picking))
+- reads `["global-state", ...]` from the style's `state` and its `globalState` prop
 
 ## Terrain queries (experimental)
 
@@ -109,6 +111,12 @@ style applies in the same update, without a load, and the next frame draws it. A
 source, the sprite or the glyphs loads the style as above. Give a new style object for each
 change: the same object again does nothing, also when it was changed in place.
 
+A paint value that changes this way goes to its new value over the style's `transition`, as in
+MapLibre GL JS: 300 ms with no delay by default, or the `duration` and `delay` of the property's
+`<property>-transition`. A style that loads draws its values at once.
+
+On WebGL, the line dash atlas holds up to 4,096 distinct patterns per loaded module, with up to 32 dashes per pattern. When the atlas is full, the layer logs a warning once and new patterns draw as one dash and one gap per period. Each keeps the total dash and gap lengths. Patterns longer than 32 dashes and all WebGPU patterns use the same merged rendering.
+
 ### `mode`
 
 Type: `'auto' | 'map' | 'globe'`
@@ -120,6 +128,8 @@ Selects whether the sublayers draw as a flat map or on a globe. Defaults to `'au
 - `'globe'`: draw globe sublayers. Above zoom 12, `GlobeView` uses a Web Mercator viewport, and the layer draws map sublayers there, as with `'auto'`.
 
 This matches MapLibre GL JS, where the projection of the map selects how the style draws. Here, the deck.gl view is the projection, so most apps do not set `mode`.
+
+On a globe, `circle-translate` hides a circle when the globe occludes either its original center or its translated center. This applies on WebGL and WebGPU.
 
 ### `featureState`
 
@@ -149,6 +159,47 @@ the tiles are not loaded again, and their polygons and lines are not tessellated
 are read in the paint of `fill`, `line`, `circle` and `fill-extrusion` layers. In `symbol` layers they
 are empty. A `fill-extrusion-height` or `fill-extrusion-base` that reads a state rebuilds the
 extrusions of the style layer when the state changes.
+
+### `globalState`
+
+Type: `BasemapGlobalState | null`
+
+Values of the global state, by name, which `["global-state", name]` reads in the paint, layout and
+filter expressions of the style. It is the state that MapLibre GL JS's
+`map.setGlobalStateProperty(name, value)` sets, as data. Each value replaces the `default` of the
+same entry in the style's `state`. A `null` or `undefined` value gives the default, as
+`setGlobalStateProperty(name, null)` does. A name that has no value and no default reads `null`.
+Defaults to `null`: every name reads the default of the style.
+
+```ts
+const style = {
+  version: 8,
+  state: {showParks: {default: true}},
+  sources: {openmaptiles: {type: 'vector', url: 'https://example.com/tiles.json'}},
+  layers: [
+    {
+      id: 'parks',
+      type: 'fill',
+      source: 'openmaptiles',
+      'source-layer': 'park',
+      layout: {visibility: ['case', ['global-state', 'showParks'], 'visible', 'none']},
+      paint: {'fill-color': '#80c080'}
+    }
+  ]
+};
+
+new BasemapLayer({id: 'basemap', style, globalState: {showParks: false}});
+```
+
+Pass a new object to change a value. The entries are compared one by one, so a new object with
+the same values changes nothing. Only the style layers that read a changed value update, as when a
+new style object changes only their paint, layout or filter. A filter applies again to the tiles
+that are loaded: no tile loads again. `querySourceFeatures` also reads the global state in its
+`filter`.
+
+A new `style` object with a different `state` changes the defaults. A value of `globalState`
+stays over its default. MapLibre GL JS instead sets each value of the new `state` back to its
+default.
 
 ### Picking
 
@@ -225,7 +276,7 @@ Type: `string | ((fontStack: string[]) => string | Partial<LabelFont> | null) | 
 
 Draws labels with the browser's fonts instead of the style's `glyphs`. By default, labels are
 drawn with the style's glyphs, and a style without `glyphs` maps each symbol layer's `text-font`
-to a CSS font (see [Label fonts](/docs/modules/basemap-layers#label-fonts)). Defaults to `null`.
+to a CSS font (see [Label fonts](https://vis.gl/tangram.gl/docs/basemap-layers#label-fonts)). Defaults to `null`.
 
 - A string replaces the CSS family list for every label. The weight and style still come from
   `text-font`. `'Monaco, monospace'` restores the font used before `text-font` was read.
@@ -314,7 +365,7 @@ A `BasemapLoadError` is an `Error` with these fields, which match those of the `
 - `url`: the URL that failed, when it is known
 - `status`: the HTTP status of the response, when the server answered
 - `tile`: the `{x, y, z}` index of the tile, for a `tile`
-- `cause`: the error the load failed with
+- `cause`: the error the load failed with. For a `raster-dem` tile, this can be a `DemPixelReadError` when the browser changes canvas reads and `VideoFrame` is missing or also changes the pixels. Import `DemPixelReadError` from `@tangram.gl/basemap-layers` to identify this case.
 
 The layer draws what it can without the failed resource: a source that fails has no layers, a tile that fails is not drawn, and the icons of a sprite that fails are skipped.
 
@@ -376,7 +427,28 @@ Draws the style's symbol layers (labels and icons). Defaults to `true`. It appli
 
 Type: `boolean`
 
-Draws the atmosphere around the globe in globe mode. Defaults to `false`. The atmosphere layers are placeholders that draw nothing yet.
+Draws the style's [`sky`](https://maplibre.org/maplibre-style-spec/sky/) as MapLibre GL JS draws it. Defaults to `false`, so that the output of existing apps does not change. On a pitched map, the sky and the horizon are drawn above the horizon line. On a globe, the sky is drawn around the globe when the camera is near the ground, and the atmosphere is drawn over and around the globe when the camera is far from it. A style without `sky` draws no sky, as in MapLibre GL JS. To draw the default sky and atmosphere, add `sky: {}` to the style and set `atmosphere` to `true`.
+
+### `extrusionLighting`
+
+Type: `'style' | 'deck'`
+
+Selects the lights that shade the style's `fill-extrusion` layers. Defaults to `'style'`.
+
+- `'style'`: the style's [`light`](https://maplibre.org/maplibre-style-spec/light/) shades the extrusions, as in MapLibre GL JS. deck.gl lights have no effect on them.
+- `'deck'`: the deck.gl lights of a `LightingEffect` shade the extrusions, as they shade the app's own layers. Only the extrusions cast deck.gl shadows (a `SunLight` or `DirectionalLight` with `castShadows`). All other basemap layers receive the shadows but do not cast them. An extrusion with `fill-extrusion-pattern` keeps the style's `light`, because that light shades the pattern.
+
+```ts
+const deck = new Deck({
+  effects: [
+    new LightingEffect({
+      ambient: new AmbientLight({intensity: 1}),
+      sun: new SunLight({timestamp: Date.now(), intensity: 1, castShadows: true})
+    })
+  ],
+  layers: [new BasemapLayer({id: 'basemap', style, extrusionLighting: 'deck'})]
+});
+```
 
 ### `globe` (deprecated)
 
@@ -491,11 +563,29 @@ not draw an attribution control. Defaults to `null`.
 
 `BasemapLayer.isLoaded`, and thus deck.gl's `Deck.isLoaded`, is `false` while the style resolves,
 while its sprites load, and while the tiles of the current viewport load, as `TileLayer.isLoaded`.
-A style, a sprite or a tile that failed to load counts as loaded.
+It is also `false` while a paint transition runs, as MapLibre GL JS's `loaded()`. A style, a
+sprite or a tile that failed to load counts as loaded.
 
 ## Draping on terrain (experimental)
 
-`BasemapLayer` makes deck.gl layers, so deck.gl's `_TerrainExtension` can drape them on a `TerrainLayer`. The [Draped on terrain example](/examples/basemap-layers/draped-terrain) adds the extension to the layers in a subclass, and draws data layers in the same depth buffer as the basemap and the terrain.
+A style with a root [`terrain`](https://maplibre.org/maplibre-style-spec/terrain/) draws on a 3D surface, as in MapLibre GL JS. The surface is made from the tiles of the `raster-dem` source that `terrain.source` names, with the elevations multiplied by `terrain.exaggeration`. `BasemapLayer` adds deck.gl's `_TerrainExtension` to its sublayers: fills, lines, rasters, hillshades and color reliefs are drawn into a texture of the surface, and labels, icons, circles and extrusions move to the height of the surface. No prop is necessary. To draw the style flat, remove its `terrain`.
+
+```ts
+const style = {
+  version: 8,
+  sources: {
+    dem: {type: 'raster-dem', tiles: ['https://example.com/dem/{z}/{x}/{y}.png'], encoding: 'terrarium'},
+    // ...the basemap sources...
+  },
+  terrain: {source: 'dem', exaggeration: 1.5},
+  layers: [/* ... */]
+};
+new Deck({views: new MapView(), layers: [new BasemapLayer({id: 'basemap', style})]});
+```
+
+The terrain draws in `MapView` and `GlobeView`, on WebGL and WebGPU. A projected view draws the basemap flat. The layers of `insertLayers` do not get the extension: add it to them to put them on the terrain. The view state does not follow the terrain: its center is at the height that `position` gives, not on the surface as in MapLibre. Where no DEM tile covers the view (while the tiles load, below the source's `minzoom` and outside its `bounds`), the basemap draws flat at sea level, as in MapLibre. A picked `info.coordinate` is the point on the terrain surface, with the elevation in meters as its third value. A draped feature is picked at the pixel where it shows, also on a pitched view: deck.gl culls a tile for a pick by its box at elevation 0, and `BasemapLayer` uses the elevations of the terrain tiles instead. See [Style specification support](../developer-guide/style-specification-support.md#root-properties).
+
+To use a terrain that the style does not give, deck.gl's `_TerrainExtension` can drape the sublayers on a `TerrainLayer`. The [Draped on terrain example](/examples/basemap-layers/draped-terrain) adds the extension to the layers in a subclass, and draws data layers in the same depth buffer as the basemap and the terrain.
 ### `sourceData`
 
 Type: `Record<string, BasemapSourceData | null | undefined> | null`
@@ -557,7 +647,21 @@ The layer calls the function one time for each style layer when the style or the
 
 The props go to the fill, line, circle, extrusion and label sublayers of each tile, and to the layer of a background, raster or hillshade style layer. A fill or line style layer with extra props draws in a sublayer of its own: it does not share a sublayer with its neighbors in the style. A style layer that the function gives props for can thus cost one more draw call for each tile.
 
+The basemap sets its own depth bias on its sublayers. Flat map layers share one bias, extrusions share another, and labels and the map background use none. So the layers share render pipelines on WebGPU. An extension that reads the fragment depth (`@builtin(position).z` in WGSL, `gl_FragCoord.z` in GLSL) sees that bias, not the deck.gl default bias for the layer index. The layers that draw after a layer of `insertLayers` keep the deck.gl default bias, so that they draw over the inserted layer.
+
 The function receives the resolved style layer. Select style layers by `id`, `type`, `source` or `source-layer`, not by the deck.gl ids of the sublayers: those change when the style changes. The deck.gl form of this prop for other composite layers is `_subLayerProps`, keyed by sublayer id.
+
+## First-person views
+
+In a geospatial `FirstPersonView`, map-aligned line text with `text-pitch-alignment` set to
+`viewport` faces the camera and follows the line's screen direction. In a WebGL `MapView`,
+pixel-sized, map-aligned text follows the line glyph by glyph wherever it fits.
+
+The first-person distance adjustment applies to billboard symbols when `labelSizeUnits` is
+`'pixels'` (the default). Billboard text and icons, including `icon-text-fit` shields,
+use the same adjustment for drawing and collision. Symbols behind the camera are excluded
+from collision placement. The ground horizon bounds the background's reach as the far plane
+increases.
 
 ## Projected views
 
@@ -683,6 +787,8 @@ Returns the zoom at which a Web Mercator map has the scale of a projected viewpo
 
 Generates the deck.gl sublayers for an already-resolved style definition. Use this when you want the sublayers without creating a `BasemapLayer` instance.
 
+The `zoom` option defaults to 0 and controls style evaluation. Supported WebGL fill, line and circle paint follows the viewport zoom within the same 0.25 zoom step as the supplied zoom. Outside that step, the paint uses the supplied zoom.
+
 `BasemapLayer` keeps each source's tiles in a shared tileset across renders. A direct caller that calls `getBasemapLayers` on every render keeps them by passing its own `tilesets` map, keyed by source, and finalizes those tilesets when done.
 
 `getBasemapLayers` accepts the same `insertLayers` option. There, an unknown `beforeId` throws an `Error`.
@@ -730,7 +836,7 @@ Deprecated: use `getBasemapLayers({...options, mode: 'globe'})`. It logs a depre
   <img src="https://img.shields.io/badge/stability-experimental-orange.svg?style=flat-square" alt="experimental" />
 </p>
 
-Returns the globe overlay layers that should render after the base globe content: the atmosphere, when `globe.config.atmosphere` is set. `options` and `globe` are optional.
+Returns an empty list. `getBasemapLayers` draws the atmosphere of the style's `sky` with the other layers. `options` and `globe` are optional.
 
 ### `pickTerrainSurface(viewport, pixel, surface, commonToSurface)`
 
@@ -738,7 +844,7 @@ Queries a caller-owned displayed terrain surface. See [Terrain queries](#terrain
 
 ### `getLabelFont(fontStack)`
 
-Returns the CSS font (`fontFamily`, `fontWeight` and `fontStyle`) that a `text-font` stack maps to, when the style has no `glyphs` (see [Label fonts](/docs/modules/basemap-layers#label-fonts)).
+Returns the CSS font (`fontFamily`, `fontWeight` and `fontStyle`) that a `text-font` stack maps to, when the style has no `glyphs` (see [Label fonts](https://vis.gl/tangram.gl/docs/basemap-layers#label-fonts)).
 
 ### `GlyphStore`
 
@@ -820,4 +926,4 @@ new Deck({
 });
 ```
 
-For a flat-map reference implementation that avoids globe-specific behavior, see the [BasemapLayer MapView example](/examples/layers/basemap-layer-map-view).
+For a flat-map reference implementation that avoids globe-specific behavior, see the [BasemapLayer MapView example](/examples/basemap-layers/map-view).

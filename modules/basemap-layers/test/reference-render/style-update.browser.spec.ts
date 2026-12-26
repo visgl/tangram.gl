@@ -10,6 +10,7 @@
 
 import type {Deck} from '@deck.gl/core';
 import {expect, test} from 'vitest';
+import type {StableFrameOptions} from '../stable-frame';
 import {loadReferenceStyle} from './fixtures';
 import {toGray} from '../../../../dev/basemap-conformance/src/metrics';
 import {renderBasemapLayer, renderMapLibre} from './renderers';
@@ -18,47 +19,20 @@ import {DEFAULT_SCENES, VIEWPORT} from './scenes';
 const SCENE = DEFAULT_SCENES.find(scene => scene.id === 'europe-liberty-z5.2')!;
 const WATER = '#ff00ff';
 
-/** The pixels of the deck's canvas composited on white, read in its `onAfterRender`. */
-function readCanvas(source: HTMLCanvasElement): Uint8ClampedArray {
-  const canvas = document.createElement('canvas');
-  canvas.width = VIEWPORT.width;
-  canvas.height = VIEWPORT.height;
-  const context = canvas.getContext('2d')!;
-  context.fillStyle = '#ffffff';
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.drawImage(source, 0, 0, canvas.width, canvas.height);
-  return context.getImageData(0, 0, canvas.width, canvas.height).data;
-}
-
 /**
  * Gives the deck's basemap `style`, and reads the frame drawn once its layers have loaded, with the
  * number of resources requested in between.
  */
-function updateStyle(
+async function updateStyle(
   deck: Deck<any>,
-  style: unknown
+  style: unknown,
+  waitForStableFrame: (options: StableFrameOptions) => Promise<ImageData>
 ): Promise<{pixels: Uint8ClampedArray; requests: number}> {
   const requests = performance.getEntriesByType('resource').length;
   const [basemap] = deck.props.layers as any[];
-  return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error('Style update timed out')), 30_000);
-    let settled = 0;
-    deck.setProps({
-      layers: [basemap.clone({style})],
-      onAfterRender: () => {
-        const layers = (deck as any).layerManager.getLayers();
-        if (!layers.every((layer: any) => layer.isLoaded) || settled++ < 3) {
-          deck.redraw('style update settle');
-          return;
-        }
-        window.clearTimeout(timer);
-        resolve({
-          pixels: readCanvas(deck.getCanvas()!),
-          requests: performance.getEntriesByType('resource').length - requests
-        });
-      }
-    });
-  });
+  deck.setProps({layers: [basemap.clone({style})]});
+  const {data: pixels} = await waitForStableFrame({frames: 4, timeout: 30_000});
+  return {pixels, requests: performance.getEntriesByType('resource').length - requests};
 }
 
 function getMeanDifference(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
@@ -97,6 +71,8 @@ test('a new water color draws as MapLibre draws the new style, and loads nothing
   const water = updated.layers.find((layer: any) => layer.id === 'water');
   expect(water.type).toBe('fill');
   water.paint = {...water.paint, 'fill-color': WATER};
+  // The final frame is measured: the change applies at once, without a paint transition.
+  updated.transition = {duration: 0, delay: 0};
 
   const reference = await renderMapLibre(structuredClone(updated), SCENE);
   let update: {pixels: Uint8ClampedArray; requests: number} | null = null;
@@ -105,8 +81,8 @@ test('a new water color draws as MapLibre draws the new style, and loads nothing
     SCENE,
     {},
     {
-      onRendered: async deck => {
-        update = await updateStyle(deck, structuredClone(updated));
+      onRendered: async (deck, waitForStableFrame) => {
+        update = await updateStyle(deck, structuredClone(updated), waitForStableFrame);
       }
     }
   );

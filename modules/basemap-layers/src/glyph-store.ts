@@ -58,6 +58,7 @@ export function isLocalGlyph(codePoint: number): boolean {
 
 /** The glyphs of one font stack: each loaded range, by its index, as a map from code point. */
 type StackEntry = {
+  metricVersion?: object;
   ranges: Map<number, Map<number, Glyph>>;
   requests: Map<number, Promise<void>>;
 };
@@ -68,6 +69,22 @@ type StackEntry = {
  * characters are not drawn, as in MapLibre.
  */
 let lastStoreId = 0;
+
+// A range load or stack eviction can change advances even when the stack count is unchanged.
+// Read the existing stack table without changing its eviction order.
+const stacksByStore = new WeakMap<GlyphStore, Map<string, StackEntry>>();
+const metricVersions = new WeakMap<GlyphStore, object>();
+
+/** Identifies the current glyph metrics without retaining the store or its bitmaps. */
+export function getGlyphMetricVersion(store: GlyphStore, fontStack?: string): object | undefined {
+  if (fontStack !== undefined) {
+    const stacks = stacksByStore.get(store);
+    if (stacks) {
+      return stacks.get(fontStack)?.metricVersion;
+    }
+  }
+  return metricVersions.get(store);
+}
 
 export class GlyphStore {
   /**
@@ -90,6 +107,7 @@ export class GlyphStore {
   private readonly freedListeners = new Map<object, () => void>();
 
   constructor({url, baseUrl, fetch: fetchFn, fetchOptions, transformRequest, onError}: GlyphStoreOptions) {
+    stacksByStore.set(this, this.stacks);
     this.url = resolveGlyphsUrl(url, baseUrl);
     this.fetch = getBasemapResourceFetch('Glyphs', 'arrayBuffer', {fetch: fetchFn, transformRequest});
     this.fetchOptions = fetchOptions;
@@ -108,12 +126,21 @@ export class GlyphStore {
   /** Whether the ranges of every code point of `text` are loaded, except local glyphs. */
   hasGlyphs(fontStack: string, text: string): boolean {
     const stack = this.getStack(fontStack, false);
+    // A loaded range needs no local font check. Only remember it for this call.
+    let loadedRange = -1;
     for (const character of text) {
       const codePoint = character.codePointAt(0)!;
-      if (codePoint <= MAX_CODE_POINT && !isLocalGlyph(codePoint)) {
-        if (!stack?.ranges.has(getGlyphRange(codePoint))) {
-          return false;
-        }
+      if (codePoint > MAX_CODE_POINT) {
+        continue;
+      }
+      const range = getGlyphRange(codePoint);
+      if (range === loadedRange) {
+        continue;
+      }
+      if (stack?.ranges.has(range)) {
+        loadedRange = range;
+      } else if (!isLocalGlyph(codePoint)) {
+        return false;
       }
     }
     return true;
@@ -140,6 +167,8 @@ export class GlyphStore {
         if (!request) {
           request = this.loadRange(fontStack, range).then(glyphs => {
             stack.ranges.set(range, glyphs);
+            stack.metricVersion = {};
+            metricVersions.set(this, stack.metricVersion);
             stack.requests.delete(range);
           });
           stack.requests.set(range, request);
@@ -305,6 +334,7 @@ export class GlyphStore {
       }
       if (fontStack !== keep && !this.isRetained(fontStack)) {
         this.stacks.delete(fontStack);
+        metricVersions.set(this, {});
       }
     }
   }

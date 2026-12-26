@@ -139,16 +139,18 @@ describe('label halo blur', () => {
     ]);
   });
 
-  test('on WebGPU, which draws no blur, halos that differ only in blur share one sublayer', () => {
+  test('WebGPU groups halos by blur', () => {
     const features = [0, 1, 2].map(blur => ({
       ...feature,
       properties: {...feature.properties, blur}
     }));
     const layer = haloLayer({...WHITE_HALO, 'text-halo-blur': ['get', 'blur']}, 7.6, features);
-    const texts = renderTextLayers(layer, true, {device: {type: 'webgpu'}});
-    expect(texts).toHaveLength(1);
-    expect(texts[0].props.textHaloBlurGamma).toBe(0);
-    expect(drawnText(texts[0], layer.state.labelData)).toEqual(['Label', 'Label', 'Label']);
+    const texts = haloTextLayers(renderTextLayers(layer, true, {device: {type: 'webgpu'}}));
+    expect(texts.map(text => text.props.textHaloBlurGamma)).toEqual([
+      0,
+      getHaloBlurGamma(1, 16, ATLAS),
+      getHaloBlurGamma(2, 16, ATLAS)
+    ]);
   });
 
   test('distinct blurs are capped like other halos', () => {

@@ -9,7 +9,7 @@ import {
   WebMercatorViewport
 } from '@deck.gl/core';
 import {projectionEngine} from '@math.gl/geospatial/projection';
-import {SharedTileset2D} from '@deck.gl-community/geo-layers';
+import {Tileset2D} from '@loaders.gl/tiles/tileset-2d';
 import {BasemapLayer} from '../src/basemap-layer';
 import {createDemTileset} from '../src';
 import {getBasemapLayers, getStyleLayerRuns} from '../src/globe-layers';
@@ -413,7 +413,7 @@ describe('hillshade layers share the decoded tiles of their source', () => {
     const basemap = createBasemap();
     const [shadow, highlight]: any[] = basemap.renderLayers();
     expect(shadow).toBeInstanceOf(HillshadeTileLayer);
-    expect(shadow.props.data).toBeInstanceOf(SharedTileset2D);
+    expect(shadow.props.data).toBeInstanceOf(Tileset2D);
     expect(highlight.props.data).toBe(shadow.props.data);
     expect(basemap.state.tilesets.get(terrain as any)).toBe(shadow.props.data);
     expect((basemap.renderLayers()[0] as any).props.data).toBe(shadow.props.data);
@@ -448,7 +448,7 @@ describe('hillshade layers share the decoded tiles of their source', () => {
   test('direct helper callers load each tile once and release the tileset with the last layer', async () => {
     const [shadow, highlight]: any[] = getBasemapLayers({styleDefinition: style});
     const tileset = shadow.props.data;
-    expect(tileset).toBeInstanceOf(SharedTileset2D);
+    expect(tileset).toBeInstanceOf(Tileset2D);
     expect(highlight.props.data).toBe(tileset);
     const load = vi.fn(async () => ({dim: 1, elevations: new Float32Array(1)}));
     tileset.setOptions({getTileData: load});
@@ -469,7 +469,7 @@ describe('hillshade layers share the decoded tiles of their source', () => {
 
   test('direct helper callers keep the tiles across calls with their own createDemTileset', () => {
     const tileset = createDemTileset(terrain as any);
-    expect(tileset).toBeInstanceOf(SharedTileset2D);
+    expect(tileset).toBeInstanceOf(Tileset2D);
     const finalize = vi.spyOn(tileset, 'finalize');
     const tilesets = new Map([[terrain as any, tileset]]);
     for (let call = 0; call < 2; call++) {
