@@ -15,7 +15,7 @@ import {
 import { webgl2Adapter } from "@luma.gl/core/webgl";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { BasemapLayer } from "../src/basemap-layer";
-import { HillshadeTileLayer } from "../src/hillshade-layer";
+import { type DemTileHeader, HillshadeTileLayer } from "../src/hillshade-layer";
 import { toFixtureUrl } from "./reference-render/fixtures";
 
 // The decoded tiles of a raster-dem source are shared by its hillshade layers, and kept through a
@@ -84,7 +84,7 @@ function getHillshadeLayers(): HillshadeTileLayer[] {
 }
 
 /** The tiles a hillshade layer selected for the view. */
-function getSelectedTiles(layer: HillshadeTileLayer): any[] {
+function getSelectedTiles(layer: HillshadeTileLayer): DemTileHeader[] {
     return [...layer.state.tilesetViews.values()].flatMap(
         (view) => view.selectedTiles || [],
     );
@@ -157,7 +157,8 @@ describe("hillshade layers of one raster-dem source", () => {
             width: SIZE,
             height: SIZE,
             useDevicePixels: false,
-            deviceProps: { adapters: [webgl2Adapter] },
+            deviceProps: { type: "webgl", adapters: [webgl2Adapter] },
+            onDeviceInitialized: device => expect(device.type).toBe("webgl"),
             views: new MapView({ id: "view" }),
             viewState: VIEW_STATE as any,
             layers: [
@@ -213,6 +214,7 @@ describe("hillshade layers of one raster-dem source", () => {
                 "331-721-11",
                 "331-722-11",
             ]);
+            expect(tiles.every((tile) => tile.contentReady)).toBe(true);
             expect(tiles.every((tile) => tile.content)).toBe(true);
             expect(layer.getSubLayers().length).toBeGreaterThan(0);
         }

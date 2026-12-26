@@ -372,6 +372,32 @@ describe('a fill sublayer in a map view', () => {
     expect(fill.vertexCount).toBe(mainThread.vertexCount);
   });
 
+  test('uses the triangles of the worker on WebGL and WebGPU', () => {
+    const vectorLayer: any = getBasemapLayers({
+      idPrefix: 'test',
+      mode: 'map',
+      zoom: 12,
+      styleDefinition: {
+        version: 8,
+        sources: SOURCES,
+        layers: [{...FILL, source: 'tiles', 'source-layer': 'wood'}]
+      } as any
+    }).find(layer => layer.id === 'test-tiles');
+    const [tileLayer] = [
+      vectorLayer.props.renderSubLayers({
+        id: 'test-tiles-tile',
+        data: getFeatures(),
+        tile: {index: {x: 0, y: 0, z: 12}}
+      })
+    ].flat(3);
+    for (const type of ['webgl', 'webgpu']) {
+      const layer: any = new tileLayer.constructor({...tileLayer.props, coordinateSystem: 'cartesian'});
+      layer.context = {device: {type}};
+      // `null`: the fill draws the worker's tile-local triangles.
+      expect(layer.getWorkerTrianglesProjection()).toBeNull();
+    }
+  });
+
   test('keeps the rows, so that accessors and picking get the same features', () => {
     const features = getFeatures();
     const fill = initializeMapFill(features, FILL);

@@ -80,7 +80,10 @@ type CompiledPropertyEntry = {
 
 const compiledPropertyCache = new WeakMap<object, Map<string, CompiledPropertyEntry>>();
 /** Compiled filters per filter array, with the array's contents when it was compiled. */
-const compiledFilterCache = new WeakMap<object, {snapshot: string; compiled: StyleFilter}>();
+const compiledFilterCache = new WeakMap<
+  object,
+  {snapshot: string; compiled: StyleFilter; evaluator: StyleFilterEvaluator}
+>();
 const warnedValues = new Set<string>();
 /** The global state that `["global-state", ...]` reads, per style layer or filter array. */
 const boundGlobalStates = new WeakMap<object, Readonly<Record<string, unknown>>>();
@@ -89,6 +92,24 @@ const boundGlobalStateIds = new WeakMap<object, number>();
 let lastGlobalStateId = 0;
 
 type StyleFilter = (globalProperties: Record<string, unknown>, feature: StyleFeature) => boolean;
+
+/**
+ * A condition that every feature that a filter selects meets: the value of the property `key`
+ * (or, when `key` is `null`, the geometry type name, see `getStyleGeometryTypeName`) is one of
+ * `values`. A feature that does not meet it is not selected, so it does not need an evaluation.
+ */
+export type StyleFilterCondition = {
+  key: string | null;
+  values: readonly unknown[];
+};
+
+/** A compiled filter for features made by `toStyleEvaluationFeature` (see `compileStyleFilterEvaluator`). */
+export type StyleFilterEvaluator = {
+  /** Whether the filter selects the feature. */
+  evaluate: (globalProperties: Record<string, unknown>, feature: StyleEvaluationFeature) => boolean;
+  /** Conditions that each selected feature meets (see `StyleFilterCondition`). Can be empty. */
+  conditions: readonly StyleFilterCondition[];
+};
 
 /** Logs an invalid style value once per property and value. */
 function warnInvalidValue(propertyName: string, value: unknown, error: unknown): void {
@@ -111,6 +132,13 @@ export function bindStyleGlobalState(
 ): void {
   boundGlobalStates.set(target, globalState);
   boundGlobalStateIds.set(target, ++lastGlobalStateId);
+}
+
+/** The global state bound to `target` (see `bindStyleGlobalState`), if any. */
+export function getBoundGlobalState(
+  target: unknown
+): Readonly<Record<string, unknown>> | undefined {
+  return target && typeof target === 'object' ? boundGlobalStates.get(target) : undefined;
 }
 
 /**
@@ -146,15 +174,40 @@ export function getStyleGeometryType(feature: StyleFeature): number | undefined 
   return GEOMETRY_TYPES[feature.geometry?.type || ''];
 }
 
-function toEvaluationFeature(feature?: StyleFeature) {
-  if (!feature) {
-    return undefined;
-  }
+/**
+ * A feature as the style-spec expressions read it: the geometry type code, the id and the
+ * properties. Make one for each feature and reuse it for all filters of a tile (see
+ * `compileStyleFilterEvaluator`).
+ */
+export type StyleEvaluationFeature = {
+  type: number | undefined;
+  id: unknown;
+  properties: Record<string, unknown>;
+};
+
+/** The geometry type names that `["geometry-type"]` and `$type` give for each type code. */
+const GEOMETRY_TYPE_NAMES = ['Unknown', 'Point', 'LineString', 'Polygon'];
+
+/** Makes the feature that the style-spec expressions read (see `StyleEvaluationFeature`). */
+export function toStyleEvaluationFeature(feature: StyleFeature): StyleEvaluationFeature {
   return {
     type: getStyleGeometryType(feature),
     id: feature.id,
     properties: feature.properties || {}
   };
+}
+
+/**
+ * The geometry type name that a filter reads for `feature` with `["geometry-type"]` or `$type`,
+ * as the style-spec evaluation context gives it for `toStyleEvaluationFeature(feature)`.
+ */
+export function getStyleGeometryTypeName(feature: StyleFeature): string | undefined {
+  const type = getStyleGeometryType(feature);
+  return type === undefined ? undefined : GEOMETRY_TYPE_NAMES[type];
+}
+
+function toEvaluationFeature(feature?: StyleFeature) {
+  return feature ? toStyleEvaluationFeature(feature) : undefined;
 }
 
 /**
@@ -209,6 +262,35 @@ function toPlainValue(value: any): unknown {
   return value instanceof Color ? colorToArray(value) : value;
 }
 
+/** A direct get reads a named property of the current feature. */
+function getFeatureKey(value: unknown): string | undefined {
+  return Array.isArray(value) &&
+    value.length === 2 &&
+    value[0] === 'get' &&
+    typeof value[1] === 'string'
+    ? value[1]
+    : undefined;
+}
+
+/**
+ * MapLibre asserts the literal's type before an ordered comparison. A missing value
+ * selects the default of the whole expression. Follow only the first operand of
+ * short-circuit operators. A later operand might never run.
+ */
+function getRequiredComparisonKey(value: unknown): string | undefined {
+  while (Array.isArray(value) && ['all', 'any', '!', 'case'].includes(value[0])) {
+    value = value[1];
+  }
+  if (!Array.isArray(value) || value.length !== 3 || !['<', '<=', '>', '>='].includes(value[0])) {
+    return undefined;
+  }
+  const [, left, right] = value;
+  if (typeof right === 'number' || typeof right === 'string') {
+    return getFeatureKey(left);
+  }
+  return typeof left === 'number' || typeof left === 'string' ? getFeatureKey(right) : undefined;
+}
+
 /**
  * Compiles a single property value against its style-spec reference. Returns `null` and logs a
  * warning once for a value the style spec rejects, so the property is treated as unset, as
@@ -234,8 +316,21 @@ export function compileStylePropertyValue(
     if (Array.isArray(value) && !takesArray && !expression.isExpression(value)) {
       throw new Error(`Unknown expression "${String(value[0])}"`);
     }
+    // Keep explicit fallbacks and nested object lookups under MapLibre control.
+    let input = value;
+    if (
+      (reference?.type === 'number' && typeof reference.default === 'number') ||
+      (reference?.type === 'color' && typeof reference.default === 'string')
+    ) {
+      const key = getRequiredComparisonKey(value);
+      if (key !== undefined) {
+        input = ['case', ['==', ['get', key], null], reference.default, value];
+      } else if (getFeatureKey(value) !== undefined) {
+        input = ['coalesce', value, reference.default];
+      }
+    }
     compiled = expression.normalizePropertyExpression(
-      value as any,
+      input as any,
       reference as any,
       globalState as Record<string, unknown> | undefined
     );
@@ -370,28 +465,182 @@ export function getColorRampStops(
  * `["global-state", ...]` reads the state bound to the filter array (see `bindStyleGlobalState`).
  */
 export function compileStyleFilter(filter: unknown): StyleFilter {
+  return getCompiledFilter(filter).compiled;
+}
+
+/**
+ * Compiles a style-spec filter as `compileStyleFilter` does, for features made once with
+ * `toStyleEvaluationFeature` and reused for each filter. It also gives the conditions that each
+ * selected feature meets, so a caller can skip the evaluation of other features. `snapshot` is
+ * `JSON.stringify(filter)` when the caller has it.
+ */
+export function compileStyleFilterEvaluator(
+  filter: unknown,
+  snapshot?: string
+): StyleFilterEvaluator {
+  return getCompiledFilter(filter, snapshot).evaluator;
+}
+
+function getCompiledFilter(
+  filter: unknown,
+  knownSnapshot?: string
+): {compiled: StyleFilter; evaluator: StyleFilterEvaluator} {
   const isCacheable = Boolean(filter) && typeof filter === 'object';
-  const snapshot = isCacheable ? JSON.stringify(filter) : '';
+  const snapshot = isCacheable ? (knownSnapshot ?? JSON.stringify(filter)) : '';
   const cached = isCacheable ? compiledFilterCache.get(filter as object) : undefined;
   if (cached && cached.snapshot === snapshot) {
-    return cached.compiled;
+    return cached;
   }
 
   let compiled: StyleFilter;
+  let evaluator: StyleFilterEvaluator;
   try {
     const globalState = isCacheable ? boundGlobalStates.get(filter as object) : undefined;
     const filterFn = featureFilter(filter as any, globalState as Record<string, unknown>).filter;
+    const isExpression = expression.isExpressionFilter(filter);
+    const key = isExpression ? getRequiredComparisonKey(filter) : undefined;
+    // A failed type assertion rejects the entire filter, even inside a negation.
+    const evaluate = (
+      globalProperties: Record<string, unknown>,
+      feature: StyleEvaluationFeature
+    ): boolean =>
+      (key === undefined || feature.properties[key] != null) &&
+      filterFn(globalProperties as any, feature as any);
     compiled = (globalProperties, feature) =>
-      filterFn(globalProperties as any, toEvaluationFeature(feature) as any);
+      evaluate(globalProperties, toStyleEvaluationFeature(feature));
+    const conditions: StyleFilterCondition[] = [];
+    collectFilterConditions(filter, isExpression, conditions);
+    evaluator = {evaluate, conditions};
   } catch (error) {
     warnInvalidValue('filter', filter, error);
     compiled = () => false;
+    evaluator = {evaluate: () => false, conditions: []};
   }
 
+  const entry = {snapshot, compiled, evaluator};
   if (isCacheable) {
-    compiledFilterCache.set(filter as object, {snapshot, compiled});
+    compiledFilterCache.set(filter as object, entry);
   }
-  return compiled;
+  return entry;
+}
+
+/** A literal that a filter can compare a property with by identity. */
+function isComparableLiteral(value: unknown): boolean {
+  return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+}
+
+/**
+ * The key of an expression that reads a feature value: a property name for `["get", name]`,
+ * `null` for `["geometry-type"]`, or `undefined` for any other expression.
+ */
+function getExpressionInputKey(value: unknown): string | null | undefined {
+  if (Array.isArray(value) && value.length === 1 && value[0] === 'geometry-type') {
+    return null;
+  }
+  return getFeatureKey(value);
+}
+
+/**
+ * Adds the conditions that every feature selected by `filter` meets (see
+ * `StyleFilterCondition`). Each child of `all` must be true, so each child's condition is a
+ * condition of the filter. Only forms whose result is `false` for every other value are used:
+ * `==` with a literal, `in` with literals and `match` with a `false` fallback. A runtime error
+ * also gives `false`. Other forms add no condition.
+ */
+function collectFilterConditions(
+  filter: unknown,
+  isExpression: boolean,
+  conditions: StyleFilterCondition[]
+): void {
+  if (!Array.isArray(filter)) {
+    return;
+  }
+  if (filter[0] === 'all') {
+    for (let index = 1; index < filter.length; index++) {
+      collectFilterConditions(filter[index], isExpression, conditions);
+    }
+    return;
+  }
+  const condition = isExpression
+    ? getExpressionFilterCondition(filter)
+    : getLegacyFilterCondition(filter);
+  if (condition) {
+    conditions.push(condition);
+  }
+}
+
+/** The condition of a legacy `["==", key, value]` or `["in", key, ...values]` filter. */
+function getLegacyFilterCondition(filter: unknown[]): StyleFilterCondition | null {
+  const [operator, property] = filter;
+  if (typeof property !== 'string' || property === '$id') {
+    return null;
+  }
+  const key = property === '$type' ? null : property;
+  if (operator === '==' && filter.length === 3 && isComparableLiteral(filter[2])) {
+    return {key, values: [filter[2]]};
+  }
+  if (operator === 'in') {
+    const values = filter.slice(2);
+    return values.every(isComparableLiteral) ? {key, values} : null;
+  }
+  return null;
+}
+
+/**
+ * The condition of an expression filter: `["==", input, literal]` (either order),
+ * `["in", input, ["literal", [...]]]` or `["match", input, labels, output, ..., false]`, where
+ * `input` is `["get", name]` or `["geometry-type"]`.
+ */
+function getExpressionFilterCondition(filter: unknown[]): StyleFilterCondition | null {
+  const operator = filter[0];
+  if (operator === '==' && filter.length === 3) {
+    const [, left, right] = filter;
+    const leftKey = getExpressionInputKey(left);
+    if (leftKey !== undefined && isComparableLiteral(right)) {
+      return {key: leftKey, values: [right]};
+    }
+    const rightKey = getExpressionInputKey(right);
+    if (rightKey !== undefined && isComparableLiteral(left)) {
+      return {key: rightKey, values: [left]};
+    }
+    return null;
+  }
+  if (operator === 'in' && filter.length === 3) {
+    const key = getExpressionInputKey(filter[1]);
+    const haystack = filter[2];
+    if (
+      key !== undefined &&
+      Array.isArray(haystack) &&
+      haystack.length === 2 &&
+      haystack[0] === 'literal' &&
+      Array.isArray(haystack[1]) &&
+      haystack[1].every(isComparableLiteral)
+    ) {
+      return {key, values: haystack[1]};
+    }
+    return null;
+  }
+  // `["match", input, label, output, ..., fallback]`: an odd length of at least 5.
+  if (operator === 'match' && filter.length >= 5 && filter.length % 2 === 1) {
+    const key = getExpressionInputKey(filter[1]);
+    if (key === undefined || filter[filter.length - 1] !== false) {
+      return null;
+    }
+    const values: unknown[] = [];
+    for (let index = 2; index < filter.length - 1; index += 2) {
+      const label = filter[index];
+      const labels = Array.isArray(label) ? label : [label];
+      if (!labels.every(isComparableLiteral)) {
+        return null;
+      }
+      // A label whose output is `false` selects nothing.
+      if (filter[index + 1] !== false) {
+        values.push(...labels);
+      }
+    }
+    return {key, values};
+  }
+  return null;
 }
 
 /** A style's `light`, evaluated at one zoom. Colors are `[r, g, b, a]`, RGB in 0-255. */

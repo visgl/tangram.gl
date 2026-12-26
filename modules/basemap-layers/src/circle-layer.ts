@@ -82,7 +82,7 @@ type CircleZoomPaint = {
   blend: number[];
 };
 
-/** Circle paint supplied to the WebGL shader. */
+/** Circle paint supplied to the vertex shader. */
 type CircleZoomPaintProps = {
   /** The uniform values at the current zoom, or null for ordinary stepped attributes. */
   circleZoomPaint?: ((zoom: number) => CircleZoomPaint) | null;
@@ -93,6 +93,14 @@ type CircleZoomPaintProps = {
   /** Stroke RGBA at the next style zoom step. */
   getNextCircleLineColor?: Accessor<any, number[]>;
 };
+
+/** Shared layout for the WebGL and WebGPU paint uniforms. */
+const circleZoomPaintUniformTypes = {
+  size: 'vec2<f32>',
+  fillColor: 'vec4<f32>',
+  lineColor: 'vec4<f32>',
+  blend: 'vec4<f32>'
+} as const;
 
 /**
  * Substitutes paint before the vertex shader clamps its radius and stroke width and computes
@@ -109,12 +117,7 @@ layout(std140) uniform circleZoomPaintUniforms {
   vec4 blend;
 } circleZoomPaint;
 `,
-  uniformTypes: {
-    size: 'vec2<f32>',
-    fillColor: 'vec4<f32>',
-    lineColor: 'vec4<f32>',
-    blend: 'vec4<f32>'
-  },
+  uniformTypes: circleZoomPaintUniformTypes,
   inject: {
     'vs:#decl': /* glsl */ `
 in vec2 instanceNextCircleSize;
@@ -154,6 +157,63 @@ vec4 circleZoomPaint_color(vec4 currentColor, vec4 nextColor, vec4 uniformColor,
   }
 });
 
+/** The same endpoint attributes and draw-time uniforms as the WebGL shader. */
+const circleZoomPaintPluginWGSL: ShaderPlugin = {
+  name: 'circleZoomPaint',
+  module: {
+    name: 'circleZoomPaint',
+    source: /* wgsl */ `
+struct CircleZoomPaintUniforms {
+  size: vec2<f32>,
+  fillColor: vec4<f32>,
+  lineColor: vec4<f32>,
+  blend: vec4<f32>
+};
+@group(0) @binding(auto) var<uniform> circleZoomPaint: CircleZoomPaintUniforms;
+
+fn circleZoomPaint_color(current: vec4<f32>, next: vec4<f32>, constant: vec4<f32>, blend: f32) -> vec4<f32> {
+  return select(mix(current, next, blend), constant, constant.a >= 0.0);
+}
+`,
+    uniformTypes: circleZoomPaintUniformTypes
+  },
+  vertexInputs: {
+    instanceNextCircleSize: 'vec2<f32>',
+    instanceNextCircleFillColors: 'vec4<f32>',
+    instanceNextCircleLineColors: 'vec4<f32>'
+  }
+};
+
+/**
+ * ScatterplotLayer computes the stroke edges before its size hook. Resolve the paint on a
+ * local copy of the vertex inputs first. Keep the layer's projection and picking code.
+ */
+function applyCircleZoomPaint(source: string): string {
+  return source
+    .replace('fn vertexMain(attributes: Attributes) -> Varyings {', /* wgsl */ `
+fn vertexMain(input: Attributes) -> Varyings {
+  var attributes = input;
+  let endpoints = mix(vec2<f32>(input.instanceRadius, input.instanceLineWidths),
+    instanceNextCircleSize, circleZoomPaint.blend.xy);
+  let resolved = select(endpoints, circleZoomPaint.size, circleZoomPaint.size >= vec2<f32>(0.0));
+  attributes.instanceRadius = resolved.x + 0.5 * resolved.y;
+  attributes.instanceLineWidths = resolved.y;
+  attributes.instanceFillColors = circleZoomPaint_color(input.instanceFillColors,
+    instanceNextCircleFillColors, circleZoomPaint.fillColor, circleZoomPaint.blend.z);
+  attributes.instanceLineColors = circleZoomPaint_color(input.instanceLineColors,
+    instanceNextCircleLineColors, circleZoomPaint.lineColor, circleZoomPaint.blend.w);
+  if (attributes.instanceRadius <= 0.0) {
+    var hidden: Varyings;
+    hidden.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    return hidden;
+  }`)
+    .replace('if (scatterplot.billboard != 0)', /* wgsl */ `
+  if (lineWidthPixels == 0.0) {
+    varyings.innerUnitRadius = 1.0 + 2.0 * SMOOTH_EDGE_RADIUS / varyings.outerRadiusPixels;
+  }
+  if (scatterplot.billboard != 0)`);
+}
+
 /** The upper zoom endpoints read by the circle paint shader. */
 const CIRCLE_ZOOM_ATTRIBUTES = {
   instanceNextCircleSize: {size: 2, accessor: 'getNextCircleSize'},
@@ -175,15 +235,19 @@ class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleZoomPaintPro
   /** Adds the paint plugin alongside all of the inherited extension shaders. */
   getShaders() {
     const shaders = super.getShaders();
-    if (this.props.circleZoomPaint && this.context.device.type !== 'webgpu') {
-      shaders.plugins = [...(shaders.plugins || []), circleZoomPaintPlugin];
+    if (this.props.circleZoomPaint) {
+      const webgpu = this.context.device.type === 'webgpu';
+      if (webgpu) {
+        shaders.source = applyCircleZoomPaint(shaders.source);
+      }
+      shaders.plugins = [...(shaders.plugins || []), webgpu ? circleZoomPaintPluginWGSL : circleZoomPaintPlugin];
     }
     return shaders;
   }
 
   /** Updates the attribute layout before a style edit switches the model's shader. */
   updateState(params: UpdateParameters<this>): void {
-    const enabled = Boolean(params.props.circleZoomPaint) && this.context.device.type !== 'webgpu';
+    const enabled = Boolean(params.props.circleZoomPaint);
     const manager = this.getAttributeManager();
     const hadAttributes = Boolean(manager?.getAttributes().instanceNextCircleSize);
     if (enabled !== hadAttributes) {
@@ -199,7 +263,7 @@ class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleZoomPaintPro
 
   /** Evaluates layer-wide paint and composite factors for the viewport being drawn. */
   draw(options: Parameters<ScatterplotLayer['draw']>[0]): void {
-    if (this.props.circleZoomPaint && this.context.device.type !== 'webgpu') {
+    if (this.props.circleZoomPaint) {
       this.setShaderModuleProps({
         circleZoomPaint: this.props.circleZoomPaint(getStyleZoom(this.context.viewport))
       });
@@ -545,6 +609,43 @@ function getPointFeatures(features: any[]): any[] {
   return points;
 }
 
+type GlobeTileBounds = {west: number; north: number; east: number; south: number};
+
+const southLimit = -Math.atan(Math.sinh(Math.PI)) * (180 / Math.PI);
+const globePointCache = new WeakMap<any[], {
+  bounds: GlobeTileBounds;
+  wrapped: boolean;
+  points: any[];
+}>();
+
+/** Keep one copy of each center in the tile buffer. Tile y increases to the south. */
+function getGlobePoints(points: any[], bounds: GlobeTileBounds, wrapped: boolean): any[] {
+  const cached = globePointCache.get(points);
+  if (cached?.bounds === bounds && cached.wrapped === wrapped) {
+    return cached.points;
+  }
+  const {west, north, east, south} = bounds;
+  // Treat rounding differences between the tile bounds and decoded coordinates as ties.
+  // Move both sides by the same amount so adjacent tiles still share one boundary.
+  const epsilon = 1e-12; // degrees
+  // The last row has no southern neighbor. Only the GeoJSON tiler guarantees
+  // a western copy of a point at +180 degrees.
+  const includeEast = east === 180 && !wrapped;
+  const includeSouth = Math.abs(south - southLimit) <= epsilon;
+  const owned = points.filter(point => {
+    const [lng, lat] = point.position ?? point.geometry.coordinates;
+    return (
+      lng >= west - epsilon &&
+      (includeEast ? lng <= east + epsilon : lng < east - epsilon) &&
+      lat <= north + epsilon &&
+      (includeSouth ? lat >= south - epsilon : lat > south + epsilon)
+    );
+  });
+  const result = owned.length === points.length ? points : owned;
+  globePointCache.set(points, {bounds, wrapped, points: result});
+  return result;
+}
+
 /**
  * Draws a `circle` style layer's points (and each point of a multipoint) with MapLibre's circle
  * paint: the stroke is drawn outside `circle-radius`. Under pitch, circles shrink with distance
@@ -558,9 +659,10 @@ export function createCircleSubLayer({
   id,
   styleLayer,
   features,
+  globeBounds,
+  wrapped = false,
   zoom,
   featureState,
-  webgpu = false,
   styleProps,
   translate = null,
   parameters
@@ -569,24 +671,25 @@ export function createCircleSubLayer({
   id: string;
   styleLayer: BasemapStyleLayer;
   features: any[];
+  globeBounds?: GlobeTileBounds;
+  wrapped?: boolean;
   zoom: number;
   /** The feature states the style layer's paint reads, if it reads any. */
   featureState?: FeatureStateLookup;
-  /** Whether the circles draw on WebGPU, where zoom-dependent paint is not interpolated on the GPU. */
-  webgpu?: boolean;
   /** Extra sublayer props that may supply their own paint accessors or columns. */
   styleProps?: Record<string, unknown>;
   /** `circle-translate` and its anchor, when the layer sets them, as `FillTranslateExtension` takes them. */
   translate?: FillTranslateExtensionProps | null;
   parameters: any;
 }) {
-  const points = getPointFeatures(features);
+  const expanded = getPointFeatures(features);
+  const points = globeBounds ? getGlobePoints(expanded, globeBounds, wrapped) : expanded;
   if (points.length === 0) {
     return null;
   }
   const hasPaintOverrides = CIRCLE_PAINT_OVERRIDES.some(name => styleProps?.[name] != null);
   const zoomPaint =
-    webgpu || hasPaintOverrides ? null : getCircleZoomPaint(styleLayer, zoom, featureState);
+    hasPaintOverrides ? null : getCircleZoomPaint(styleLayer, zoom, featureState);
   /** Evaluates a circle paint attribute at the lower endpoint. */
   const accessor = <T>(property: PaintProperty<T>) =>
     getStyleAccessor(styleLayer, property.names, zoom, property.combine, featureState);

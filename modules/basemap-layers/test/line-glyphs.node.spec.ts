@@ -466,7 +466,7 @@ describe('MVTLabelLayer glyphs along lines', () => {
     }
   });
 
-  test('curves text only on a flat map, on WebGL, for text turned to the line', () => {
+  test('curves line-aligned text on a flat map on both backends', () => {
     const layer = lineLayer();
     rowsOf(layer, EAST);
     expect(layer.curvesLineText({zoom: 14})).toBe(true);
@@ -478,7 +478,8 @@ describe('MVTLabelLayer glyphs along lines', () => {
     expect(layer.curvesLineText(globe)).toBe(false);
     expect(layer.curvesLineText(globeAtResolution0)).toBe(false);
     (layer.context as any).device = {type: 'webgpu'};
-    expect(layer.curvesLineText({zoom: 14})).toBe(false);
+    expect(layer.curvesLineText({zoom: 14})).toBe(true);
+    expect(layer.curvesLineText(globe)).toBe(false);
     const viewport = lineLayer({'text-rotation-alignment': 'viewport'});
     rowsOf(viewport, EAST);
     expect(viewport.curvesLineText({zoom: 14})).toBe(false);

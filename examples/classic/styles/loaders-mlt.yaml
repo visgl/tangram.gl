@@ -14,7 +14,7 @@ sources:
     url: https://demotiles.maplibre.org/tiles-mlt/plain/{z}/{x}/{y}.mlt
     decoder: loaders-mlt
     tile_size: 512
-    max_zoom: 14
+    max_zoom: 6
     attribution: >
       <a href="https://maplibre.org">MapLibre</a> demo tiles and
       <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>

@@ -414,7 +414,10 @@ async function drawBasemapLayer(
       width: VIEWPORT.width,
       height: VIEWPORT.height,
       useDevicePixels: pixelRatio === 1 ? false : pixelRatio,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
+      onDeviceInitialized: device => {
+        if (device.type !== 'webgl') frameWait.fail(new Error(`Expected WebGL. Got ${device.type}.`));
+      },
       views: new MapView(),
       initialViewState: {
         longitude: scene.center[0],

@@ -41,7 +41,7 @@ Settings:
 
 Limits:
 
-- The extension has GLSL shaders only. It does not run on WebGPU.
+- The extension has GLSL shaders only. The example asks for a WebGL device.
 - The extension takes the position of a fragment on the ground from its position on the screen.
   The view must fill the canvas. In a pitched view, the roof of an extruded building takes the mask
   of the ground behind it.

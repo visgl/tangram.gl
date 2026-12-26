@@ -203,15 +203,20 @@ describe('RasterFadeExtension', () => {
     expect(zero.redraws).toBe(0);
   });
 
-  test('has no shader and draws nothing on WebGPU', () => {
+  test.each(['webgl', 'webgpu'])('mixes the parent before color adjustments on %s', type => {
     const extension = new RasterFadeExtension();
-    expect(extension.getShaders.call({context: {device: {type: 'webgpu'}}} as any)).toEqual({});
-    const plugins = (extension.getShaders.call({context: {device: {type: 'webgl'}}} as any) as any)
-      .plugins;
-    expect(plugins[0].injections[0].glsl).toContain('rasterFade.parentMix');
-    expect(draw({rasterFadeDuration: 300, rasterFade: {start: 0, parent}}, 'webgpu').uniforms).toBe(
-      null
-    );
+    const {plugins} = extension.getShaders.call({context: {device: {type}}} as any);
+    const hook = (plugins[0].injections as any[])[0];
+    expect(hook.order).toBe(-1);
+    expect(type === 'webgpu' ? hook.wgsl : hook.glsl).toContain('rasterFade.parentMix');
+    const result = draw({
+      rasterFadeDuration: 300,
+      rasterFadeClock: createClock(150),
+      rasterFade: {start: 0, parent},
+      rasterFadeParentImage: 'parent-texture'
+    }, type);
+    expect(result.uniforms.parentMix).toBe(0.5);
+    expect(result.redraws).toBe(1);
   });
 });
 

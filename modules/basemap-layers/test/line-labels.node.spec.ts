@@ -16,6 +16,7 @@ import {getTextLengthEms, MVTLabelLayer, rotatePixelOffset} from '../src/mvt-lab
 import {GlobeLineAngleExtension} from '../src/globe-line-angle-extension';
 import {getSpriteIconMapping, type SpriteAtlas} from '../src/sprite';
 import {getTextLayerFontWeight} from '../src/text-font';
+import {GlyphStore, MAX_GLYPH_STACKS} from '../src/glyph-store';
 import {getCharacterWidthMeasurer} from '../src/text-layout';
 
 const STRAIGHT = [
@@ -175,6 +176,123 @@ const ACROSS_TILE = {
 };
 
 describe('MVTLabelLayer line placement', () => {
+  test('rebuilds road anchors after an evicted font stack loads with different advances', async () => {
+    let advance = 12;
+    const glyphs = new GlyphStore({
+      url: 'https://glyphs.example/{fontstack}/{range}.pbf',
+      // A glyph range with one stack and one glyph. Only the ID and advance are needed.
+      fetch: async () => new Response(new Uint8Array([10, 6, 26, 4, 8, 65, 56, advance]))
+    });
+    const name = 'A'.repeat(32);
+    const features = [{...ACROSS_TILE, properties: {name}}];
+    const tile = {index: {x: 0, y: 0, z: 14}, tileZoom: 14, features, tile: {}};
+    function draw() {
+      const state = {};
+      const layer = lineLayer({tiles: [tile], glyphs}, {'text-font': ['Road']});
+      Object.assign(layer, {
+        state,
+        context: {viewport: {}, device: {type: 'webgl'}},
+        setState: (partial: object) => Object.assign(state, partial)
+      });
+      const build = vi.spyOn(layer, 'getLabelData');
+      layer.updateTileRows([tile], false);
+      const rows = layer.getRows();
+      glyphs.release(state);
+      return {build, rows};
+    }
+    await glyphs.load('Road', [name]);
+    expect(draw().rows.length).toBeGreaterThan(0);
+    expect(draw().build).not.toHaveBeenCalled();
+    // Loading an unrelated font leaves road placements valid.
+    await glyphs.load('Italic', ['A']);
+    expect(draw().build).not.toHaveBeenCalled();
+    // Loading another range in the same stack changes the token.
+    await glyphs.load('Road', ['Ω']);
+    expect(draw().build).toHaveBeenCalledOnce();
+    expect(draw().build).not.toHaveBeenCalled();
+    for (let i = 0; i < MAX_GLYPH_STACKS; i++) {
+      await glyphs.load(`Other ${i}`, ['A']);
+    }
+    expect(glyphs.hasGlyphs('Road', name)).toBe(false);
+    advance = 96;
+    await glyphs.load('Road', [name]);
+    expect(glyphs.getGlyph('Road', 65)?.advance).toBe(96);
+    const reloaded = draw();
+    expect(reloaded.build).toHaveBeenCalledOnce();
+    expect(reloaded.rows).toHaveLength(0);
+    expect(draw().build).not.toHaveBeenCalled();
+  });
+
+  test('keeps equal rows in one tile and replaces rows when the picking tile changes', () => {
+    const features = [ACROSS_TILE];
+    const tile = {index: {x: 0, y: 0, z: 14}, tileZoom: 14, features, tile: {}};
+    const state = {};
+    function draw(zoom: number) {
+      const layer = lineLayer({tiles: [tile], zoom});
+      Object.assign(layer, {
+        state,
+        context: {viewport: {}, device: {type: 'webgl'}},
+        setState: (partial: object) => Object.assign(state, partial)
+      });
+      layer.updateTileRows([tile] as any, false);
+      return layer.getRows();
+    }
+    const first = draw(14);
+    expect(first.length).toBeGreaterThan(0);
+    (state as any).tileRows.values().next().value.anchorKey = 'force placement';
+    expect(draw(14.25)).toBe(first);
+    tile.tile = {};
+    const replaced = draw(14.5);
+    expect(replaced).not.toBe(first);
+    expect((replaced[0] as any).__tile).toBe(tile.tile);
+    expect(draw(16)).not.toBe(replaced);
+  });
+
+  test('restores road anchors at the original zoom with the current picking owner', () => {
+    const features = [ACROSS_TILE];
+    function draw(zoom: number, layout = {}, revision = 0, device = 'webgl') {
+      const tile = {index: {x: 0, y: 0, z: 14}, tileZoom: 14, features, tile: {}};
+      const layer = lineLayer({tiles: [tile], zoom}, layout);
+      const state = {};
+      Object.assign(layer, {
+        state,
+        context: {viewport: {}, device: {type: device}},
+        setState: (partial: object) => Object.assign(state, partial)
+      });
+      vi.spyOn(layer, 'getLineGlyphWidthsRevision').mockReturnValue(() => revision);
+      const build = vi.spyOn(layer, 'getLabelData');
+      layer.updateTileRows([tile] as any, false);
+      return {layer, tile, build, rows: layer.getRows()};
+    }
+    const first = draw(15);
+    expect(first.rows.length).toBeGreaterThan(0);
+    const deeper = draw(16);
+    expect(deeper.build).toHaveBeenCalledOnce();
+    expect(deeper.rows.length).toBeGreaterThan(first.rows.length);
+    const back = draw(15);
+    expect(back.build).not.toHaveBeenCalled();
+    expect(back.rows.map(row => row.position)).toEqual(first.rows.map(row => row.position));
+    expect(back.rows[0].line).toBe(first.rows[0].line);
+    expect(back.rows[0]).not.toBe(first.rows[0]);
+    expect(back.rows[0].__source).toMatchObject({object: features[0], index: 0});
+    expect((back.rows[0].__source as any).parent).toBe(back.layer);
+    expect((back.rows[0] as any).__tile).toBe(back.tile.tile);
+    expect(draw(15, {'symbol-spacing': 120}).build).toHaveBeenCalledOnce();
+    expect(draw(15, {'text-field': 'Other'}).build).toHaveBeenCalledOnce();
+    expect(draw(15, {}, 1).build).toHaveBeenCalledOnce();
+    // The same glyph metrics give the same anchor key on both backends.
+    const webgpu = draw(15, {}, 0, 'webgpu');
+    expect(webgpu.build).not.toHaveBeenCalled();
+    expect(webgpu.rows.map(row => row.position)).toEqual(first.rows.map(row => row.position));
+    // Five distinct placements fit. A sixth displaces the least recently used one.
+    for (const spacing of [201, 202, 203, 204, 205]) {
+      expect(draw(15, {'symbol-spacing': spacing}).build).toHaveBeenCalledOnce();
+    }
+    expect(draw(15, {'symbol-spacing': 201}).build).not.toHaveBeenCalled();
+    expect(draw(15, {'symbol-spacing': 206}).build).toHaveBeenCalledOnce();
+    expect(draw(15, {'symbol-spacing': 202}).build).toHaveBeenCalledOnce();
+  });
+
   test('places rows along the line in pixels at the tile zoom, with the line direction', () => {
     const rows = lineLayer().getLabelData([ACROSS_TILE], false) as any[];
     // Clipped to the tile, as in MapLibre, the line starts at its edge and continues beyond it:

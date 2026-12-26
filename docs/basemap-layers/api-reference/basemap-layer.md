@@ -25,12 +25,12 @@ Recommended example:
 The package has eight peer dependencies. Install them with it:
 
 ```sh
-yarn add @tangram.gl/basemap-layers@10.0.0-alpha.3 \
-  @deck.gl/core@10.0.0-alpha.3 @deck.gl/layers@10.0.0-alpha.3 \
-  @deck.gl/geo-layers@10.0.0-alpha.3 @deck.gl/extensions@10.0.0-alpha.3 \
-  @deck.gl-community/layers@10.0.0-alpha.4 \
-  @luma.gl/core@10.0.0 @luma.gl/engine@10.0.0 \
-  @loaders.gl/core@5.0.3
+yarn add @tangram.gl/basemap-layers@10.0.0-beta.2 \
+  @deck.gl/core@10.0.0 @deck.gl/layers@10.0.0 \
+  @deck.gl/geo-layers@10.0.0 @deck.gl/extensions@10.0.0 \
+  @deck.gl/mesh-layers@10.0.0 \
+  @luma.gl/core@10.0.7 @luma.gl/engine@10.0.7 \
+  @loaders.gl/core@5.0.11
 ```
 
 ## Main Export
@@ -48,7 +48,7 @@ import {BasemapLayer} from '@tangram.gl/basemap-layers';
 - accepts a style URL or parsed style object
 - resolves TileJSON-backed sources, and fetches the data of GeoJSON sources given by URL
 - cuts GeoJSON sources into vector tiles on the client, in a web worker
-- in a map view and a projected view, triangulates the `fill` polygons of vector tiles in web workers (on the main thread where none can start)
+- in a map view and a projected view, triangulates the `fill` polygons of vector tiles in web workers, and in a projected view the `fill-extrusion` polygons too (on the main thread where none can start)
 - generates sublayers for the `background`, `fill`, `line`, `symbol`, `circle`, `fill-extrusion`, `raster` and `hillshade` style layers
 - supports flat map rendering, globe rendering, and rendering in a projected view (`_CustomProjectionView`)
 - reads `["feature-state", ...]` from its `featureState` prop, and names its picked features (see [Picking](#picking))
@@ -436,14 +436,14 @@ Type: `'style' | 'deck'`
 Selects the lights that shade the style's `fill-extrusion` layers. Defaults to `'style'`.
 
 - `'style'`: the style's [`light`](https://maplibre.org/maplibre-style-spec/light/) shades the extrusions, as in MapLibre GL JS. deck.gl lights have no effect on them.
-- `'deck'`: the deck.gl lights of a `LightingEffect` shade the extrusions, as they shade the app's own layers. Only the extrusions cast deck.gl shadows (a `SunLight` or `DirectionalLight` with `_shadow`). All other basemap layers receive the shadows but do not cast them. An extrusion with `fill-extrusion-pattern` keeps the style's `light`, because that light shades the pattern.
+- `'deck'`: the deck.gl lights of a `LightingEffect` shade the extrusions, as they shade the app's own layers. Only the extrusions cast deck.gl shadows (a `SunLight` or `DirectionalLight` with `castShadows`). All other basemap layers receive the shadows but do not cast them. An extrusion with `fill-extrusion-pattern` keeps the style's `light`, because that light shades the pattern.
 
 ```ts
 const deck = new Deck({
   effects: [
     new LightingEffect({
       ambient: new AmbientLight({intensity: 1}),
-      sun: new SunLight({timestamp: Date.now(), intensity: 1, _shadow: true})
+      sun: new SunLight({timestamp: Date.now(), intensity: 1, castShadows: true})
     })
   ],
   layers: [new BasemapLayer({id: 'basemap', style, extrusionLighting: 'deck'})]
@@ -646,6 +646,8 @@ The layer calls the function one time for each style layer when the style or the
 - Other props replace the sublayer's own value.
 
 The props go to the fill, line, circle, extrusion and label sublayers of each tile, and to the layer of a background, raster or hillshade style layer. A fill or line style layer with extra props draws in a sublayer of its own: it does not share a sublayer with its neighbors in the style. A style layer that the function gives props for can thus cost one more draw call for each tile.
+
+The basemap sets its own depth bias on its sublayers. Flat map layers share one bias, extrusions share another, and labels and the map background use none. So the layers share render pipelines on WebGPU. An extension that reads the fragment depth (`@builtin(position).z` in WGSL, `gl_FragCoord.z` in GLSL) sees that bias, not the deck.gl default bias for the layer index. The layers that draw after a layer of `insertLayers` keep the deck.gl default bias, so that they draw over the inserted layer.
 
 The function receives the resolved style layer. Select style layers by `id`, `type`, `source` or `source-layer`, not by the deck.gl ids of the sublayers: those change when the style changes. The deck.gl form of this prop for other composite layers is `_subLayerProps`, keyed by sublayer id.
 
