@@ -233,7 +233,10 @@ export function mountBasemapLayerMapViewExample(container: HTMLElement): () => v
       return response;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (isTileRequest || isTileMetadataRequest) {
+      // The layer cancels requests for tiles that a zoom or pan no longer needs.
+      const isCancelled =
+        init?.signal?.aborted || (error instanceof Error && error.name === 'AbortError');
+      if (!isCancelled && (isTileRequest || isTileMetadataRequest)) {
         status.tileErrors += 1;
         status.lastError = `${url} failed: ${message}`;
         syncInfoWidget();
