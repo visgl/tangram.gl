@@ -37,7 +37,7 @@
   "webgpu": {
     "cold": {
       "pipelines": 38,
-      "shaders": 25,
+      "shaders": 28,
       "activeLayers": 81,
       "drawsPerFrame": 52,
       "attributeUpdates": 200
