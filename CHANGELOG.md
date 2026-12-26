@@ -15,6 +15,8 @@ All notable changes to the Tangram layers packages are documented here.
   the labels on the screen.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
+- Draw each Chinese, Japanese or Korean character of the labels once, not each
+  time that a label layer uses it. The first zoom on a map has less work.
 
 ## 10.0.0-beta.2
 

@@ -6,10 +6,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {describe, expect, test} from 'vitest';
+import TinySDF from '@mapbox/tiny-sdf';
+import {describe, expect, test, vi} from 'vitest';
 // The font atlas manager `TextLayer` draws with, which `@deck.gl/layers` does not export.
 // eslint-disable-next-line import/no-relative-packages
 import FontAtlasManager from '../../../node_modules/@deck.gl/layers/dist/text-layer/font-atlas-manager.js';
+import {getGlyphFontRenderer, getStyleGlyph} from '../src/glyph-font-renderer';
 import type {Glyph} from '../src/glyph-pbf';
 import {GlyphStore} from '../src/glyph-store';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
@@ -79,5 +81,29 @@ describe('the font atlas of a glyph store', () => {
 
     expect(second.atlas).toBe(first.atlas);
     expect(second.layer.getFontKey()).toBe(first.layer.getFontKey());
+  });
+});
+
+describe("glyphs of the browser's fonts", () => {
+  test('are drawn once for each font weight', () => {
+    const draw = vi.spyOn(TinySDF.prototype, 'draw');
+    try {
+      const store = new GlyphStore({url: URL_TEMPLATE});
+      const first = getGlyphFontRenderer(store, 'Noto Sans Regular');
+      const metrics = first.measure('東');
+      const image = first.draw('東').data;
+      expect(metrics.advance).toBeGreaterThan(0);
+
+      const second = getGlyphFontRenderer(store, 'Open Sans Regular');
+      expect(second.measure('東')).toEqual(metrics);
+      expect([...second.draw('東').data.data]).toEqual([...image.data]);
+      expect(draw).toHaveBeenCalledTimes(1);
+
+      getStyleGlyph(store, 'Noto Sans Bold', '東');
+      getStyleGlyph(store, 'Noto Sans Regular', '京');
+      expect(draw).toHaveBeenCalledTimes(3);
+    } finally {
+      draw.mockRestore();
+    }
   });
 });
