@@ -8,6 +8,11 @@ Copyright (c) 2013-2016 Brett Camper and Mapzen
 
 All notable changes to the Tangram layers packages are documented here.
 
+## Unreleased
+
+- Update labels faster when the visible tiles change. The text of a label is
+  built once, not each time that it is read.
+
 ## 10.0.0-beta.2
 
 - Read scene files with `js-yaml` 5 from npm. Before, the renderer installed a

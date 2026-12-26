@@ -2290,13 +2290,15 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * zoom. Labels along lines are placed at the tile's zoom, where the text may be visible.
    */
   getLabelText(feature: FeatureLike): string | undefined {
+    // `updateState` discards these when the text's update trigger or the font changes. A label is
+    // read about five times per update of its rows, so the text is not built again to find it.
+    const labels = this.state?.labelText?.labels;
+    const kept = labels?.get(feature);
+    if (kept !== undefined) {
+      return kept || undefined;
+    }
     let label = this.getUnwrappedLabelText(feature);
     if (label) {
-      const labels = this.state?.labelText?.labels;
-      const wrapped = labels?.get(feature);
-      if (wrapped !== undefined) {
-        return wrapped;
-      }
       if (this.getSymbolPlacement() === 'point') {
         const maxWidth = Number(
           this.evaluateStyleProperty('text-max-width', feature) ??

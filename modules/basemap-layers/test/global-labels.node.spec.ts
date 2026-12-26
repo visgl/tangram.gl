@@ -81,7 +81,7 @@ describe('style layer runs with labels', () => {
 });
 
 /** Runs `updateState` outside deck.gl, carrying state over as deck.gl does between updates. */
-function update(props: Record<string, any>, state: Record<string, any>): void {
+function update(props: Record<string, any>, state: Record<string, any>): MVTLabelLayer {
   const layer = new MVTLabelLayer({
     id: 'labels',
     config: {labels: true},
@@ -93,6 +93,7 @@ function update(props: Record<string, any>, state: Record<string, any>): void {
   (layer as any).state = state;
   (layer as any).setState = (partial: Record<string, any>) => Object.assign(state, partial);
   layer.updateState({changeFlags: {}} as any);
+  return layer;
 }
 
 function pointFeature(x: number, y: number, name: string): any {
@@ -169,6 +170,32 @@ describe('a label layer of several tiles', () => {
     );
     expect(state.tileRows.get('0,0,1').rows).not.toBe(placedRows);
     expect(rows).not.toBe(placedRows);
+  });
+
+  test('builds the text of a feature once, until a style value of the text changes', () => {
+    const feature = pointFeature(0.5, 0.5, 'Bern');
+    const a = {index: {x: 0, y: 0, z: 1}, features: [feature]};
+    const b = {index: {x: 1, y: 0, z: 1}, features: [pointFeature(0.5, 0.5, 'Rome')]};
+    const state: Record<string, any> = {};
+    let builds = 0;
+    /** Updates the tiles and returns the text of the feature, read twice. */
+    const read = (tiles: any[], layout: Record<string, any>): (string | undefined)[] => {
+      const layer = update({tiles, styleLayer: {layout}}, state);
+      const build = layer.getUnwrappedLabelText;
+      layer.getUnwrappedLabelText = function (this: MVTLabelLayer, ...args) {
+        builds++;
+        return build.apply(this, args);
+      };
+      return [layer.getLabelText(feature), layer.getLabelText(feature)];
+    };
+    const layout = {'text-field': '{name}'};
+    expect(read([a], layout)).toEqual(['Bern', 'Bern']);
+    expect(builds).toBe(1);
+    // Another tile keeps the text of this one.
+    expect(read([a, b], layout)).toEqual(['Bern', 'Bern']);
+    expect(builds).toBe(1);
+    expect(read([a, b], {...layout, 'text-transform': 'uppercase'})).toEqual(['BERN', 'BERN']);
+    expect(builds).toBe(2);
   });
 
   test('wraps the text again when another first tile changes a data-driven text-font', () => {
