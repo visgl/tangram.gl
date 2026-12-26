@@ -19,6 +19,7 @@ import {
   unprojectMetersToLngLatWithMath
 } from '../modules/tangram-renderer/src/procedures/web-mercator-math.js';
 import Geo from '../modules/tangram-renderer/src/utils/geo.js';
+import mergeObjects from '../modules/tangram-renderer/src/utils/merge.js';
 
 const CLASSIC_EXAMPLES_DIRECTORY = join(process.cwd(), 'examples/classic');
 
@@ -114,6 +115,19 @@ describe('vis.gl procedure conformance', () => {
     it('accepts duplicate keys in a scene and rejects them by default', () => {
       expect(parseSceneYamlLegacy('a: 1\na: 2\n')).toEqual({a: 2});
       expect(() => safeLoad('a: 1\na: 2\n')).toThrow('duplicated mapping key');
+    });
+
+    it.each([
+      ['YAML', parseSceneYamlLegacy('__proto__: {polluted: 1}\nlayers: {__proto__: {polluted: 1}, water: {}}\n')],
+      ['JSON', JSON.parse('{"__proto__": {"polluted": 1}, "layers": {"__proto__": {"polluted": 1}, "water": {}}}')]
+    ])('does not change Object.prototype when it merges a %s scene', (_, scene) => {
+      try {
+        const merged = mergeObjects({}, scene as object);
+        expect(Object.prototype).not.toHaveProperty('polluted');
+        expect(merged).toEqual({layers: {water: {}}});
+      } finally {
+        Reflect.deleteProperty(Object.prototype, 'polluted');
+      }
     });
 
     it('returns no value for an empty source and rejects a second document', () => {
