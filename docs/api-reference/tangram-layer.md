@@ -208,7 +208,7 @@ not display attribution. See [provider requirements](../developer-guide/tile-pro
 
 ## Installation
 
-The alpha packages are on npm under the `beta` tag: `npm install @tangram.gl/tangram-layers@beta`. To run an example
+The beta packages are on npm under the `beta` tag: `npm install @tangram.gl/tangram-layers@beta`. To run an example
 or a local app from a clone of the repository, install and build the workspace first:
 
 ```bash
