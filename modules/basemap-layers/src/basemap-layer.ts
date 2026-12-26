@@ -445,6 +445,8 @@ type BasemapLayerState = {
   tilesetSourceLayers: Map<BasemapSource, string>;
   /** The source layers that the fill layers of each vector source draw (see `getFillSourceLayers`). */
   fillSourceLayers: Map<BasemapSource, Set<string> | null>;
+  /** `fillSourceLayers` with the source layers of the extrusions, for a projected view. */
+  projectedFillSourceLayers: Map<BasemapSource, Set<string> | null>;
   /** The source layers whose paths line layers and fill outlines draw (see `getPathSourceLayers`). */
   pathSourceLayers: Map<BasemapSource, Set<string> | null>;
   /** The style layers of each vector source, whose filters the tile worker runs. */
@@ -578,6 +580,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       tilesets: new Map(),
       tilesetSourceLayers: new Map(),
       fillSourceLayers: new Map(),
+      projectedFillSourceLayers: new Map(),
       pathSourceLayers: new Map(),
       sourceStyleLayers: new Map(),
       tileTaskEnabled: false,
@@ -1249,6 +1252,12 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     this.state.fillSourceLayers = new Map(
       [...sources].map(source => [source, getFillSourceLayers(style.layers || [], style, source)])
     );
+    this.state.projectedFillSourceLayers = new Map(
+      [...sources].map(source => [
+        source,
+        getFillSourceLayers(style.layers || [], style, source, ['fill', 'fill-extrusion'])
+      ])
+    );
     this.state.pathSourceLayers = new Map(
       [...sources].map(source => [source, getPathSourceLayers(style.layers || [], style, source)])
     );
@@ -1294,7 +1303,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
               ? {projection: null}
               : null;
           },
-          sourceLayers: () => this.state.fillSourceLayers.get(source) ?? null,
+          sourceLayers: projected =>
+            (projected ? this.state.projectedFillSourceLayers : this.state.fillSourceLayers).get(source) ?? null,
           pathSourceLayers: () => this.state.pathSourceLayers.get(source) ?? null,
           getPriority: index => priority.getPriority(index)
         }, bytesLoader && this.state.tileTaskEnabled

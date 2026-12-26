@@ -15,7 +15,12 @@ import {pathRangeClip} from './path-range-clip';
 import {PersistentFillLayer} from './persistent-fill-layer';
 import type {FillTile} from './fill-ranges';
 import {getFillOutlineRows, getFillRings} from './fill-rings';
-import {getFillPolygonData, type FillProjection} from './fill-triangles';
+import {
+  getExtrusionPolygonData,
+  getFillPolygonData,
+  setRaisedPolygonSource,
+  type FillProjection
+} from './fill-triangles';
 import {getPathPositionData} from './path-positions';
 import {getFillProjection} from './fill-projection';
 import {getTileTaskPool, triangulateTileFills} from './fill-worker';
@@ -2424,6 +2429,12 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
   } as any;
 }
 
+/** The height of a longitude/latitude position in the projection of a projected view. */
+function projectHeight(viewport: any, position: number[]): number {
+  const converter = viewport.crs.converter.WGS84;
+  return converter.from(converter.normalize(position))[2] ?? 0;
+}
+
 /** The polygon of a fill sublayer row: its rings, limited by `getFillRings`. */
 const getFillPolygon = (feature: any) => getFillRings(feature.geometry.coordinates);
 
@@ -2605,7 +2616,20 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     rows: any[] | undefined,
     projection: string | null | undefined
   ): void {
-    const data = rows && projection !== undefined ? getFillPolygonData(rows, projection) : null;
+    let data: any[] | null = null;
+    polygons.getPolygon = getFillPolygon;
+    if (rows && projection && this.props.extruded) {
+      const {viewport} = this.context;
+      const extrusion = getExtrusionPolygonData(rows, projection, position =>
+        projectHeight(viewport, position)
+      );
+      if (extrusion) {
+        data = extrusion.data;
+        polygons.getPolygon = extrusion.getPolygon;
+      }
+    } else if (rows && projection !== undefined) {
+      data = getFillPolygonData(rows, projection);
+    }
     if (data) {
       polygons.data = data;
       polygons._normalize = false;
@@ -2628,17 +2652,17 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   /**
    * Where the fill can draw the worker's triangles: `null` for a flat fill of tile-local
    * positions, which a map view draws without converting them on the CPU; the signature of the
-   * projection of a projected view, for a flat fill of longitude/latitude positions; else
-   * `undefined`. A globe, an extrusion and a projected view on WebGPU draw the fill from deck.gl's
-   * triangles.
+   * projection of a projected view, for a fill or an extrusion of longitude/latitude positions;
+   * else `undefined`. A globe, an extrusion in a map view and a projected view on WebGPU draw the
+   * fill from deck.gl's triangles.
    */
   private getWorkerTrianglesProjection(): string | null | undefined {
     const {filled, extruded, coordinateSystem} = this.props;
-    if (!filled || extruded) {
+    if (!filled) {
       return undefined;
     }
     if (coordinateSystem === 'cartesian') {
-      return null;
+      return extruded ? undefined : null;
     }
     if (coordinateSystem === 'lnglat' && this.context.device?.type !== 'webgpu') {
       return getFillProjection(this.context.viewport)?.crs;
@@ -5116,9 +5140,13 @@ const raisedFeatureCache = new WeakMap<
 >();
 
 function raiseCoordinates(coordinates: any, base: number): any {
-  return typeof coordinates[0] === 'number'
-    ? [coordinates[0], coordinates[1], base]
-    : coordinates.map((child: any) => raiseCoordinates(child, base));
+  if (typeof coordinates[0] === 'number') {
+    return [coordinates[0], coordinates[1], base];
+  }
+  const raised = coordinates.map((child: any) => raiseCoordinates(child, base));
+  // A projected view draws the worker's triangles of the polygon at the new height.
+  setRaisedPolygonSource(raised, coordinates);
+  return raised;
 }
 
 function isPolygonFeature(feature: any): boolean {
@@ -5531,7 +5559,7 @@ export function getVectorTileLoader(
       const pathSourceLayers = projection && fills!.pathSourceLayers ? fills!.pathSourceLayers() : undefined;
       await triangulateTileFills(
         fillFeatures,
-        fills!.sourceLayers(),
+        fills!.sourceLayers(projection !== null),
         projection,
         pathSourceLayers,
         tile.signal,
@@ -5569,8 +5597,11 @@ export type VectorTileFillOptions = {
    * fills from positions that deck.gl cuts and triangulates.
    */
   target: () => {projection: FillProjection | null} | null;
-  /** The source layers that fill layers draw, or null for all. */
-  sourceLayers: () => ReadonlySet<string> | null;
+  /**
+   * The source layers whose polygons are triangulated, or null for all: those of fill layers and,
+   * in a projected view, of extrusions, which draw the worker's triangles there only.
+   */
+  sourceLayers: (projected: boolean) => ReadonlySet<string> | null;
   /**
    * The source layers whose lines and rings line layers and fill outlines draw, or null for all
    * (see `getPathSourceLayers`). In a projected view, the worker converts their positions too.
