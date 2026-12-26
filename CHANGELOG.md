@@ -14,6 +14,8 @@ All notable changes to the Tangram layers packages are documented here.
   fork of version 3.5.3 from GitHub. Scene values keep their types, with two
   exceptions. A fraction such as `-.5` is now a number, not text. A tab as
   indentation is now an error.
+- Install `topojson-client` 3 from npm, not from a GitHub fork. With both changes, an
+  install of the packages needs no Git access.
 
 ## 10.0.0-beta.1
 

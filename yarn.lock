@@ -6668,7 +6668,7 @@ __metadata:
     jszip: "npm:^3.10.1"
     pbf: "npm:3.1.0"
     quickselect: "npm:3.0.0"
-    topojson-client: "https://github.com/tangrams/topojson-client.git#read-only"
+    topojson-client: "npm:^3.1.0"
     zod: "npm:^4.1.12"
   peerDependencies:
     "@math.gl/geospatial": 5.0.7
@@ -19366,16 +19366,16 @@ __metadata:
   languageName: node
   linkType: hard
 
-"topojson-client@https://github.com/tangrams/topojson-client.git#read-only":
-  version: 2.1.0
-  resolution: "topojson-client@https://github.com/tangrams/topojson-client.git#commit=1068f4f2e03ddf8236499bbc896cec98d7a342b7"
+"topojson-client@npm:^3.1.0":
+  version: 3.1.0
+  resolution: "topojson-client@npm:3.1.0"
   dependencies:
     commander: "npm:2"
   bin:
     topo2geo: bin/topo2geo
     topomerge: bin/topomerge
     topoquantize: bin/topoquantize
-  checksum: 10c0/10ceb647d398a71e69f3c9e5d93150ed65c40dab1e08c38db79b3095f533e1cdc63924c5a60af17f2009393f1866c30c5668aded13027e820c9e106220fb08be
+  checksum: 10c0/da2acba268cbf4d002483d5d81452e0d797b2fff6041fafb1d420e58973fa780a6f42041ce4c2677376ab977e5e1732b89c42a2db3c334a34f6c47f4d94b3eaa
   languageName: node
   linkType: hard
 
