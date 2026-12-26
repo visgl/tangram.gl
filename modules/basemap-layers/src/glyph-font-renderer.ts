@@ -53,6 +53,15 @@ function getLocalGlyphWeight(fontStack: string): string {
 
 const LOCAL_GLYPH_SDFS = new Map<string, TinySDF>();
 
+/** The most local glyphs kept, of about 1 kB each. */
+const LOCAL_GLYPH_LIMIT = 4096;
+
+/**
+ * The local glyphs drawn before, by font weight and code point, the least recently used first.
+ * Each label layer measures and draws the same characters again.
+ */
+const LOCAL_GLYPHS = new Map<string, Glyph>();
+
 /**
  * A glyph that MapLibre GL JS draws with the browser's fonts, as a glyph of a glyph range. MapLibre
  * draws these at twice the resolution; here they share the one-em atlas of the other glyphs.
@@ -62,6 +71,21 @@ function getLocalGlyph(fontStack: string, codePoint: number): Glyph | null {
     return null;
   }
   const fontWeight = getLocalGlyphWeight(fontStack);
+  const key = `${fontWeight} ${codePoint}`;
+  let glyph = LOCAL_GLYPHS.get(key);
+  if (glyph) {
+    LOCAL_GLYPHS.delete(key);
+  } else {
+    glyph = drawLocalGlyph(fontWeight, codePoint);
+    if (LOCAL_GLYPHS.size >= LOCAL_GLYPH_LIMIT) {
+      LOCAL_GLYPHS.delete(LOCAL_GLYPHS.keys().next().value!);
+    }
+  }
+  LOCAL_GLYPHS.set(key, glyph);
+  return glyph;
+}
+
+function drawLocalGlyph(fontWeight: string, codePoint: number): Glyph {
   let sdf = LOCAL_GLYPH_SDFS.get(fontWeight);
   if (!sdf) {
     sdf = new TinySDF({
