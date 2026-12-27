@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import { MLTLoader } from "@loaders.gl/tiles/mlt/bundled";
+import { MLTLoader } from "@loaders.gl/tiles/mlt";
 import type { BasemapLoadOptions, BasemapSource } from "./style-resolver";
+
+/** Selects the MLT loader for a tile whose URL and content type do not name the format. */
+const MLT_MIME_TYPE = "application/vnd.maplibre-tile";
 
 /**
  * Whether a source's tiles are MapLibre Tiles (MLT): a `vector` source with `encoding: "mlt"`, as
@@ -48,6 +51,11 @@ export function getVectorTileLoadOptions(
     }
     return {
         ...loadOptions,
+        core: {
+            ...(loadOptions as { core?: Record<string, unknown> } | undefined)
+                ?.core,
+            mimeType: MLT_MIME_TYPE,
+        },
         mlt: {
             ...options,
             shape: "geojson-table",
