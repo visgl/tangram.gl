@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {skipsShadowCaster} from './shadow-props';
+import {shouldSkipShadowCaster} from './shadow-props';
 import type {GlyphStore} from './glyph-store';
 import {_getURLFromTemplate as getURLFromTemplate, _Tile2DLayer as Tile2DLayer} from '@deck.gl/geo-layers';
 import {Tileset2D, type Tile2D, type TileLoadProps} from '@loaders.gl/tiles/tileset-2d';
@@ -760,7 +760,7 @@ function compileGeometryZoomPaint(styleLayer: BasemapStyleLayer, mode: BasemapMo
     width: lineWidth ? compileZoomPaintProperty(styleLayer, lineWidth) : null,
     lineColor: compileZoomPaintProperty(styleLayer, lineColor),
     fillColor: compileZoomPaintProperty(styleLayer, fillColor),
-    outline: (bucket: number) => drawsFillOutline(styleLayer, mode, antialias?.evaluate(bucket)),
+    outline: (bucket: number) => shouldDrawFillOutline(styleLayer, mode, antialias?.evaluate(bucket)),
     antialiasChangesWithZoom: antialias?.isZoomDependent
   };
 }
@@ -1760,7 +1760,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       this.state.keptTileLayers = new Map();
       this.state.staleTiles = new Set();
     }
-    const useMapFills = this.usesMapFills();
+    const useMapFills = this.shouldUseMapFills();
     if (useMapFills !== Boolean(this.state.tileMapFills)) {
       this.state.tileMapFills = useMapFills ? new Map() : undefined;
       this.state.mapFillLayers = undefined;
@@ -1923,7 +1923,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       // The same instance has the same props, as in deck.gl, which then renders no new sublayers.
       let drawn = previous === layer ? detachedGeometryLayers.get(layer) : undefined;
       if (!drawn) {
-        const rendered = keepsParent(layer) ? [] : tryRenderDetachedGeometryLayers(layer, this, previous);
+        const rendered = shouldKeepParent(layer) ? [] : tryRenderDetachedGeometryLayers(layer, this, previous);
         if (rendered.length !== 1) {
           // deck.gl initializes it, or moves the state of the layer of this id in the tree.
           attachedGeometryLayers.add(layer);
@@ -1959,7 +1959,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
   }
 
   /** A map fill has a single clip rectangle per tile. Other views can select different tiles. */
-  private usesMapFills(): boolean {
+  private shouldUseMapFills(): boolean {
     // GlobeView also uses a Web Mercator viewport above zoom 12. Only a single MapView
     // without world copies can use one visibility flag per tile.
     const views = this.context.deck?.getViews?.();
@@ -2294,7 +2294,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
    */
   filterSubLayer(context: any): boolean {
     const {layer} = context;
-    if (skipsShadowCaster(context)) {
+    if (shouldSkipShadowCaster(context)) {
       return false;
     }
     if (layer.props.tile) {
@@ -2910,7 +2910,7 @@ const ASYNC_ORIGINAL_PROPS = Symbol.for('asyncPropOriginal');
  * - A layer draped on terrain picks fewer pixels of its lines without its parent in the tree (see
  *   the terrain picking test in `style-terrain.browser.spec.ts`).
  */
-function keepsParent(layer: StyledGeoJsonLayer): boolean {
+function shouldKeepParent(layer: StyledGeoJsonLayer): boolean {
   const props = layer.props as Record<string | symbol, unknown>;
   const originals = props[ASYNC_ORIGINAL_PROPS] as Record<string, unknown> | undefined;
   if (originals && Object.keys(originals).length > 0) {
@@ -3509,7 +3509,7 @@ function createVectorLayerGroup({
       };
       const features = getTileFeatures(props.data);
       // All style layers of the tile share one filter pass (see `TileFilterPass`).
-      const tileFilter = tileFilters.forTile(features);
+      const tileFilter = tileFilters.createTilePass(features);
       const layers: any[] = [];
       // Where the tile layer collects them, a tile's labels are drawn with the other tiles'.
       const labelFeatures = (props as any)[TILE_LABEL_FEATURES] as Map<number, any[]> | undefined;
@@ -3606,7 +3606,7 @@ function createVectorLayerGroup({
           // and batch stay the same across the step, and are not made again (see
           // `createGeometrySubLayer`, which hides a sublayer that draws nothing).
           if (zoomPaintContext && !(styleProps[WEBGPU_DEVICE] && styleLayerProps?.has(styleLayer)) &&
-            takesZoomPaint(style, styleProps[WEBGPU_DEVICE])) {
+            canUseZoomPaint(style, styleProps[WEBGPU_DEVICE])) {
             keepGeometryPaint(style, mode);
           }
           if (style.drawsFill || style.drawsLines || style.deferredPaint) {
@@ -4371,7 +4371,7 @@ function getGeometryPaintProperties(styleLayer: BasemapStyleLayer, mode: Basemap
 }
 
 /** Whether the fill draws an antialiasing outline at the evaluated style zoom. */
-function drawsFillOutline(styleLayer: BasemapStyleLayer, mode: BasemapMode, antialias: unknown) {
+function shouldDrawFillOutline(styleLayer: BasemapStyleLayer, mode: BasemapMode, antialias: unknown) {
   return (
     styleLayer.type === 'fill' &&
     (hasOutlineColor(styleLayer) || (styleLayer.paint?.['fill-pattern'] === undefined && mode !== 'globe')) &&
@@ -4409,7 +4409,7 @@ function getGeometryPaint(
   // a low zoom, as a line. A patterned fill's own outline draws the pattern, and a globe's fills
   // are opaque: both are left without it unless the style sets an explicit outline color.
   const antialias = getCompiledStyleProperty(styleLayer, 'fill-antialias')?.evaluate(getZoomBucket(zoom));
-  const hasOutline = drawsFillOutline(styleLayer, mode, antialias);
+  const hasOutline = shouldDrawFillOutline(styleLayer, mode, antialias);
   // A fill's outline is MapLibre's 1 pixel antialiasing line.
   return {
     fillColor,
@@ -4672,7 +4672,7 @@ function hasZoomPaint(styleLayer: GeometryStyle['styleLayer']): boolean {
 }
 
 /** Whether a geometry style can use paint from the texture. */
-function takesZoomPaint(style: GeometryStyle, webgpu = false): boolean {
+function canUseZoomPaint(style: GeometryStyle, webgpu = false): boolean {
   // Keep translated lines and static attribute batches on their existing WebGPU path.
   if (webgpu && (style.hasLineTranslate ||
     ((style.dashArray || typeof style.lineWidth.value === 'function' ||
@@ -4742,7 +4742,7 @@ function getBatchKey(style: GeometryStyle, webgpuZoomPaint = false): string | nu
   // On WebGPU a batch takes paint from the texture only when all of its styles can (see
   // `createGeometrySubLayer`). Keep the styles that cannot out of batches with those that can,
   // so that one of them does not stop the others from following the zoom.
-  return key !== null && webgpuZoomPaint && !takesZoomPaint(style, true) ? `${key}-attributes` : key;
+  return key !== null && webgpuZoomPaint && !canUseZoomPaint(style, true) ? `${key}-attributes` : key;
 }
 
 function getBatchShapeKey(style: GeometryStyle): string | null {
@@ -4914,8 +4914,8 @@ function createGeometrySubLayer({
   const useZoomPaint = Boolean(
     zoomPaintContext && allStyles.length <= MAX_ZOOM_PAINT_PARTS &&
     (props[WEBGPU_DEVICE]
-      ? allStyles.every(style => takesZoomPaint(style, true)) && allStyles.some(({styleLayer}) => hasZoomPaint(styleLayer))
-      : takesZoomPaint(allStyles[0]))
+      ? allStyles.every(style => canUseZoomPaint(style, true)) && allStyles.some(({styleLayer}) => hasZoomPaint(styleLayer))
+      : canUseZoomPaint(allStyles[0]))
   );
   if (useZoomPaint) {
     allStyles.forEach(style => keepGeometryPaint(style, mode));

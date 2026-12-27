@@ -14,7 +14,7 @@
 export type OverlapMode = 'never' | 'always' | 'cooperative';
 
 /** Whether a part placed with `mode` may overlap one placed with `placedMode`. */
-export function allowsOverlap(mode: OverlapMode, placedMode: OverlapMode): boolean {
+export function canOverlap(mode: OverlapMode, placedMode: OverlapMode): boolean {
   return mode === 'always' || (mode !== 'never' && placedMode !== 'never');
 }
 
@@ -67,7 +67,7 @@ export class GridIndex {
   hitTest(x1: number, y1: number, x2: number, y2: number, mode: OverlapMode = 'never'): boolean {
     return this.test(x1, y1, x2, y2, mode, (sx1, sy1, sx2, sy2) =>
       Number.isNaN(sy2)
-        ? circleIntersectsBox(sx1, sy1, sx2, x1, y1, x2, y2)
+        ? isCircleIntersectingBox(sx1, sy1, sx2, x1, y1, x2, y2)
         : x1 <= sx2 && y1 <= sy2 && x2 >= sx1 && y2 >= sy1
     );
   }
@@ -77,7 +77,7 @@ export class GridIndex {
     return this.test(x - radius, y - radius, x + radius, y + radius, mode, (sx1, sy1, sx2, sy2) =>
       Number.isNaN(sy2)
         ? (sx1 - x) ** 2 + (sy1 - y) ** 2 <= (sx2 + radius) ** 2
-        : circleIntersectsBox(x, y, radius, sx1, sy1, sx2, sy2)
+        : isCircleIntersectingBox(x, y, radius, sx1, sy1, sx2, sy2)
     );
   }
 
@@ -125,7 +125,7 @@ export class GridIndex {
         seen[index] = query;
         const offset = index * 4;
         if (
-          !allowsOverlap(mode, modes[index]) &&
+          !canOverlap(mode, modes[index]) &&
           intersects(shapes[offset], shapes[offset + 1], shapes[offset + 2], shapes[offset + 3])
         ) {
           return true;
@@ -162,7 +162,7 @@ export class GridIndex {
   }
 }
 
-function circleIntersectsBox(
+function isCircleIntersectingBox(
   x: number,
   y: number,
   radius: number,

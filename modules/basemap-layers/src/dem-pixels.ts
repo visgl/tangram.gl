@@ -117,7 +117,7 @@ export async function readPixelsWithVideoFrame(image: DemPixelSource): Promise<U
 }
 
 /** Whether `read` gives the test image's bytes back unchanged. */
-async function readsExactly(
+async function canReadExactly(
   read: DemPixelReader,
   image: ImageBitmap,
   expected: Uint8ClampedArray
@@ -135,13 +135,13 @@ export async function chooseDemPixelReadMethod(): Promise<DemPixelReadMethod> {
   const expected = getTestPixels();
   const image = await createDemImageBitmap(new ImageData(expected, TEST_SIZE, TEST_SIZE));
   try {
-    if (await readsExactly(readPixelsWithCanvas, image, expected)) {
+    if (await canReadExactly(readPixelsWithCanvas, image, expected)) {
       return 'canvas';
     }
     if (typeof VideoFrame === 'undefined') {
       throw new DemPixelReadError('VideoFrame is not available');
     }
-    if (!(await readsExactly(readPixelsWithVideoFrame, image, expected))) {
+    if (!(await canReadExactly(readPixelsWithVideoFrame, image, expected))) {
       throw new DemPixelReadError('VideoFrame also changes the pixels');
     }
     return 'video-frame';

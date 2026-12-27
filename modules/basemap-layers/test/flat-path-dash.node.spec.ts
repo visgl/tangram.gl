@@ -198,7 +198,7 @@ describe('flat path dash distances', () => {
       new GlobeViewport({width: 512, height: 640, longitude: -122.4, latitude: 37.7, zoom: 3}),
       new GlobeViewport({width: 512, height: 640, longitude: -100, latitude: 20, zoom: 4})
     ];
-    const keep = vi.spyOn(DrapedPathLayer.prototype as any, 'keepsDashDistances');
+    const keep = vi.spyOn(DrapedPathLayer.prototype as any, 'canKeepDashDistances');
     route(globe);
     for (const result of keep.mock.results) {
       expect(result.value).toBe(false);

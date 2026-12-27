@@ -46,15 +46,15 @@ export function getStyleProjection(
     return null;
   }
   const {type} = projection;
-  if (containsGlobeProjection(type)) {
+  if (hasGlobeProjection(type)) {
     return 'globe';
   }
   return type === 'mercator' || Array.isArray(type) ? 'mercator' : null;
 }
 
-function containsGlobeProjection(value: unknown): boolean {
+function hasGlobeProjection(value: unknown): boolean {
   return Array.isArray(value)
-    ? value.some(containsGlobeProjection)
+    ? value.some(hasGlobeProjection)
     : value === 'globe' || value === 'vertical-perspective';
 }
 

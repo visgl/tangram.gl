@@ -9,7 +9,7 @@
 import {describe, expect, test} from 'vitest';
 import {spaceParagraph} from '../src/label-text-layer';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
-import {allowsLetterSpacing} from '../src/text-layout';
+import {canUseLetterSpacing} from '../src/text-layout';
 
 /** Creates a point feature with expression inputs. */
 function feature(properties: Record<string, unknown> = {}) {
@@ -98,10 +98,10 @@ describe('text-letter-spacing', () => {
   });
 
   test('does not space cursive scripts, as MapLibre', () => {
-    expect(allowsLetterSpacing('Gulf of Mexico')).toBe(true);
-    expect(allowsLetterSpacing('東京')).toBe(true);
-    expect(allowsLetterSpacing('القاهرة')).toBe(false);
-    expect(allowsLetterSpacing('Cairo القاهرة')).toBe(false);
+    expect(canUseLetterSpacing('Gulf of Mexico')).toBe(true);
+    expect(canUseLetterSpacing('東京')).toBe(true);
+    expect(canUseLetterSpacing('القاهرة')).toBe(false);
+    expect(canUseLetterSpacing('Cairo القاهرة')).toBe(false);
     const layer = labelLayer({'text-field': '{name}', 'text-letter-spacing': 0.2});
     expect(layer.getLetterSpacing(feature(), 'القاهرة')).toBe(0);
   });

@@ -5,7 +5,7 @@
 import type {Layer} from '@deck.gl/core';
 import {PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import {afterEach, describe, expect, test, vi} from 'vitest';
-import {DrapedPathLayer, DrapedPolygonLayer, skipsDrapedGeometry} from '../src/draped-geometry';
+import {DrapedPathLayer, DrapedPolygonLayer, shouldSkipDrapedGeometry} from '../src/draped-geometry';
 import {FillOutlineLayer} from '../src/fill-outline-layer';
 
 type DrawOptions = Parameters<Layer['draw']>[0];
@@ -35,20 +35,20 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('draped vector geometry', () => {
   test('skips only a default framebuffer with the terrain skip flag', () => {
-    expect(skipsDrapedGeometry(layer, options())).toBe(true);
-    expect(skipsDrapedGeometry(layer, options({}, {handle: null}))).toBe(true);
-    expect(skipsDrapedGeometry(layer, options({}, {handle: {}}))).toBe(false);
-    expect(skipsDrapedGeometry(layer, options({}, null, true))).toBe(false);
-    expect(skipsDrapedGeometry(layer, options({dummyHeightMap: null}))).toBe(false);
-    expect(skipsDrapedGeometry(layer, options({terrainSkipRender: false}))).toBe(false);
-    expect(skipsDrapedGeometry(layer, {shaderModuleProps: {}} as DrawOptions)).toBe(false);
-    expect(skipsDrapedGeometry(testLayer('webgl', 'offset'), options())).toBe(false);
-    expect(skipsDrapedGeometry(testLayer('webgpu'), options())).toBe(false);
+    expect(shouldSkipDrapedGeometry(layer, options())).toBe(true);
+    expect(shouldSkipDrapedGeometry(layer, options({}, {handle: null}))).toBe(true);
+    expect(shouldSkipDrapedGeometry(layer, options({}, {handle: {}}))).toBe(false);
+    expect(shouldSkipDrapedGeometry(layer, options({}, null, true))).toBe(false);
+    expect(shouldSkipDrapedGeometry(layer, options({dummyHeightMap: null}))).toBe(false);
+    expect(shouldSkipDrapedGeometry(layer, options({terrainSkipRender: false}))).toBe(false);
+    expect(shouldSkipDrapedGeometry(layer, {shaderModuleProps: {}} as DrawOptions)).toBe(false);
+    expect(shouldSkipDrapedGeometry(testLayer('webgl', 'offset'), options())).toBe(false);
+    expect(shouldSkipDrapedGeometry(testLayer('webgpu'), options())).toBe(false);
   });
 
   test.each(['isPicking', 'isPickingCover', 'terrainCover', 'drawToTerrainHeightMap', 'useTerrainHeightMap'])(
     'draws when the terrain pass sets %s',
-    flag => expect(skipsDrapedGeometry(layer, options({[flag]: true}))).toBe(false)
+    flag => expect(shouldSkipDrapedGeometry(layer, options({[flag]: true}))).toBe(false)
   );
 
   test.each([

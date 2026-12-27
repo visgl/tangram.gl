@@ -94,7 +94,7 @@ function toPyramid(lngLat: ArrayLike<number>): ScreenSample {
 }
 
 /** The longitude/latitude of a point of the tile pyramid. */
-function fromPyramid(u: number, v: number): [number, number] {
+function getPyramidLngLat(u: number, v: number): [number, number] {
   return mercatorWorldToLngLat([u * MERCATOR_WORLD_SIZE, (1 - v) * MERCATOR_WORLD_SIZE]);
 }
 
@@ -179,7 +179,7 @@ function getScreenSamples(viewport: ProjectedViewportLike): ScreenSample[] {
 }
 
 /** Whether two segments, `a` to `b` and `c` to `d`, cross. */
-function segmentsCross(a: number[], b: number[], c: number[], d: number[]): boolean {
+function areSegmentsCrossing(a: number[], b: number[], c: number[], d: number[]): boolean {
   const side = (p: number[], q: number[], r: number[]) =>
     Math.sign((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]));
   return side(a, b, c) !== side(a, b, d) && side(c, d, a) !== side(c, d, b);
@@ -207,7 +207,7 @@ function isOutlineOnScreen(ring: (number[] | null)[], width: number, height: num
     }
     if (
       isOnScreen(a, width, height) ||
-      (b && corners.some((corner, side) => segmentsCross(a, b, corner, corners[(side + 1) % 4])))
+      (b && corners.some((corner, side) => areSegmentsCrossing(a, b, corner, corners[(side + 1) % 4])))
     ) {
       return true;
     }
@@ -244,7 +244,7 @@ function isTileOnScreen(viewport: ProjectedViewportLike, {x, y, z}: ProjectedTil
         [1 - t, 1],
         [0, 1 - t]
       ][side];
-      const lngLat = fromPyramid((x + i) / scale, (y + j) / scale);
+      const lngLat = getPyramidLngLat((x + i) / scale, (y + j) / scale);
       const pixel = projectOrNull(viewport, lngLat);
       lngLats[lngLats.length] = lngLat;
       projected[projected.length] = pixel && isInFrontOfCamera(pixel) ? pixel : null;
@@ -374,7 +374,7 @@ function measureTileOutlineScale(
   {x, y, z}: ProjectedTileIndex
 ): number {
   const scale = 2 ** z;
-  let previous = fromPyramid(x / scale, y / scale);
+  let previous = getPyramidLngLat(x / scale, y / scale);
   let previousPlane = projectPositionOrNull(viewport, previous);
   let outlineScale = 0;
   for (let side = 0; side < 4; side++) {
@@ -386,7 +386,7 @@ function measureTileOutlineScale(
         [1 - t, 1],
         [0, 1 - t]
       ][side];
-      const lngLat = fromPyramid((x + i) / scale, (y + j) / scale);
+      const lngLat = getPyramidLngLat((x + i) / scale, (y + j) / scale);
       const plane = projectPositionOrNull(viewport, lngLat);
       const stepScale = getPlaneScale(previous, lngLat, previousPlane, plane);
       // A step without a scale, or without a number for it, is stretched without bound.
@@ -417,8 +417,8 @@ function isTileStretched(
 
 function isTileInExtent({x, y, z}: ProjectedTileIndex, extent: ArrayLike<number>): boolean {
   const scale = 2 ** z;
-  const [west, north] = fromPyramid(x / scale, y / scale);
-  const [east, south] = fromPyramid((x + 1) / scale, (y + 1) / scale);
+  const [west, north] = getPyramidLngLat(x / scale, y / scale);
+  const [east, south] = getPyramidLngLat((x + 1) / scale, (y + 1) / scale);
   return west < extent[2] && east > extent[0] && south < extent[3] && north > extent[1];
 }
 

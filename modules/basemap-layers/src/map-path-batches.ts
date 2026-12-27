@@ -38,20 +38,20 @@ type Batch = {
   hidden: number;
 };
 
-function name(e: LayerExtension): string {
+function getExtensionName(e: LayerExtension): string {
   return 'extensionName' in e.constructor ? String(e.constructor.extensionName) : '';
 }
 const allowed = new Set(['ClipExtension', 'LineShapeExtension', 'LineBlurExtension',
   'LineDashExtension', 'PathStyleExtension', 'ZoomPaintExtension']);
 const invisible = [0, 0, 0, 0];
-const dashes = (row: Row) => row.dash;
+const getDashes = (row: Row) => row.dash;
 
 // Local experiment. A fill with an explicit outline never gets mapFill.
 const outlineStyles = new Set(['landuse_pitch', 'landuse_school', 'water']);
-const tileLimit = (layer: Input) => layer.props.mapFill ? 16 : PATH_TILE_LIMIT;
+const getTileLimit = (layer: Input) => layer.props.mapFill ? 16 : PATH_TILE_LIMIT;
 
 /** Use the persistent fill's rings directly. Do not connect holes or adjacent polygons. */
-function outlineRows(features: Feature[]): Line[] | null {
+function createOutlineRows(features: Feature[]): Line[] | null {
   const lines: Line[] = [];
   for (const feature of features) {
     const g = feature.geometry;
@@ -67,14 +67,14 @@ function outlineRows(features: Feature[]): Line[] | null {
 const eligibility = new WeakMap<Layer, boolean>();
 const comparisons = new WeakMap<Layer, Record<string, unknown>>();
 
-function eligible(layer: Layer): layer is Input {
+function isEligibleLayer(layer: Layer): layer is Input {
   let result = eligibility.get(layer);
-  if (result === undefined) eligibility.set(layer, result = checkEligible(layer));
+  if (result === undefined) eligibility.set(layer, result = checkLayerEligibility(layer));
   return result;
 }
 
 /** Only flat, untranslated lines and implicit fill outlines with layer-constant zoom paint. */
-function checkEligible(layer: Layer): boolean {
+function checkLayerEligibility(layer: Layer): boolean {
   const p = layer.props as Partial<Input['props']>;
   return Boolean(p.tile && !p.wrapLongitude && p.styleLayerIds && p.stroked && p.drawsLineStrings &&
     (!p.filled || (p.mapFill && p.styleLayerIds.length === 1 && outlineStyles.has(p.styleLayerIds[0]))) &&
@@ -82,14 +82,14 @@ function checkEligible(layer: Layer): boolean {
     p.coordinateOrigin && String(p.clipBounds) === '0,0,1,1' && (p.zoomPaint || p.mapFill) &&
     p.zoomPaintBucket == null && typeof p.getLineWidth !== 'function' &&
     typeof p.getLineColor !== 'function' && typeof p.getBlur !== 'function' &&
-    p.extensions?.some(e => name(e) === 'ClipExtension') &&
-    ((p.mapFill && !p.zoomPaint && p.extensions.length === 1) || p.extensions.some(e => name(e) === 'ZoomPaintExtension' &&
+    p.extensions?.some(e => getExtensionName(e) === 'ClipExtension') &&
+    ((p.mapFill && !p.zoomPaint && p.extensions.length === 1) || p.extensions.some(e => getExtensionName(e) === 'ZoomPaintExtension' &&
       !(e.opts && typeof e.opts === 'object' && 'composite' in e.opts && e.opts.composite))) &&
-    p.extensions.every(e => allowed.has(name(e)) && !(e.opts && typeof e.opts === 'object' && 'offset' in e.opts && e.opts.offset)) &&
+    p.extensions.every(e => allowed.has(getExtensionName(e)) && !(e.opts && typeof e.opts === 'object' && 'offset' in e.opts && e.opts.offset)) &&
     Array.isArray(p.data) && p.data.length && !p.transitions);
 }
 
-function comparable(layer: Input): Record<string, unknown> {
+function getComparableProps(layer: Input): Record<string, unknown> {
   let shared = comparisons.get(layer);
   if (!shared) {
     const {id, tile, data, coordinateOrigin, styleLayerParts, zoomPaintGeneration, ...rest} =
@@ -99,7 +99,7 @@ function comparable(layer: Input): Record<string, unknown> {
   return shared;
 }
 
-function translate(geometry: Line['geometry'], dx: number, dy: number): Line['geometry'] {
+function translateGeometry(geometry: Line['geometry'], dx: number, dy: number): Line['geometry'] {
   const shift = ([x, y, ...rest]: Position) => [x + dx, y + dy, ...rest];
   return geometry.type === 'LineString'
     ? {type: 'LineString', coordinates: geometry.coordinates.map(shift)}
@@ -113,7 +113,7 @@ function writeRows(rows: Row[], start: number, source: Input, data: Line[], orig
   const dy = (coordinateOrigin[1] - origin[1]) / modelMatrix[5];
   for (let i = 0; i < data.length; i++) {
     const item = data[i];
-    const geometry = !source.props.mapFill && (dx || dy) ? translate(item.geometry, dx, dy) : item.geometry;
+    const geometry = !source.props.mapFill && (dx || dy) ? translateGeometry(item.geometry, dx, dy) : item.geometry;
     rows[start + i] = {type: 'Feature', properties: {}, geometry, slot, paint: [styleLayerParts?.[i] ?? 0, offsetX, offsetY, 1],
       dash: typeof getDashArray === 'function'
         ? Array.from(getDashArray(item, {index: i, data, target: []})) : undefined};
@@ -122,7 +122,7 @@ function writeRows(rows: Row[], start: number, source: Input, data: Line[], orig
 
 /** Keep polygon strokes in tile space. Use the shared clip shader with a zero offset. */
 const strokeDraws = new WeakMap<Layer, Layer>();
-function singleStroke(layer: Input): Layer | null {
+function getSingleStroke(layer: Input): Layer | null {
   const prior = strokeDraws.get(layer);
   if (prior) return prior;
   const p = layer.props;
@@ -132,7 +132,7 @@ function singleStroke(layer: Input): Layer | null {
       f.geometry?.type === 'Polygon' || f.geometry?.type === 'MultiPolygon')) return null;
   const template: Layer = layer;
   const props = {
-    extensions: p.extensions.map(e => name(e) === 'ClipExtension' ? pathRangeClip : e),
+    extensions: p.extensions.map(e => getExtensionName(e) === 'ClipExtension' ? pathRangeClip : e),
     getPathTile: [0, 0, 0, 1]
   };
   const one = template.clone(props);
@@ -172,25 +172,25 @@ export function getPathOwner(layer: Layer | null, index: number) {
 
 // A closed line can need extra vertices. Keep each path boundary in place, including
 // the individual lines of a MultiLineString. The geometry can then change independently.
-function closed(points: Position[]) {
+function isClosedLine(points: Position[]) {
   const first = points[0], last = points[points.length - 1];
   return Boolean(first && last && first[0] === last[0] && first[1] === last[1] &&
     (first[2] ?? 0) === (last[2] ?? 0));
 }
 
-function sameLine(a: Position[], b: Position[]) {
-  return a.length === b.length && closed(a) === closed(b);
+function isSameLineLayout(a: Position[], b: Position[]) {
+  return a.length === b.length && isClosedLine(a) === isClosedLine(b);
 }
 
-function sameShape(a: Line['geometry'], b: Line['geometry']) {
-  if (a.type === 'LineString') return b.type === 'LineString' && sameLine(a.coordinates, b.coordinates);
+function isSameShape(a: Line['geometry'], b: Line['geometry']) {
+  if (a.type === 'LineString') return b.type === 'LineString' && isSameLineLayout(a.coordinates, b.coordinates);
   return b.type === 'MultiLineString' && a.coordinates.length === b.coordinates.length &&
-    a.coordinates.every((line, i) => sameLine(line, b.coordinates[i]));
+    a.coordinates.every((line, i) => isSameLineLayout(line, b.coordinates[i]));
 }
 
-function fits(rows: Row[], slot: Slot, data: Line[]) {
+function canFillSlot(rows: Row[], slot: Slot, data: Line[]) {
   return !slot.source && slot.end - slot.start === data.length &&
-    data.every((line, i) => sameShape(rows[slot.start + i].geometry, line.geometry));
+    data.every((line, i) => isSameShape(rows[slot.start + i].geometry, line.geometry));
 }
 
 // Give back the old feature coordinates. An invisible placeholder preserves the row,
@@ -202,7 +202,7 @@ function clearSlot(rows: Row[], range: Slot, slot: number) {
     type: 'Feature', properties: {}, geometry, slot, paint: invisible, dash: [1, 0]
   });
   const line = (points: Position[]) => {
-    const loop = closed(points);
+    const loop = isClosedLine(points);
     const key = 2 * points.length + Number(loop);
     let row = empty.get(key);
     if (!row) {
@@ -223,11 +223,11 @@ function clearSlot(rows: Row[], range: Slot, slot: number) {
 
 // Keep the retained accessors outside makeBatch. Its local scope includes the prior
 // batch and the pending tile layers. A long-lived accessor must not retain that chain.
-function tileAccessor(hidden: number) {
+function createTileAccessor(hidden: number) {
   return (row: Row) => hidden & (1 << row.slot) ? invisible : row.paint;
 }
 
-function changedRanges(ranges: {startRow: number; endRow: number}[]) {
+function createRangesAccessor(ranges: {startRow: number; endRow: number}[]) {
   return () => ranges;
 }
 
@@ -247,10 +247,10 @@ function makeBatch(id: string, group: Input[], previous: Batch | undefined,
   const retired = slots.some((s, i) => !s.source && previous?.slots[i].source);
   const rows = previous ? (pending.size || retired ? previous.rows.slice() : previous.rows) : [];
   for (const source of pending) {
-    const data = source.props.mapFill ? outlineRows(source.props.data) : source.props.data;
+    const data = source.props.mapFill ? createOutlineRows(source.props.data) : source.props.data;
     if (!data || !data.every(f => f.geometry?.type === 'LineString' || f.geometry?.type === 'MultiLineString')) return null;
-    const free = slots.findIndex(slot => fits(rows, slot, data));
-    if (free < 0 && slots.length === tileLimit(source)) return null;
+    const free = slots.findIndex(slot => canFillSlot(rows, slot, data));
+    if (free < 0 && slots.length === getTileLimit(source)) return null;
     const index = free < 0 ? slots.length : free;
     const start = free < 0 ? rows.length : slots[index].start;
     writeRows(rows, start, source, data, origin, index);
@@ -281,13 +281,13 @@ function makeBatch(id: string, group: Input[], previous: Batch | undefined,
     // A batched outline draws the screen only. Pick the original fill and edge together.
     ...(sample.props.mapFill ? {pickable: false} : {}),
     visible: sample.props.visible && active,
-    extensions: sample.props.extensions.map(e => name(e) === 'ClipExtension' ? pathRangeClip : e),
-    getPathTile: tileAccessor(hidden),
+    extensions: sample.props.extensions.map(e => getExtensionName(e) === 'ClipExtension' ? pathRangeClip : e),
+    getPathTile: createTileAccessor(hidden),
     updateTriggers: {...sample.props.updateTriggers,
       getPathTile: hidden},
     getStylePart: 0,
-    ...(typeof sample.props.getDashArray === 'function' ? {getDashArray: dashes} : {}),
-    _dataDiff: previous && ranges.length ? changedRanges(ranges) : null
+    ...(typeof sample.props.getDashArray === 'function' ? {getDashArray: getDashes} : {}),
+    _dataDiff: previous && ranges.length ? createRangesAccessor(ranges) : null
   };
   const layer = template.clone(nextProps);
   owners.set(layer, slots);
@@ -295,7 +295,7 @@ function makeBatch(id: string, group: Input[], previous: Batch | undefined,
 }
 
 /** Whether the clip boxes of two tiles of one group share a fragment. */
-function overlaps(a: Input, b: Input) {
+function areTilesOverlapping(a: Input, b: Input) {
   // The sources of a group have the same model matrix, so their boxes have the same size.
   // The box of a tile moves with its coordinate origin.
   const {modelMatrix} = a.props;
@@ -309,7 +309,7 @@ function overlaps(a: Input, b: Input) {
  * order, as the ranges of a persistent fill do. Only tiles whose boxes overlap must keep
  * the source draw order.
  */
-function inOrder(batch: Batch, visible: Input[]) {
+function isInDrawOrder(batch: Batch, visible: Input[]) {
   const order = new Map(visible.map((layer, i) => [layer, i]));
   const drawn: {source: Input; position: number}[] = [];
   for (const {source, visible: shown} of batch.slots) {
@@ -317,7 +317,7 @@ function inOrder(batch: Batch, visible: Input[]) {
     const position = source ? order.get(source) : undefined;
     if (!source || position === undefined) return false;
     for (const earlier of drawn) {
-      if (earlier.position > position && overlaps(earlier.source, source)) return false;
+      if (earlier.position > position && areTilesOverlapping(earlier.source, source)) return false;
     }
     drawn.push({source, position});
   }
@@ -337,7 +337,7 @@ const ORIGIN_BLOCK = 16;
  * from a new pack by one level. The origin is the corner of the block of tiles that holds the
  * lowest tile corner, so most changes of the visible set keep it.
  */
-function batchOrigin(visible: Input[]): [number, number, number] {
+function getBatchOrigin(visible: Input[]): [number, number, number] {
   const {modelMatrix} = visible[0].props;
   const width = Math.abs(modelMatrix[0]) * ORIGIN_BLOCK, height = Math.abs(modelMatrix[5]) * ORIGIN_BLOCK;
   let x = Infinity, y = Infinity, z = Infinity;
@@ -351,14 +351,14 @@ function batchOrigin(visible: Input[]): [number, number, number] {
 
 function packGroup(id: string, group: Input[], visible: Input[], previous: Batch | undefined,
   shown: (tile: Tile) => boolean) {
-  const limit = tileLimit(group[0]);
+  const limit = getTileLimit(group[0]);
   if (visible.length > limit) return null;
   // A hidden batch keeps its origin. A new visible set can need a new origin and a new layout.
-  const origin = visible.length ? batchOrigin(visible) : previous?.origin ?? batchOrigin([group[0]]);
+  const origin = visible.length ? getBatchOrigin(visible) : previous?.origin ?? getBatchOrigin([group[0]]);
   if (previous && String(previous.origin) !== String(origin)) previous = undefined;
   if (group.length <= limit) {
     const batch = makeBatch(id, group, previous, shown, origin);
-    if (batch && inOrder(batch, visible)) return batch;
+    if (batch && isInDrawOrder(batch, visible)) return batch;
     // A new tile can exhaust the slot budget, or follow an overlapping tile that draws after it.
     return previous ? makeBatch(id, group, undefined, shown, origin) : null;
   }
@@ -368,7 +368,7 @@ function packGroup(id: string, group: Input[], visible: Input[], previous: Batch
   if (resident.length && resident.length <= limit) {
     const batch = makeBatch(id, resident, previous, shown, origin);
     // Overlapping tiles can return to the viewport in a different order.
-    if (batch && inOrder(batch, visible)) return batch;
+    if (batch && isInDrawOrder(batch, visible)) return batch;
   }
   // Start a fresh layout in the original draw order. Keep one hidden representative
   // when all tiles are hidden, so the tile cache can still check the draw's load state.
@@ -376,7 +376,7 @@ function packGroup(id: string, group: Input[], visible: Input[], previous: Batch
 }
 
 /** Split a style at intervening visible passes. Keep hidden tiles in the cache. */
-function consecutiveRuns(group: Input[], positions: Map<Layer, number>, starts: WeakSet<Layer>) {
+function getConsecutiveRuns(group: Input[], positions: Map<Layer, number>, starts: WeakSet<Layer>) {
   // A hidden zoom level must not merge its runs and recreate their models on return.
   const hidden = !group.some(layer => positions.has(layer));
   const runs: Input[][] = [];
@@ -434,8 +434,8 @@ export class MapPathBatches {
     for (const [i, layer] of layers.entries()) {
       if (visible[i]) positions.set(layer, positions.size);
       draws.delete(layer);
-      if (!eligible(layer)) continue;
-      const stroke = layer.props.mapFill ? null : singleStroke(layer);
+      if (!isEligibleLayer(layer)) continue;
+      const stroke = layer.props.mapFill ? null : getSingleStroke(layer);
       if (stroke) {
         draws.set(layer, stroke);
         replacements.set(layer, stroke);
@@ -454,13 +454,13 @@ export class MapPathBatches {
       // A hidden tile keeps its sublayers until it is shown again, also after a style change.
       // Compare with a visible tile, and leave out the hidden tiles with older props.
       const reference = candidate.find(l => positions.has(l)) ?? candidate[0];
-      const shared = comparable(reference);
-      const matches = (l: Input) => l.props.zoomPaint === reference.props.zoomPaint && same(shared, comparable(l));
+      const shared = getComparableProps(reference);
+      const matches = (l: Input) => l.props.zoomPaint === reference.props.zoomPaint && same(shared, getComparableProps(l));
       if (candidate.some(l => positions.has(l) && !matches(l))) continue;
       const group = candidate.filter(matches);
-      const limit = tileLimit(group[0]);
+      const limit = getTileLimit(group[0]);
       if (group.length > limit && group.filter(l => positions.has(l)).length > limit) continue;
-      const runs = consecutiveRuns(group, positions, this.runStarts);
+      const runs = getConsecutiveRuns(group, positions, this.runStarts);
       for (const [index, run] of runs.entries()) {
         // Keep the batched shader and an independent owner map even for a one-tile run.
         const id = index ? key + '-run-' + index : key;

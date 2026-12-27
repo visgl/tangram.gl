@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {skipsShadowCaster} from './shadow-props';
+import {shouldSkipShadowCaster} from './shadow-props';
 import {Tileset2D, type Tile2D, type Tile2DRequestScheduler, type Tileset2DAdapter} from '@loaders.gl/tiles/tileset-2d';
 import {RequestScheduler} from '@loaders.gl/core/loader-utils';
 import {TileLayer, _Tile2DLayer as Tile2DLayer, _Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
@@ -1538,7 +1538,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
    * `extrusionLighting`), with all of their sublayers.
    */
   filterSubLayer(context: FilterContext): boolean {
-    return !skipsShadowCaster(context) && super.filterSubLayer(context);
+    return !shouldSkipShadowCaster(context) && super.filterSubLayer(context);
   }
 
   /** Renders the sublayers generated from the resolved style definition. */
