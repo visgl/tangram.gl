@@ -8,8 +8,8 @@
 
 /**
  * Compares the outlines of a fill (`fill-outline-color`) with MapLibre GL JS's. MapLibre draws
- * them as lines, one pixel across, each segment on its own; drawn as a stroke, with its joins, they
- * come out darker and wider. The scene's parks, at z5.2, have many short segments, with outlines
+ * them as lines, one pixel across, each segment on its own, faded with the distance from the line;
+ * drawn as a stroke, with its joins, they come out darker and wider. The scene's parks, at z5.2, have many short segments, with outlines
  * in a strong green over a pale fill.
  */
 
@@ -22,14 +22,14 @@ import {DEFAULT_SCENES, VIEWPORT} from './scenes';
 const SCENE = DEFAULT_SCENES.find(scene => scene.id === 'europe-liberty-z5.2')!;
 
 /**
- * The mean difference from MapLibre's pixels, in gray levels of 255: 0.99 to 1.08, and 2.25 to 2.44
- * as a stroke.
+ * The mean difference from MapLibre's pixels, in gray levels of 255: 0.73 for the park, 1.86 as
+ * `gl.LINES` on the multisampled canvas, 0.99 as a stroke cut to the line's pixels without fading,
+ * and 2.25 to 2.44 as a stroke.
  */
 const MAX_MEAN_DIFFERENCE = 1.2;
 /**
- * The difference from MapLibre's mean red of the outline's pixels: up to 0.8, and 17 to 20 as a
- * stroke. Fading the pixels with their
- * distance from the line, as MapLibre's shader does, makes them 11 lighter.
+ * The difference from MapLibre's mean red of the outline's pixels: 2.3 for the park, 14 without
+ * MapLibre's fade with the distance from the line, and 17 to 20 as a stroke.
  */
 const MAX_OUTLINE_RED_DIFFERENCE = 4;
 

@@ -3,10 +3,13 @@
 // Copyright (c) vis.gl contributors
 
 import {execFileSync} from 'node:child_process';
+import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 
 const packages = ['tangram-renderer', 'tangram-layers', 'basemap-layers'];
-const expectedVersion = process.env.RELEASE_VERSION || '0.0.1';
+const rendererManifest = new URL('../modules/tangram-renderer/package.json', import.meta.url);
+const expectedVersion =
+  process.env.RELEASE_VERSION || JSON.parse(readFileSync(rendererManifest, 'utf8')).version;
 
 /** Verify exported entry points and dependency metadata in packed artifacts. */
 for (const packageName of packages) {
@@ -18,6 +21,10 @@ for (const packageName of packages) {
   const manifest = JSON.parse(read('package/package.json'));
   if (manifest.name !== `@tangram.gl/${packageName}` || manifest.version !== expectedVersion) {
     throw new Error(`${packageName}: unexpected packed package identity.`);
+  }
+  const expectedTag = expectedVersion.includes('-') ? 'beta' : 'latest';
+  if ((manifest.publishConfig?.tag ?? 'latest') !== expectedTag) {
+    throw new Error(`${packageName}: packed package must use the ${expectedTag} dist-tag.`);
   }
   for (const dependencies of [manifest.dependencies, manifest.peerDependencies]) {
     if (Object.hasOwn(dependencies || {}, '@tangram.gl/map-utils')) {
@@ -55,7 +62,13 @@ for (const packageName of packages) {
     }
   }
   if (packageName === 'basemap-layers') {
-    for (const path of ['package/dist/geojson-worker.js', 'package/dist/geojson-task-worker.js']) {
+    for (const path of [
+      'package/dist/geojson-worker.js',
+      'package/dist/geojson-task-worker.js',
+      'package/dist/fill-task-worker.js',
+      'package/dist/projected-fill-task-worker.js',
+      'package/dist/tile-task-worker.js'
+    ]) {
       const worker = read(path);
       if (/^\s*import\s/m.test(worker)) {
         throw new Error(`basemap-layers: ${path} has unresolved module imports.`);

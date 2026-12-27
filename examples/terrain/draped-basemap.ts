@@ -25,7 +25,7 @@ export function createDrapedBasemap(): SceneDefinition {
             landcover: {data: {source: 'streets', layer: 'landcover'}, draw: {polygons: {order: 1, color: '#496445', z: 1}}},
             water: {data: {source: 'streets', layer: 'water'}, draw: {polygons: {order: 2, color: '#4e9ca8', z: 2}}},
             buildings: {data: {source: 'streets', layer: 'building'}, draw: {polygons: {order: 3, color: '#b4a48c', extrude: true, z: 2, interactive: true}}},
-            roads: {data: {source: 'streets', layer: 'transportation'}, draw: {lines: {order: 4, color: '#eed4a1', width: '5px', z: 3}}},
+            roads: {data: {source: 'streets', layer: 'transportation'}, filter: {class: ['motorway', 'trunk', 'primary', 'secondary', 'tertiary']}, draw: {lines: {order: 4, color: '#eed4a1', width: '5px', z: 3}}},
             places: {data: {source: 'streets', layer: 'place'}, filter: {name: true}, draw: {text: {order: 5, z: 10, font: {family: 'sans-serif', size: '12px', fill: '#ffffff', stroke: {color: '#20382e', width: 2}}}}}
         }
     };

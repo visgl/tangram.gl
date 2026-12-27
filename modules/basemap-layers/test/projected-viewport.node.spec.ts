@@ -4,6 +4,7 @@
 
 import {beforeAll, describe, expect, test} from 'vitest';
 import {
+  FirstPersonViewport,
   _CustomProjectionViewport as CustomProjectionViewport,
   _GlobeViewport as GlobeViewport,
   WebMercatorViewport
@@ -193,6 +194,29 @@ describe('projected viewport helpers', () => {
     expect(getBackgroundSquare(broken, square)).toBe(square);
   });
 
+  test('a distant first-person far plane is limited by the ground horizon', () => {
+    const viewport = new FirstPersonViewport({
+      width: 400, height: 200, longitude: 0, latitude: 0, position: [0, 0, 100], far: 5e6
+    });
+    // From 100 m above Earth, the horizon is about 0.32 degrees away at the equator.
+    expect(getBackgroundSquare(viewport)!.viewReach).toBeCloseTo(0.32, 2);
+  });
+
+  test('wrapped first-person frustum corners keep the background local at the antimeridian', () => {
+    const viewport = new FirstPersonViewport({
+      width: 400, height: 200, longitude: 179.9999, latitude: 0, position: [0, 0, 100],
+      bearing: 90, far: 2000
+    });
+    const unwrapped = getBackgroundSquare(viewport);
+    const unproject = viewport.unproject.bind(viewport);
+    viewport.unproject = (xyz, options) => {
+      const [longitude, latitude, altitude] = unproject(xyz, options);
+      return [longitude > 180 ? longitude - 360 : longitude, latitude, altitude];
+    };
+    expect(viewport.unproject([0, 0, 1])[0]).toBeLessThan(-179);
+    expect(getBackgroundSquare(viewport)!.viewReach).toBeCloseTo(unwrapped!.viewReach, 8);
+  });
+
   test('a Web Mercator direction turns by the convergence of the projection', () => {
     for (const {crs, project, at} of [
       {crs: utm, project: projectUtm32N, at: [11.5, 60]},
@@ -285,7 +309,7 @@ describe('getTileFeaturesInLngLat', () => {
       {type: 'Feature', properties: {}, geometry: {type: 'LineString', coordinates}}
     ];
     const count = (coordinates: number[][]) =>
-      getTileFeaturesInLngLat(line(coordinates), {x: 0, y: 0, z: 0})[0].geometry.coordinates.length;
+      getTileFeaturesInLngLat(line(coordinates), {x: 2, y: 1, z: 2})[0].geometry.coordinates.length;
     // Measured inside the tile and its buffer, -1 to 2: 32 parts from 0 to 2, 48 across it.
     expect(count([[0, 0], [1e9, 0]])).toBe(33);
     expect(count([[0, 0], [0, -1e9]])).toBe(17);
@@ -294,9 +318,13 @@ describe('getTileFeaturesInLngLat', () => {
     // A coordinate that is not a number adds nothing.
     expect(count([[0, 0], [Number.NaN, 0], [1, 0]])).toBe(3);
     // Both ends are kept as they are.
-    const far = getTileFeaturesInLngLat(line([[0, 0], [1e9, 0]]), {x: 0, y: 0, z: 0})[0];
+    const far = getTileFeaturesInLngLat(line([[0, 0], [1e9, 0]]), {x: 2, y: 1, z: 2})[0];
     expect(far.geometry.coordinates).toHaveLength(33);
-    expect(far.geometry.coordinates[0][0]).toBeCloseTo(-180, 9);
+    expect(far.geometry.coordinates[0][0]).toBeCloseTo(0, 9);
+    // At an edge of the world, the line ends there.
+    const cut = getTileFeaturesInLngLat(line([[0, 0], [1e9, 0]]), {x: 0, y: 0, z: 0})[0];
+    expect(cut.geometry.coordinates).toHaveLength(17);
+    expect(cut.geometry.coordinates[16][0]).toBeCloseTo(180, 6);
   });
 
   test('the vertices added to one tile have a budget, shared by its features', () => {
@@ -320,6 +348,94 @@ describe('getTileFeaturesInLngLat', () => {
       )[0].geometry.coordinates[1],
       9
     );
+  });
+
+  describe('at the antimeridian', () => {
+    const convert = (geometry: object, tile = {x: 0, y: 0, z: 0}, densify?: boolean) =>
+      getTileFeaturesInLngLat([{type: 'Feature', properties: {}, geometry}], tile, densify)[0].geometry;
+    const longitudes = (positions: number[][]) => positions.map(position => position[0]);
+
+    test('cuts polygons and their holes at the edges of the world', () => {
+      const outer = [[-0.1, 0.2], [1.1, 0.2], [1.1, 0.8], [-0.1, 0.8], [-0.1, 0.2]];
+      const inside = [[0.4, 0.4], [0.4, 0.6], [0.6, 0.6], [0.6, 0.4], [0.4, 0.4]];
+      const across = [[0.95, 0.4], [0.95, 0.6], [1.05, 0.6], [1.05, 0.4], [0.95, 0.4]];
+      const beyond = [[1.02, 0.7], [1.02, 0.75], [1.05, 0.75], [1.02, 0.7]];
+      const geometry = convert({type: 'Polygon', coordinates: [outer, inside, across, beyond]});
+      expect(geometry.type).toBe('Polygon');
+      // The hole across the antimeridian is a part of the outer ring, and the last one is outside.
+      expect(geometry.coordinates).toHaveLength(2);
+      for (const ring of geometry.coordinates) {
+        expect(ring[ring.length - 1]).toEqual(ring[0]);
+        // Inside the limits, so that a conversion to a projection and back does not wrap them.
+        expect(Math.min(...longitudes(ring))).toBeGreaterThan(-180);
+        expect(Math.max(...longitudes(ring))).toBeLessThan(180);
+      }
+      expect(Math.min(...longitudes(geometry.coordinates[0]))).toBeCloseTo(-180, 6);
+      expect(Math.max(...longitudes(geometry.coordinates[0]))).toBeCloseTo(180, 6);
+      expect(longitudes(geometry.coordinates[0]).filter(value => Math.abs(value - 162) < 1e-6)).not.toEqual([]);
+      expect(Math.max(...longitudes(geometry.coordinates[1]))).toBeCloseTo(36, 6);
+    });
+
+    test('divides a polygon that the edge cuts into parts, each with its own holes', () => {
+      // A "C" that is open to the east, with its back past the west edge of the world.
+      const outer = [[-0.1, 0.1], [0.5, 0.1], [0.5, 0.3], [-0.05, 0.3], [-0.05, 0.6], [0.5, 0.6], [0.5, 0.9], [-0.1, 0.9], [-0.1, 0.1]];
+      const hole = [[0.2, 0.7], [0.2, 0.8], [0.3, 0.8], [0.3, 0.7], [0.2, 0.7]];
+      const geometry = convert({type: 'Polygon', coordinates: [outer, hole]});
+      expect(geometry.type).toBe('MultiPolygon');
+      expect(geometry.coordinates.map((rings: number[][][]) => rings.length)).toEqual([1, 2]);
+      // A hole that touches the edge at a point.
+      const touching = [[0, 0.7], [0.2, 0.8], [0.3, 0.7], [0, 0.7]];
+      expect(
+        convert({type: 'Polygon', coordinates: [outer, touching]}).coordinates.map((rings: number[][][]) => rings.length)
+      ).toEqual([1, 2]);
+    });
+
+    test('keeps lines and polygons that end exactly at the antimeridian', () => {
+      for (const x of [0, 1]) {
+        const meridian = convert({type: 'LineString', coordinates: [[x, 0.1], [x, 0.9]]});
+        expect(meridian.type).toBe('LineString');
+        expect(longitudes(meridian.coordinates).every(value => Math.abs(Math.abs(value) - 180) < 1e-6)).toBe(true);
+      }
+      const world = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]];
+      const geometry = convert({type: 'Polygon', coordinates: [world]});
+      expect(geometry.type).toBe('Polygon');
+      expect(geometry.coordinates[0]).toHaveLength(65);
+    });
+
+    test('cuts lines into the parts inside the world', () => {
+      const line = [[0.9, 0.1], [1.1, 0.1], [1.1, 0.2], [0.9, 0.2]];
+      const geometry = convert({type: 'LineString', coordinates: line});
+      expect(geometry.type).toBe('MultiLineString');
+      expect(geometry.coordinates).toHaveLength(2);
+      const [first, second] = geometry.coordinates;
+      expect(first[0][0]).toBeCloseTo(144, 6);
+      expect(first[first.length - 1][0]).toBeCloseTo(180, 6);
+      expect(second[0][0]).toBeCloseTo(180, 6);
+      expect(second[second.length - 1][0]).toBeCloseTo(144, 6);
+      expect(convert({type: 'LineString', coordinates: line.slice(0, 2)}).type).toBe('LineString');
+    });
+
+    test('leaves out geometry that is outside the world', () => {
+      const ring = [[1.01, 0.1], [1.05, 0.1], [1.05, 0.2], [1.01, 0.1]];
+      expect(convert({type: 'Polygon', coordinates: [ring]})).toBeNull();
+      expect(convert({type: 'LineString', coordinates: ring})).toBeNull();
+      expect(
+        convert({type: 'GeometryCollection', geometries: [{type: 'LineString', coordinates: ring}]}).geometries
+      ).toEqual([]);
+    });
+
+    test('cuts a tile only at the side that is an edge of the world', () => {
+      const line = {type: 'LineString', coordinates: [[-0.1, 0.5], [1.1, 0.5]]};
+      const ends = (tile: {x: number; y: number; z: number}, densify?: boolean) => {
+        const {coordinates} = convert(line, tile, densify);
+        return [coordinates[0][0], coordinates[coordinates.length - 1][0]].map(value => Math.round(value * 1e6) / 1e6);
+      };
+      expect(ends({x: 0, y: 1, z: 2})).toEqual([-180, -81]);
+      expect(ends({x: 1, y: 1, z: 2})).toEqual([-99, 9]);
+      expect(ends({x: 3, y: 1, z: 2})).toEqual([81, 180]);
+      // A globe draws across the antimeridian.
+      expect(ends({x: 3, y: 1, z: 2}, false)).toEqual([81, 189]);
+    });
   });
 
   test('keeps one result per tile', () => {
@@ -397,15 +513,15 @@ describe('createMercatorTileMesh', () => {
   });
 
   test('a tile across the edge of the area of use is drawn inside the area only', () => {
-    // math.gl moves positions outside the area of use of UTM zone 32N (6 to 12 degrees east) to
-    // its edge. A mesh refined across that edge chases the kink, with no gain on the screen.
-    const viewport = createViewport(utm, [9, 47], 6);
+    // math.gl clamps positions west of 21°W to the UTM rendering edge. A mesh refined
+    // across that edge chases the kink, with no gain on the screen.
+    const viewport = createViewport(utm, [-20, 47], 6);
     const project = (lngLat: number[]) => viewport.projectPosition(lngLat);
-    const bounds = [5.625, 45.089036, 11.25, 48.922499];
+    const bounds = [-22.5, 45.089036, -16.875, 48.922499];
     const normalize = (utm as unknown as {converter: {WGS84: {normalize: (p: number[]) => number[]}}})
       .converter.WGS84.normalize;
     const drawn = (tile: number[]) => getNormalizedBounds(tile, normalize);
-    expect(drawn(bounds)).toEqual([6, 45.089036, 11.25, 48.922499]);
+    expect(drawn(bounds)).toEqual([expect.closeTo(-21, 9), 45.089036, -16.875, 48.922499]);
     const whole = createMercatorTileMesh(bounds, project);
     const clipped = createMercatorTileMesh(bounds, project, undefined, drawn(bounds));
     expect(clipped.indices.length).toBeLessThan(whole.indices.length / 4);
@@ -420,19 +536,19 @@ describe('createMercatorTileMesh', () => {
       expect(clipped.texCoords[vertex * 2]).toBeCloseTo(u, 5);
       expect(clipped.texCoords[vertex * 2 + 1]).toBeCloseTo(v, 5);
     }
-    expect(west).toBeCloseTo(6, 9);
+    expect(west).toBeCloseTo(-21, 9);
     // A tile outside the area of use has no mesh, and a tile inside it the same mesh as before.
-    const outside = [0, 45.089036, 5.625, 48.922499];
+    const outside = [-28.125, 45.089036, -22.5, 48.922499];
+    expect(drawn(outside)).toEqual([expect.closeTo(-21, 9), 45.089036, expect.closeTo(-21, 9), 48.922499]);
     expect(createMercatorTileMesh(outside, project, undefined, drawn(outside)).indices).toHaveLength(0);
     const inside = [8.4375, 47.040182, 9.84375, 48.004625];
     expect(drawn(inside)).toEqual(inside);
     expect(createMercatorTileMesh(inside, project, undefined, drawn(inside))).toEqual(createMercatorTileMesh(inside, project));
-    // A tile south of the zone has no part in it. The tile of zoom 0 has: its edges are one meridian.
-    expect(drawn([0, -66.51326, 90, 0])).toEqual([6, 0, 12, 0]);
+    // The zoom 0 tile spans the extent, but its east and west edges are one meridian.
     expect(drawn([-180, -85.051129, 180, 85.051129])).toBeNull();
     // A normalization that is not a clamp of longitude and latitude does not clip: here it moves
     // the north-east corner only.
-    const cutCorner = ([x, y]: number[]) => (x > 10 && y > 48 ? [x, 48, 0] : [x, y, 0]);
+    const cutCorner = ([x, y]: number[]) => (x > -20 && y > 48 ? [x, 48, 0] : [x, y, 0]);
     expect(getNormalizedBounds(bounds, cutCorner)).toBeNull();
   });
 

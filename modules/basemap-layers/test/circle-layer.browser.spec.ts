@@ -6,7 +6,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, MapView, OrthographicView} from '@deck.gl/core';
+import {Deck, _GlobeView as GlobeView, MapView, OrthographicView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test} from 'vitest';
 import {getBasemapLayers} from '../src/index';
@@ -25,10 +25,10 @@ afterEach(() => {
 });
 
 /** The circle sublayer that a circle style layer draws for one point at the canvas center. */
-function circleTile(paint: Record<string, unknown>) {
+function circleTile(paint: Record<string, unknown>, globeTileX?: number) {
   const layers = getBasemapLayers({
     idPrefix: 'test',
-    mode: 'map',
+    mode: globeTileX === undefined ? 'map' : 'globe',
     zoom: 5,
     styleDefinition: {
       version: 8,
@@ -49,9 +49,12 @@ function circleTile(paint: Record<string, unknown>) {
     highlightedObjectIndex: -1,
     highlightColor: [0, 0, 128, 128],
     wrapLongitude: false,
-    id: 'test-tiles-tile',
+    id: `test-tiles-tile-${globeTileX ?? 'map'}`,
     data: [{type: 'Feature', geometry: {type: 'Point', coordinates: [0, 0]}, properties: {}}],
-    tile: {index: {x: 0, y: 0, z: 5}}
+    tile: globeTileX === undefined ? {index: {x: 0, y: 0, z: 5}} : {
+      index: {x: globeTileX, y: 16, z: 5},
+      bbox: {west: (globeTileX - 16) * 11.25, east: (globeTileX - 15) * 11.25, north: 0, south: -11.1784}
+    }
   });
   return sublayer;
 }
@@ -62,7 +65,7 @@ function circleTile(paint: Record<string, unknown>) {
  * The test timeout bounds the wait. Concurrent browser test files share one GPU process, so a
  * shorter limit here times out on a busy CI runner while the layers still load.
  */
-function render(layers: unknown[], map: {bearing: number} | null = null) {
+function render(layers: unknown[], map: {bearing: number; globe?: boolean} | null = null) {
   parent = document.createElement('div');
   document.body.append(parent);
   return new Promise<ImageData>((resolve, reject) => {
@@ -71,9 +74,10 @@ function render(layers: unknown[], map: {bearing: number} | null = null) {
       width: SIZE,
       height: SIZE,
       useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
+      onDeviceInitialized: device => expect(device.type).toBe('webgl'),
       // `circle-translate` is in pixels on the map's ground, so it is tested on a map.
-      views: map ? new MapView({id: 'map'}) : new OrthographicView({id: 'flat'}),
+      views: map?.globe ? new GlobeView() : map ? new MapView({id: 'map'}) : new OrthographicView({id: 'flat'}),
       initialViewState: map
         ? {longitude: 0, latitude: 0, zoom: 5, bearing: map.bearing}
         : {target: [0, 0, 0], zoom: 0},
@@ -182,4 +186,12 @@ describe('circle layers in the browser', () => {
     expectColor(pixel(viewport, CENTER, CENTER + 30), RED);
     expectColor(pixel(viewport, CENTER + 30, CENTER), WHITE);
   });
+});
+
+test('a translucent circle on a shared globe tile edge draws once', async () => {
+  const paint = {'circle-color': '#ff0000', 'circle-opacity': 0.5, 'circle-radius': 10};
+  const layers = [circleTile(paint, 15), circleTile(paint, 16)].filter(Boolean);
+  const image = await render(layers, {bearing: 0, globe: true});
+  // On white, one coat of half-transparent red leaves 127 green. Two leave 63.
+  expectColor(pixel(image, CENTER, CENTER), [255, 127, 127]);
 });

@@ -13,7 +13,8 @@
  * to `__output__/line-glyph-work.json` for benchmarks run elsewhere.
  *
  * At a fixed zoom, neither an orbit nor a tilt places glyphs again: an orbit refreshes the glyph
- * attribute only when the bearing crosses a keep-upright step, to turn labels upright.
+ * attribute when the bearing crosses a keep-upright step, to turn labels upright, and when a new
+ * label placement shows labels that it hid at that step.
  */
 
 import '@fontsource/montserrat/latin-400.css';
@@ -143,11 +144,17 @@ test('counts the work of glyphs along lines in an orbit, a tilt and a zoom', asy
   expect(total(work.tilt.slice(1), 'rows')).toBe(0);
   expect(total(work.tilt.slice(1), 'attributeRefreshes')).toBe(0);
   expect(total(work.orbit.slice(1), 'rows')).toBe(0);
+  // Between steps, a frame refreshes the glyphs only of the labels a new placement shows, that it
+  // hid at the step: fewer than a frame that crosses a step places for every shown label.
+  const crossed = (frame: FrameWork) =>
+    Math.round(work.orbit[frame.frame - 1].view.bearing / 5) !==
+    Math.round(frame.view.bearing / 5);
+  const steps = work.orbit.slice(1).filter(crossed);
+  const fewestStepFills = Math.min(...steps.map(frame => frame.attributeFills));
+  expect(fewestStepFills).toBeGreaterThan(0);
   for (const frame of work.orbit.slice(1)) {
-    const previous = work.orbit[frame.frame - 1].view.bearing;
-    const crossed = Math.round(previous / 5) !== Math.round(frame.view.bearing / 5);
-    if (!crossed) {
-      expect(frame.attributeRefreshes, `frame ${frame.frame}`).toBe(0);
+    if (!crossed(frame)) {
+      expect(frame.attributeFills, `frame ${frame.frame}`).toBeLessThan(fewestStepFills);
     }
   }
   // Zooming places them again at each 1/128 zoom step, refreshing only the glyph attribute.

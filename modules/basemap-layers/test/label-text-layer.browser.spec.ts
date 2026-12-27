@@ -9,6 +9,7 @@
 import {Deck, OrthographicView} from '@deck.gl/core';
 import {TextLayer} from '@deck.gl/layers';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test} from 'vitest';
 import {
   LabelCharactersLayer,
@@ -16,6 +17,11 @@ import {
   LINE_GLYPH_ATTRIBUTE_STATS
 } from '../src/label-text-layer';
 import {getLabelFontRenderer} from '../src/label-font-renderer';
+import {LabelPlacement, LabelPlacementExtension} from '../src/label-placement';
+
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
+const deviceProps = {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]};
 
 const WIDTH = 320;
 const HEIGHT = 64;
@@ -45,7 +51,8 @@ function renderPixels(layer: any, next?: any): Promise<Uint8ClampedArray> {
       width: WIDTH,
       height: HEIGHT,
       useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps,
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       views: new OrthographicView({id: 'text-test'}),
       initialViewState: {target: [0, 0, 0], zoom: 0},
       layers: [layer],
@@ -94,10 +101,12 @@ const PROPS = {
  * `TextLayer` with `LabelTextLayer`'s glyph layer, which antialiases edges as MapLibre GL JS: what
  * `LabelTextLayer` draws, but for its letter spacing, justification and shared font atlas texture.
  */
-function referenceTextLayer(props: Record<string, unknown>): any {
+function referenceTextLayer(props: typeof PROPS): any {
   return new TextLayer({
     id: 'text',
     ...props,
+    // Use the same packing order so that the pixel comparison includes identical mip samples.
+    characterSet: Array.from(props.data.map(row => row.text).join('')).sort(),
     // The glyphs of `LabelTextLayer`'s atlas keep their overhang: a default atlas would place them apart.
     _getFontRenderer: getLabelFontRenderer,
     _subLayerProps: {
@@ -199,7 +208,8 @@ describe('LabelTextLayer in the browser', () => {
         width: WIDTH * 2,
         height: HEIGHT,
         useDevicePixels: false,
-        deviceProps: {adapters: [webgl2Adapter]},
+        deviceProps,
+        onDeviceInitialized: device => expect(device.type).toBe(deviceType),
         views: [
           new OrthographicView({id: 'main', x: 0, width: WIDTH}),
           new OrthographicView({id: 'mini', x: WIDTH, width: WIDTH})
@@ -280,11 +290,191 @@ describe('LabelTextLayer in the browser', () => {
     expect(ink).toEqual([0, 0]);
   });
 
+  test('at a new zoom step, places again only the glyphs of the labels the placement shows', async () => {
+    // Two labels along lines: the placement shows the first and hides the second.
+    const placed: string[] = [];
+    const visibility = {values: new Uint8Array(8), placements: 1};
+    visibility.values[0] = 255;
+    const labelPlacement = {getVisibility: () => visibility};
+    const layer = new LabelTextLayer({
+      id: 'text',
+      ...PROPS,
+      data: [
+        {position: [0, 0], text: 'Shown', slot: 0},
+        {position: [0, 20], text: 'Hidden', slot: 1}
+      ],
+      getPlacementSlot: (d: any) => d.slot,
+      getLineGlyphs: (d: any) => {
+        placed.push(d.text);
+        return new Float32Array(Array.from(d.text as string).length * 4);
+      },
+      getLineGlyphKey: (viewport: any) => String(viewport.zoom),
+      _subLayerProps: {characters: {labelPlacement}}
+    } as any);
+    parent = document.createElement('div');
+    document.body.append(parent);
+    await new Promise<void>((resolve, reject) => {
+      deck = new Deck({
+        parent: parent!,
+        width: WIDTH,
+        height: HEIGHT,
+        useDevicePixels: false,
+        deviceProps,
+        onDeviceInitialized: device => expect(device.type).toBe(deviceType),
+        views: new OrthographicView({id: 'text-test'}),
+        viewState: {target: [0, 0, 0], zoom: 0},
+        layers: [layer],
+        onAfterRender: () => {
+          const layers = (deck as any)?.layerManager?.getLayers() || [];
+          if (layers.length && layers.every((l: any) => l.isLoaded)) {
+            resolve();
+          }
+        },
+        onError: reject
+      });
+    });
+    const drawn = (props: Record<string, unknown> = {}) =>
+      new Promise<void>(resolve => {
+        deck!.setProps({...props, onAfterRender: () => resolve()});
+        deck!.redraw('line glyphs');
+      });
+    // The rows' first glyphs are placed for every row, shown or not.
+    expect(placed).toContain('Hidden');
+
+    // Another zoom step: the shown label's glyphs alone are placed again.
+    placed.length = 0;
+    await drawn({viewState: {target: [0, 0, 0], zoom: 0.5}});
+    expect(placed).toEqual(['Shown']);
+
+    // The same step, no new placement: nothing is placed again.
+    placed.length = 0;
+    await drawn();
+    expect(placed).toEqual([]);
+
+    // A new placement shows the second label: its glyphs alone are placed, at the step it is drawn
+    // at. The first label's glyphs were placed at this step already.
+    visibility.values[4] = 255;
+    visibility.placements = 2;
+    placed.length = 0;
+    await drawn();
+    expect(placed).toEqual(['Hidden']);
+
+    // Another placement that shows no label hidden at this step: nothing is placed again.
+    visibility.placements = 3;
+    placed.length = 0;
+    await drawn();
+    expect(placed).toEqual([]);
+  });
+
+  test('with a real placement, places the glyphs of a newly shown label in the frame that shows it', async () => {
+    // A placement layer with two symbols. The second one's box overlaps the first one's, so it is
+    // hidden, until it moves clear of it. The log records, in order, each placement and each row
+    // whose glyphs are placed along its line, with the zoom it is placed at.
+    const log: string[] = [];
+    let zoom = 0;
+    let secondClear = false;
+    let revision = 0;
+    const placement = new LabelPlacement();
+    placement.interval = 0;
+    const placementLayer = {
+      getPlacementOrder: () => 0,
+      getPlacementRevision: () => revision,
+      getPlacementSlotRevision: () => 0,
+      getPlacementSlotCount: () => 2,
+      isDrawnIn: () => true,
+      getPlacementSymbols: (_viewport: unknown, base: number, out: any[]) => {
+        log.push('place');
+        out.push({slot: base, text: {box: [150, 140, 200, 150]}, icon: null});
+        const x = secondClear ? 300 : 160;
+        out.push({slot: base + 1, text: {box: [x, 140, x + 50, 150]}, icon: null});
+        return {
+          textOverlap: 'never',
+          iconOverlap: 'never',
+          textIgnorePlacement: false,
+          iconIgnorePlacement: false,
+          textOptional: false,
+          iconOptional: false,
+          hasTextData: true,
+          hasIconData: false
+        };
+      },
+      setNeedsRedraw: () => {}
+    };
+    const base = placement.register(placementLayer as any);
+    const layer = new LabelTextLayer({
+      id: 'text',
+      ...PROPS,
+      data: [
+        {position: [0, 0], text: 'Shown', slot: base},
+        {position: [0, 20], text: 'Hidden', slot: base + 1}
+      ],
+      extensions: [new LabelPlacementExtension()],
+      labelPlacement: placement,
+      placementPart: 0,
+      getPlacementSlot: (d: any) => d.slot,
+      getLineGlyphs: (d: any) => {
+        log.push(`${d.text}@${zoom}`);
+        return new Float32Array(Array.from(d.text as string).length * 4);
+      },
+      getLineGlyphKey: (viewport: any) => String(viewport.zoom)
+    } as any);
+    parent = document.createElement('div');
+    document.body.append(parent);
+    await new Promise<void>((resolve, reject) => {
+      deck = new Deck({
+        parent: parent!,
+        width: WIDTH,
+        height: HEIGHT,
+        useDevicePixels: false,
+        deviceProps,
+        onDeviceInitialized: device => expect(device.type).toBe(deviceType),
+        views: new OrthographicView({id: 'text-test'}),
+        viewState: {target: [0, 0, 0], zoom},
+        layers: [layer],
+        onAfterRender: () => {
+          const layers = (deck as any)?.layerManager?.getLayers() || [];
+          if (layers.length && layers.every((l: any) => l.isLoaded)) {
+            resolve();
+          }
+        },
+        onError: reject
+      });
+    });
+    // A frame of deck's own animation loop: the placement takes the timeline's time as its frame.
+    const nextFrame = (viewState: Record<string, unknown>) =>
+      new Promise<void>(resolve => {
+        deck!.setProps({viewState, onAfterRender: () => resolve()});
+      });
+    const viewport = () => (deck as any).viewManager.getViewports()[0];
+    const shown = (slot: number) => placement.getVisibility(viewport())!.values[slot * 4] === 255;
+    expect(shown(base)).toBe(true);
+    expect(shown(base + 1)).toBe(false);
+
+    // Another zoom step: the placement still hides the second label, and its glyphs stay.
+    zoom = 0.5;
+    log.length = 0;
+    await nextFrame({target: [0, 0, 0], zoom});
+    expect(log).toEqual(['place', 'Shown@0.5']);
+
+    // In one frame, the view moves to another zoom step and the second label moves clear. The
+    // placement runs first and shows it, then its glyphs are placed at that step before it is drawn.
+    zoom = 1;
+    secondClear = true;
+    revision++;
+    log.length = 0;
+    await nextFrame({target: [0, 0, 0], zoom});
+    expect(shown(base + 1)).toBe(true);
+    expect(log).toEqual(['place', 'Shown@1', 'Hidden@1']);
+    placement.destroy();
+  });
+
   test('a label whose glyphs are placed along a line is picked by its glyphs, not its box', async () => {
     // The glyphs right of the anchor, 8 pixels apart, off the left half of the straight label's box.
     const props = {
       ...PROPS,
       pickable: true,
+      // Only straight text uses this offset. The glyph positions already include their offsets.
+      getPixelOffset: [0, HEIGHT * 2],
       getLineGlyphs: (d: any) => {
         const count = Array.from(d.text as string).length;
         const glyphs = new Float32Array(count * 4);
@@ -298,19 +488,42 @@ describe('LabelTextLayer in the browser', () => {
     const pixels = await renderPixels(new LabelTextLayer({id: 'text', ...props} as any));
     // Ink right of the middle; the left half of the straight label's box is empty.
     let inkRight = 0;
+    let inkX = -1;
     for (let y = 0; y < HEIGHT; y++) {
       for (let x = WIDTH / 2 + 20; x < WIDTH; x++) {
-        inkRight += pixels[(y * WIDTH + x) * 4 + 3] > 128 ? 1 : 0;
+        if (pixels[(y * WIDTH + x) * 4 + 3] > 128) {
+          inkRight++;
+          if (y === HEIGHT / 2) {
+            inkX = x;
+          }
+        }
       }
     }
     expect(inkRight).toBeGreaterThan(20);
-    const pick = (x: number) =>
-      (deck as any).pickObject({x, y: HEIGHT / 2, radius: 0})?.object ?? null;
-    expect(pick(WIDTH / 2 - 30)).toBe(null);
-    let picked = null;
-    for (let x = WIDTH / 2 + 20; x < WIDTH && !picked; x++) {
-      picked = pick(x);
-    }
-    expect(picked).toBe(props.data[0]);
+    const pick = async (x: number) =>
+      (await deck!.pickObjectAsync({x, y: HEIGHT / 2, radius: 0}))?.object ?? null;
+    expect(await pick(WIDTH / 2 - 30)).toBe(null);
+    expect(inkX).toBeGreaterThan(WIDTH / 2);
+    expect(await pick(inkX)).toBe(props.data[0]);
   });
+});
+
+test('packs the same glyphs at the same positions after opposite tile orders', async () => {
+  async function grow(first: string, family: string) {
+    const layer = (text: string) => new LabelTextLayer({
+      ...PROPS, id: 'order', fontFamily: family, data: [{position: [0, 0], text}]
+    } as any);
+    const final = layer('Z1A0');
+    const pixels = await renderPixels(layer(first), final);
+    const mapping = final.state.fontAtlasManager.mapping;
+    deck?.finalize();
+    parent?.remove();
+    return {mapping, pixels};
+  }
+  const left = await grow('Z1', 'sans-serif, order-left');
+  const right = await grow('A0', 'sans-serif, order-right');
+  expect(Object.keys(left.mapping!)).toHaveLength(4);
+  expect(left.mapping).toEqual(right.mapping);
+  expect(left.pixels.some(value => value > 0)).toBe(true);
+  expect(left.pixels).toEqual(right.pixels);
 });

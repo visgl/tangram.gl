@@ -210,3 +210,42 @@ test('cooperative label work keeps a host renderer advancing even before staged 
         Task.remove(task); scene.destroy();
     }
 });
+
+test('a task that waits when it is added requests a frame from an idle host', async () => {
+    const requestRedraw = vi.fn();
+    const scene = Scene.create({}, {disableRenderLoop: true, requestRedraw});
+    const startTime = Task.start_time;
+    const task: TaskRecord = {run: vi.fn()};
+    try {
+        // An earlier frame used its time for tasks, so `add` cannot run this one at once.
+        Task.start_time = performance.now() - 1000;
+        const completion = Task.add(task);
+        expect(task.run).not.toHaveBeenCalled();
+        expect(requestRedraw).toHaveBeenCalledOnce();
+        requestRedraw.mockClear();
+        await Task.finish(task, undefined); await completion;
+
+        scene.destroy();
+        const late = Task.add(task);
+        expect(requestRedraw).not.toHaveBeenCalled();
+        await Task.finish(task, undefined); await late;
+    } finally {
+        Task.remove(task); Task.start_time = startTime;
+    }
+});
+
+test('a scene keeps its frame requests when another scene with the same callback is destroyed', async () => {
+    const requestRedraw = vi.fn();
+    const scenes = [0, 1].map(() => Scene.create({}, {disableRenderLoop: true, requestRedraw}));
+    const startTime = Task.start_time;
+    const task: TaskRecord = {run: vi.fn()};
+    try {
+        scenes[0].destroy();
+        Task.start_time = performance.now() - 1000;
+        const completion = Task.add(task);
+        expect(requestRedraw).toHaveBeenCalledOnce();
+        await Task.finish(task, undefined); await completion;
+    } finally {
+        Task.remove(task); Task.start_time = startTime; scenes[1].destroy();
+    }
+});

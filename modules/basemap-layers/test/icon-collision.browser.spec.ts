@@ -64,7 +64,8 @@ async function renderSymbols(
       width: SIZE,
       height: SIZE,
       useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
+      onDeviceInitialized: device => expect(device.type).toBe('webgl'),
       views: new OrthographicView({id: 'icon-collision-test'}),
       initialViewState: {target: [0, 0, 0], zoom: 0},
       layers: [

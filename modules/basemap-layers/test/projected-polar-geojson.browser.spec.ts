@@ -118,6 +118,7 @@ async function renderView(
     height: HEIGHT,
     useDevicePixels: false,
     deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
+    onDeviceInitialized: device => expect(device.type).toBe('webgl'),
     views: view as any,
     viewState,
     layers: [new BasemapLayer({id: 'basemap', style: style as any, labelPlacementInterval: 0, mode})],

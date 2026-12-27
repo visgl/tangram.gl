@@ -25,7 +25,7 @@ import {mkdirSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {gzipSync} from 'node:zlib';
-import {encodePMTiles} from '@loaders.gl/tiles/pmtiles';
+import {encodePMTiles} from '@loaders.gl/tiles/pmtiles/api';
 import {PNG} from 'pngjs';
 
 const OUTPUT = dirname(fileURLToPath(import.meta.url));

@@ -169,7 +169,7 @@ describe('heatmap layers', () => {
     expect(points.map(props.getRadius)).toEqual([10, 20]);
     expect(points.map(props.getWeight)).toEqual([1, 2]);
     // The weight is data-driven and changes with zoom.
-    expect(props.updateTriggers.getWeight).toBe(5);
+    expect(props.updateTriggers.getWeight).toMatch(/^5\|/);
     expect(props.getPosition(points[0])).toEqual([1, 2]);
   });
 

@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import type {ShaderPlugin} from '@luma.gl/shaders';
 import {LayerExtension} from '@deck.gl/core';
-import type {CompositeLayer, Layer} from '@deck.gl/core';
+import type {Layer} from '@deck.gl/core';
 import {createSegmentAttributeUpdate} from './line-metrics';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {getCompiledStyleProperty} from './style-expression';
@@ -94,6 +95,31 @@ uniform sampler2D lineGradient_texture;
 in float lineGradient_progress;
 `;
 
+const lineGradientWGSL: ShaderPlugin = {
+  name: SHADER_MODULE_NAME,
+  module: {
+    name: SHADER_MODULE_NAME,
+    source: /* wgsl */ `
+@group(0) @binding(auto) var lineGradient_texture: texture_2d<f32>;
+@group(0) @binding(auto) var lineGradient_textureSampler: sampler;
+`
+  },
+  vertexInputs: {instanceLineProgress: 'vec2<f32>'},
+  interStageVariables: {lineGradient_progress: {type: 'f32'}},
+  injections: {
+    'wgsl:vs:DECKGL_FILTER_PATH_COLOR_VERTEX': /* wgsl */ `
+  let along = select(0.0, pathPosition.y / pathLength, pathLength > 0.0);
+  lineGradient_progress = mix(instanceLineProgress.x, instanceLineProgress.y, along);
+`,
+    'wgsl:fs:DECKGL_PATH_STYLE_COLOR': /* wgsl */ `
+  if (picking.isActive <= 0.5) {
+    *color *= textureSampleLevel(lineGradient_texture, lineGradient_textureSampler,
+      vec2<f32>(lineGradient_progress, 0.5), 0.0);
+  }
+`
+  }
+};
+
 /**
  * Adds `line-gradient` to the `PathLayer`s of a layer: each fragment takes the color of
  * `lineGradientImage`, a ramp of `line-gradient` from progress 0 at its left edge to 1 at its
@@ -102,19 +128,17 @@ in float lineGradient_progress;
  *
  * `getLineClip` gives a path's part of its whole line, `[start, end]` in 0 to 1, as geojson-vt
  * records it for a source with `lineMetrics` (`geojsonvt_clip_start`, `geojsonvt_clip_end`). The
- * progress runs from `start` to `end` along the path, by distance, as in MapLibre. WebGL only:
- * on WebGPU the paths draw `getLineGradientFallbackColor`, the line-color.
+ * progress runs from `start` to `end` along the path, by distance, as in MapLibre.
  */
 export class LineGradientExtension extends LayerExtension {
   static extensionName = 'LineGradientExtension';
   static defaultProps = {
     lineGradientImage: {type: 'image', value: null, async: true},
-    getLineClip: {type: 'accessor', value: [0, 1]},
-    getLineGradientFallbackColor: {type: 'accessor', value: [0, 0, 0, 255]}
+    getLineClip: {type: 'accessor', value: [0, 1]}
   };
 
   isEnabled(layer: Layer): boolean {
-    return layer.context.device.type !== 'webgpu' && 'pathTesselator' in (layer.state || {});
+    return 'pathTesselator' in (layer.state || {});
   }
 
   initializeState(this: Layer, context: unknown, extension: this) {
@@ -138,22 +162,6 @@ export class LineGradientExtension extends LayerExtension {
     });
   }
 
-  /**
-   * On WebGPU, where the ramp shader does not run, the paths draw `getLineGradientFallbackColor`
-   * in place of the white stroke color that the ramp multiplies.
-   */
-  getSubLayerProps(this: CompositeLayer, extension: this): any {
-    const props = LayerExtension.prototype.getSubLayerProps.call(this, extension);
-    if (this.context.device.type !== 'webgpu') {
-      return props;
-    }
-    return {
-      ...props,
-      getColor: props.getLineGradientFallbackColor,
-      updateTriggers: {...props.updateTriggers, getColor: props.updateTriggers.getLineGradientFallbackColor}
-    };
-  }
-
   draw(this: Layer<any>, params: unknown, extension: this) {
     if (!extension.isEnabled(this) || !this.props.lineGradientImage) {
       return;
@@ -166,6 +174,9 @@ export class LineGradientExtension extends LayerExtension {
   getShaders(this: Layer, extension: this) {
     if (!extension.isEnabled(this)) {
       return {};
+    }
+    if (this.context.device.type === 'webgpu') {
+      return {plugins: [lineGradientWGSL]};
     }
     const plugin = createShaderInjectionPlugin({
       name: SHADER_MODULE_NAME,

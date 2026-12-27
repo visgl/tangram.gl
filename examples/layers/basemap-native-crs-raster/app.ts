@@ -277,6 +277,8 @@ export function mountBasemapNativeCrsRasterExample(container: HTMLElement): () =
 
   const deck = new Deck({
     parent: rootElement,
+    // WebGPU compiles pipelines during the first zoom and freezes the map. Use `?device=webgpu` to compare.
+    deviceProps: {type: new URLSearchParams(location.search).get('device') === 'webgpu' ? 'webgpu' : 'webgl'},
     // The view changes between the two kinds when the projection setting changes.
     views: mapView as MapView | CustomProjectionView,
     viewState: {longitude: 0, latitude: 0, zoom: 1},
@@ -535,6 +537,9 @@ export function mountBasemapNativeCrsRasterExample(container: HTMLElement): () =
 
     const basemapProps = {
       loadOptions: BASEMAP_LOAD_OPTIONS,
+      // Hold vector tile loads while the view zooms: a zoom gesture does not decode and triangulate
+      // the tiles of each tile zoom that it passes through.
+      zoomLoadDelay: 250,
       ...(scene.maxStretch !== undefined && {projectedMaxStretch: scene.maxStretch})
     };
     // A layer keeps the state of one kind of view: each projection has its own layers.

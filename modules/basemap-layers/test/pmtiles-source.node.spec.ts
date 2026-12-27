@@ -5,7 +5,7 @@
 import {readFileSync} from 'node:fs';
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {log} from '@deck.gl/core';
-import {encodePMTiles} from '@loaders.gl/tiles/pmtiles';
+import {encodePMTiles} from '@loaders.gl/tiles/pmtiles/api';
 import {getBasemapTileFetch} from '../src/basemap-request';
 import {resolveBasemapStyle, type BasemapSource} from '../src/style-resolver';
 import {

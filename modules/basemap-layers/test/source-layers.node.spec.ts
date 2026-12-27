@@ -3,11 +3,14 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {SharedMVTLayer} from '@deck.gl-community/geo-layers';
+import {StyledMVTLayer} from '../src/globe-layers';
+import {FirstPersonViewport, WebMercatorViewport} from '@deck.gl/core';
+import * as fillWorker from '../src/fill-worker';
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import {getBasemapLayers, getRunSourceLayers, getStyleLayerRuns} from '../src/globe-layers';
 import {getBasemapTilesetAdapter} from '../src/projected-tileset';
+import {TileCenterPriority} from '../src/tile-center-priority';
 import {ZoomLoadGate} from '../src/zoom-load-gate';
 
 const SOURCES = {
@@ -55,14 +58,19 @@ function getTileLayers(layers: unknown[], zoom: number, config?: Record<string, 
 
 /** The tileset state of a new `BasemapLayer`. */
 function getEmptyState() {
-  return {tilesets: new Map(), tilesetSourceLayers: new Map(), zoomLoadGate: new ZoomLoadGate()};
+  return {
+    tilesets: new Map(),
+    tilesetSourceLayers: new Map(),
+    zoomLoadGate: new ZoomLoadGate(),
+    tileCenterPriority: new TileCenterPriority()
+  };
 }
 
 /** The MVT options that a shared tileset loads a tile with. */
 function getTileLoadOptions(tileset: any): any {
   let options: any;
-  const spy = vi.spyOn(SharedMVTLayer.prototype, 'getTileData').mockImplementation(function (
-    this: SharedMVTLayer
+  const spy = vi.spyOn(StyledMVTLayer.prototype, 'getTileData').mockImplementation(function (
+    this: StyledMVTLayer
   ) {
     options = (this.props.loadOptions as any)?.mvt;
     return Promise.resolve([]);
@@ -142,6 +150,33 @@ describe('basemap source tilesets', () => {
     layer.updateSourceTilesets(style);
     return state.tilesets.get(SOURCES.tiles);
   }
+
+  test('only map tiles use tile-local worker triangles', async () => {
+    const camera = {width: 400, height: 300, longitude: 11, latitude: 48};
+    const layer: any = new BasemapLayer({id: 'basemap', style});
+    layer.state = getEmptyState();
+    layer.context = {viewport: new FirstPersonViewport(camera)};
+    layer.updateSourceTilesets(style);
+    const tile = {index: {x: 0, y: 0, z: 1}};
+    const tileset = layer.state.tilesets.get(SOURCES.tiles);
+    vi.spyOn(StyledMVTLayer.prototype, 'getTileData').mockResolvedValue([]);
+    const worker = vi.spyOn(fillWorker, 'triangulateTileFills').mockResolvedValue(undefined);
+    await tileset.opts.getTileData(tile);
+    expect(worker).toHaveBeenCalledTimes(0);
+    layer.context.viewport = new WebMercatorViewport(camera);
+    await tileset.opts.getTileData(tile);
+    expect(worker).toHaveBeenCalledTimes(1);
+
+    for (const firstPerson of [true, false]) {
+      worker.mockClear();
+      const layers = getBasemapLayers({
+        idPrefix: 'test', mode: 'map', zoom: 10, firstPerson, styleDefinition: style
+      }) as any[];
+      const tiled = layers.find(item => item.constructor.layerName === 'StyledMVTLayer');
+      await tiled.props.data.opts.getTileData(tile);
+      expect(worker).toHaveBeenCalledTimes(firstPerson ? 0 : 1);
+    }
+  });
 
   test('decode the drawn source layers, and reload when they change', () => {
     const state = getEmptyState();

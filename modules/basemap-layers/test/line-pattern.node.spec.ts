@@ -100,15 +100,11 @@ describe('line-pattern', () => {
     expect(layer.props.textureParameters).toMatchObject({mipmapFilter: 'none'});
   });
 
-  test('draws nothing on WebGPU, where the pattern shader does not run', () => {
-    const [layer] = renderLines({'line-pattern': 'arrow', 'line-color': '#ff0000'});
+  test('uses the line pattern shader on WebGPU', () => {
     const extension = new LinePatternExtension();
-    const composite = (type: string) =>
-      ({context: {device: {type}}, props: layer.props, getSubLayerAccessor: (a: any) => a}) as any;
-    expect(extension.getSubLayerProps.call(composite('webgpu'), extension).getColor).toEqual([
-      0, 0, 0, 0
-    ]);
-    expect(extension.getSubLayerProps.call(composite('webgl'), extension).getColor).toBeUndefined();
+    const path = {context: {device: {type: 'webgpu'}}, state: {pathTesselator: {}}} as any;
+    const shaders = extension.getShaders.call(path, extension);
+    expect(shaders?.plugins?.[0].name).toBe('linePattern');
   });
 
   test('measures repeats at the integer zoom, in the line-width at that zoom', () => {

@@ -78,7 +78,9 @@ layout(std140) uniform fillExtrusionLightingUniforms {
  * MapLibre GL JS's `fill-extrusion` shading (`fill_extrusion.vertex.glsl`): a directional light
  * whose strength rises with the color's darkness, a small ambient term, and walls that darken
  * toward the ground when `fill-extrusion-vertical-gradient` is on. `t` is 1 at the top of a wall
- * and 0 at its bottom; `base` and `height` are the extrusion's, in meters.
+ * and 0 at its bottom; `base` and `height` are the extrusion's, in meters. With
+ * `FILL_EXTRUSION_PATTERN` (`fill_extrusion_pattern.vertex.glsl`), the color is a pattern's: it is
+ * multiplied by the light of a surface whose brightness counts as 0.5, without the ambient term.
  */
 const SHADE = /* glsl */ `\
 vec3 fillExtrusionLighting_shade(vec3 color, vec3 normal, bool isWall, float t, float base, float height) {
@@ -87,8 +89,14 @@ vec3 fillExtrusionLighting_shade(vec3 color, vec3 normal, bool isWall, float t, 
   vec3 lightColor = fillExtrusionLighting.lightColorGradient.rgb;
   float verticalGradient = fillExtrusionLighting.lightColorGradient.a;
 
+#ifdef FILL_EXTRUSION_PATTERN
+  vec3 pattern = color;
+  color = vec3(1.0);
+  float colorValue = 0.5;
+#else
   float colorValue = color.r * 0.2126 + color.g * 0.7152 + color.b * 0.0722;
   color += vec3(0.03);
+#endif
   float directional = clamp(dot(normal, lightDirection), 0.0, 1.0);
   directional = mix(1.0 - intensity, max(1.0 - colorValue + intensity, 1.0), directional);
   if (isWall) {
@@ -99,7 +107,12 @@ vec3 fillExtrusionLighting_shade(vec3 color, vec3 normal, bool isWall, float t, 
     );
     directional *= (1.0 - verticalGradient) + verticalGradient * gradient;
   }
-  return clamp(color * directional * lightColor, mix(vec3(0.0), vec3(0.3), 1.0 - lightColor), vec3(1.0));
+  vec3 light = clamp(color * directional * lightColor, mix(vec3(0.0), vec3(0.3), 1.0 - lightColor), vec3(1.0));
+#ifdef FILL_EXTRUSION_PATTERN
+  return pattern * light;
+#else
+  return light;
+#endif
 }
 `;
 
@@ -186,14 +199,25 @@ fn fillExtrusionLighting_gradient(t: f32) -> f32 {
 fn fillExtrusionLighting_shade(color: vec3<f32>, directionalAngle: f32, gradient: f32) -> vec3<f32> {
   let intensity = fillExtrusionLighting.lightDirectionIntensity.w;
   let lightColor = fillExtrusionLighting.lightColorGradient.rgb;
+#ifdef FILL_EXTRUSION_PATTERN
+  let colorValue = 0.5;
+  let surface = vec3<f32>(1.0);
+#else
   let colorValue = color.r * 0.2126 + color.g * 0.7152 + color.b * 0.0722;
+  let surface = color + vec3<f32>(0.03);
+#endif
   var directional = mix(1.0 - intensity, max(1.0 - colorValue + intensity, 1.0), directionalAngle);
   directional *= gradient;
-  return clamp(
-    (color + vec3<f32>(0.03)) * directional * lightColor,
+  let light = clamp(
+    surface * directional * lightColor,
     mix(vec3<f32>(0.0), vec3<f32>(0.3), 1.0 - lightColor),
     vec3<f32>(1.0)
   );
+#ifdef FILL_EXTRUSION_PATTERN
+  return color * light;
+#else
+  return light;
+#endif
 }
 `,
     uniformTypes: {lightDirectionIntensity: 'vec4<f32>', lightColorGradient: 'vec4<f32>'}

@@ -29,6 +29,7 @@ const RASTER_BETWEEN_LAYERS = [
   {id: 'places', type: 'symbol', source: 'tiles', 'source-layer': 'place', layout: {}}
 ];
 
+/** The ids of the layers, with a hidden raster tile layer marked `(hidden)`. */
 function getLayerIds(layers: unknown[], zoom: number, config?: Record<string, boolean>): string[] {
   return getBasemapLayers({
     idPrefix: 'test',
@@ -36,7 +37,7 @@ function getLayerIds(layers: unknown[], zoom: number, config?: Record<string, bo
     zoom,
     globe: config ? {config} : undefined,
     styleDefinition: {version: 8, sources: SOURCES, layers} as any
-  }).map((layer: any) => layer.id);
+  }).map((layer: any) => (layer.props.hidden ? `${layer.id} (hidden)` : layer.id));
 }
 
 function getRuns(layers: unknown[], config?: any) {
@@ -64,8 +65,13 @@ describe('draw order across sources', () => {
       'test-relief',
       'test-tiles'
     ]);
-    // Out of its zoom range, the raster draws nothing.
-    expect(getLayerIds(RASTER_FIRST_LAYERS, 8)).toEqual(['test-background', 'test-tiles']);
+    // Out of its zoom range, the raster draws nothing. It stays hidden, so that it keeps its
+    // loaded tiles for when the zoom comes back.
+    expect(getLayerIds(RASTER_FIRST_LAYERS, 8)).toEqual([
+      'test-background',
+      'test-relief (hidden)',
+      'test-tiles'
+    ]);
   });
 
   test('a raster layer between vector layers splits their source into two tile layers', () => {
@@ -89,7 +95,11 @@ describe('draw order across sources', () => {
     ];
     expect(getLayerIds(layers, 4)).toEqual(['test-tiles', 'test-relief', 'test-tiles-"roads"']);
     // The hidden raster still separates the runs: the second tile layer keeps its id and tiles.
-    expect(getLayerIds(layers, 8)).toEqual(['test-tiles', 'test-tiles-"roads"']);
+    expect(getLayerIds(layers, 8)).toEqual([
+      'test-tiles',
+      'test-relief (hidden)',
+      'test-tiles-"roads"'
+    ]);
   });
 
   test("a later run's id cannot equal another source's id", () => {
@@ -256,7 +266,7 @@ describe('style layer index of tile sublayers', () => {
         layers: [
           {id: 'water', type: 'fill', source: 'tiles', 'source-layer': 'water'},
           // A per-feature cap groups the features by line shape, and a gap draws each group
-          // twice: one style layer makes a nested list of sublayers.
+          // twice, with the rings of round caps: one style layer makes a nested list of sublayers.
           {
             id: 'roads',
             type: 'line',
@@ -284,7 +294,7 @@ describe('style layer index of tile sublayers', () => {
     } finally {
       clone.mockRestore();
     }
-    expect(subLayers).toHaveLength(4);
+    expect(subLayers).toHaveLength(5);
     for (const subLayer of subLayers) {
       expect(subLayer.props.styleLayerIndex).toBe(1);
     }
@@ -381,6 +391,21 @@ describe('globe draw order', () => {
     }).find((layer: any) => layer.id === 'test-background');
     // The globe background still writes depth, so the globe hides what is drawn behind it.
     expect(background.props.parameters).toMatchObject({depthCompare: 'less-equal', depthWriteEnabled: true});
+  });
+
+  test('the flat map background leaves depth clear for features at a nonzero pitch', () => {
+    const background: any = getBasemapLayers({
+      idPrefix: 'test',
+      mode: 'map',
+      zoom: 4,
+      styleDefinition: {version: 8, sources: SOURCES, layers: RASTER_FIRST_LAYERS} as any
+    }).find((layer: any) => layer.id === 'test-background');
+    expect(background.props.parameters).toMatchObject({
+      depthCompare: 'always',
+      depthWriteEnabled: false,
+      // One bias for all backgrounds, so that they share a WebGPU pipeline.
+      depthBias: 0
+    });
   });
 
   /** Water, buildings from z14, then a boundary line, a raster and roads from another source. */
@@ -516,6 +541,21 @@ describe('globe draw order', () => {
     const {water, boundary, relief, roads} = getExtrusionLayers('map', 15);
     for (const parameters of [water, boundary, relief, roads]) {
       expect(parameters).toMatchObject({depthCompare: 'less-equal', depthWriteEnabled: false});
+    }
+  });
+
+  test('on a map, flat layers share one depth bias nearer than the shared extrusion bias; the globe keeps the deck.gl bias', () => {
+    // On WebGPU the bias is part of the render pipeline. A bias for each layer index gave each
+    // flat layer its own pipeline and shader compile.
+    const map = getExtrusionLayers('map', 15);
+    for (const parameters of [map.water, map.boundary, map.relief, map.reliefTile, map.roads]) {
+      expect(parameters).toMatchObject({depthBias: -100});
+    }
+    // One step farther than the flat layers, so a later road draws over a zero-height roof.
+    expect(map.building).toMatchObject({depthBias: 0});
+    const globe = getExtrusionLayers('globe', 15);
+    for (const parameters of [globe.water, globe.boundary, globe.relief, globe.roads, globe.building]) {
+      expect(parameters).not.toHaveProperty('depthBias');
     }
   });
 });

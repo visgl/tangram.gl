@@ -7,7 +7,7 @@ Copyright (c) vis.gl contributors
 # @tangram.gl/tangram-layers
 
 Experimental deck.gl basemap integration for tangram.gl. Install with
-`npm install @tangram.gl/tangram-layers`, or build from the repository root
+`npm install @tangram.gl/tangram-layers@beta`, or build from the repository root
 with `yarn build:modules`.
 
 ```js

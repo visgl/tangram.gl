@@ -9,9 +9,10 @@
 import {Deck, _GlobeView as GlobeView} from '@deck.gl/core';
 import {GeoJsonLayer} from '@deck.gl/layers';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
-import {lngLatToWorld} from '@math.gl/web-mercator';
+import {lngLatToWorld} from '@math.gl/geospatial/web-mercator';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
+import {getStyleSubLayers} from './geometry-layers';
 
 // Above zoom 12 `GlobeView` draws with a Web Mercator viewport.
 
@@ -208,7 +209,8 @@ function createDeck(layers: unknown[], viewState: ViewState): Promise<Extent> {
     width: SIZE,
     height: SIZE,
     useDevicePixels: false,
-    deviceProps: {adapters: [webgl2Adapter]},
+    deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
+    onDeviceInitialized: device => expect(device.type).toBe('webgl'),
     views: new GlobeView({resolution: 36, id: 'globe'}),
     viewState: viewState as any,
     layers: layers as any,
@@ -280,13 +282,19 @@ describe('a globe basemap above zoom 12', () => {
     ['a fill', FILL, 0],
     ['a fill-extrusion', EXTRUSION, 40]
   ] as const) {
+    // Two decks draw five views, each for five frames. On CI with SwiftShader, runs that passed
+    // took up to 55 s of the former 60 s limit.
     test(`draws ${name} across zoom 12 and back, reusing the shared tiles`, async () => {
       const ring = footprint(12.1);
       const extruded = styleLayer === EXTRUSION;
       const atGlobe = viewAt(12, pitch);
       const atMap = viewAt(12.1, pitch);
       const expectedGlobe = await renderReference(ring, extruded, atGlobe);
-      const expectedMap = await renderReference(ring, extruded, atMap);
+      // One deck draws both references: a new deck creates a new context and compiles the
+      // shaders again, which takes many seconds with SwiftShader on CI.
+      const toReferenceMap = nextFrame();
+      deck!.setProps({viewState: atMap as any});
+      const expectedMap = await toReferenceMap;
       cleanup();
 
       const fetched: string[] = [];
@@ -294,8 +302,7 @@ describe('a globe basemap above zoom 12', () => {
       const layer = () =>
         (deck as any).layerManager.getLayers().find((each: any) => each.id === 'basemap');
       const drawn = () =>
-        (deck as any).layerManager
-          .getLayers()
+        getStyleSubLayers<any>((deck as any).layerManager.getLayers())
           .filter((each: any) => each.id.endsWith('"building"'))
           .map((each: any) => each.props.parameters.cullMode);
       const hasPole = () =>
@@ -335,6 +342,6 @@ describe('a globe basemap above zoom 12', () => {
       expectSameExtent(globe, expectedGlobe);
       expectSameExtent(map, expectedMap);
       expectSameExtent(globeAgain, expectedGlobe);
-    }, 60_000);
+    }, 120_000);
   }
 });

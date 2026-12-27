@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {IconLayer} from '@deck.gl/layers';
+import {LabelIconLayer, patchIconShader} from './globe-horizon-extension';
+export {patchIconShader} from './globe-horizon-extension';
 import type {IconLayerProps} from '@deck.gl/layers';
 import type {Accessor, DefaultProps} from '@deck.gl/core';
 
@@ -37,16 +38,6 @@ const WGSL_PATCHES: [RegExp, string][] = [
   ]
 ];
 
-/** Applies `patches` to a shader source, throwing if one does not match: deck.gl changed it. */
-export function patchIconShader(source: string, patches: [RegExp, string][]): string {
-  return patches.reduce((patched, [pattern, replacement]) => {
-    if (!pattern.test(patched)) {
-      throw new Error(`StretchIconLayer: the IconLayer shader no longer matches ${pattern}`);
-    }
-    return patched.replace(pattern, replacement);
-  }, source);
-}
-
 /** The shader patches of {@link StretchIconLayer}, for tests. */
 export const STRETCH_ICON_SHADER_PATCHES = {glsl: GLSL_PATCHES, wgsl: WGSL_PATCHES};
 
@@ -58,7 +49,7 @@ const defaultProps: DefaultProps<StretchIconLayerProps> = {
  * An `IconLayer` whose icons can be drawn at another aspect ratio than their image's
  * (`getIconStretch`), as the parts of a stretched `icon-text-fit` icon are. WebGL and WebGPU.
  */
-export class StretchIconLayer<DataT = unknown, ExtraProps extends {} = {}> extends IconLayer<
+export class StretchIconLayer<DataT = unknown, ExtraProps extends {} = {}> extends LabelIconLayer<
   DataT,
   Required<Pick<StretchIconLayerProps<DataT>, 'getIconStretch'>> & ExtraProps
 > {

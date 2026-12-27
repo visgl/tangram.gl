@@ -7,7 +7,7 @@
 // Copyright (c) vis.gl contributors
 
 import {WebMercatorViewport, createIterable} from '@deck.gl/core';
-import {TextLayer, _MultiIconLayer as MultiIconLayer} from '@deck.gl/layers';
+import {TextLayer, _MultiIconLayer as MultiIconLayer, _TextBackgroundLayer as TextBackgroundLayer} from '@deck.gl/layers';
 import type {TextLayerProps} from '@deck.gl/layers';
 import type {
   Accessor,
@@ -17,9 +17,12 @@ import type {
   FilterContext
 } from '@deck.gl/core';
 import {Buffer} from '@luma.gl/core';
+import {buildBrowserFontAtlas, MAX_CANVAS_WIDTH} from '@luma.gl/engine/text/fonts';
 import type {Texture} from '@luma.gl/core';
+import {LabelBackgroundLayer, withGlobeHorizonWGSL} from './globe-horizon-extension';
 import {getLabelFontRenderer} from './label-font-renderer';
 import {SharedTextureSet} from './shared-texture';
+import {withShadowEnabled} from './shadow-props';
 
 /** `text-justify`: `auto` aligns the lines of a label by its text anchor, as `TextLayer` does. */
 export type LabelTextJustify = 'auto' | 'left' | 'center' | 'right';
@@ -43,7 +46,7 @@ type _LabelTextLayerProps<DataT> = {
   /**
    * Where each glyph of a label along a line is drawn in a viewport (see {@link LineGlyphPlacement}),
    * or null to draw the label straight, turned by `getAngle`. Null for every label draws them all
-   * straight. Its update trigger is `updateTriggers.getLineGlyphs`. WebGL only.
+   * straight. Its update trigger is `updateTriggers.getLineGlyphs`.
    */
   getLineGlyphs?: ((object: DataT, viewport: any) => Float32Array | null) | null;
   /**
@@ -162,6 +165,26 @@ function evaluate<DataT, T>(
     : accessor;
 }
 
+// A tile block keeps an anchor when a new layer takes ownership of its rows.
+// Neither a row nor a GPU texture is retained by the anchor.
+const labelAnchors = new WeakMap<object, object>();
+const anchorLayouts = new WeakMap<object, WeakMap<object, CachedLayout>>();
+const anchorDefinitions = new WeakMap<object, WeakMap<object, CachedIconDefs>>();
+
+/** Associate the current picking row with the persistent label anchor of its tile. */
+export function bindLabelAnchor(row: object, anchor: object): void {
+  labelAnchors.set(row, anchor);
+}
+
+function atlasEntries<T>(tables: WeakMap<object, WeakMap<object, T>>, atlas: object) {
+  let entries = tables.get(atlas);
+  if (!entries) {
+    entries = new WeakMap<object, T>();
+    tables.set(atlas, entries);
+  }
+  return entries;
+}
+
 /** A label's packed character definitions and the inputs they were made from. */
 type CachedIconDefs = {
   text: string;
@@ -214,14 +237,26 @@ export const LABEL_EDGE_DEVICE_PIXELS = 0.84;
  */
 const labelEdgeUniforms = {
   name: 'labelEdge',
+  source: /* wgsl */ `
+struct LabelEdgeUniforms {
+  distancePerAtlasPixel: f32,
+  foreshortening: f32,
+  capped: f32,
+  blur: f32,
+  blurCapped: f32,
+};
+@group(0) @binding(auto) var<uniform> labelEdge: LabelEdgeUniforms;
+`,
   fs: /* glsl */ `\
 layout(std140) uniform labelEdgeUniforms {
   float distancePerAtlasPixel;
   float foreshortening;
   float capped;
+  float blur;
+  float blurCapped;
 } labelEdge;
 `,
-  uniformTypes: {distancePerAtlasPixel: 'f32', foreshortening: 'f32', capped: 'f32'}
+  uniformTypes: {distancePerAtlasPixel: 'f32', foreshortening: 'f32', capped: 'f32', blur: 'f32', blurCapped: 'f32'}
 } as const;
 
 /** The cosine of 89 degrees: no label is foreshortened more, so the factor stays positive. */
@@ -308,14 +343,35 @@ if (sdf.enabled) {
       }
     }`;
 
+// The WGSL shader has one source for both stages. Replace only the SDF branch.
+const SDF_EDGES_WGSL = /if \(sdf.enabled != 0\) \{[\s\S]*?\}(?= else if \(inp.vColorMode)/;
+const LABEL_SDF_EDGES_WGSL = /* wgsl */ `
+if (sdf.enabled != 0) {
+    let distance = alpha;
+    let atlasPixel = inp.vTextureCoords * vec2<f32>(textureDimensions(iconsTexture));
+    let unpitched = ${LABEL_EDGE_DEVICE_PIXELS.toFixed(2)} * length(dpdx(atlasPixel)) * labelEdge.distancePerAtlasPixel;
+    let fillGamma = select(unpitched, min(sdf.gamma, unpitched), labelEdge.capped > 0.5) / labelEdge.foreshortening;
+    alpha = smoothstep(sdf.buffer - fillGamma, sdf.buffer + fillGamma, distance);
+    if (sdf.outlineBuffer > 0.0 && sdf.outlineBuffer < sdf.buffer) {
+      let limit = sdf.outlineBuffer - 4.0 / 255.0;
+      let edge = min(unpitched / labelEdge.foreshortening, max(sdf.gamma, limit));
+      var gamma = edge + labelEdge.blur / labelEdge.foreshortening;
+      if (labelEdge.blurCapped > 0.5) {
+        gamma = max(edge, min(gamma, limit));
+      }
+      color = sdf.outlineColor;
+      let outer = smoothstep(sdf.outlineBuffer - gamma, sdf.outlineBuffer + gamma, distance);
+      alpha = min(outer, 1.0 - smoothstep(sdf.buffer, sdf.buffer + 2.0 * gamma, distance));
+    }
+  }`;
+
 /**
  * The character layer of a `LabelTextLayer`. `TextLayer` packs, for every character of every
  * label, its place in the font atlas and its offset in the label, whenever the layer's data
  * changes. The packed values of each label are kept, and reused while its text, character offsets
  * and font atlas are the same, so the labels a layer held before are not packed again.
  *
- * On WebGL it antialiases glyph and halo edges as MapLibre GL JS (see `LABEL_SDF_EDGES`). The
- * WebGPU shader is `MultiIconLayer`'s.
+ * Both backends smooth glyph and halo edges as MapLibre GL JS does.
  */
 /** @internal Exported for tests. */
 export class LabelCharactersLayer extends MultiIconLayer<any> {
@@ -330,23 +386,53 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
     iconDefs?: WeakMap<object, CachedIconDefs>;
     /**
      * The view whose glyphs along lines the glyph attribute holds, and the `getLineGlyphKey` they
-     * were placed for (null when some rows were placed for another).
+     * were placed for (null when some rows were placed for another). `placements` is the label
+     * placement whose shown rows alone were placed (see `LabelPlacement.getVisibility`), or null when
+     * every row was.
      */
-    lineGlyphView?: {id: string; key: string | null};
+    lineGlyphView?: {id: string; key: string | null; placements: number | null};
+    /**
+     * With `lineGlyphView.placements`: 1 for each row whose glyphs were not placed at the key, as
+     * the placement hid it. A later placement at the same key places only those it shows.
+     */
+    lineGlyphSkipped?: Uint8Array | null;
     /** Glyphs along lines of the other views drawn, by view id, least recently drawn first. */
     lineGlyphViews?: Map<string, ViewLineGlyphs>;
     /** Counts the glyph attribute's updates, after which the other views' glyphs are placed again. */
     lineGlyphRevision?: number;
   };
 
-  /** Whether characters can be placed along lines: on WebGL, whose shader this layer extends. */
-  drawsLineGlyphs(): boolean {
-    return this.context.device.type !== 'webgpu';
-  }
-
-  /** Glyph and halo edges as MapLibre GL JS, then, on WebGL, glyphs along lines. */
   getShaders(): any {
     const iconShaders = super.getShaders();
+    if (this.context.device.type === 'webgpu') {
+      const {source} = iconShaders;
+      const clip = '@location(11) instanceClipRect: vec4<f32>,';
+      const turn = `pixelOffset = rotate_by_angle(pixelOffset, inp.instanceAngles) * instanceScale;
+  pixelOffset = pixelOffset + inp.instancePixelOffset;`;
+      const position = 'outp.position = pos;';
+      if (![clip, turn, position].every(part => source.includes(part))) {
+        throw new Error('LabelCharactersLayer: the WGSL text vertex shader has changed');
+      }
+      if (!SDF_EDGES_WGSL.test(iconShaders.source)) {
+        throw new Error(`${this.id}: MultiIconLayer WGSL distance field edges not found`);
+      }
+      return {
+        ...iconShaders,
+        modules: [...iconShaders.modules, labelEdgeUniforms],
+        // Location 12 is reserved for collision priorities.
+        source: withGlobeHorizonWGSL(source).replace(clip, `${clip}
+  @location(13) instanceLineGlyphs: vec4<f32>,
+  @location(14) instanceGlyphCentres: f32,`)
+          .replace(turn, `if (inp.instanceLineGlyphs.w > 0.5) {
+    pixelOffset.x -= inp.instanceGlyphCentres;
+    pixelOffset = rotate_by_angle(pixelOffset, inp.instanceLineGlyphs.z) * instanceScale +
+      inp.instanceLineGlyphs.xy;
+  } else {
+    ${turn}
+  }`)
+          .replace(position, `outp.position = select(pos, vec4<f32>(0.0, 0.0, 2.0, 1.0), inp.instanceLineGlyphs.w < -0.5);`).replace(SDF_EDGES_WGSL, LABEL_SDF_EDGES_WGSL)
+      };
+    }
     if (!SDF_EDGES.test(iconShaders.fs)) {
       throw new Error(`${this.id}: MultiIconLayer's signed distance field edges not found`);
     }
@@ -355,9 +441,6 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
       modules: [...iconShaders.modules, labelEdgeUniforms],
       fs: iconShaders.fs.replace(SDF_EDGES, LABEL_SDF_EDGES)
     };
-    if (!this.drawsLineGlyphs()) {
-      return shaders;
-    }
     const {vs} = shaders;
     if (!vs.includes(TURN_CHARACTER) || !vs.includes(HIDE_CHARACTER_BEFORE)) {
       throw new Error('LabelCharactersLayer: the text vertex shader has changed');
@@ -391,9 +474,6 @@ ${HIDE_CHARACTER_BEFORE}`
 
   initializeState(): void {
     super.initializeState();
-    if (!this.drawsLineGlyphs()) {
-      return;
-    }
     this.getAttributeManager()!.addInstanced({
       instanceLineGlyphs: {
         size: 4,
@@ -412,7 +492,7 @@ ${HIDE_CHARACTER_BEFORE}`
     super.updateState(params);
     const {props, oldProps} = params;
     const attributes = this.getAttributeManager();
-    if (attributes && this.drawsLineGlyphs()) {
+    if (attributes) {
       if (props.iconMapping !== oldProps.iconMapping) {
         attributes.invalidate('instanceGlyphCentres');
       }
@@ -435,7 +515,13 @@ ${HIDE_CHARACTER_BEFORE}`
     const foreshortening = getLabelForeshortening(this.context.viewport, this.props.billboard);
     const capped = (this.props as any).sdfEdgeCapped === false ? 0 : 1;
     this.setShaderModuleProps({
-      labelEdge: {distancePerAtlasPixel: 1 / radius, foreshortening, capped}
+      labelEdge: {
+        distancePerAtlasPixel: 1 / radius,
+        foreshortening,
+        capped,
+        blur: (this.props as any).textHaloBlurGamma ?? 0,
+        blurCapped: (this.props as any).textHaloBlurCapped === false ? 0 : 1
+      }
     });
     const {getLineGlyphs, getLineGlyphKey} = this.props as any;
     const attribute = this.getAttributeManager()?.attributes.instanceLineGlyphs;
@@ -446,11 +532,34 @@ ${HIDE_CHARACTER_BEFORE}`
       const held = this.state.lineGlyphView;
       let buffer: Buffer | null = null;
       if (!held || held.id === id) {
-        if (held?.key !== key) {
-          this.state.lineGlyphView = {id, key};
-          this.fillLineGlyphs(attribute, 0, Infinity);
+        // Only the rows the label placement shows are placed again: the others are not drawn, and
+        // are placed when a placement shows them. MapLibre GL JS also places only the shown labels
+        // along their lines at each frame.
+        const visibility = this.getLineGlyphVisibility();
+        if (!held || held.key !== key) {
+          // Another step: the shown rows are placed, the hidden ones are marked to place later.
+          const skipped = visibility ? new Uint8Array(this.getNumLineGlyphRows()) : null;
+          this.state.lineGlyphView = {id, key, placements: visibility?.placements ?? null};
+          this.state.lineGlyphSkipped = skipped;
+          this.fillLineGlyphs(attribute, 0, Infinity, undefined, visibility?.values, skipped);
           (attribute as any).updateSubBuffer({startOffset: 0, endOffset: attribute.value.length});
           LINE_GLYPH_ATTRIBUTE_STATS.refreshes++;
+        } else if (held.placements !== null && held.placements !== visibility?.placements) {
+          // Another placement at the same step: only the rows it shows that were hidden at the
+          // last step's placement are placed. Without any, the attribute stays as it is.
+          held.placements = visibility?.placements ?? null;
+          const skipped = this.state.lineGlyphSkipped;
+          const filled =
+            visibility && skipped
+              ? this.fillLineGlyphs(attribute, 0, Infinity, undefined, visibility.values, skipped, true)
+              : this.fillLineGlyphs(attribute, 0, Infinity);
+          if (!visibility) {
+            this.state.lineGlyphSkipped = null;
+          }
+          if (filled) {
+            (attribute as any).updateSubBuffer({startOffset: 0, endOffset: attribute.value.length});
+            LINE_GLYPH_ATTRIBUTE_STATS.refreshes++;
+          }
         }
         buffer = attribute.getBuffer();
       } else {
@@ -458,10 +567,27 @@ ${HIDE_CHARACTER_BEFORE}`
       }
       // With one view, the attribute stays bound; with more, each view binds its own glyphs.
       if (this.state.lineGlyphViews?.size && buffer) {
-        this.state.model?.setAttributes({instanceLineGlyphs: buffer});
+        for (const model of this.getModels()) {
+          model.setAttributes({instanceLineGlyphs: buffer});
+        }
       }
     }
+    // deck.gl sets the glyph count on the outline model only. The WebGPU fill pass
+    // must draw the same glyphs, including when the text changes.
+    this.state.fillModel?.setInstanceCount(this.state.model!.instanceCount);
     super.draw(params);
+  }
+
+  /**
+   * The text visibility of this layer's label placement in the current viewport, when its
+   * characters are hidden by it; null otherwise, and in picking passes.
+   */
+  getLineGlyphVisibility(): {values: Uint8Array; placements: number} | null {
+    const {labelPlacement, placementPart} = this.props as any;
+    if (!labelPlacement || placementPart || !this.context.viewport) {
+      return null;
+    }
+    return labelPlacement.getVisibility(this.context.viewport);
   }
 
   /**
@@ -540,34 +666,57 @@ ${HIDE_CHARACTER_BEFORE}`
     const held = this.state.lineGlyphView;
     // Rows left as they were hold the glyphs of the view and key the attribute held.
     const allRows = startRow <= 0 && !Number.isFinite(endRow);
-    this.state.lineGlyphView = {
-      id,
-      key: allRows || (held?.id === id && held.key === key) ? key : null
-    };
+    const kept = held?.id === id && held.key === key && held.placements === null;
+    this.state.lineGlyphView = {id, key: allRows || kept ? key : null, placements: null};
+    this.state.lineGlyphSkipped = null;
     this.fillLineGlyphs(attribute, startRow, endRow);
   }
 
   /**
    * Writes the `getLineGlyphs` values of rows `startRow` to `endRow` at the current viewport, into
-   * `output`, laid out as the attribute: by default, its value.
+   * `output`, laid out as the attribute: by default, its value. With `visibility`, a label
+   * placement's values, rows whose text it hides are left as they are, and marked in `skipped`;
+   * with `onlySkipped`, only the marked rows it shows are written. Returns the rows written.
    */
   fillLineGlyphs(
     attribute: Attribute,
     startRow: number,
     endRow: number,
-    output = attribute.value as Float32Array
-  ): void {
-    const {data, getIcon, getLineGlyphs} = this.props as any;
+    output = attribute.value as Float32Array,
+    visibility?: Uint8Array,
+    skipped?: Uint8Array | null,
+    onlySkipped = false
+  ): number {
+    const {data, getIcon, getLineGlyphs, getPlacementSlot} = this.props as any;
+    const getSlot = visibility && typeof getPlacementSlot === 'function' ? getPlacementSlot : null;
     const {viewport} = this.context;
     const {iterable, objectInfo} = createIterable(data, startRow, endRow);
+    let filled = 0;
     for (const object of iterable) {
       objectInfo.index++;
+      const row = objectInfo.index;
+      if (onlySkipped && !skipped?.[row]) {
+        continue;
+      }
       // A row's characters, as `TextLayer` counts them; a row left out of this layer has none.
-      const start = attribute.getVertexOffset(objectInfo.index);
-      const end = attribute.getVertexOffset(objectInfo.index + 1);
+      const start = attribute.getVertexOffset(row);
+      const end = attribute.getVertexOffset(row + 1);
       if (end <= start || !getIcon(object, objectInfo)) {
         continue;
       }
+      if (getSlot) {
+        const slot = getSlot(object, objectInfo);
+        if (slot >= 0 && !visibility![slot * 4]) {
+          if (skipped && row < skipped.length) {
+            skipped[row] = 1;
+          }
+          continue;
+        }
+      }
+      if (skipped && row < skipped.length) {
+        skipped[row] = 0;
+      }
+      filled++;
       const glyphs = getLineGlyphs(object, viewport) as Float32Array | null;
       if (glyphs && glyphs.length === end - start) {
         output.set(glyphs, start);
@@ -577,6 +726,20 @@ ${HIDE_CHARACTER_BEFORE}`
       LINE_GLYPH_ATTRIBUTE_STATS.fills++;
       LINE_GLYPH_ATTRIBUTE_STATS.bytes += (end - start) * 4;
     }
+    return filled;
+  }
+
+  /** The number of rows (labels) in `data`. */
+  getNumLineGlyphRows(): number {
+    const {data} = this.props as any;
+    if (Array.isArray(data)) {
+      return data.length;
+    }
+    let count = 0;
+    for (const _ of createIterable(data).iterable) {
+      count++;
+    }
+    return count;
   }
 
   /**
@@ -632,11 +795,20 @@ ${HIDE_CHARACTER_BEFORE}`
         continue;
       }
       const isObject = object && typeof object === 'object';
-      let entry = isObject ? cache.get(object as object) : undefined;
+      // The mapping contains every glyph metric. The texture can change when a layer
+      // is removed and restored with the same mapping.
+      const anchor =
+        isObject && iconMapping && typeof iconMapping === 'object'
+          ? labelAnchors.get(object as object)
+          : undefined;
+      const entries = anchor ? atlasEntries(anchorDefinitions, iconMapping) : cache;
+      const key = anchor || (object as object);
+      const texture = anchor ? undefined : iconAtlas;
+      let entry = isObject ? entries.get(key) : undefined;
       if (
         !entry ||
         entry.text !== text ||
-        entry.iconAtlas !== iconAtlas ||
+        entry.iconAtlas !== texture ||
         entry.iconMapping !== iconMapping ||
         !isSameNumbers(entry.offsets, offsets)
       ) {
@@ -650,9 +822,9 @@ ${HIDE_CHARACTER_BEFORE}`
           def[6] = 1;
           defs.set(def, j * size);
         });
-        entry = {text, offsets: offsets.slice(), iconAtlas, iconMapping, defs};
+        entry = {text, offsets: offsets.slice(), iconAtlas: texture, iconMapping, defs};
         if (isObject) {
-          cache.set(object as object, entry);
+          entries.set(key, entry);
         }
       }
       output.set(entry.defs, i);
@@ -676,6 +848,26 @@ function getViewId(viewport: any): string {
 function setConstant(attribute: Attribute): void {
   (attribute as any).constant = true;
   attribute.value = new Float32Array(attribute.size);
+}
+
+/**
+ * Atlas pixels to reserve around each glyph, as deck.gl's `FontAtlasManager` reserves them for a
+ * custom font renderer: a signed distance field reaches `radius * (1 - cutoff)` pixels beyond the
+ * glyph edge, capped so that the widest TinySDF bitmap (`fontSize + 5 * padding`) fits the atlas.
+ */
+function getGlyphPadding({
+  sdf,
+  buffer,
+  radius,
+  cutoff,
+  fontSize
+}: Required<NonNullable<TextLayerProps['fontSettings']>>): number {
+  if (!sdf) {
+    return buffer;
+  }
+  const fieldPadding = Math.ceil(radius * (1 - cutoff));
+  const maxPadding = Math.floor((MAX_CANVAS_WIDTH - fontSize) / 5);
+  return Math.max(buffer, Math.min(fieldPadding, maxPadding));
 }
 
 /**
@@ -720,6 +912,29 @@ export class LabelTextLayer<DataT = any, ExtraPropsT extends {} = {}> extends Te
     const manager = this.state.fontAtlasManager as any;
     const getKey = manager._getKey.bind(manager);
     manager._getKey = () => `${getKey()} ${LABEL_ATLAS_KEY}`;
+    // deck.gl reuses the shared atlas until a new character arrives. On growth, pack the
+    // complete set in order. A luma.gl cache key would keep the old slots in tile arrival order.
+    manager._generateFontAtlas = (added: Set<string>, previous?: {mapping: object}) => {
+      const characterSet = [...Object.keys(previous?.mapping ?? {}), ...added].sort();
+      // Reserve the glyph padding that deck.gl reserves for a custom font renderer, so that label
+      // atlases keep the outline range of the distance field and match `TextLayer` atlases.
+      const settings = {...manager.props, characterSet, buffer: getGlyphPadding(manager.props)};
+      const {pages, ...atlas} = buildBrowserFontAtlas({
+        settings,
+        renderSettings: {
+          mode: settings.sdf ? 'sdf' : 'bitmap',
+          threshold: settings.cutoff,
+          smoothing: settings.smoothing
+        },
+        createRenderer: () => manager._getFontRenderer(settings)
+      });
+      const source = pages[0] as HTMLCanvasElement | OffscreenCanvas;
+      const data = document.createElement('canvas');
+      data.width = source.width;
+      data.height = source.height;
+      data.getContext('2d')!.drawImage(source, 0, 0);
+      return {...atlas, data};
+    };
   }
 
   renderLayers(): any {
@@ -742,6 +957,9 @@ export class LabelTextLayer<DataT = any, ExtraPropsT extends {} = {}> extends Te
 
   /** Its characters are drawn by a `LabelCharactersLayer`. */
   getSubLayerClass(subLayerId: string, DefaultLayerClass: any): any {
+    if (subLayerId === 'background' && DefaultLayerClass === TextBackgroundLayer) {
+      return super.getSubLayerClass(subLayerId, LabelBackgroundLayer);
+    }
     if (subLayerId === 'characters' && DefaultLayerClass === MultiIconLayer) {
       return super.getSubLayerClass(subLayerId, LabelCharactersLayer);
     }
@@ -753,7 +971,7 @@ export class LabelTextLayer<DataT = any, ExtraPropsT extends {} = {}> extends Te
    * placement slot (see `LabelPlacementExtension`).
    */
   getSubLayerProps(sublayerProps: any = {}): any {
-    const props = super.getSubLayerProps(sublayerProps);
+    const props = withShadowEnabled(super.getSubLayerProps(sublayerProps), this);
     if (sublayerProps.id === 'characters') {
       if (this.state.atlasTexture) {
         props.iconAtlas = this.state.atlasTexture;
@@ -864,8 +1082,10 @@ Object.defineProperty(LabelTextLayer.prototype, 'transformParagraph', {
     const justify = evaluate(getTextJustify, object, objectInfo);
     const anchor = evaluate(getTextAnchor, object, objectInfo);
     const {atlas} = this.state.fontAtlasManager;
-    let cache = this.state.layouts;
-    const cached = object && typeof object === 'object' ? cache?.get(object) : undefined;
+    const key = object && typeof object === 'object' ? object : undefined;
+    const identity = key && atlas && labelAnchors.get(key);
+    const cache = identity && atlas ? atlasEntries(anchorLayouts, atlas) : this.state.layouts;
+    const cached = key ? cache?.get(identity || key) : undefined;
     if (
       cached &&
       cached.text === text &&
@@ -891,12 +1111,9 @@ Object.defineProperty(LabelTextLayer.prototype, 'transformParagraph', {
         anchorPosition
       );
     }
-    if (object && typeof object === 'object') {
-      if (!cache) {
-        cache = new WeakMap();
-        this.state.layouts = cache;
-      }
-      cache.set(object, {
+    if (key) {
+      const entries = cache || (this.state.layouts = new WeakMap());
+      entries.set(identity || key, {
         text,
         letterSpacing,
         justify,

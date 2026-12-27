@@ -55,6 +55,10 @@ type HeatmapKernelProps = {intensity: number};
 
 const heatmapKernelUniforms = {
   name: 'heatmapKernel',
+  source: /* wgsl */ `
+struct HeatmapKernelUniforms { intensity: f32 };
+@group(0) @binding(auto) var<uniform> heatmapKernel: HeatmapKernelUniforms;
+`,
   vs: kernelUniformBlock,
   fs: kernelUniformBlock,
   uniformTypes: {intensity: 'f32'}
@@ -117,6 +121,49 @@ void main(void) {
 }
 `;
 
+const kernelWGSL = /* wgsl */ `
+struct Attributes {
+  @location(0) positions: vec3<f32>,
+  @location(1) instancePositions: vec3<f32>,
+  @location(2) instancePositions64Low: vec3<f32>,
+  @location(3) instanceWeights: f32,
+  @location(4) instanceRadius: f32,
+};
+
+struct Varyings {
+  @builtin(position) position: vec4<f32>,
+  @location(0) extrude: vec2<f32>,
+  @location(1) weight: f32,
+};
+
+const GAUSS_COEF = 0.3989422804014327;
+const ZERO = 1.0 / 255.0 / 16.0;
+
+@vertex
+fn vertexMain(attributes: Attributes) -> Varyings {
+  var result: Varyings;
+  let peak = attributes.instanceWeights * heatmapKernel.intensity * GAUSS_COEF;
+  if (peak <= ZERO || attributes.instanceRadius <= 0.0) {
+    result.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    return result;
+  }
+  result.weight = attributes.instanceWeights;
+  result.extrude = sqrt(-2.0 * log(ZERO / peak)) / 3.0 * attributes.positions.xy;
+  let offset = vec3<f32>(project_pixel_size_vec2(result.extrude * attributes.instanceRadius), 0.0);
+  result.position = project_position_to_clipspace_and_commonspace(
+    attributes.instancePositions, attributes.instancePositions64Low, offset
+  ).clipPosition;
+  return result;
+}
+
+@fragment
+fn fragmentMain(input: Varyings) -> @location(0) vec4<f32> {
+  let d = -4.5 * dot(input.extrude, input.extrude);
+  let density = input.weight * heatmapKernel.intensity * GAUSS_COEF * exp(d);
+  return vec4<f32>(density, 1.0, 1.0, 1.0);
+}
+`;
+
 const compositeUniformBlock = /* glsl */ `\
 layout(std140) uniform heatmapColorUniforms {
   float opacity;
@@ -127,6 +174,10 @@ type HeatmapColorProps = {opacity: number};
 
 const heatmapColorUniforms = {
   name: 'heatmapColor',
+  source: /* wgsl */ `
+struct HeatmapColorUniforms { opacity: f32 };
+@group(0) @binding(auto) var<uniform> heatmapColor: HeatmapColorUniforms;
+`,
   vs: compositeUniformBlock,
   fs: compositeUniformBlock,
   uniformTypes: {opacity: 'f32'}
@@ -161,6 +212,32 @@ out vec4 fragColor;
 void main(void) {
   float density = texture(densityTexture, vTexCoord).r;
   fragColor = texture(colorRamp, vec2(density, 0.5)) * heatmapColor.opacity;
+}
+`;
+
+const compositeWGSL = /* wgsl */ `
+@group(0) @binding(auto) var densityTexture: texture_2d<f32>;
+@group(0) @binding(auto) var densityTextureSampler: sampler;
+@group(0) @binding(auto) var colorRamp: texture_2d<f32>;
+@group(0) @binding(auto) var colorRampSampler: sampler;
+
+struct Varyings {
+  @builtin(position) position: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vertexMain(@location(0) positions: vec2<f32>) -> Varyings {
+  var result: Varyings;
+  result.position = vec4<f32>(positions, 0.0, 1.0);
+  result.uv = positions * vec2<f32>(0.5, -0.5) + 0.5;
+  return result;
+}
+
+@fragment
+fn fragmentMain(input: Varyings) -> @location(0) vec4<f32> {
+  let density = textureSample(densityTexture, densityTextureSampler, input.uv).r;
+  return textureSample(colorRamp, colorRampSampler, vec2<f32>(density, 0.5)) * heatmapColor.opacity;
 }
 `;
 
@@ -216,8 +293,7 @@ type DensityTarget = {framebuffer: Framebuffer; texture: Texture};
  * Draws a `heatmap` style layer as MapLibre GL JS does: each point adds a Gaussian kernel to a
  * density texture a quarter of the drawing buffer's size, with additive blending, and the density
  * is then colored by `heatmap-color` over the whole view. Kernels are on the map plane: on a globe
- * they lie on the sphere, and in a projected view on the plane of the view's projection. WebGL
- * only; on WebGPU the layer draws nothing.
+ * they lie on the sphere, and in a projected view on the plane of the view's projection.
  */
 export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
   Required<BasemapHeatmapLayerProps<DataT>> & LayerProps
@@ -242,6 +318,7 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
 
   getShaders() {
     return super.getShaders({
+      source: kernelWGSL,
       vs: kernelVs,
       fs: kernelFs,
       modules: [project32, heatmapKernelUniforms]
@@ -251,9 +328,6 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
   initializeState(): void {
     const {device} = this.context;
     this.state = {densityTargets: new Map(), densityFormat: 'rgba16float'};
-    if (device.type === 'webgpu') {
-      return;
-    }
     // MapLibre GL JS accumulates the density in half floats.
     if (!device.isTextureFormatRenderable('rgba16float')) {
       log.warn(
@@ -275,6 +349,7 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
     this.state.model = this.getKernelModel();
     this.state.compositeModel = new Model(device, {
       id: `${this.props.id}-color`,
+      source: compositeWGSL,
       vs: compositeVs,
       fs: compositeFs,
       modules: [heatmapColorUniforms],
@@ -364,7 +439,13 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
           addressModeV: 'clamp-to-edge'
         }
       });
-      const framebuffer = device.createFramebuffer({width, height, colorAttachments: [texture]});
+      const framebuffer = device.createFramebuffer({
+        width,
+        height,
+        colorAttachments: [texture],
+        // Match the WebGPU pipeline's default depth format.
+        depthStencilAttachment: device.type === 'webgpu' ? 'depth24plus' : null
+      });
       target = {framebuffer, texture};
       this.state.densityTargets.set(key, target);
     }
@@ -391,8 +472,10 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
     model.setInstanceCount(instanceCount);
     // deck.gl gives the layer's models the layer's parameters before each draw.
     model.setParameters(KERNEL_PARAMETERS);
-    // The density is drawn in a render pass of its own; on WebGL the current pass resumes after it.
-    const densityPass = device.beginRenderPass({
+    // WebGPU cannot open a second pass on the encoder of the active deck.gl pass.
+    // Submit the density commands first so that the composite can sample their result.
+    const encoder = device.type === 'webgpu' ? device.createCommandEncoder() : null;
+    const densityPass = (encoder ?? device).beginRenderPass({
       id: `${this.props.id}-density`,
       framebuffer: target.framebuffer,
       parameters: {viewport: [0, 0, width, height]},
@@ -404,6 +487,10 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
       model.draw(densityPass);
     } finally {
       densityPass.end();
+    }
+
+    if (encoder) {
+      device.submit(encoder.finish());
     }
 
     compositeModel.shaderInputs.setProps({heatmapColor: {opacity}});

@@ -3,10 +3,14 @@
 // Copyright (c) vis.gl contributors
 
 import {Deck, OrthographicView} from '@deck.gl/core';
+import {Texture} from '@luma.gl/core';
+import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test} from 'vitest';
 import {getBasemapLayers} from '../src/index';
 
+declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
+const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
 const SIZE = 128;
 
 let deck: Deck<any> | null = null;
@@ -34,7 +38,7 @@ function rasterTile(paint: Record<string, unknown>, image: HTMLCanvasElement, in
   const rasterLayer: any = layers.find(layer => layer.id === 'test-imagery');
   const half = SIZE / 2;
   // As in `TileLayer.renderLayers`, the tile receives the layer's props and its sublayer props.
-  rasterLayer.context = {device: {type: 'webgl'}};
+  rasterLayer.context = {device: {type: deviceType}};
   return rasterLayer.props.renderSubLayers({
     ...rasterLayer.props,
     ...rasterLayer.getSubLayerProps({id: 'tile'}),
@@ -59,7 +63,8 @@ function render(layers: unknown[]) {
       width: SIZE,
       height: SIZE,
       useDevicePixels: false,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType === 'webgpu' ? 'webgpu' : 'webgl'),
       views: new OrthographicView({id: 'flat'}),
       initialViewState: {target: [0, 0, 0], zoom: 0},
       layers: layers as any,
@@ -155,6 +160,39 @@ describe('raster-fade-duration in the browser', () => {
 
   test('at the end of the fade, the tile is drawn alone', async () => {
     expectColor(center(await render([fadingTile(DURATION, true)])), TILE);
+  });
+
+  test('after the fade, the tile lets go of its parent image without an error', async () => {
+    // What `RasterFadeTileLayer` gives a tile's layer when its fade ends. The image is not `null`:
+    // deck.gl's `image` prop type fails on `null` after an image, and the layer keeps drawing
+    // with its old props.
+    const tile = fadingTile(DURATION, true);
+    await render([tile]);
+    const [before] = (deck as any).layerManager.getLayers();
+    const ancestorTexture = before.props.rasterFadeParentImage;
+    expect(ancestorTexture).toBeInstanceOf(Texture);
+    expect(ancestorTexture.destroyed).toBe(false);
+    const errors: unknown[] = [];
+    const released = (deck as any).device.createTexture({width: 1, height: 1});
+    try {
+      await new Promise<void>(resolve => {
+        deck!.setProps({
+          onError: error => {
+            errors.push(error);
+          },
+          onAfterRender: () => resolve(),
+          layers: [
+            tile.clone({rasterFade: {start: 1000, parent: null}, rasterFadeParentImage: released})
+          ]
+        });
+      });
+      expect(errors).toEqual([]);
+      const [drawn] = (deck as any).layerManager.getLayers();
+      expect(drawn.internalState.propsInTransition.rasterFade.parent).toBeNull();
+      expect(ancestorTexture.destroyed).toBe(true);
+    } finally {
+      released.destroy();
+    }
   });
 
   test('a tile without a parent fades in from transparent', async () => {

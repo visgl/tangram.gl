@@ -2,57 +2,33 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {sharedTile2DDeckAdapter} from '@deck.gl-community/geo-layers';
-import type {Viewport} from '@deck.gl/core';
-import {TileLayer, Tileset2D} from '@deck.gl/geo-layers';
+import type {FilterContext, Viewport} from '@deck.gl/core';
+import type {Tileset2DAdapter} from '@loaders.gl/tiles/tileset-2d';
+import {tile2DDeckAdapter, TileLayer, _Tileset2D as Tileset2D} from '@deck.gl/geo-layers';
 import {
   DEFAULT_MAX_STRETCH,
   getProjectedTileIndices,
   getProjectedTileZoom
 } from './projected-tile-selection';
 import {isProjectedViewport} from './projected-viewport';
+import {getTerrainFilterContext} from './terrain-culling';
 import {type SourceTileBounds, filterTileIndicesByBounds} from './source-tiles';
 
-type DeckAdapter = typeof sharedTile2DDeckAdapter;
-type TraversalContext = Parameters<DeckAdapter['getTileIndices']>[0];
-type TileContext = Parameters<DeckAdapter['getTileBoundingBox']>[0];
-type TileIndex = ReturnType<DeckAdapter['getTileIndices']>[number];
-
-function createBasemapTilesetAdapter(maxStretch: number, tileBounds: SourceTileBounds | null) {
-  /** The tiles that cover the view, before the source's `bounds` are applied. */
-  function getViewTileIndices(
-    context: Omit<TraversalContext, 'viewState'> & {viewState: unknown}
-  ): TileIndex[] {
-    const viewport = context.viewState as Viewport;
-    if (!isProjectedViewport(viewport)) {
-      return sharedTile2DDeckAdapter.getTileIndices({...context, viewState: viewport});
-    }
-    const z = getProjectedTileZoom(viewport, context);
-    return z === null
-      ? []
-      : getProjectedTileIndices(viewport, {
-          z,
-          extent: context.extent,
-          minZoom: context.minZoom,
-          maxZoom: context.maxZoom,
-          maxStretch
-        });
-  }
-
+function createBasemapTilesetAdapter(
+  maxStretch: number,
+  tileBounds: SourceTileBounds | null
+): Tileset2DAdapter<Viewport> {
   return {
-    getTileIndices(
-      context: Omit<TraversalContext, 'viewState'> & {viewState: unknown}
-    ): TileIndex[] {
-      return filterTileIndicesByBounds(getViewTileIndices(context), tileBounds);
-    },
-    getTileBoundingBox(
-      context: Omit<TileContext, 'viewState'> & {viewState: unknown},
-      index: TileIndex
-    ) {
-      return sharedTile2DDeckAdapter.getTileBoundingBox(
-        {...context, viewState: context.viewState as Viewport},
-        index
-      );
+    ...tile2DDeckAdapter,
+    getTileIndices(context) {
+      const {viewState, extent, minZoom, maxZoom} = context;
+      if (!isProjectedViewport(viewState)) {
+        return filterTileIndicesByBounds(tile2DDeckAdapter.getTileIndices(context), tileBounds);
+      }
+      const z = getProjectedTileZoom(viewState, context);
+      if (z === null) return [];
+      const indices = getProjectedTileIndices(viewState, {z, extent, minZoom, maxZoom, maxStretch});
+      return filterTileIndicesByBounds(indices, tileBounds);
     }
   };
 }
@@ -100,6 +76,9 @@ export function getBasemapTilesetAdapter(
 /** `getBasemapTilesetAdapter` with the default stretch limit. */
 export const basemapTilesetAdapter = getBasemapTilesetAdapter();
 
+/** Default traversal for layers that own their DEM or flat tiles. */
+export const demAdapter = basemapTilesetAdapter;
+
 /**
  * A deck.gl `Tileset2D` that also selects Web Mercator tiles in a projected view. Pass it to a
  * `TileLayer` as `TilesetClass`. In other views it selects as `Tileset2D` does. With a
@@ -111,9 +90,12 @@ export class ProjectedTileset2D<DataT = any, ViewStateT = Viewport> extends Tile
 > {
   private selectionViewport: Viewport | null = null;
 
-  getTileIndices(options: Parameters<Tileset2D<DataT, ViewStateT>['getTileIndices']>[0]) {
-    const {tileBounds} = this.opts as {tileBounds?: SourceTileBounds | null};
-    return filterTileIndicesByBounds(this.getViewTileIndices(options), tileBounds);
+  getTileIndices(
+    options: Parameters<Tileset2D<DataT, ViewStateT>['getTileIndices']>[0]
+  ): ReturnType<Tileset2D<DataT, ViewStateT>['getTileIndices']> {
+    const {tileBounds, hidden} = this.opts as {tileBounds?: SourceTileBounds | null; hidden?: boolean};
+    // A hidden layer selects no tile, so none loads or draws. The cache keeps the loaded tiles.
+    return filterTileIndicesByBounds(hidden ? [] : this.getViewTileIndices(options), tileBounds);
   }
 
   /** The tiles that cover the view, before the `tileBounds` are applied. */
@@ -164,20 +146,29 @@ export class ProjectedTileset2D<DataT = any, ViewStateT = Viewport> extends Tile
  */
 export class ProjectedTileLayer<DataT = any, ExtraPropsT extends {} = {}> extends TileLayer<
   DataT,
-  ExtraPropsT & {maxStretch?: number; tileBounds?: SourceTileBounds | null}
+  ExtraPropsT & {maxStretch?: number; tileBounds?: SourceTileBounds | null; hidden?: boolean}
 > {
   static layerName = 'ProjectedTileLayer';
   static defaultProps = {
     TilesetClass: ProjectedTileset2D,
     maxStretch: DEFAULT_MAX_STRETCH,
-    tileBounds: null
+    tileBounds: null,
+    // A hidden layer selects no tiles, but keeps its tileset, its cache and its tile sublayers.
+    // A style layer outside its `minzoom`/`maxzoom` is hidden, not removed: a removed tile layer
+    // loses its tileset, and loads and builds all its tiles again when the zoom comes back.
+    hidden: false
   };
 
   _getTilesetOptions() {
     return {
       ...super._getTilesetOptions(),
       maxStretch: this.props.maxStretch,
-      tileBounds: this.props.tileBounds
+      tileBounds: this.props.tileBounds,
+      hidden: this.props.hidden
     };
+  }
+
+  filterSubLayer(context: FilterContext): boolean {
+    return super.filterSubLayer(getTerrainFilterContext(context));
   }
 }

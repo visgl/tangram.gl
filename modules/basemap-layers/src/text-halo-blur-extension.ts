@@ -86,8 +86,8 @@ type TextHaloBlurExtensionProps = {
  * fades over `textHaloBlurGamma` more distance on each side, beyond its own antialiasing of 0.84
  * device pixels (see `LabelCharactersLayer`), as MapLibre's. Labels that lie on a pitched map fade
  * over 1 / cos(pitch) times that distance, blur and antialiasing alike, as MapLibre's (see
- * `getLabelForeshortening`). The glyphs stay as sharp as without the extension. WebGL only; on
- * WebGPU the halo draws without blur.
+ * `getLabelForeshortening`). The glyphs stay as sharp as without the extension. On WebGPU,
+ * LabelCharactersLayer reads these props directly in its edge shader.
  */
 export class TextHaloBlurExtension extends LayerExtension {
   static extensionName = 'TextHaloBlurExtension';

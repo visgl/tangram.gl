@@ -111,8 +111,9 @@ describe('data-driven paint properties', () => {
       7.6
     );
 
-    expect(sublayer.props.updateTriggers.getLineWidth).toBe(7.5);
-    expect(sublayer.props.updateTriggers.getLineColor).toBeUndefined();
+    // The zoom step, then the style values of the properties: no zoom step for the color.
+    expect(sublayer.props.updateTriggers.getLineWidth).toMatch(/^7\.5\|/);
+    expect(sublayer.props.updateTriggers.getLineColor).toMatch(/^\|/);
     // Evaluated at the zoom step: 2 + (10 - 2) * (7.5 - 5) / 5.
     expect(sublayer.props.getLineWidth(features[0])).toBeCloseTo(6, 6);
   });

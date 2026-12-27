@@ -144,3 +144,15 @@ test('an explicitly hosted worker can still use only the legacy broker', async (
         scene.destroyWorkers();
     }
 });
+
+test('a scene without a worker URL or a global Tangram reports the missing URL', () => {
+    vi.stubGlobal('Tangram', undefined);
+    const scene = Object.assign(Scene.create({}, {numWorkers: 1}),
+        {portable_rendering: true, external_scripts: []});
+    try {
+        expect(() => scene.makeWorkers()).toThrow('Scene has no worker URL');
+    } finally {
+        scene.destroyWorkers();
+        vi.unstubAllGlobals();
+    }
+});

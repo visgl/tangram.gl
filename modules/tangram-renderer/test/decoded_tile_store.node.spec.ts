@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {expect, test, vi} from 'vitest';
-import {Tileset2D} from '@loaders.gl/tiles';
+import {Tileset2D} from '@loaders.gl/tiles/tileset-2d';
 import DecodedTileStore from '../src/sources/decoded_tile_store';
 
 /** Deterministic completion for cancellation and source-revision races. */
@@ -137,7 +137,7 @@ test('published loaders.gl and Tangram share one XYZ acquisition but retain diff
     const first = store.acquireTile({source, key: '0/0/0', load: tangramLoad}), second = store.acquireTile({source, key: '0/0/0', load: tangramLoad});
     const header = loaders.getTile({x: 0, y: 0, z: 0}, true);
     expect(loaders.getTile({x: 0, y: 0, z: 0}, true)).toBe(header);
-    await Promise.all([first.promise, second.promise, header.data]);
+    await Promise.all([first.promise, second.promise, header.whenReady()]);
     expect(tangramLoad).toHaveBeenCalledOnce(); expect(loadersLoad).toHaveBeenCalledOnce();
     first.release(); expect(second.isActive()).toBe(true); second.release();
     expect(store.getStatistics().readyTiles).toBe(0);
@@ -268,6 +268,6 @@ test('the published loaders.gl tileset and Tangram independently enforce the sam
             tangramPending[index].resolve(index); loadersPending[index].resolve(index);
         }
         expect(await Promise.all(leases.map(lease => lease.promise))).toEqual([0, 1, 2]);
-        expect(await Promise.all(headers.map(header => header.data))).toEqual([0, 1, 2]);
+        expect(await Promise.all(headers.map(header => header.whenReady()))).toEqual([0, 1, 2]);
     } finally { store.finalize(); loaders.finalize(); }
 });

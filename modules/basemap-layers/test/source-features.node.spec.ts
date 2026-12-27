@@ -18,8 +18,8 @@ function point(layerName: string | null, coordinates: number[], props = {}, id?:
   };
 }
 
-function tile(x: number, y: number, z: number, content: unknown, isLoaded = true): QueriedTile {
-  return {index: {x, y, z}, isLoaded, content};
+function tile(x: number, y: number, z: number, content: unknown, contentReady = true): QueriedTile {
+  return {index: {x, y, z}, contentReady, content};
 }
 
 describe('querySourceFeaturesInTiles', () => {

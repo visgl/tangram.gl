@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {describe, expect, test} from 'vitest';
+import {getStyleSubLayers} from './geometry-layers';
 import {getBasemapLayers, getGlobeBaseLayers} from '../src/index.ts';
 import {
   type BasemapFeatureState,
@@ -108,7 +109,7 @@ function render(tileLayer: any, state?: any) {
     }
   };
   tileLayer.state.tileLayers.clear();
-  const layers: any[] = tileLayer.renderLayers();
+  const layers: any[] = getStyleSubLayers(tileLayer.renderLayers());
   return {state: tileLayer.state, layers: new Map(layers.map(layer => [layer.id, layer]))};
 }
 

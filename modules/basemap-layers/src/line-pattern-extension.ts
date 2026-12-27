@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import type {ShaderPlugin} from '@luma.gl/shaders';
 import {LayerExtension} from '@deck.gl/core';
-import type {CompositeLayer, Layer} from '@deck.gl/core';
+import type {Layer} from '@deck.gl/core';
 import {createSegmentAttributeUpdate} from './line-metrics';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
@@ -35,6 +36,67 @@ in float linePattern_distance;
 in float linePattern_across;
 `;
 
+const linePatternWGSL: ShaderPlugin = {
+  name: SHADER_MODULE_NAME,
+  module: {
+    name: SHADER_MODULE_NAME,
+    uniformTypes: {textureSize: 'vec2<f32>', pixelsPerUnit: 'f32'},
+    source: /* wgsl */ `
+struct LinePatternUniforms {
+  textureSize: vec2<f32>,
+  pixelsPerUnit: f32,
+};
+@group(0) @binding(auto) var<uniform> linePattern: LinePatternUniforms;
+@group(0) @binding(auto) var linePattern_texture: texture_2d<f32>;
+@group(0) @binding(auto) var linePattern_textureSampler: sampler;
+`
+  },
+  vertexInputs: {instanceLinePatternFrames: 'vec4<f32>', instanceLinePatternDistances: 'vec3<f32>'},
+  interStageVariables: {
+    linePattern_frame: {type: 'vec4<f32>', interpolation: 'flat'},
+    linePattern_repeat: {type: 'f32', interpolation: 'flat'},
+    linePattern_distance: {type: 'f32'},
+    linePattern_across: {type: 'f32'}
+  },
+  injections: {
+    'wgsl:vs:#decl': 'var<private> linePattern_widthRatio: f32 = 1.0;',
+    // LineBlurExtension includes half a device pixel at each edge on WebGL.
+    // Use the same image extent without changing the WebGPU stroke geometry.
+    'wgsl:vs:DECKGL_FILTER_SIZE': /* wgsl */ `
+#ifndef PATH_STYLE_OFFSET
+  let halfWidth = (*size).x;
+  if (halfWidth > 0.0) {
+    linePattern_widthRatio = halfWidth / (halfWidth + 0.5 / project.devicePixelRatio);
+  }
+#endif
+`,
+    'wgsl:vs:DECKGL_FILTER_PATH_COLOR_VERTEX': /* wgsl */ `
+  linePattern_across = pathPosition.x * linePattern_widthRatio;
+  let along = select(0.0, pathPosition.y / pathLength, pathLength > 0.0);
+  linePattern_distance = mix(instanceLinePatternDistances.x, instanceLinePatternDistances.y, along)
+    * linePattern.pixelsPerUnit;
+  linePattern_frame = instanceLinePatternFrames;
+  linePattern_repeat = select(0.0,
+    instanceLinePatternFrames.z / instanceLinePatternFrames.w * instanceLinePatternDistances.z,
+    instanceLinePatternFrames.w > 0.0);
+`,
+    'wgsl:fs:DECKGL_PATH_STYLE_COLOR': /* wgsl */ `
+  if (picking.isActive <= 0.5) {
+    if (linePattern_repeat <= 0.0) { discard; }
+    // At a repeat boundary, interpolation can put the same pixel just below or above
+    // the integer. Use the first border texel on both backends within 1e-5 repeats.
+    let phase = fract(linePattern_distance / linePattern_repeat);
+    let position = vec2<f32>(select(phase, 0.0, phase > 0.99999),
+      clamp(0.5 * linePattern_across + 0.5, 0.0, 1.0));
+    let texel = 1.0 / linePattern.textureSize;
+    let uv = mix(linePattern_frame.xy * texel - texel,
+      (linePattern_frame.xy + linePattern_frame.zw) * texel + texel, position);
+    *color *= textureSampleLevel(linePattern_texture, linePattern_textureSampler, uv, 0.0);
+  }
+`
+  }
+};
+
 type LinePatternModuleProps = {
   linePattern_texture: unknown;
   textureSize: [number, number];
@@ -55,7 +117,7 @@ type PatternFrame = {x: number; y: number; width: number; height: number};
  * `linePatternAtlas` holds the images, each with a 1 pixel border copied from its opposite edge
  * (see `getPatternAtlas`), at `linePatternMapping`'s rectangles; `getLinePattern` names a path's
  * image. `linePatternPixelsPerUnit` is 2 to the integer zoom: pixels per common unit at that
- * zoom. WebGL only: on WebGPU the paths draw nothing.
+ * zoom.
  */
 export class LinePatternExtension extends LayerExtension {
   static extensionName = 'LinePatternExtension';
@@ -68,7 +130,7 @@ export class LinePatternExtension extends LayerExtension {
   };
 
   isEnabled(layer: Layer): boolean {
-    return layer.context.device.type !== 'webgpu' && 'pathTesselator' in (layer.state || {});
+    return 'pathTesselator' in (layer.state || {});
   }
 
   initializeState(this: Layer<any>, context: unknown, extension: this) {
@@ -97,12 +159,6 @@ export class LinePatternExtension extends LayerExtension {
     });
   }
 
-  /** On WebGPU, where the pattern shader does not run, the paths draw nothing. */
-  getSubLayerProps(this: CompositeLayer, extension: this): any {
-    const props = LayerExtension.prototype.getSubLayerProps.call(this, extension);
-    return this.context.device.type === 'webgpu' ? {...props, getColor: [0, 0, 0, 0]} : props;
-  }
-
   updateState(this: Layer<any>, {props, oldProps}: any, extension: this) {
     if (extension.isEnabled(this) && props.linePatternMapping !== oldProps.linePatternMapping) {
       this.getAttributeManager()?.invalidate('getLinePattern');
@@ -125,6 +181,9 @@ export class LinePatternExtension extends LayerExtension {
   getShaders(this: Layer, extension: this) {
     if (!extension.isEnabled(this)) {
       return {};
+    }
+    if (this.context.device.type === 'webgpu') {
+      return {plugins: [linePatternWGSL]};
     }
     const plugin = createShaderInjectionPlugin({
       name: SHADER_MODULE_NAME,
@@ -152,8 +211,10 @@ export class LinePatternExtension extends LayerExtension {
     if (linePattern_repeat <= 0.0) {
       discard;
     }
+    // Use the same border texel at a repeat boundary as the WGSL shader.
+    float linePattern_phase = fract(linePattern_distance / linePattern_repeat);
     vec2 linePattern_position = vec2(
-      fract(linePattern_distance / linePattern_repeat),
+      linePattern_phase > 0.99999 ? 0.0 : linePattern_phase,
       clamp(0.5 * linePattern_across + 0.5, 0.0, 1.0)
     );
     vec2 linePattern_texel = 1.0 / linePattern.textureSize;

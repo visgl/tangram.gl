@@ -4,6 +4,7 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {describe, expect, test} from 'vitest';
+import {getStyleSubLayers} from './geometry-layers';
 import {PathStyleExtension} from '@deck.gl/extensions';
 import {getBasemapLayers} from '../src/index.ts';
 import {isSameProps} from '../src/globe-layers';
@@ -85,11 +86,10 @@ function renderAt(
   state?: any,
   styleLayers: Array<{id: string; type: string; source: string; 'source-layer': string; paint?: Record<string, unknown>; layout?: Record<string, unknown>}> = STYLE_LAYERS,
   minzoom?: number,
-  webgl = true
+  deviceType: 'webgl' | 'webgpu' = 'webgl'
 ) {
   const tileLayer = getTileLayer(zoom, styleLayers, minzoom);
-  // Without WebGL, zoom-dependent paint is evaluated into props (see `ZoomPaintExtension`).
-  tileLayer.context = {viewport: {zoom, resolution: 0}, device: {type: webgl ? 'webgl' : 'webgpu'}};
+  tileLayer.context = {viewport: {zoom, resolution: 0}, device: {type: deviceType}};
   tileLayer.internalState = {};
   tileLayer.state = state ?? {
     tileLayers: new Map(),
@@ -107,24 +107,28 @@ function renderAt(
   };
   // An update of the tile layer's triggers drops every tile's sublayers.
   tileLayer.state.tileLayers.clear();
-  const layers: any[] = tileLayer.renderLayers();
+  const layers: any[] = getStyleSubLayers(tileLayer.renderLayers());
   return {state: tileLayer.state, layers: new Map(layers.map(layer => [layer.id, layer]))};
 }
 
 describe('tile sublayers across a zoom step', () => {
-  test('keep their instance when their props do not change', () => {
-    const first = renderAt(8.1);
-    const second = renderAt(8.3, first.state);
+  test.each(['webgl', 'webgpu'] as const)('keep their instance when their props do not change on %s', deviceType => {
+    const first = renderAt(8.1, undefined, STYLE_LAYERS, undefined, deviceType);
+    const second = renderAt(8.3, first.state, STYLE_LAYERS, undefined, deviceType);
     expect([...second.layers.keys()]).toEqual([...first.layers.keys()]);
     for (const [id, layer] of second.layers) {
-      // The road's zoom-dependent width, which changes from 8 to 8.25, is not a prop.
       expect(layer, id).toBe(first.layers.get(id));
     }
+    expect(second.layers.get('test-tiles-a-"road"').props.zoomPaintGeneration.zoom).toBe(8.3);
   });
 
   test('are new when a zoom-dependent value changes, where it is a prop', () => {
-    const first = renderAt(8.1, undefined, STYLE_LAYERS, undefined, false);
-    const second = renderAt(8.3, first.state, STYLE_LAYERS, undefined, false);
+    // Offset lines evaluate width into attributes because it also sets the offset geometry.
+    const styles = STYLE_LAYERS.map(style => style.id === 'road'
+      ? {...style, paint: {...style.paint, 'line-offset': 2}}
+      : style);
+    const first = renderAt(8.1, undefined, styles);
+    const second = renderAt(8.3, first.state, styles);
     for (const [id, layer] of second.layers) {
       // Only the zoom-dependent road width changes from 8 to 8.25.
       expect(layer === first.layers.get(id), id).toBe(!id.includes('"road"'));
@@ -200,5 +204,33 @@ describe('isSameProps', () => {
     );
     expect(isSameProps({getLineWidth: () => 1}, {getLineWidth: 1})).toBe(false);
     expect(isSameProps({onHover: () => 1}, {onHover: () => 1})).toBe(false);
+  });
+});
+
+describe('batches on WebGPU', () => {
+  const ROAD = STYLE_LAYERS[1];
+  const DRIVEN = {
+    id: 'driven',
+    type: 'line',
+    source: 'tiles',
+    'source-layer': 'road',
+    paint: {'line-width': 2, 'line-color': ['get', 'color']}
+  };
+  const DASHED = {
+    id: 'dashed',
+    type: 'line',
+    source: 'tiles',
+    'source-layer': 'road',
+    paint: {'line-width': 2, 'line-dasharray': [2, 2]}
+  };
+
+  test.each([
+    ['a feature-driven color', DRIVEN],
+    ['a dash array', DASHED]
+  ])('keep a line with %s out of the batch of a line that follows the zoom', (_, other) => {
+    const {layers} = renderAt(8.3, undefined, [ROAD, other], undefined, 'webgpu');
+    const road = [...layers.values()].find(layer => layer.id.includes('"road"'));
+    expect(road.id, 'The road draws without the other line').not.toContain(`"${other.id}"`);
+    expect(road.props.zoomPaint, 'The road takes its width from the zoom paint texture').toBeTruthy();
   });
 });

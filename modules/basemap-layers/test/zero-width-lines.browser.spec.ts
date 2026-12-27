@@ -10,6 +10,8 @@ import {Deck, MapView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
+import {getStyleSubLayers} from './geometry-layers';
+import {createStableFrameWait} from './stable-frame';
 
 // Lines kept at width 0 for a zoom step, alone or in a batch, draw nothing and are not picked.
 
@@ -17,14 +19,14 @@ const SIZE = 256;
 
 let deck: Deck<any> | null = null;
 let parent: HTMLDivElement | null = null;
-let onFrame: ((image: ImageData) => void) | null = null;
+const stableFrames = createStableFrameWait({getDeck: () => deck, width: SIZE, minLayers: 2});
 
 function cleanup() {
   deck?.finalize();
   deck = null;
   parent?.remove();
   parent = null;
-  onFrame = null;
+  stableFrames.cancel();
 }
 
 afterEach(cleanup);
@@ -62,7 +64,7 @@ const fetchTile = async () => [
   )
 ];
 
-/** 0 up to zoom 5, then wider: drawn from the 5.25 step on. */
+/** 0 up to zoom 5, then wider: drawn at any zoom above 5. */
 const STARTS_AT_5 = ['interpolate', ['linear'], ['zoom'], 5, 0, 6, 6];
 const ROUND = {'line-cap': 'round', 'line-join': 'round'};
 
@@ -126,22 +128,10 @@ function style(kept: boolean, {alone = false} = {}) {
 
 /** Resolves with the frame drawn once every sublayer has loaded and the frame stops changing. */
 function nextFrame(): Promise<ImageData> {
-  return new Promise((resolve, reject) => {
-    let previous: ImageData | null = null;
-    let same = 0;
-    const timeout = window.setTimeout(() => reject(new Error('Timed out rendering')), 30_000);
-    onFrame = image => {
-      same = previous && countDifferent(previous, image) === 0 ? same + 1 : 0;
-      previous = image;
-      if (same < 5) {
-        window.setTimeout(() => window.requestAnimationFrame(() => deck?.redraw('settle')), 20);
-        return;
-      }
-      onFrame = null;
-      window.clearTimeout(timeout);
-      resolve(image);
-    };
-    window.requestAnimationFrame(() => deck?.redraw('frame'));
+  return stableFrames.waitForStableFrame({
+    frames: 5,
+    isSame: (a, b) => countDifferent(a, b) === 0,
+    timeout: 30_000
   });
 }
 
@@ -155,7 +145,7 @@ class PickableBasemapLayer extends BasemapLayer {
 
 async function render(
   basemapStyle: any,
-  zoom = 5.1
+  zoom = 5
 ): Promise<{image: ImageData; sublayers: string[]}> {
   cleanup();
   parent = document.createElement('div');
@@ -166,32 +156,26 @@ async function render(
     width: SIZE,
     height: SIZE,
     useDevicePixels: false,
-    deviceProps: {adapters: [webgl2Adapter]},
+    deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
+    onDeviceInitialized: device => expect(device.type).toBe('webgl'),
     views: new MapView({id: 'map'}),
     viewState: {longitude: 0, latitude: 0, zoom} as any,
     layers: [
       new PickableBasemapLayer({id: 'basemap', mode: 'map', fetch: fetchTile, style: basemapStyle})
     ],
-    onAfterRender: () => {
-      const layers = (deck as any)?.layerManager?.getLayers() || [];
-      if (!onFrame || layers.length < 2 || layers.some((l: any) => !l.isLoaded)) {
-        return;
-      }
-      const copy = document.createElement('canvas');
-      copy.width = SIZE;
-      copy.height = SIZE;
-      const context = copy.getContext('2d')!;
-      context.drawImage(deck!.getCanvas()!, 0, 0);
-      onFrame(context.getImageData(0, 0, SIZE, SIZE));
-    },
+    ...stableFrames.deckProps,
     onError: error => {
       throw error;
     }
   });
   const image = await frame;
-  const sublayers = ((deck as any).layerManager.getLayers() as any[])
+  const sublayers = getStyleSubLayers((deck as any).layerManager.getLayers() as any[])
     .filter(layer => layer.constructor.layerName === 'StyledGeoJsonLayer')
-    .map(layer => `${layer.props.visible === false ? 'hidden:' : ''}${layer.id.split('-').pop()}`);
+    // A sublayer whose paint draws nothing at this zoom is skipped (`deferredZoomPaint`).
+    .map(
+      layer =>
+        `${layer.props.visible === false || layer.props.deferredZoomPaint ? 'hidden:' : ''}${layer.id.split('-').pop()}`
+    );
   return {image, sublayers};
 }
 

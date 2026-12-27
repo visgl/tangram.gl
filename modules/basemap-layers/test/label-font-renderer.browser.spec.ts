@@ -17,7 +17,9 @@ import {LabelTextLayer} from '../src/label-text-layer';
 const SETTINGS = {
   sdf: true,
   fontSize: 64,
-  buffer: 18,
+  // deck.gl raises a custom renderer's buffer to ceil(radius * (1 - cutoff)), 19 here
+  // (deck.gl#10780). The atlas checks below draw with this buffer, so it must not be smaller.
+  buffer: 19,
   radius: 24,
   cutoff: 0.24,
   smoothing: 0.1,
@@ -100,7 +102,8 @@ function renderText(Layer: any, fontSize: number): Promise<any> {
       parent: parent!,
       width: 64,
       height: 32,
-      deviceProps: {adapters: [webgl2Adapter]},
+      deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
+      onDeviceInitialized: device => expect(device.type).toBe('webgl'),
       views: new OrthographicView({id: 'atlas-test'}),
       initialViewState: {target: [0, 0, 0], zoom: 0},
       layers: [
