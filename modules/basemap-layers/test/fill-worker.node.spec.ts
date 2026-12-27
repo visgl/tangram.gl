@@ -628,7 +628,7 @@ describe('getVectorTileLoader with the tile worker', () => {
       Array(2).fill('tile-task-worker.js')
     );
     expect(workers.map(worker => worker.options)).toEqual(Array(2).fill({type: 'module'}));
-    const pass = new TileFilters().forTile(content);
+    const pass = new TileFilters().createTilePass(content);
     const drawn = pass.filter(shapes, 1);
     expect(drawn).toEqual(features);
     expect(pass.filter(outline, 1)[0]).toBe(drawn[0]);
@@ -673,7 +673,7 @@ describe('getVectorTileLoader with the tile worker', () => {
     // Only the filter that the worker has not run.
     expect(getInputs()[1].zooms).toEqual([5, 6]);
     expect(getInputs()[1].groups).toHaveLength(1);
-    const pass = new TileFilters().forTile(content);
+    const pass = new TileFilters().createTilePass(content);
     expect(pass.filter(detail as any, 5.5)).toEqual(features);
     expect(pass.filter(detail as any, 5.5)[0]).toBe(pass.filter(shapes, 5.5)[0]);
     expect((content as any).all).toBeNull();

@@ -91,7 +91,7 @@ const STRIDE = 32;
 const INDEX_SIZE = 4;
 
 /** The worker and the local fallback both return indices relative to each polygon. */
-function triangles(data: FillFeature[]) {
+function getTriangles(data: FillFeature[]) {
   const rows: {geometry: {coordinates: number[][][]}; index: number}[] = [];
   data.forEach(({geometry}, index) => {
     if (geometry?.type === 'Polygon') {
@@ -115,13 +115,13 @@ function triangles(data: FillFeature[]) {
   return {rows, starts, positions, indices};
 }
 
-function colorAt(accessor: ColorAccessor, source: FillTile, index: number): Color {
+function getColorAt(accessor: ColorAccessor, source: FillTile, index: number): Color {
   return typeof accessor === 'function'
     ? accessor(source.data[index], {index, data: source.data, target: []})
     : accessor;
 }
 
-function putColor(bytes: Uint8Array, offset: number, color: Color): void {
+function writeColor(bytes: Uint8Array, offset: number, color: Color): void {
   bytes[offset] = color[0];
   bytes[offset + 1] = color[1];
   bytes[offset + 2] = color[2];
@@ -168,7 +168,7 @@ export class FillRanges {
   }
 
   private add(source: FillTile): void {
-    const {rows, starts, positions, indices} = triangles(source.data);
+    const {rows, starts, positions, indices} = getTriangles(source.data);
     const vertices = this.vertices.reserve(positions.length / 2);
     const elements = this.elements.reserve(indices.length);
     const picks = this.picks.reserve(source.data.length);
@@ -183,8 +183,8 @@ export class FillRanges {
     const scale = 512 / 2 ** z;
     for (let i = 0; i < rows.length; i++) {
       const {index} = rows[i];
-      const color = colorAt(source.color, source, index);
-      const next = source.nextColor ? colorAt(source.nextColor, source, index) : color;
+      const color = getColorAt(source.color, source, index);
+      const next = source.nextColor ? getColorAt(source.nextColor, source, index) : color;
       for (let j = starts[i]; j < starts[i + 1]; j++) {
         const k = j * (STRIDE / 4);
         floats[k] = scale * x;
@@ -193,8 +193,8 @@ export class FillRanges {
         floats[k + 3] = positions[j * 2];
         floats[k + 4] = positions[j * 2 + 1];
         words[k + 5] = picks.start + index;
-        putColor(bytes, k * 4 + 24, color);
-        putColor(bytes, k * 4 + 28, next);
+        writeColor(bytes, k * 4 + 24, color);
+        writeColor(bytes, k * 4 + 28, next);
       }
     }
     for (let i = 0; i < indices.length; i++) indices[i] += vertices.start;

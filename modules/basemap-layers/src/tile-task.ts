@@ -482,7 +482,7 @@ function processTile(
 ): TileTaskResult {
   const {features} = tile;
   const groupFilterList = groups.map(getGroupFilter);
-  const pass = workerFilters.forTile(features);
+  const pass = workerFilters.createTilePass(features);
   // The index of a feature in the tile: `TaskTileFeature.index`, or by object for the decoder's.
   let getIndex = (feature: any): number => feature.index;
   if (tile.decoded) {

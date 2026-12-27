@@ -146,7 +146,7 @@ export class TileFilters {
    * Starts to filter the content of one tile. Use the returned pass for all style layers of the
    * tile in one render, and do not keep it: it holds data made from the features as they are now.
    */
-  forTile(features: TileContent): TileFilterPass {
+  createTilePass(features: TileContent): TileFilterPass {
     return new TileFilterPass(this, features);
   }
 }
@@ -340,7 +340,7 @@ export class TileFilterPass {
     for (let candidate = 0; candidate < count; candidate++) {
       const index = candidates ? candidates[candidate] : candidate;
       const feature = sourceFeatures[index];
-      if (conditions.length > 0 && !meetsConditions(feature, conditions)) {
+      if (conditions.length > 0 && !isMatchingConditions(feature, conditions)) {
         continue;
       }
       let evaluationFeature = evaluationFeatures[index];
@@ -362,7 +362,7 @@ function getConditionValue(feature: any, key: string | null): unknown {
 }
 
 /** Whether `feature` meets each of `conditions` (see `StyleFilterCondition`). */
-function meetsConditions(feature: any, conditions: readonly StyleFilterCondition[]): boolean {
+function isMatchingConditions(feature: any, conditions: readonly StyleFilterCondition[]): boolean {
   for (let index = 0; index < conditions.length; index++) {
     const {key, values} = conditions[index];
     const value = getConditionValue(feature, key);

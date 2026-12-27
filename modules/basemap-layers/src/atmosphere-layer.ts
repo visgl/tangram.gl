@@ -484,7 +484,7 @@ const SKY_PARAMETERS = {
 } as const;
 
 /** A color of an evaluated `sky`, premultiplied, in 0-1. */
-function premultiply([r, g, b, a]: number[]): [number, number, number, number] {
+function premultiplyColor([r, g, b, a]: number[]): [number, number, number, number] {
   return [(r / 255) * a, (g / 255) * a, (b / 255) * a, a];
 }
 
@@ -495,7 +495,7 @@ function transform(matrix: ArrayLike<number>, [x, y, z]: number[], w: number): n
   );
 }
 
-function length([x, y, z]: number[]): number {
+function getVectorLength([x, y, z]: number[]): number {
   return Math.hypot(x, y, z);
 }
 
@@ -517,7 +517,7 @@ export function getSunDirection(
   const y = -radius * Math.sin(azimuthal) * Math.sin(polar);
   const z = -radius * Math.cos(polar);
   const direction = light.anchor === 'map' ? transform(viewMatrix, [x, -z, y], 0) : [x, y, z];
-  const size = length(direction) || 1;
+  const size = getVectorLength(direction) || 1;
   return direction.map(value => value / size);
 }
 
@@ -554,8 +554,8 @@ export function getSkyUniforms(
   const far = projectionMatrix[14] / (projectionMatrix[10] + 1);
   const uniforms: BasemapSkyUniforms = {
     inverseProjection: new Matrix4(projectionMatrix).invert(),
-    skyColor: premultiply(sky['sky-color']),
-    horizonColor: premultiply(sky['horizon-color']),
+    skyColor: premultiplyColor(sky['sky-color']),
+    horizonColor: premultiplyColor(sky['horizon-color']),
     globe: [0, 0, 0, 1],
     sun: [0, 0, 1, 0],
     screen: [height, focalLength, 0, (sky['sky-horizon-blend'] * height) / 2],
@@ -577,7 +577,7 @@ export function getSkyUniforms(
     // by `-projectionMatrix[9]` in clip space, as it moves the ground.
     uniforms.screen[2] = (height / 2) * (1 - projectionMatrix[9]) + horizon;
     const normal = transform(viewMatrix, [0, 0, 1], 0);
-    const normalLength = length(normal);
+    const normalLength = getVectorLength(normal);
     const [centerX, centerY] = viewport.center;
     const point = transform(viewMatrix, [centerX, centerY, 0], 1);
     const unit = normal.map(value => value / normalLength);
@@ -588,12 +588,12 @@ export function getSkyUniforms(
   const center = transform(viewMatrix, [0, 0, 0], 1);
   const {longitude, latitude} = viewport as Viewport & {longitude: number; latitude: number};
   const surface = transform(viewMatrix, viewport.projectPosition([longitude, latitude, 0]), 1);
-  const radius = length([surface[0] - center[0], surface[1] - center[1], surface[2] - center[2]]);
+  const radius = getVectorLength([surface[0] - center[0], surface[1] - center[1], surface[2] - center[2]]);
   const atmosphereBlend =
-    sky['atmosphere-blend'] * getAtmosphereAltitudeBlend(length(center) - radius, radius);
+    sky['atmosphere-blend'] * getAtmosphereAltitudeBlend(getVectorLength(center) - radius, radius);
   uniforms.globe = [center[0], center[1], center[2], radius];
   if (globeColor) {
-    uniforms.globeColor = premultiply([...globeColor.slice(0, 3), (globeColor[3] ?? 255) / 255]);
+    uniforms.globeColor = premultiplyColor([...globeColor.slice(0, 3), (globeColor[3] ?? 255) / 255]);
   }
   const [sunX, sunY, sunZ] = getSunDirection(light, viewMatrix);
   uniforms.sun = [sunX, sunY, sunZ, atmosphereBlend];

@@ -65,7 +65,7 @@ type ResolvedFadeIcons = {
 };
 
 /** The "from" icon, or the "to" icon where the "from" icon is missing or in another sprite. */
-function sameAtlasOr(icon: ResolvedSpriteIcon | null, to: ResolvedSpriteIcon): ResolvedSpriteIcon {
+function getIconInSameAtlas(icon: ResolvedSpriteIcon | null, to: ResolvedSpriteIcon): ResolvedSpriteIcon {
   return icon && icon.atlas === to.atlas ? icon : to;
 }
 
@@ -143,8 +143,8 @@ export function getFillPatternGroups(
     if (!property.isZoomDependent) {
       return {to, zoomIn: to, zoomOut: to};
     }
-    const zoomIn = sameAtlasOr(resolveAt(patternZoom - 1, feature), to);
-    const zoomOut = sameAtlasOr(resolveAt(patternZoom + 1, feature), to);
+    const zoomIn = getIconInSameAtlas(resolveAt(patternZoom - 1, feature), to);
+    const zoomOut = getIconInSameAtlas(resolveAt(patternZoom + 1, feature), to);
     // MapLibre GL JS draws a fill with the images of its tile's atlas, which its worker fills
     // without a zoom history: a `fill-pattern` that depends only on the zoom adds the images of
     // the tile's zoom and the zoom above. Zooming in, it draws the "to" image in place of a "from"

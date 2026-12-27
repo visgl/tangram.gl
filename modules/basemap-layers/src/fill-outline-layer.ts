@@ -4,7 +4,7 @@
 
 import {AttributeManager, type Attribute, type Layer, type UpdateParameters} from '@deck.gl/core';
 import {PathLayer} from '@deck.gl/layers';
-import {skipsDrapedGeometry} from './draped-geometry';
+import {shouldSkipDrapedGeometry} from './draped-geometry';
 import {Model} from '@luma.gl/engine';
 
 // Each segment of a path is drawn on its own as an aliased line, one device pixel across, as
@@ -440,13 +440,13 @@ const INVALID_SEGMENT = 4;
 const STRIP_INDICES = [0, 1, 2, 2, 1, 3];
 
 /** The tesselated positions of an object, from its first to the start of its last segment. */
-function objectSpan({instanceCount, objectStarts}: TesselatedPaths, object: number): [number, number] {
+function getObjectSpan({instanceCount, objectStarts}: TesselatedPaths, object: number): [number, number] {
   return [objectStarts[object], Math.min(objectStarts[object + 1] ?? instanceCount, instanceCount - 1)];
 }
 
 /** The number of segments of an object: each joins one of its positions to the next. */
 function countSegments(paths: TesselatedPaths, object: number): number {
-  const [start, end] = objectSpan(paths, object);
+  const [start, end] = getObjectSpan(paths, object);
   let count = 0;
   for (let index = start; index < end; index++) {
     if (paths.segmentTypes[index] < INVALID_SEGMENT) {
@@ -460,7 +460,7 @@ function countSegments(paths: TesselatedPaths, object: number): number {
 function writeSegments(outline: OutlineGeometry, paths: TesselatedPaths, object: number, segment: number) {
   const {startPositions, endPositions, indices} = outline;
   const {positions, segmentTypes} = paths;
-  const [start, end] = objectSpan(paths, object);
+  const [start, end] = getObjectSpan(paths, object);
   for (let index = start; index < end; index++) {
     if (segmentTypes[index] >= INVALID_SEGMENT) {
       continue;
@@ -723,7 +723,7 @@ export class FillOutlineLayer extends PathLayer<any> {
   }
 
   draw(options: Parameters<Layer['draw']>[0]) {
-    if (skipsDrapedGeometry(this, options)) {
+    if (shouldSkipDrapedGeometry(this, options)) {
       return;
     }
     this.state.model?.setVertexCount(this.state.outline?.indices.length ?? 0);

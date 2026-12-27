@@ -47,12 +47,12 @@ const CURSIVE_SCRIPT_REGEXP = createScriptRegExp(['Arab', 'Dupl', 'Mong', 'Ougr'
  * Whether `text-letter-spacing` applies to `text`: as in MapLibre, text with any character of a
  * cursive script (Arabic, Duployan, Mongolian, Old Uyghur, Syriac) is not letter-spaced.
  */
-export function allowsLetterSpacing(text: string): boolean {
+export function canUseLetterSpacing(text: string): boolean {
   return !CURSIVE_SCRIPT_REGEXP.test(text);
 }
 
 /** Tests the blocks and scripts where MapLibre permits ideographic line breaks. */
-function charAllowsIdeographicBreaking(codePoint: number): boolean {
+function canBreakIdeographicCharacter(codePoint: number): boolean {
   if (codePoint < 0x2e80) return false;
   if (
     (codePoint >= 0xfe30 && codePoint <= 0xfe4f) ||
@@ -148,7 +148,7 @@ function evaluateBreak(
 }
 
 /** Recovers break indices iteratively so long labels do not exhaust the call stack. */
-function leastBadBreaks(lastLineBreak: LineBreak | null): number[] {
+function getLeastBadBreaks(lastLineBreak: LineBreak | null): number[] {
   const breaks: number[] = [];
   for (let current = lastLineBreak; current; current = current.priorBreak) {
     breaks.push(current.index);
@@ -171,7 +171,7 @@ function determineLineBreaks(
     if (!WHITESPACE.has(codePoint)) currentX += measure(characters[i]);
     if (i < characters.length - 1) {
       const nextCodePoint = characters[i + 1].codePointAt(0)!;
-      const ideographicBreak = charAllowsIdeographicBreaking(codePoint);
+      const ideographicBreak = canBreakIdeographicCharacter(codePoint);
       if (
         BREAKABLE.has(codePoint) ||
         ideographicBreak ||
@@ -194,7 +194,7 @@ function determineLineBreaks(
       }
     }
   }
-  return leastBadBreaks(
+  return getLeastBadBreaks(
     evaluateBreak(characters.length, currentX, targetWidth, potentialLineBreaks, 0, true)
   );
 }
@@ -258,7 +258,7 @@ function getLineBreaks(
     if (
       BREAKABLE.has(codePoint) ||
       BREAKABLE_BEFORE.has(codePoint) ||
-      charAllowsIdeographicBreaking(codePoint)
+      canBreakIdeographicCharacter(codePoint)
     ) {
       breakOpportunities++;
     }

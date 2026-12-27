@@ -386,7 +386,7 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
    */
   renderLayers(): Layer | null | LayersList {
     const layers = super.renderLayers();
-    return this.needsFlatSurface() ? [this.renderFlatSurface(), layers] : layers;
+    return this.shouldRenderFlatSurface() ? [this.renderFlatSurface(), layers] : layers;
   }
 
   filterSubLayer(context: FilterContext): boolean {
@@ -414,7 +414,7 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     return `${this.props.id}-flat`;
   }
 
-  private needsFlatSurface(): boolean {
+  private shouldRenderFlatSurface(): boolean {
     const view = this.state.tilesetViews?.get(this.context.viewport?.id || 'default');
     const {sourceBounds} = this.props;
     return (
