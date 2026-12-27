@@ -21,7 +21,7 @@ type Bounds = ScreenBounds;
 /** One mesh range of a candidate, with the shared view of the vertex data of its mesh. */
 interface CandidatePart {
     mesh: LabelMesh;
-    label: MeshLabel;
+    record: LabelRecord;
     data: DataView;
 }
 /** One worker identity may have multiple atlas/outline mesh ranges. */
@@ -36,6 +36,34 @@ interface Candidate extends ScreenLabelCandidate, GeographicLabelAnchor {
 }
 /** Immutable domain eligibility must survive later hide/show writes. */
 const eligible = new WeakMap<LabelMesh, Map<MeshLabel, boolean>>();
+/** What the layout needs to know of one label before it reads all its vertices. */
+interface LabelRecord {
+    id: string;
+    linkedId?: string;
+    label: MeshLabel;
+    /** False when the worker put the label out of its domain. Such a label never shows. */
+    eligible: boolean;
+    height: number;
+    /** Different anchors of the vertices, three numbers each. Absent when terrain moves the anchors. */
+    anchors?: Float64Array;
+    /** No vertex is farther than this from its anchor on screen, in CSS pixels, with the padding of the label. */
+    radius: number;
+    /** Whether this pass wrote the mask, so all vertices have the same value. */
+    settled: boolean;
+}
+/** The records of one mesh, with the inputs that they came from. */
+interface MeshRecords {
+    source: LabelMesh['vertex_data'];
+    labels: LabelMesh['labels'];
+    globe: boolean;
+    x: number;
+    y: number;
+    zoom: number;
+    data: DataView;
+    records: LabelRecord[];
+}
+/** Vertices do not move after the worker builds them, so one read is sufficient for all frames. */
+const meshRecords = new WeakMap<LabelMesh, MeshRecords>();
 
 /**
  * Lay out projected billboard candidates in CSS pixels before either eye draws.
@@ -65,7 +93,11 @@ export function layoutProjectedAnnotations(tiles: readonly LabelTile[], frame: H
             new Matrix4(Array.from(eye.camera.projection)).multiplyRight(Array.from(eye.camera.view));
         return {eye, matrix, inverse: terrainSurface ? invertFrameMatrix(matrix) : undefined};
     });
-    const candidates = new Map<string, Candidate>();
+    const globe = frame.projection.type === 'globe';
+    const groups: {mesh: LabelMesh; tile: LabelTile; data: DataView; records: LabelRecord[]}[] = [];
+    // Most labels of the resident tiles are off screen. Find the others with one check of each label.
+    const near = new Set<string>();
+    const links: LabelRecord[] = [];
     for (const tile of tiles) {
         const meshes = {...tile.meshes, ...tile.pending_label_meshes};
         for (const [style, parts] of Object.entries(meshes)) {
@@ -74,37 +106,54 @@ export function layoutProjectedAnnotations(tiles: readonly LabelTile[], frame: H
             for (const mesh of parts) {
                 if (!mesh.valid || !mesh.labels || !mesh.vertex_data || !mesh.vertex_layout.offset || mesh.vertex_layout.offset.a_shape === undefined ||
                     (mesh.vertex_layout.offset.a_projected_position === undefined && mesh.vertex_layout.offset.a_position === undefined)) continue;
-                // A mesh can hold thousands of labels: make one view for all of them, not one per label.
-                const data = new DataView(mesh.vertex_data.buffer, mesh.vertex_data.byteOffset, mesh.vertex_data.byteLength);
-                for (const label of Object.values(mesh.labels)) {
-                    const id = String(label.container.label.id);
-                    let candidate = candidates.get(id);
-                    if (!candidate) {
-                        const position = label.container.label.position;
-                        const unitsPerMeter = 4096 * 2 ** tile.coords.z / (2 * Math.PI * 6378137);
-                        const first = label.ranges[0]?.[0];
-                        const height = label.container.label.layout.projected_height ?? (first === undefined ||
-                            mesh.vertex_layout.offset.a_position === undefined ? 0 : (mesh.vertex_layout.offset.a_terrain === undefined ? data.getInt16(first + mesh.vertex_layout.offset.a_position + 4, true) : data.getFloat32(first + mesh.vertex_layout.offset.a_position + 8, true)));
-                        const layout = label.container.label.layout;
-                        candidate = {id, label, tile, parts: [], boxes: new Map(), height,
-                            linkedId: String(label.container.linked), collide: layout.projected_collide,
-                            identity: layout.projected_identity, repeatGroup: layout.repeat_group, repeatDistance: layout.repeat_distance,
-                            sourceTileIdentity: tile, sourceZoom: tile.coords.z, anchor: [
-                            tile.min.x + position[0] / unitsPerMeter, tile.min.y + position[1] / unitsPerMeter]};
-                        candidates.set(id, candidate);
-                    }
-                    candidate.parts.push({mesh, label, data});
-                    for (const {eye, matrix, inverse} of cameras) {
-                        const box = getScreenBounds(mesh, data, label, tile, frame, eye.camera.position, matrix,
-                            eye.viewport.width, eye.viewport.height, clockwiseRotation, terrainExaggeration, terrainTransitionDuration, terrainTime, terrainSurface, terrainCache?.results, inverse, eye.id);
-                        if (box) candidate.boxes.set(eye.id, unionBounds(candidate.boxes.get(eye.id), box));
-                    }
+                const {data, records} = getMeshRecords(mesh, mesh.labels, mesh.vertex_data, tile, globe);
+                groups.push({mesh, tile, data, records});
+                for (const record of records) {
+                    const {linked} = record.label.container;
+                    record.linkedId = linked === undefined || linked === null ? undefined : String(linked);
+                    if (record.linkedId !== undefined) links.push(record);
+                    if (record.eligible && cameras.some(({eye, matrix}) => isNearView(record, matrix, eye.viewport.width, eye.viewport.height))) near.add(record.id);
                 }
             }
         }
     }
-    // A label without a box on screen stays hidden and blocks no other label. Most labels of the
-    // resident tiles are off screen, so do not sort and place them, unless a link needs their order.
+    // A label near the view can wait for the result of a linked label, so lay out both.
+    for (let count = -1; links.length > 0 && count !== near.size;) {
+        count = near.size;
+        for (const {id, linkedId} of links) {
+            if (near.has(id)) near.add(linkedId!);
+            else if (near.has(linkedId!)) near.add(id);
+        }
+    }
+    const uploads = new Set<LabelMesh>();
+    const candidates = new Map<string, Candidate>();
+    for (const {mesh, tile, data, records} of groups) for (const record of records) {
+        const {id, label} = record;
+        if (!near.has(id)) {
+            if (writeMask(mesh, data, record, 0)) uploads.add(mesh);
+            continue;
+        }
+        let candidate = candidates.get(id);
+        if (!candidate) {
+            const {position, layout} = label.container.label;
+            const unitsPerMeter = 4096 * 2 ** tile.coords.z / (2 * Math.PI * 6378137);
+            candidate = {id, label, tile, parts: [], boxes: new Map(), height: record.height,
+                linkedId: record.linkedId, collide: layout.projected_collide,
+                identity: layout.projected_identity, repeatGroup: layout.repeat_group, repeatDistance: layout.repeat_distance,
+                sourceTileIdentity: tile, sourceZoom: tile.coords.z, anchor: [
+                tile.min.x + position[0] / unitsPerMeter, tile.min.y + position[1] / unitsPerMeter]};
+            candidates.set(id, candidate);
+        }
+        candidate.parts.push({mesh, record, data});
+        if (!record.eligible) continue;
+        for (const {eye, matrix, inverse} of cameras) {
+            const box = getScreenBounds(mesh, data, label, tile, frame, eye.camera.position, matrix,
+                eye.viewport.width, eye.viewport.height, clockwiseRotation, terrainExaggeration, terrainTransitionDuration, terrainTime, terrainSurface, terrainCache?.results, inverse, eye.id);
+            if (box) candidate.boxes.set(eye.id, unionBounds(candidate.boxes.get(eye.id), box));
+        }
+    }
+    // A label without a box on screen stays hidden and blocks no other label,
+    // so do not sort and place it, unless a link needs its order.
     const linkedIds = new Set<string | undefined>();
     for (const candidate of candidates.values()) linkedIds.add(candidate.linkedId);
     const placeable = [...candidates.values()].filter(candidate => candidate.boxes.size > 0 ||
@@ -119,17 +168,8 @@ export function layoutProjectedAnnotations(tiles: readonly LabelTile[], frame: H
             wrapHorizontal: frame.projection.type === 'globe'
         })
     });
-    const uploads = new Set<LabelMesh>();
-    for (const candidate of candidates.values()) for (const {mesh, label, data} of candidate.parts) {
-        if (!mesh.vertex_layout.offset) continue;
-        const shown = visibility.get(candidate) && eligible.get(mesh)?.get(label) ? 1 : 0;
-        for (const [start, count] of label.ranges) for (let index = 0; index < count; index++) {
-            const offset = start + index * mesh.vertex_layout.stride + mesh.vertex_layout.offset.a_shape + 6;
-            if (data.getInt16(offset, true) !== shown) {
-                data.setInt16(offset, shown, true);
-                uploads.add(mesh);
-            }
-        }
+    for (const candidate of candidates.values()) for (const {mesh, record, data} of candidate.parts) {
+        if (writeMask(mesh, data, record, visibility.get(candidate) && record.eligible ? 1 : 0)) uploads.add(mesh);
     }
     uploads.forEach(mesh => mesh.upload());
     const pending = tiles.some(tile => tile.pending_label_meshes !== null);
@@ -137,19 +177,115 @@ export function layoutProjectedAnnotations(tiles: readonly LabelTile[], frame: H
     return uploads.size > 0 || pending;
 }
 
+/** Read the labels of a mesh once, and again only if the mesh or its tile position changes. */
+function getMeshRecords(mesh: LabelMesh, labels: NonNullable<LabelMesh['labels']>, source: NonNullable<LabelMesh['vertex_data']>,
+    tile: LabelTile, globe: boolean): MeshRecords {
+    const known = meshRecords.get(mesh);
+    if (known && known.source === source && known.labels === labels && known.globe === globe &&
+        known.x === tile.min.x && known.y === tile.min.y && known.zoom === tile.coords.z) return known;
+    // A mesh can hold thousands of labels: make one view for all of them, not one per label.
+    const data = new DataView(source.buffer, source.byteOffset, source.byteLength);
+    let eligibility = eligible.get(mesh);
+    if (!eligibility) eligible.set(mesh, eligibility = new Map());
+    const offset = mesh.vertex_layout.offset!;
+    const records: LabelRecord[] = [];
+    for (const label of Object.values(labels)) {
+        const {id, layout} = label.container.label;
+        const first = label.ranges[0]?.[0];
+        if (first !== undefined && !eligibility.has(label)) eligibility.set(label, data.getInt16(first + offset.a_shape + 6, true) !== 0);
+        const height = layout.projected_height ?? (first === undefined || offset.a_position === undefined ? 0 :
+            offset.a_terrain === undefined ? data.getInt16(first + offset.a_position + 4, true) : data.getFloat32(first + offset.a_position + 8, true));
+        records.push({id: String(id), label, eligible: eligibility.get(label) ?? false, height, settled: false,
+            ...getLabelExtent(mesh, data, label, tile, globe)});
+    }
+    const result = {source, labels, globe, x: tile.min.x, y: tile.min.y, zoom: tile.coords.z, data, records};
+    meshRecords.set(mesh, result);
+    return result;
+}
+
+/** Collect the different anchors of a label and the largest distance of a vertex from its anchor. */
+function getLabelExtent(mesh: LabelMesh, data: DataView, label: MeshLabel, tile: LabelTile, globe: boolean): Pick<LabelRecord, 'anchors' | 'radius'> {
+    const {stride} = mesh.vertex_layout, offset = mesh.vertex_layout.offset!;
+    if (offset.a_projected_position === undefined && offset.a_terrain !== undefined) return {radius: Infinity};
+    const anchors: number[] = [];
+    let radius = 0;
+    for (const [start, count] of label.ranges) for (let index = 0; index < count; index++) {
+        const base = start + index * stride;
+        const [x, y, z] = getStaticAnchor(data, base, offset, tile, globe);
+        const last = anchors.length - 3;
+        if (last < 0 || anchors[last] !== x || anchors[last + 1] !== y || anchors[last + 2] !== z) anchors.push(x, y, z);
+        const shape = base + offset.a_shape;
+        let distance = Math.hypot(data.getInt16(shape, true), data.getInt16(shape + 2, true)) / 256;
+        if (offset.a_offset !== undefined) distance += Math.hypot(data.getInt16(base + offset.a_offset, true), data.getInt16(base + offset.a_offset + 2, true));
+        if (offset.a_offsets !== undefined) {
+            let along = 0;
+            for (let stop = 0; stop < 4; stop++) along = Math.max(along, data.getUint16(base + offset.a_offsets + stop * 2, true) / 64);
+            distance += along;
+        }
+        radius = Math.max(radius, distance);
+    }
+    const buffer = label.container.label.layout.buffer ?? [0, 0];
+    // One pixel is the fixed padding of a box, and one more is a margin for rounding.
+    return {anchors: new Float64Array(anchors), radius: radius + Math.max(0, buffer[0], buffer[1]) + 2};
+}
+
+/** Anchor of one vertex in the space of the camera, for all vertices without terrain. */
+function getStaticAnchor(data: DataView, base: number, offset: Record<string, number>, tile: LabelTile, globe: boolean): [number, number, number] {
+    if (offset.a_projected_position !== undefined) {
+        return [data.getFloat32(base + offset.a_projected_position, true),
+            data.getFloat32(base + offset.a_projected_position + 4, true),
+            data.getFloat32(base + offset.a_projected_position + 8, true)];
+    }
+    const scale = 2 * Math.PI * PROJECTION_CONSTANTS.mercatorRadius / (4096 * 2 ** tile.coords.z);
+    const anchor: [number, number, number] = [tile.min.x + data.getInt16(base + offset.a_position, true) * scale,
+        tile.min.y + data.getInt16(base + offset.a_position + 2, true) * scale,
+        data.getInt16(base + offset.a_position + 4, true)];
+    return globe ? projectGeographicPosition(getGeographicProjectionProcedure('web-mercator').unproject(anchor), 'globe') : anchor;
+}
+
+/** False only when no vertex of the label can be on screen. Reads no vertex data and allocates nothing. */
+function isNearView({anchors, radius}: LabelRecord, matrix: Matrix4, width: number, height: number): boolean {
+    if (!anchors) return true;
+    let left = true, right = true, above = true, below = true;
+    for (let index = 0; index < anchors.length; index += 3) {
+        const x = anchors[index], y = anchors[index + 1], z = anchors[index + 2];
+        const w = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15];
+        // The layout hides a label with an anchor behind the camera.
+        if (w <= 0) return false;
+        const screenX = ((matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12]) / w + 1) * width / 2;
+        const screenY = (1 - (matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13]) / w) * height / 2;
+        left &&= screenX + radius < 0; right &&= screenX - radius > width;
+        above &&= screenY + radius < 0; below &&= screenY - radius > height;
+        if (!left && !right && !above && !below) return true;
+    }
+    return anchors.length === 0;
+}
+
+/** Write the show/hide flag of all vertices of a label. Returns whether the mesh changed. */
+function writeMask(mesh: LabelMesh, data: DataView, record: LabelRecord, shown: number): boolean {
+    const {stride} = mesh.vertex_layout, flag = mesh.vertex_layout.offset!.a_shape + 6;
+    const {ranges} = record.label;
+    // After the first write, the first vertex gives the state of all of them.
+    if (record.settled && (ranges.length === 0 || data.getInt16(ranges[0][0] + flag, true) === shown)) return false;
+    let changed = false;
+    for (const [start, count] of ranges) for (let index = 0; index < count; index++) {
+        const offset = start + index * stride + flag;
+        if (data.getInt16(offset, true) !== shown) {
+            data.setInt16(offset, shown, true);
+            changed = true;
+        }
+    }
+    record.settled = true;
+    return changed;
+}
+
 /** Reconstruct the shader's rotated pixel quad from retained packed geometry, including atlas ranges. */
 function getScreenBounds(mesh: LabelMesh, data: DataView, label: MeshLabel, tile: LabelTile, frame: HostFrame,
     eye: readonly number[], matrix: Matrix4, width: number, height: number,
     clockwiseRotation: boolean, terrainExaggeration: number, transitionDuration: number, terrainTime: number,
     terrainSurface?: TerrainSurfaceCollection, terrainCache?: Map<string, boolean>, inverse?: Matrix4, eyeId?: string): Bounds | null {
-    let eligibility = eligible.get(mesh);
-    if (!eligibility) eligible.set(mesh, eligibility = new Map());
     if (!mesh.vertex_layout.offset) return null;
     const {stride, offset} = mesh.vertex_layout;
-    const first = label.ranges[0]?.[0];
-    if (first === undefined) return null;
-    if (!eligibility.has(label)) eligibility.set(label, data.getInt16(first + offset.a_shape + 6, true) !== 0);
-    if (!eligibility.get(label)) return null;
     let bounds: Bounds | undefined;
     /** A billboard has constant clip depth; probe its rectangle, not only its geographic anchor. */
     let clipDepth: number | undefined;
@@ -157,27 +293,21 @@ function getScreenBounds(mesh: LabelMesh, data: DataView, label: MeshLabel, tile
     for (const [start, count] of label.ranges) for (let index = 0; index < count; index++) {
         const base = start + index * stride;
         let anchor: [number, number, number];
-        if (offset.a_projected_position !== undefined) {
-            anchor = [data.getFloat32(base + offset.a_projected_position, true),
-                data.getFloat32(base + offset.a_projected_position + 4, true),
-                data.getFloat32(base + offset.a_projected_position + 8, true)];
+        if (offset.a_projected_position !== undefined || offset.a_terrain === undefined) {
+            anchor = getStaticAnchor(data, base, offset, tile, frame.projection.type === 'globe');
+            if (offset.a_projected_position === undefined && frame.projection.type === 'globe' && isGlobeOccluded(anchor, eye)) return null;
         } else {
             const scale = 2 * Math.PI * PROJECTION_CONSTANTS.mercatorRadius / (4096 * 2 ** tile.coords.z);
-            anchor = offset.a_terrain === undefined ? [tile.min.x + data.getInt16(base + offset.a_position, true) * scale,
-                tile.min.y + data.getInt16(base + offset.a_position + 2, true) * scale,
-                data.getInt16(base + offset.a_position + 4, true)] : [
-                tile.min.x + data.getFloat32(base + offset.a_position, true) * scale,
+            anchor = [tile.min.x + data.getFloat32(base + offset.a_position, true) * scale,
                 tile.min.y + data.getFloat32(base + offset.a_position + 4, true) * scale,
                 data.getFloat32(base + offset.a_position + 8, true)];
-            if (offset.a_terrain !== undefined) {
-                if (data.getFloat32(base + offset.a_terrain + 12, true) < 0.5) return null;
-                mesh.terrainVisibleAt ??= terrainTime;
-                const duration = mesh.variant?.terrainTransitionDuration ?? transitionDuration;
-                const blend = duration ? Math.max(0, Math.min(1, (terrainTime - mesh.terrainVisibleAt) / duration)) : 1;
-                const current = data.getFloat32(base + offset.a_terrain, true);
-                const previous = data.getFloat32(base + offset.a_terrain_previous, true);
-                anchor[2] += (previous + (current - previous) * blend) * terrainExaggeration;
-            }
+            if (data.getFloat32(base + offset.a_terrain + 12, true) < 0.5) return null;
+            mesh.terrainVisibleAt ??= terrainTime;
+            const duration = mesh.variant?.terrainTransitionDuration ?? transitionDuration;
+            const blend = duration ? Math.max(0, Math.min(1, (terrainTime - mesh.terrainVisibleAt) / duration)) : 1;
+            const current = data.getFloat32(base + offset.a_terrain, true);
+            const previous = data.getFloat32(base + offset.a_terrain_previous, true);
+            anchor[2] += (previous + (current - previous) * blend) * terrainExaggeration;
             if (frame.projection.type === 'globe') {
                 anchor = projectGeographicPosition(getGeographicProjectionProcedure('web-mercator').unproject(anchor), 'globe');
                 if (isGlobeOccluded(anchor, eye)) return null;

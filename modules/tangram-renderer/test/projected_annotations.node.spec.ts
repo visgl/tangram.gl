@@ -224,6 +224,42 @@ test('labels of one mesh share one data view, and labels off screen stay hidden'
     }
 });
 
+test('a camera move reads the positions of labels near the view only', () => {
+    const count = 40;
+    const tiles = Array.from({length: count}, (_, index) => tile(index + 1, index ? 5 + 2 * index : 0, {collide: false}));
+    layoutProjectedAnnotations(tiles, frame());
+    const read = vi.spyOn(DataView.prototype, 'getFloat32');
+    try {
+        layoutProjectedAnnotations(tiles, frame(undefined, 0.1));
+        // Three coordinates for each of the four vertices of the one label on screen.
+        expect(read).toHaveBeenCalledTimes(12);
+    } finally {
+        read.mockRestore();
+    }
+    expect(tiles.map(value => mask(value)[0])).toEqual([1, ...Array(count - 1).fill(0)]);
+    // The label that leaves the view hides, and one that comes into the view shows.
+    layoutProjectedAnnotations(tiles, frame(undefined, -7));
+    expect(tiles.map(value => mask(value)[0])).toEqual([0, 1, ...Array(count - 2).fill(0)]);
+});
+
+test('a label with one part on screen shows its part in another mesh too', () => {
+    const value = tile(1);
+    const other = tile(1, 5);
+    value.meshes = {points: value.meshes.points, text: other.meshes.points};
+    layoutProjectedAnnotations([value], frame());
+    expect(mask(value)).toEqual([1, 1, 1, 1]);
+    expect(mask(other)).toEqual([1, 1, 1, 1]);
+});
+
+test('an anchor off screen does not hide a label whose padding or offset reaches the screen', () => {
+    // The anchor is 20 pixels to the right of the screen. The quad starts 10 pixels before the anchor.
+    const bare = tile(1, 1.2, {collide: false});
+    const padded = tile(2, 1.2, {collide: false, buffer: [15, 0]});
+    layoutProjectedAnnotations([bare, padded], frame());
+    expect(mask(bare)).toEqual([0, 0, 0, 0]);
+    expect(mask(padded)).toEqual([1, 1, 1, 1]);
+});
+
 test.each([{name: 'one-way', parentLink: undefined}, {name: 'reciprocal', parentLink: 2}])(
     'a $name link to a label off screen hides the child until both are on screen', ({parentLink}) => {
     const parent = tile(1, 1.5, {linked: parentLink});
