@@ -12,7 +12,7 @@ import {fileURLToPath} from 'node:url';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 /** The API reference pages: the website copy is the source of the package copy. */
-export const BASEMAP_API_REFERENCE_PAGES = ['basemap-layer.md', 'map-style.md', 'map-style-loader.md'];
+export const BASEMAP_API_REFERENCE_PAGES = ['basemap-layer.md', 'map-style.md', 'map-style-loader.md', 'bodies.md'];
 
 /** The path of a page in the website copy and in the package copy. */
 export function getBasemapDocPaths(page) {

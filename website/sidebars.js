@@ -154,6 +154,11 @@ module.exports = {
                             id: "basemap-layers/api-reference/map-style-loader",
                             label: "MapStyleLoader",
                         },
+                        {
+                            type: "doc",
+                            id: "basemap-layers/api-reference/bodies",
+                            label: "bodies",
+                        },
                     ],
                 },
                 {
