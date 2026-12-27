@@ -8,7 +8,7 @@ import {WebMercatorViewport} from '@deck.gl/core';
 import {testLayerAsync} from '@deck.gl/test-utils/vitest';
 import {BasemapLayer} from '../src/basemap-layer.ts';
 import {getBasemapLayers} from '../src/index.ts';
-import {ZoomStepBudget} from '../src/zoom-step-budget.ts';
+import {ZoomStepBudget, getZoomStepBudget} from '../src/zoom-step-budget.ts';
 
 /** A budget with a clock and frame ends that the test controls. */
 function createBudget(targetMs = 10) {
@@ -197,7 +197,7 @@ function createMap() {
     return current.renderLayers();
   };
   const renderAgain = () => current.renderLayers();
-  return {tiles, render, renderAgain, nextFrame, made, state};
+  return {tiles, render, renderAgain, nextFrame, made, state, context};
 }
 
 const labelsOf = (layers: any[]) => layers.flat(3).filter((l: any) => l?.props?.tiles);
@@ -225,6 +225,49 @@ describe('a zoom step of the vector tile layer', () => {
     expect(made.size).toBe(TILE_COUNT);
     expect(labels[0]).not.toBe(firstLabels);
     expect(await nextFrame()).toBeNull();
+  });
+
+  test('changes the labels after their longest wait, also when tiles take all the time', async () => {
+    const style = styleOf('#ff0000');
+    const {render, nextFrame, state, context} = createMap();
+    const [firstLabels] = labelsOf(render(12, style));
+    await nextFrame();
+    // Each frame has time for one tile and for no label.
+    const budget = getZoomStepBudget(context);
+    let isTileDone = false;
+    vi.spyOn(budget, 'take').mockImplementation(kind => {
+      const canTake = kind === 'tile' && !isTileDone;
+      isTileDone ||= canTake;
+      return canTake;
+    });
+
+    let labels = labelsOf(render(12.25, style));
+    let frames = 1;
+    while (labels[0] === firstLabels && frames < TILE_COUNT) {
+      isTileDone = false;
+      labels = labelsOf(await nextFrame());
+      frames++;
+    }
+    expect(frames).toBe(13);
+    expect(state.waitingTiles.size).toBeGreaterThan(0);
+  });
+
+  test('keeps only the labels of the current views while tiles wait', async () => {
+    const style = styleOf('#ff0000');
+    const {render, nextFrame, state} = createMap();
+    render(12, style);
+    await nextFrame();
+    const view = {isTileVisible: (tile: any) => tile.isVisible};
+    state.tilesetViews = new Map([
+      ['left', view],
+      ['right', view]
+    ]);
+    expect(labelsOf(render(12, style))).toHaveLength(2);
+    await nextFrame();
+
+    const labels = labelsOf(render(12.25, style));
+    expect(state.waitingTiles.size).toBeGreaterThan(0);
+    expect(labels).toHaveLength(2);
   });
 
   test('shows a new style in all tiles at once, also while tiles wait', async () => {

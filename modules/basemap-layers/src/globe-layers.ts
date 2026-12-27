@@ -2097,14 +2097,19 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     // The labels of all tiles change together, after the last tile of a zoom step.
     const waitFrames = this.state.waitingTiles?.size ? (this.state.labelWaitFrames ?? 0) + 1 : 0;
     this.state.labelWaitFrames = waitFrames;
-    if (last?.size && waitFrames > 0 && waitFrames <= MAX_LABEL_WAIT_FRAMES) {
-      return [...last.values()].flatMap(byStyleLayer =>
-        [...byStyleLayer.values()].flatMap(({layers}) => layers)
-      );
-    }
     // Each view draws the labels of the tiles it shows: a tile drawn in one view would otherwise
     // label, and hide the parent labels of, another.
-    if (!views || views.size <= 1) {
+    const isSingleView = !views || views.size <= 1;
+    if (waitFrames > 0 && waitFrames <= MAX_LABEL_WAIT_FRAMES) {
+      // Only of the views drawn now: `last` also keeps the labels of an earlier set of views.
+      const kept = (isSingleView ? [''] : [...views.keys()]).map(key => last?.get(key));
+      if (kept.every(byStyleLayer => byStyleLayer !== undefined)) {
+        return kept.flatMap(byStyleLayer =>
+          [...byStyleLayer!.values()].flatMap(({layers}) => layers)
+        );
+      }
+    }
+    if (isSingleView) {
       return this.renderViewLabelLayers(tiles, null, tile => this.isTileShown(tile));
     }
     return [...views].flatMap(([viewKey, view]) =>
@@ -2242,8 +2247,14 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
             !isCurrent(last, next.get(index)!.tiles, hidden.has(index))
         )
         .sort((a, b) => a.last!.step - b.last!.step);
+      // Labels that waited too long for the tiles do not also wait for the time the tiles leave:
+      // the oldest label layer then changes in each frame.
+      let isOverdue = (this.state.labelWaitFrames ?? 0) > MAX_LABEL_WAIT_FRAMES;
       for (const {index} of old) {
-        if (!budget.take('label')) {
+        if (isOverdue) {
+          budget.charge('label');
+          isOverdue = false;
+        } else if (!budget.take('label')) {
           waiting.add(index);
         }
       }
