@@ -127,6 +127,8 @@ This matches MapLibre GL JS, where the projection of the map selects how the sty
 
 On a globe, `circle-translate` hides a circle when the globe occludes either its original center or its translated center. This applies on WebGL and WebGPU.
 
+With `'auto'`, the layer logs one warning if the style declares a projection that differs from the view. Use [`getStyleView`](#getstyleviewstyle) to choose a matching view.
+
 ### `featureState`
 
 Type: `BasemapFeatureState | null`
@@ -424,6 +426,14 @@ Draws the style's symbol layers (labels and icons). Defaults to `true`. It appli
 Type: `boolean`
 
 Draws the style's [`sky`](https://maplibre.org/maplibre-style-spec/sky/) as MapLibre GL JS draws it. Defaults to `false`, so that the output of existing apps does not change. On a pitched map, the sky and the horizon are drawn above the horizon line. On a globe, the sky is drawn around the globe when the camera is near the ground, and the atmosphere is drawn over and around the globe when the camera is far from it. A style without `sky` draws no sky, as in MapLibre GL JS. To draw the default sky and atmosphere, add `sky: {}` to the style and set `atmosphere` to `true`.
+
+### `poleColor`
+
+Type: deck.gl `Color | null`
+
+Sets the fill color of the north-pole cap in globe mode. Pass RGB or RGBA with channels from 0 to 255. An omitted alpha defaults to 255.
+
+With the default `null`, the layer guesses the cap color from the `fill-color` and `fill-opacity` of the first `fill` layer whose `source-layer` contains `water`. If there is no such layer, it uses `[20, 40, 68, 255]`. MapLibre GL JS determines what appears at the poles by stretching its edge tiles to them.
 
 ### `extrusionLighting`
 
@@ -746,6 +756,72 @@ Notes:
 
 Removes the handler of `scheme`. Requests of its URLs then fail.
 
+### Contour lines
+
+[maplibre-contour](https://github.com/onthegomap/maplibre-contour) (BSD-3-Clause) makes contour lines from a `raster-dem` tile set as vector tiles, through MapLibre GL JS's `addProtocol`. Give it `registerBasemapProtocol` in place of MapLibre, and style `line` and `symbol` layers draw the contours. maplibre-contour types its handlers with MapLibre's request parameters, which are narrower than `BasemapRequestParameters`, so cast the handler:
+
+```ts
+import {BasemapLayer, registerBasemapProtocol} from '@tangram.gl/basemap-layers';
+import type {BasemapProtocolHandler} from '@tangram.gl/basemap-layers';
+import mlcontour from 'maplibre-contour';
+
+const demSource = new mlcontour.DemSource({
+  url: 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png',
+  encoding: 'terrarium',
+  maxzoom: 13
+});
+demSource.setupMaplibre({
+  addProtocol: (scheme, handler) =>
+    registerBasemapProtocol(scheme, handler as unknown as BasemapProtocolHandler)
+});
+
+new BasemapLayer({
+  style: {
+    version: 8,
+    glyphs: 'https://example.com/fonts/{fontstack}/{range}.pbf',
+    sources: {
+      contours: {
+        type: 'vector',
+        tiles: [
+          demSource.contourProtocolUrl({
+            thresholds: {11: [200, 1000], 12: [100, 500], 13: [50, 200]},
+            elevationKey: 'ele',
+            levelKey: 'level',
+            contourLayer: 'contours'
+          })
+        ],
+        maxzoom: 15
+      }
+    },
+    layers: [
+      {
+        id: 'contour-lines',
+        type: 'line',
+        source: 'contours',
+        'source-layer': 'contours',
+        paint: {'line-width': ['match', ['get', 'level'], 1, 1.2, 0.5]}
+      },
+      {
+        id: 'contour-labels',
+        type: 'symbol',
+        source: 'contours',
+        'source-layer': 'contours',
+        filter: ['>', ['get', 'level'], 0],
+        layout: {
+          'symbol-placement': 'line',
+          'text-field': ['concat', ['number-format', ['get', 'ele'], {}], ' m'],
+          'text-font': ['Noto Sans Bold']
+        }
+      }
+    ]
+  }
+});
+```
+
+Each contour line has the properties `ele` (its elevation, in the units of the DEM times `multiplier`) and `level` (the index of the highest threshold that the elevation is a multiple of, so `1` for the major lines above). Contours are continuous across tile edges. When deck.gl no longer needs a tile, maplibre-contour's request is aborted.
+
+maplibre-contour fetches and decodes the DEM tiles itself, by default in its own web worker. They are not shared with the `hillshade` and `color-relief` layers of a `raster-dem` source in the same style, so a style with both loads each DEM tile twice. The `loadOptions` (`fetch` and `fetchOptions`) and the `transformRequest` of `BasemapLayer` do not apply to these requests. To send a token, put it in the query string of the URL that you give to `DemSource`, if the DEM server accepts it there. A URL cannot set HTTP headers. For a header such as `Authorization`, use a proxy that adds the header, or set `worker: false` and give `demSource.manager` a `LocalDemManager` whose `getTile` sends the headers.
+
 ## Runtime Helpers
 
 ### `getProjectedTileIndices(viewport, options)`
@@ -784,6 +860,8 @@ Returns the zoom at which a Web Mercator map has the scale of a projected viewpo
 Generates the deck.gl sublayers for an already-resolved style definition. Use this when you want the sublayers without creating a `BasemapLayer` instance.
 
 The `zoom` option defaults to 0 and controls style evaluation. Supported WebGL fill, line and circle paint follows the viewport zoom within the same 0.25 zoom step as the supplied zoom. Outside that step, the paint uses the supplied zoom.
+
+The `poleColor` option sets the north-pole cap color in globe mode and takes the same values as the [`poleColor` prop](#polecolor).
 
 `BasemapLayer` keeps each source's tiles in a shared tileset across renders. A direct caller that calls `getBasemapLayers` on every render keeps them by passing its own `tilesets` map, keyed by source, and finalizes those tilesets when done.
 
@@ -890,6 +968,32 @@ is not fetched again. Each call replaces the entries of the map with the sources
 A source that cannot be loaded does not fail the style: a warning is logged, and its layers are skipped unless the source also lists inline `tiles`. Pass `loadOptions.onError` to receive a `BasemapLoadError` of kind `'source'` for each such source in place of the warning.
 The result is marked as resolved, so that `BasemapLayer` draws it without resolving it again (see [`style`](#style)).
 
+### `getStyleView(style)`
+
+Returns `{projection, viewState}` synchronously from a style object. For a style URL, resolve it with `resolveBasemapStyle` first. Pass the same resolved style to `BasemapLayer` so the style loads once.
+
+```ts
+import {Deck, MapView, _GlobeView} from '@deck.gl/core';
+import {BasemapLayer, getStyleView} from '@tangram.gl/basemap-layers';
+import {resolveBasemapStyle} from '@tangram.gl/basemap-layers/map-style';
+
+const style = await resolveBasemapStyle('https://example.com/style.json');
+const {projection, viewState} = getStyleView(style);
+
+new Deck({
+  views: projection === 'globe' ? new _GlobeView() : new MapView(),
+  initialViewState: viewState,
+  controller: true,
+  layers: [new BasemapLayer({style})]
+});
+```
+
+`globe` and `vertical-perspective` return `'globe'`. A projection expression returns `'globe'` if it contains either value, and `'mercator'` otherwise. A missing or invalid declaration also returns `'mercator'`.
+
+These values select `GlobeView` or a flat `MapView`. Like MapLibre's `globe`, `GlobeView` draws a globe up to zoom 12 and switches to Web Mercator above zoom 12. This is the only zoom-driven projection change. A `vertical-perspective` declaration follows the same zoom limit.
+
+`viewState` uses `center` for longitude and latitude and reads `zoom`, `bearing` and `pitch`. Missing or invalid values default to `0`. The helper skips `roll` because `MapView` has no equivalent. It also skips `centerAltitude`.
+
 ## Types
 
 The root entry point exports these types:
@@ -897,6 +1001,7 @@ The root entry point exports these types:
 - `BasemapLayerProps`, `BasemapLayerLoadOptions` and `BasemapGlobeConfig`, the props of `BasemapLayer`
 - `BasemapStyle`, `BasemapStyleLayer`, `BasemapSource` and `BasemapLoadOptions`, a style before it is resolved
 - `ResolvedBasemapStyle` and `ResolvedBasemapStyleLayer`, a style that `resolveBasemapStyle` returned
+- `StyleProjection`, `StyleView` and `StyleViewState`, the projection and camera from `getStyleView`
 
 The `/map-style` entry point exports the style types too.
 

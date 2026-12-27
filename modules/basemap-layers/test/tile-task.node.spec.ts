@@ -148,8 +148,8 @@ describe('TileTask on the fixture tiles and styles', () => {
         const content = loadWithTask(tile, style);
         expect(content.featureCount).toBe(features.length);
         for (const zoom of getDrawZooms(tile.index.z)) {
-          const expectedPass = new TileFilters().forTile(features);
-          const pass = new TileFilters().forTile(content);
+          const expectedPass = new TileFilters().createTilePass(features);
+          const pass = new TileFilters().createTilePass(content);
           for (const styleLayer of style.layers) {
             // The renderer filters only the style layers that draw at the zoom.
             if (!isDrawnAtZoom(styleLayer, zoom)) {
@@ -179,7 +179,7 @@ describe('TileTask on the fixture tiles and styles', () => {
     const tile = style.tiles.find(({name}) => name === '14/8529/5974') ?? style.tiles[style.tiles.length - 1];
     const content = loadWithTask(tile, style);
     const zoom = tile.index.z + 1;
-    const first = new TileFilters().forTile(content);
+    const first = new TileFilters().createTilePass(content);
     const objects = new Map<string, unknown>();
     for (const styleLayer of style.layers) {
       for (const feature of first.filter(styleLayer, zoom)) {
@@ -192,7 +192,7 @@ describe('TileTask on the fixture tiles and styles', () => {
       }
     }
     // Another generation of the tile layers gets the same arrays.
-    const second = new TileFilters().forTile(content);
+    const second = new TileFilters().createTilePass(content);
     for (const styleLayer of style.layers) {
       expect(second.filter(styleLayer, zoom)).toBe(first.filter(styleLayer, zoom));
     }
@@ -204,7 +204,7 @@ describe('TileTask on the fixture tiles and styles', () => {
     const features = await decodeOnMainThread(tile, style.sourceLayers);
     const content = loadWithTask(tile, style);
     const styleLayer = style.layers.find(layer => layer.type === 'line' && layer.filter);
-    const drawn = new TileFilters().forTile(content).filter(styleLayer, tile.index.z + 1);
+    const drawn = new TileFilters().createTilePass(content).filter(styleLayer, tile.index.z + 1);
     expect(drawn.length).toBeGreaterThan(0);
     const all = content.getAll();
     expect(all).toEqual(features);
@@ -221,8 +221,8 @@ describe('TileTask on the fixture tiles and styles', () => {
       const features = await decodeOnMainThread(tile, style.sourceLayers);
       const content = loadWithTask(tile, style);
       const zoom = tile.index.z + 1;
-      const expectedPass = new TileFilters().forTile(features);
-      const pass = new TileFilters().forTile(content);
+      const expectedPass = new TileFilters().createTilePass(features);
+      const pass = new TileFilters().createTilePass(content);
       for (const styleLayer of style.layers.filter(layer => layer.type === 'fill' && isDrawnAtZoom(layer, zoom))) {
         // The polygon rows of `GeoJsonLayer`: one for each polygon of a feature.
         const rows = pass
@@ -356,11 +356,11 @@ describe('TileTask filters that the worker did not run', () => {
     const content = loadWithTask(tile, style);
     const zoom = tile.index.z + 1;
     const road = style.layers.find(layer => layer['source-layer'] === 'transportation' && layer.filter);
-    const drawn = new TileFilters().forTile(content).filter(road, zoom);
+    const drawn = new TileFilters().createTilePass(content).filter(road, zoom);
     // A new style changes the filter after the tile loaded.
     const changed = {...road, filter: ['has', 'class']};
-    const expected = new TileFilters().forTile(features).filter(changed, zoom);
-    const actual = new TileFilters().forTile(content).filter(changed, zoom);
+    const expected = new TileFilters().createTilePass(features).filter(changed, zoom);
+    const actual = new TileFilters().createTilePass(content).filter(changed, zoom);
     expect(actual).toEqual(expected);
     expect(actual.length).toBeGreaterThan(drawn.length);
     for (const feature of drawn) {
@@ -381,8 +381,8 @@ describe('TileTask filters that the worker did not run', () => {
     };
     const content = loadWithTask(tile, {...style, layers: [...style.layers, zoomLayer]});
     for (const zoom of [tile.index.z + 0.5, tile.index.z + 1.5, tile.index.z + 4.5]) {
-      const expected = new TileFilters().forTile(features).filter(zoomLayer as any, zoom);
-      expect(new TileFilters().forTile(content).filter(zoomLayer as any, zoom)).toEqual(expected);
+      const expected = new TileFilters().createTilePass(features).filter(zoomLayer as any, zoom);
+      expect(new TileFilters().createTilePass(content).filter(zoomLayer as any, zoom)).toEqual(expected);
     }
     // The zoom 4 levels up was filtered on the main thread.
     expect((content as any).all).not.toBeNull();
@@ -408,8 +408,8 @@ describe('TileTask filters that the worker did not run', () => {
         maxZoom: z + 1
       });
       const compare = (zoom: number) => {
-        const pass = new TileFilters().forTile(content);
-        const expected = new TileFilters().forTile(features);
+        const pass = new TileFilters().createTilePass(content);
+        const expected = new TileFilters().createTilePass(features);
         for (const layer of style.layers.filter((layer: any) => isDrawnAtZoom(layer, zoom))) {
           const drawn = pass.filter(layer, zoom);
           expect(serialize(drawn), `${style.name} ${layer.id}`).toBe(serialize(expected.filter(layer, zoom)));
@@ -480,9 +480,9 @@ describe('TileTask filters that the worker did not run', () => {
     expect(getTileTaskGroups([{...late, minzoom: undefined, maxzoom: tile.index.z}], zooms)).toEqual([]);
     const content = loadWithTask(tile, {...style, layers: [...style.layers, late]});
     const zoom = tile.index.z + 3.5;
-    const expected = new TileFilters().forTile(features).filter(late as any, zoom);
+    const expected = new TileFilters().createTilePass(features).filter(late as any, zoom);
     expect(expected.length).toBeGreaterThan(0);
-    expect(new TileFilters().forTile(content).filter(late as any, zoom)).toEqual(expected);
+    expect(new TileFilters().createTilePass(content).filter(late as any, zoom)).toEqual(expected);
     expect((content as any).all).not.toBeNull();
   });
 
@@ -504,9 +504,9 @@ describe('TileTask filters that the worker did not run', () => {
     const layers = [stateLayer('minor', 'minor'), stateLayer('primary', 'primary')];
     const content = loadWithTask(tile, {...style, layers: [...style.layers, ...layers]});
     for (const layer of layers) {
-      const expected = new TileFilters().forTile(features).filter(layer as any, tile.index.z + 1);
+      const expected = new TileFilters().createTilePass(features).filter(layer as any, tile.index.z + 1);
       expect(expected.length).toBeGreaterThan(0);
-      expect(new TileFilters().forTile(content).filter(layer as any, tile.index.z + 1)).toEqual(expected);
+      expect(new TileFilters().createTilePass(content).filter(layer as any, tile.index.z + 1)).toEqual(expected);
     }
     expect((content as any).all).toBeNull();
   });
@@ -535,9 +535,9 @@ describe('TileTask filters that the worker did not run', () => {
     expect(getTileTaskGroups(layers as any[], zooms)).toEqual([]);
     const content = loadWithTask(tile, {...style, layers: [...style.layers, ...layers]});
     for (const layer of layers) {
-      const expected = new TileFilters().forTile(features).filter(layer as any, tile.index.z + 1);
+      const expected = new TileFilters().createTilePass(features).filter(layer as any, tile.index.z + 1);
       expect(expected).toEqual([]);
-      expect(new TileFilters().forTile(content).filter(layer as any, tile.index.z + 1)).toEqual(expected);
+      expect(new TileFilters().createTilePass(content).filter(layer as any, tile.index.z + 1)).toEqual(expected);
     }
     // A state that JSON keeps is still sent to the worker.
     expect(getTileTaskGroups([stateLayer('null', {value: null})] as any[], zooms)).toHaveLength(1);

@@ -71,19 +71,19 @@ export const MIN_LABEL_GAP = 16;
  */
 const FIXED_EXTRA_OFFSET_EMS = 2;
 
-function distance(a: number[], b: number[]): number {
+function getDistance(a: number[], b: number[]): number {
   return Math.hypot(b[0] - a[0], b[1] - a[1]);
 }
 
 /** Direction from `a` to `b`, in radians counter-clockwise on screen (y down). */
-function direction(a: number[], b: number[]): number {
+function getDirection(a: number[], b: number[]): number {
   return Math.atan2(a[1] - b[1], b[0] - a[0]);
 }
 
 function getLineLength(line: number[][]): number {
   let length = 0;
   for (let i = 0; i < line.length - 1; i++) {
-    length += distance(line[i], line[i + 1]);
+    length += getDistance(line[i], line[i + 1]);
   }
   return length;
 }
@@ -110,13 +110,13 @@ function checkMaxAngle(
     if (index < 0 || --budget.steps < 0) {
       return false;
     }
-    anchorDistance -= distance(line[index], point);
+    anchorDistance -= getDistance(line[index], point);
     point = line[index];
   }
   if (!line[index + 1]) {
     return false;
   }
-  anchorDistance += distance(line[index], line[index + 1]);
+  anchorDistance += getDistance(line[index], line[index + 1]);
   index++;
 
   // Move forward along the label, summing the bends within the window.
@@ -131,7 +131,7 @@ function checkMaxAngle(
     if (!next || --budget.steps < 0) {
       return false;
     }
-    let angleDelta = direction(previous, current) - direction(current, next);
+    let angleDelta = getDirection(previous, current) - getDirection(current, next);
     angleDelta = Math.abs(((angleDelta + 3 * Math.PI) % (Math.PI * 2)) - Math.PI);
     recentCorners.push({distance: anchorDistance, angleDelta});
     recentAngleDelta += angleDelta;
@@ -142,7 +142,7 @@ function checkMaxAngle(
       return false;
     }
     index++;
-    anchorDistance += distance(current, next);
+    anchorDistance += getDistance(current, next);
   }
   return true;
 }
@@ -176,7 +176,7 @@ function resample(
   for (let i = 0; i < line.length - 1; i++) {
     const a = line[i];
     const b = line[i + 1];
-    const segmentLength = distance(a, b);
+    const segmentLength = getDistance(a, b);
     if (--budget.steps < 0) {
       return anchors;
     }
@@ -200,7 +200,7 @@ function resample(
             budget
           ))
       ) {
-        anchors.push({segment: i, t, angle: (direction(a, b) * 180) / Math.PI});
+        anchors.push({segment: i, t, angle: (getDirection(a, b) * 180) / Math.PI});
       }
     }
     travelled += segmentLength;
@@ -238,7 +238,7 @@ export function getLineAnchors(line: number[][], options: LineAnchorOptions): Li
     const windowSize = getAngleWindowSize(options);
     let travelled = 0;
     for (let i = 0; i < line.length - 1; i++) {
-      const segmentLength = distance(line[i], line[i + 1]);
+      const segmentLength = getDistance(line[i], line[i + 1]);
       if (--budget.steps < 0) {
         return [];
       }
@@ -251,7 +251,7 @@ export function getLineAnchors(line: number[][], options: LineAnchorOptions): Li
         const placed =
           !windowSize || checkMaxAngle(line, anchor, labelLength, windowSize, maxAngle, budget);
         return placed
-          ? [{segment: i, t, angle: (direction(line[i], line[i + 1]) * 180) / Math.PI}]
+          ? [{segment: i, t, angle: (getDirection(line[i], line[i + 1]) * 180) / Math.PI}]
           : [];
       }
       travelled += segmentLength;
@@ -316,7 +316,7 @@ export function mergeLines(lines: MergeableLine[]): (number[][] | null)[] {
       head.last = tail.last;
       byEnd.delete(startKey);
       byStart.delete(endKey);
-      byEnd.set(key(text, lastPoint(tail.last.line)), before);
+      byEnd.set(key(text, getLastPoint(tail.last.line)), before);
       chains[after] = null;
       // As in MapLibre, the joined line keeps the feature of the chain it was appended to.
       result[index] = null;
@@ -357,7 +357,7 @@ export function mergeLines(lines: MergeableLine[]): (number[][] | null)[] {
   return result;
 }
 
-function lastPoint(line: number[][]): number[] {
+function getLastPoint(line: number[][]): number[] {
   return line[line.length - 1];
 }
 

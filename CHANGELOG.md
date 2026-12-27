@@ -8,6 +8,19 @@ Copyright (c) 2013-2016 Brett Camper and Mapzen
 
 All notable changes to the Tangram layers packages are documented here.
 
+## Unreleased
+
+- Make `TangramLayer` maps with many labels faster while the view moves. The
+  label layout reads and places only the labels near the screen.
+- Update labels faster when the visible tiles change. The text of a label is
+  built once, not each time that it is read.
+- Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
+  could need more space than the buffer had, and WebGPU rejected the data. This
+  fault was new in 10.0.0-beta.2.
+- Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
+  step, the layer updates the tiles and then the labels in a few frames, not
+  all in one long frame.
+
 ## 10.0.0-beta.2
 
 - Read scene files with `js-yaml` 5 from npm. Before, the renderer installed a

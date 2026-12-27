@@ -17,7 +17,7 @@ export function hasPathOffset(layer: Layer): boolean {
 }
 
 /** Use a different function name for each extension. Both can be active on one path. */
-function jointCutWGSL(name: string): string {
+function getJointCutWGSL(name: string): string {
   return /* wgsl */ `fn ${name}(a: vec2<f32>, b: vec2<f32>, delta: vec2<f32>, cap: bool) -> f32 {
   if (cap || path.jointType > 0.5 || length(a) == 0.0 || length(b) == 0.0) {
     return -1.0;
@@ -72,7 +72,7 @@ export function getLineShapeWGSL(offset: boolean): ShaderPlugin {
 struct LineShapeUniforms { squareCap: f32 };
 @group(0) @binding(auto) var<uniform> lineShape: LineShapeUniforms;
 
-${jointCutWGSL('lineShape_cut')}
+${getJointCutWGSL('lineShape_cut')}
 ${projectPointsWGSL('lineShape_projectPoints')}
 `,
       uniformTypes: {squareCap: 'f32'}
@@ -300,7 +300,7 @@ export const lineOffsetWGSL: ShaderPlugin = {
 struct LineOffsetUniforms { capRing: f32 };
 @group(0) @binding(auto) var<uniform> lineOffset: LineOffsetUniforms;
 
-${jointCutWGSL('lineOffset_cut')}
+${getJointCutWGSL('lineOffset_cut')}
 ${projectPointsWGSL('lineOffset_projectPoints')}
 fn lineOffset_corner(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
   let scale = 1.0 + dot(a, b);

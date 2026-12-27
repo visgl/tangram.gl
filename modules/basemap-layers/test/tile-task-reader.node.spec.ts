@@ -237,8 +237,8 @@ function expectWorkerAsMainThread(
   }
   const content = new TileFeatures(bytes.slice(0), mvt, result);
   for (const layer of styleLayers) {
-    const expected = new TileFilters().forTile(decoded.features).filter(layer, INDEX.z + 1);
-    const actual = new TileFilters().forTile(content).filter(layer, INDEX.z + 1);
+    const expected = new TileFilters().createTilePass(decoded.features).filter(layer, INDEX.z + 1);
+    const actual = new TileFilters().createTilePass(content).filter(layer, INDEX.z + 1);
     expect(serialize(actual), layer.id).toBe(serialize(expected));
   }
   // The worker ran all filters.
@@ -439,7 +439,7 @@ describe('readTaskTile on hand-encoded tiles', () => {
     expect(readTaskTile(bytes.slice(0), wgs84)).toBeNull();
     const content = expectWorkerAsMainThread(bytes, wgs84)!;
     // `-0` and `0` stay two values.
-    const [first, second] = new TileFilters().forTile(content).filter(STYLE_LAYERS[0], INDEX.z + 1);
+    const [first, second] = new TileFilters().createTilePass(content).filter(STYLE_LAYERS[0], INDEX.z + 1);
     expect(Object.is(first.properties.height, -0)).toBe(true);
     expect(Object.is(second.properties.height, 0)).toBe(true);
   });
@@ -516,7 +516,7 @@ describe('getFilterPropertyKeys', () => {
     const computed = styleLayer('computed', ['to-boolean', ['get', ['get', 'kind']]]);
     expect(getFilterPropertyKeys(getTileTaskGroups([computed]))).toBeNull();
     const content = expectWorkerAsMainThread(bytes, LOCAL, [computed])!;
-    expect(new TileFilters().forTile(content).filter(computed, INDEX.z + 1)).toHaveLength(2);
+    expect(new TileFilters().createTilePass(content).filter(computed, INDEX.z + 1)).toHaveLength(2);
   });
 });
 

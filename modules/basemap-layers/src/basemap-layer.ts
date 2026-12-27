@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {skipsShadowCaster} from './shadow-props';
+import {shouldSkipShadowCaster} from './shadow-props';
 import {Tileset2D, type Tile2D, type Tile2DRequestScheduler, type Tileset2DAdapter} from '@loaders.gl/tiles/tileset-2d';
 import {RequestScheduler} from '@loaders.gl/core/loader-utils';
 import {TileLayer, _Tile2DLayer as Tile2DLayer, _Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
@@ -30,6 +30,7 @@ import {bindStyleGlobalState} from './style-expression';
 import {
   CompositeLayer,
   log,
+  type Color,
   type DefaultProps,
   type FilterContext,
   type GetPickingInfoParams,
@@ -79,6 +80,7 @@ import {addTerrainExtension, getStyleTerrain, TerrainTileLayer} from './terrain-
 import {getTileLoadOptions} from './pmtiles-source';
 import {getStyleZoomKey} from './style-accessor';
 import {PaintTransitions} from './style-transition';
+import {getStyleProjection} from './style-view';
 import {getResolvedBasemapStyleBaseUrl, isResolvedBasemapStyle} from './style-resolver';
 import type {
   BasemapLoadOptions,
@@ -235,6 +237,11 @@ export type BasemapLayerProps = {
    * sky; add `sky: {}` to the style to draw the default sky and atmosphere.
    */
   atmosphere?: boolean;
+  /**
+   * Colors the globe's north-pole cap with RGB or RGBA channels from 0 to 255. An omitted alpha
+   * defaults to 255. The default `null` uses a guess from the style.
+   */
+  poleColor?: Color | null;
   /**
    * Which lights shade the style's `fill-extrusion` layers. `'style'` (default): the style's
    * `light`, as MapLibre GL JS does. `'deck'`: the deck.gl lights of a `LightingEffect`, as the
@@ -423,6 +430,8 @@ type BasemapLayerState = {
   loadToken: number;
   /** `getStyleZoomKey` of the zoom the current sublayers were generated at. */
   zoomKey: string | null;
+  /** Whether this layer has warned about a style projection mismatch. */
+  warnedProjectionMismatch: boolean;
   /** Sprites of the resolved style, once loaded. */
   spriteAtlases: SpriteAtlas[] | null;
   /** The sprite URLs and pixel ratio of `spriteLoad`. */
@@ -505,10 +514,13 @@ type BasemapLayerState = {
   styleConfig: {
     labels: unknown;
     atmosphere: unknown;
+    poleColor: Color | null;
     globe: unknown;
-    value: {config: Required<BasemapGlobeConfig>};
+    value: BasemapStyleConfig;
   } | null;
 };
+
+type BasemapStyleConfig = {config: Required<BasemapGlobeConfig>; poleColor: Color | null};
 
 /**
  * A deck.gl {@link CompositeLayer} that loads a style document and renders the
@@ -530,6 +542,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     globalState: {type: 'object', value: null, compare: 1},
     labels: true,
     atmosphere: false,
+    poleColor: {type: 'color', value: null, optional: true},
     extrusionLighting: 'style',
     globe: null,
     style: null,
@@ -578,6 +591,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       loadError: null,
       loadToken: 0,
       zoomKey: null,
+      warnedProjectionMismatch: false,
       tilesets: new Map(),
       tilesetSourceLayers: new Map(),
       fillSourceLayers: new Map(),
@@ -654,17 +668,17 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
   }
 
   /**
-   * The drawing toggles of the props, in the `{config}` form of the basemap helpers: `labels` and
-   * `atmosphere`, with the fields of the deprecated `globe.config` over them. The object keeps
-   * its identity while these props do not change.
+   * The drawing options for the basemap helpers. The deprecated `globe.config` overrides the
+   * drawing toggles. The object keeps its identity while its inputs do not change.
    */
-  getStyleConfig(): {config: Required<BasemapGlobeConfig>} {
-    const {labels, atmosphere, globe} = this.props;
+  getStyleConfig(): BasemapStyleConfig {
+    const {labels, atmosphere, poleColor, globe} = this.props;
     const cached = this.state?.styleConfig;
     if (
       cached &&
       cached.labels === labels &&
       cached.atmosphere === atmosphere &&
+      cached.poleColor === poleColor &&
       cached.globe === globe
     ) {
       return cached.value;
@@ -682,9 +696,9 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         }
       }
     }
-    const value = {config};
+    const value = {config, poleColor};
     if (this.state) {
-      this.state.styleConfig = {labels, atmosphere, globe, value};
+      this.state.styleConfig = {labels, atmosphere, poleColor, globe, value};
     }
     return value;
   }
@@ -730,6 +744,33 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       return mode === 'globe' ? 'globe' : 'map';
     }
     return isGlobeViewport(viewport) ? 'globe' : 'map';
+  }
+
+  /** Warns once when the declared style projection differs from the viewport in auto mode. */
+  warnProjectionMismatch(style: ResolvedBasemapStyle, viewport: Viewport | undefined): void {
+    if (
+      this.props.mode !== 'auto' ||
+      !viewport ||
+      this.state.warnedProjectionMismatch ||
+      isProjectedViewport(viewport)
+    ) {
+      return;
+    }
+    const projection = getStyleProjection(style);
+    if (!projection) {
+      return;
+    }
+    const globe = isGlobeViewport(viewport);
+    // GlobeView switches to a Web Mercator viewport above zoom 12.
+    const mismatch = projection === 'globe' ? !globe && viewport.zoom <= 12 : globe;
+    if (mismatch) {
+      this.state.warnedProjectionMismatch = true;
+      log.warn(
+        `[BasemapLayer] The style projection is "${projection}", but the view draws ${
+          globe ? 'a globe' : 'a flat map'
+        }. With mode: 'auto', the layer follows the deck.gl view. Use getStyleView(style) to choose MapView or GlobeView.`
+      )();
+    }
   }
 
   /**
@@ -1506,7 +1547,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
    * `extrusionLighting`), with all of their sublayers.
    */
   filterSubLayer(context: FilterContext): boolean {
-    return !skipsShadowCaster(context) && super.filterSubLayer(context);
+    return !shouldSkipShadowCaster(context) && super.filterSubLayer(context);
   }
 
   /** Renders the sublayers generated from the resolved style definition. */
@@ -1545,8 +1586,10 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     this.state.zoomLoadGate.delay = Math.max(0, Number(this.props.zoomLoadDelay) || 0);
     this.updateSourceTilesets(resolvedStyle);
     this.state.zoomKey = this.getZoomKey(resolvedStyle, viewport);
+    this.warnProjectionMismatch(baseStyle, viewport);
 
     const insertLayers = this.getValidInsertions(styleWithSourceData);
+    const styleConfig = this.getStyleConfig();
     const layers = getBasemapLayers({
       insertLayers,
       idPrefix: this.props.id,
@@ -1554,7 +1597,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       pickable: this.props.pickable,
       extrusionLighting: this.props.extrusionLighting,
       mode: this.getDrawMode(viewport),
-      globe: this.getStyleConfig(),
+      globe: styleConfig,
+      poleColor: styleConfig.poleColor,
       styleDefinition: resolvedStyle,
       zoom,
       loadOptions: this.props.loadOptions,

@@ -9,7 +9,7 @@
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {FirstPersonViewport, _GlobeViewport as GlobeViewport, WebMercatorViewport} from '@deck.gl/core';
 import {IconLayer} from '@deck.gl/layers';
-import {GridIndex, allowsOverlap} from '../src/grid-index.ts';
+import {GridIndex, canOverlap} from '../src/grid-index.ts';
 import {FirstPersonLabelSizeExtension} from '../src/globe-line-angle-extension.ts';
 import {
   ANCHOR_SHIFT,
@@ -70,11 +70,11 @@ describe('GridIndex', () => {
   });
 
   test('overlap modes, as MapLibre: always overlaps anything, cooperative overlaps all but never', () => {
-    expect(allowsOverlap('always', 'never')).toBe(true);
-    expect(allowsOverlap('never', 'always')).toBe(false);
-    expect(allowsOverlap('cooperative', 'cooperative')).toBe(true);
-    expect(allowsOverlap('cooperative', 'always')).toBe(true);
-    expect(allowsOverlap('cooperative', 'never')).toBe(false);
+    expect(canOverlap('always', 'never')).toBe(true);
+    expect(canOverlap('never', 'always')).toBe(false);
+    expect(canOverlap('cooperative', 'cooperative')).toBe(true);
+    expect(canOverlap('cooperative', 'always')).toBe(true);
+    expect(canOverlap('cooperative', 'never')).toBe(false);
     const grid = new GridIndex(100, 100, 25);
     grid.insert(0, 0, 50, 50, 'cooperative');
     expect(grid.hitTest(10, 10, 20, 20, 'cooperative')).toBe(false);
