@@ -171,6 +171,7 @@ import {getTileLoadOptions} from './pmtiles-source';
 import {type BasemapLoadErrorHandler, getBasemapLoadError} from './basemap-error';
 import {DEFAULT_LAYER_FETCH, DEFAULT_MVT_FETCH} from './basemap-protocol';
 import {getBasemapTileFetch, type BasemapTransformRequest} from './basemap-request';
+import {type ZoomStepBudget, getZoomStepBudget} from './zoom-step-budget';
 import type {SpriteAtlas} from './sprite';
 import type {LabelFontFamily} from './text-font';
 import type {
@@ -1605,9 +1606,43 @@ type VectorProps = {
   highlightedFeatureId?: string | number | null;
 };
 
+/** The label layers of a symbol style layer, and what they were rendered for. */
+type RenderedLabelLayers = {
+  props: unknown;
+  /** The zoom step of the layers (see `updateZoomStep`). */
+  step: number;
+  tiles: LabelTile[];
+  isHidden: boolean;
+  layers: Layer[];
+};
+
+/**
+ * The most frames that the labels wait for the tiles of a zoom step. In a long zoom gesture on a
+ * slow computer, the next step comes before the last tile of the step before.
+ */
+const MAX_LABEL_WAIT_FRAMES = 12;
+
 /** Render local MVT features with the transform of the active view. */
 export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
   declare state: Tile2DLayer<any[]>['state'] & {
+    /** The current zoom step and the update triggers it is for (see `updateZoomStep`). */
+    zoomStep?: {
+      step: number;
+      key: unknown;
+      others: unknown[];
+      /** Whether this render starts the step. */
+      isNew: boolean;
+      /** Whether work of the step can wait for a later frame. */
+      canWait: boolean;
+    };
+    /** Whether a prop changed since the last render: the tile layer then makes all sublayers again. */
+    didPropsChange?: boolean;
+    /** Shown tiles that still draw the sublayers of an earlier zoom step, the oldest first. */
+    waitingTiles?: Set<string>;
+    /** The tiles shown again in this render, whose kept sublayers can be of any zoom. */
+    shownAgainTiles?: Set<string>;
+    /** The frames for which the labels have waited for the tiles of a zoom step. */
+    labelWaitFrames?: number;
     geographic?: boolean;
     projectionMode?: number;
     hoveredFeatureId?: string | number | null;
@@ -1657,14 +1692,8 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       string,
       {props: unknown; key: unknown[]; points: Map<number, HeatmapPoint[]>; layers: Layer[]}
     >;
-    /** The label layers last rendered, and the props and tiles they were rendered for, by view. */
-    labelLayers?: Map<
-      string,
-      {
-        props: unknown;
-        byStyleLayer: Map<number, {tiles: LabelTile[]; isHidden: boolean; layers: Layer[]}>;
-      }
-    >;
+    /** The label layers last rendered, by view and style layer index. */
+    labelLayers?: Map<string, Map<number, RenderedLabelLayers>>;
   };
 
   updateState(params: UpdateParameters<this>): void {
@@ -1686,11 +1715,16 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       this.state.tileLayers.clear();
     }
     super.updateState(params);
+    // `propsOrDataChanged` also stands for the update triggers.
+    const {propsChanged, dataChanged, extensionsChanged} = params.changeFlags;
+    this.state.didPropsChange ||= Boolean(propsChanged || dataChanged || extensionsChanged);
     // A new tileset, or a switch between a map, a globe and a projected view, makes every kept
     // sublayer obsolete.
     if (geometryChanged || this.state.tileset !== tileset) {
       this.state.keptTileLayers?.clear();
       this.state.staleTiles?.clear();
+      this.state.waitingTiles?.clear();
+      this.state.zoomStep = undefined;
       this.state.tileLabelFeatures?.clear();
       this.state.tileHeatmapPoints?.clear();
       this.state.tileMapFills?.clear();
@@ -1739,19 +1773,23 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     const stale = this.state.staleTiles!;
     const tiles = tileset?.tiles ?? [];
     this.forgetRemovedTiles(tiles);
+    this.updateZoomStep();
     // The path batches see only a tile's id and index, not the loaders.gl tile.
     const shownIds = useMapFills ? new Set<string>() : null;
+    const shownAgain = (this.state.shownAgainTiles = new Set<string>());
     for (const tile of tiles) {
       if (this.isTileShown(tile)) {
         shownIds?.add(tile.id);
         if (stale.delete(tile.id)) {
           tileLayers.delete(tile.id);
+          shownAgain.add(tile.id);
         }
       } else if (!tileLayers.has(tile.id) && kept.has(tile.id)) {
         tileLayers.set(tile.id, kept.get(tile.id)!);
         stale.add(tile.id);
       }
     }
+    this.shareZoomStep(tiles);
     const layers = super.renderLayers();
     for (const tile of tiles) {
       const generated = tileLayers.get(tile.id);
@@ -1771,6 +1809,95 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       ...this.renderHeatmapLayers(tiles),
       ...this.renderLabelLayers(tiles)
     ];
+  }
+
+  /**
+   * Counts the zoom steps: the update triggers of the tile sublayers name the style zoom step
+   * first. The work of a step can wait for later frames only while no other trigger and no prop
+   * changes: a style, sprite, light or feature state change shows in all tiles at once.
+   */
+  private updateZoomStep(): void {
+    const triggers = this.props.updateTriggers?.renderSubLayers;
+    const [key, ...others]: unknown[] = Array.isArray(triggers) ? triggers : [triggers];
+    const last = this.state.zoomStep;
+    const isSame = isSameList(last?.others, others);
+    const isNew = !last || !isSame || last.key !== key;
+    this.state.zoomStep = {
+      step: (last?.step ?? 0) + (isNew ? 1 : 0),
+      key,
+      others,
+      isNew,
+      canWait: isSame && !this.state.didPropsChange
+    };
+    this.state.didPropsChange = false;
+  }
+
+  /**
+   * Shares the tiles of a zoom step between frames (see `ZoomStepBudget`). The tiles that wait
+   * draw their sublayers of an earlier step, which `renderLayers` keeps, for a few frames more.
+   */
+  private shareZoomStep(tiles: readonly VectorTile[]): void {
+    const {tileLayers} = this.state;
+    const kept = this.state.keptTileLayers!;
+    const waiting = (this.state.waitingTiles ??= new Set());
+    const budget = this.getZoomStepBudget();
+    budget.begin();
+    const shown = new Map(
+      tiles.filter(tile => this.isTileShown(tile)).map(tile => [tile.id, tile])
+    );
+    const {isNew, canWait} = this.state.zoomStep!;
+    for (const id of waiting) {
+      if (shown.has(id) && kept.has(id)) {
+        if (!tileLayers.delete(id) && !isNew) {
+          // Cleared for another reason than a zoom step, such as new content: it cannot wait.
+          waiting.delete(id);
+        }
+      } else {
+        // A tile hidden while it waits is made again when it is shown.
+        waiting.delete(id);
+        if (kept.has(id)) {
+          this.state.staleTiles!.add(id);
+        }
+      }
+    }
+    for (const [id, tile] of shown) {
+      if (!tile.content || tileLayers.has(id)) {
+        continue;
+      }
+      const isStep = isNew || waiting.has(id);
+      if (canWait && isStep && kept.has(id) && !this.state.shownAgainTiles?.has(id)) {
+        waiting.add(id);
+      } else {
+        waiting.delete(id);
+        budget.charge('newTile');
+      }
+    }
+    for (const id of waiting) {
+      if (budget.take('tile')) {
+        waiting.delete(id);
+      } else {
+        tileLayers.set(id, kept.get(id)!);
+      }
+    }
+    if (waiting.size) {
+      this.requestZoomStepFrame();
+    }
+  }
+
+  /** The budget of all basemap layers of the deck, as they update in the same frame. */
+  private getZoomStepBudget(): ZoomStepBudget {
+    return getZoomStepBudget(this.context);
+  }
+
+  /** Asks for a frame for the work that waits. */
+  private requestZoomStepFrame(): void {
+    const {state} = this;
+    this.getZoomStepBudget().onFrameEnd(() => {
+      const layer = this.getCurrentLayer();
+      if (layer?.state === state) {
+        layer.setNeedsUpdate();
+      }
+    });
   }
 
   /**
@@ -1966,9 +2093,23 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
    */
   renderLabelLayers(tiles: readonly VectorTile[]): Layer[] {
     const views = this.state.tilesetViews;
+    const last = this.state.labelLayers;
+    // The labels of all tiles change together, after the last tile of a zoom step.
+    const waitFrames = this.state.waitingTiles?.size ? (this.state.labelWaitFrames ?? 0) + 1 : 0;
+    this.state.labelWaitFrames = waitFrames;
     // Each view draws the labels of the tiles it shows: a tile drawn in one view would otherwise
     // label, and hide the parent labels of, another.
-    if (!views || views.size <= 1) {
+    const isSingleView = !views || views.size <= 1;
+    if (waitFrames > 0 && waitFrames <= MAX_LABEL_WAIT_FRAMES) {
+      // Only of the views drawn now: `last` also keeps the labels of an earlier set of views.
+      const kept = (isSingleView ? [''] : [...views.keys()]).map(key => last?.get(key));
+      if (kept.every(byStyleLayer => byStyleLayer !== undefined)) {
+        return kept.flatMap(byStyleLayer =>
+          [...byStyleLayer!.values()].flatMap(({layers}) => layers)
+        );
+      }
+    }
+    if (isSingleView) {
       return this.renderViewLabelLayers(tiles, null, tile => this.isTileShown(tile));
     }
     return [...views].flatMap(([viewKey, view]) =>
@@ -2087,20 +2228,49 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     // instance that shows it again is compared with this one, so it then takes every change made
     // meanwhile. A new style has no hidden label layers (see above).
     const lastLayers = this.state.labelLayers.get(cacheKey);
-    const byStyleLayer = new Map<
-      number,
-      {tiles: LabelTile[]; isHidden: boolean; layers: Layer[]}
-    >();
+    const byStyleLayer = new Map<number, RenderedLabelLayers>();
+    const {step, canWait} = this.state.zoomStep!;
+    const isCurrent = (last: RenderedLabelLayers, tiles: LabelTile[], isHidden: boolean) =>
+      (last.props === this.props || isHidden) &&
+      last.tiles === tiles &&
+      last.isHidden === isHidden;
+    // The label layers of an earlier zoom step can wait for a later frame, the oldest first.
+    const waiting = new Set<number>();
+    if (canWait && lastLayers) {
+      const budget = this.getZoomStepBudget();
+      const old = [...next.keys()]
+        .map(index => ({index, last: lastLayers.get(index)}))
+        .filter(
+          ({index, last}) =>
+            last &&
+            last.step !== step &&
+            !isCurrent(last, next.get(index)!.tiles, hidden.has(index))
+        )
+        .sort((a, b) => a.last!.step - b.last!.step);
+      // Labels that waited too long for the tiles do not also wait for the time the tiles leave:
+      // the oldest label layer then changes in each frame.
+      let isOverdue = (this.state.labelWaitFrames ?? 0) > MAX_LABEL_WAIT_FRAMES;
+      for (const {index} of old) {
+        if (isOverdue) {
+          budget.charge('label');
+          isOverdue = false;
+        } else if (!budget.take('label')) {
+          waiting.add(index);
+        }
+      }
+      if (waiting.size) {
+        this.requestZoomStepFrame();
+      }
+    }
     const layers: Layer[] = [];
     // In style order, whichever tile first had a style layer.
     for (const [styleLayerIndex, entry] of [...next].sort(([a], [b]) => a - b)) {
       const isHidden = hidden.has(styleLayerIndex);
-      const kept =
-        lastLayers?.props === this.props || isHidden
-          ? lastLayers?.byStyleLayer.get(styleLayerIndex)
-          : undefined;
-      let rendered = kept;
-      if (!kept || kept.tiles !== entry.tiles || kept.isHidden !== isHidden) {
+      let rendered = lastLayers?.get(styleLayerIndex);
+      if (
+        !rendered ||
+        (!waiting.has(styleLayerIndex) && !isCurrent(rendered, entry.tiles, isHidden))
+      ) {
         const styleLayerLayers = render(
           new Map([[styleLayerIndex, entry.tiles]]),
           id => this.getSubLayerProps({id: viewKey === null ? id : `${id}-view-${viewKey}`}),
@@ -2109,12 +2279,12 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
         for (const layer of styleLayerLayers) {
           labelLayerViews.set(layer, viewKey);
         }
-        rendered = {tiles: entry.tiles, isHidden, layers: styleLayerLayers};
+        rendered = {props: this.props, step, tiles: entry.tiles, isHidden, layers: styleLayerLayers};
       }
-      byStyleLayer.set(styleLayerIndex, rendered!);
-      layers.push(...rendered!.layers);
+      byStyleLayer.set(styleLayerIndex, rendered);
+      layers.push(...rendered.layers);
     }
-    this.state.labelLayers.set(cacheKey, {props: this.props, byStyleLayer});
+    this.state.labelLayers.set(cacheKey, byStyleLayer);
     return layers;
   }
 
