@@ -59,6 +59,10 @@ git diff --check
 - Use strict TypeScript, descriptive names, narrow interfaces and TSDoc for new
   public classes, functions, methods and fields. Do not add unchecked directives
   or broad assertions to bypass errors; shrink the suppression allowlist.
+- Prefer verb-noun names for functions and methods, as deck.gl and luma.gl do. Start
+  the name of a function that returns a boolean with a word such as `is`, `are`,
+  `has`, `can` or `should`. `withX` copies and `aToB` conversions are also allowed.
+  Do not use abbreviations that are not usual in graphics or map code.
 - Use explicit named exports. Do not use `export *`; prefer re-exports only in
   the top-level `index.ts` of each module. Follow the repository's formatting and
   preserve semicolons.

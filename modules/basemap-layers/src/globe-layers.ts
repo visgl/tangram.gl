@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {skipsShadowCaster} from './shadow-props';
+import {shouldSkipShadowCaster} from './shadow-props';
 import type {GlyphStore} from './glyph-store';
 import {_getURLFromTemplate as getURLFromTemplate, _Tile2DLayer as Tile2DLayer} from '@deck.gl/geo-layers';
 import {Tileset2D, type Tile2D, type TileLoadProps} from '@loaders.gl/tiles/tileset-2d';
@@ -172,6 +172,7 @@ import {type BasemapLoadErrorHandler, getBasemapLoadError} from './basemap-error
 import {DEFAULT_LAYER_FETCH, DEFAULT_MVT_FETCH} from './basemap-protocol';
 import {getVectorTileLoaders, getVectorTileLoadOptions, isMLTSource} from './vector-tile-format';
 import {getBasemapTileFetch, type BasemapTransformRequest} from './basemap-request';
+import {type ZoomStepBudget, getZoomStepBudget} from './zoom-step-budget';
 import type {SpriteAtlas} from './sprite';
 import type {LabelFontFamily} from './text-font';
 import type {
@@ -188,6 +189,7 @@ type BasemapLayerConfig = {
   atmosphere: boolean;
   basemap: boolean;
   labels: boolean;
+  poleColor?: Color | null;
 };
 
 /**
@@ -200,6 +202,8 @@ type BasemapLayerGroup = {
   idPrefix?: string;
   mode?: BasemapMode;
   globe?: {config?: BasemapGlobeConfig};
+  /** Overrides the north-pole cap color in globe mode (see `BasemapLayerProps.poleColor`). */
+  poleColor?: Color | null;
   styleDefinition: ResolvedBasemapStyle;
   /** Builds the style at this zoom, also used for WebGL paint outside its viewport zoom step. */
   zoom?: number;
@@ -757,7 +761,7 @@ function compileGeometryZoomPaint(styleLayer: BasemapStyleLayer, mode: BasemapMo
     width: lineWidth ? compileZoomPaintProperty(styleLayer, lineWidth) : null,
     lineColor: compileZoomPaintProperty(styleLayer, lineColor),
     fillColor: compileZoomPaintProperty(styleLayer, fillColor),
-    outline: (bucket: number) => drawsFillOutline(styleLayer, mode, antialias?.evaluate(bucket)),
+    outline: (bucket: number) => shouldDrawFillOutline(styleLayer, mode, antialias?.evaluate(bucket)),
     antialiasChangesWithZoom: antialias?.isZoomDependent
   };
 }
@@ -970,8 +974,11 @@ function getGlobeFillColor(color: [number, number, number, number], mode: Basema
   return [color[0], color[1], color[2], 255] as [number, number, number, number];
 }
 
-function getConfig(globe?: {config?: BasemapGlobeConfig}): BasemapLayerConfig {
-  return {...DEFAULT_CONFIG, ...(globe?.config || {})};
+function getConfig(
+  globe?: {config?: BasemapGlobeConfig},
+  poleColor: Color | null = null
+): BasemapLayerConfig {
+  return {...DEFAULT_CONFIG, ...globe?.config, poleColor};
 }
 
 /**
@@ -1600,9 +1607,43 @@ type VectorProps = {
   highlightedFeatureId?: string | number | null;
 };
 
+/** The label layers of a symbol style layer, and what they were rendered for. */
+type RenderedLabelLayers = {
+  props: unknown;
+  /** The zoom step of the layers (see `updateZoomStep`). */
+  step: number;
+  tiles: LabelTile[];
+  isHidden: boolean;
+  layers: Layer[];
+};
+
+/**
+ * The most frames that the labels wait for the tiles of a zoom step. In a long zoom gesture on a
+ * slow computer, the next step comes before the last tile of the step before.
+ */
+const MAX_LABEL_WAIT_FRAMES = 12;
+
 /** Render local MVT features with the transform of the active view. */
 export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
   declare state: Tile2DLayer<any[]>['state'] & {
+    /** The current zoom step and the update triggers it is for (see `updateZoomStep`). */
+    zoomStep?: {
+      step: number;
+      key: unknown;
+      others: unknown[];
+      /** Whether this render starts the step. */
+      isNew: boolean;
+      /** Whether work of the step can wait for a later frame. */
+      canWait: boolean;
+    };
+    /** Whether a prop changed since the last render: the tile layer then makes all sublayers again. */
+    didPropsChange?: boolean;
+    /** Shown tiles that still draw the sublayers of an earlier zoom step, the oldest first. */
+    waitingTiles?: Set<string>;
+    /** The tiles shown again in this render, whose kept sublayers can be of any zoom. */
+    shownAgainTiles?: Set<string>;
+    /** The frames for which the labels have waited for the tiles of a zoom step. */
+    labelWaitFrames?: number;
     geographic?: boolean;
     projectionMode?: number;
     hoveredFeatureId?: string | number | null;
@@ -1652,14 +1693,8 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       string,
       {props: unknown; key: unknown[]; points: Map<number, HeatmapPoint[]>; layers: Layer[]}
     >;
-    /** The label layers last rendered, and the props and tiles they were rendered for, by view. */
-    labelLayers?: Map<
-      string,
-      {
-        props: unknown;
-        byStyleLayer: Map<number, {tiles: LabelTile[]; isHidden: boolean; layers: Layer[]}>;
-      }
-    >;
+    /** The label layers last rendered, by view and style layer index. */
+    labelLayers?: Map<string, Map<number, RenderedLabelLayers>>;
   };
 
   updateState(params: UpdateParameters<this>): void {
@@ -1681,11 +1716,16 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       this.state.tileLayers.clear();
     }
     super.updateState(params);
+    // `propsOrDataChanged` also stands for the update triggers.
+    const {propsChanged, dataChanged, extensionsChanged} = params.changeFlags;
+    this.state.didPropsChange ||= Boolean(propsChanged || dataChanged || extensionsChanged);
     // A new tileset, or a switch between a map, a globe and a projected view, makes every kept
     // sublayer obsolete.
     if (geometryChanged || this.state.tileset !== tileset) {
       this.state.keptTileLayers?.clear();
       this.state.staleTiles?.clear();
+      this.state.waitingTiles?.clear();
+      this.state.zoomStep = undefined;
       this.state.tileLabelFeatures?.clear();
       this.state.tileHeatmapPoints?.clear();
       this.state.tileMapFills?.clear();
@@ -1721,7 +1761,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       this.state.keptTileLayers = new Map();
       this.state.staleTiles = new Set();
     }
-    const useMapFills = this.usesMapFills();
+    const useMapFills = this.shouldUseMapFills();
     if (useMapFills !== Boolean(this.state.tileMapFills)) {
       this.state.tileMapFills = useMapFills ? new Map() : undefined;
       this.state.mapFillLayers = undefined;
@@ -1734,19 +1774,23 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     const stale = this.state.staleTiles!;
     const tiles = tileset?.tiles ?? [];
     this.forgetRemovedTiles(tiles);
+    this.updateZoomStep();
     // The path batches see only a tile's id and index, not the loaders.gl tile.
     const shownIds = useMapFills ? new Set<string>() : null;
+    const shownAgain = (this.state.shownAgainTiles = new Set<string>());
     for (const tile of tiles) {
       if (this.isTileShown(tile)) {
         shownIds?.add(tile.id);
         if (stale.delete(tile.id)) {
           tileLayers.delete(tile.id);
+          shownAgain.add(tile.id);
         }
       } else if (!tileLayers.has(tile.id) && kept.has(tile.id)) {
         tileLayers.set(tile.id, kept.get(tile.id)!);
         stale.add(tile.id);
       }
     }
+    this.shareZoomStep(tiles);
     const layers = super.renderLayers();
     for (const tile of tiles) {
       const generated = tileLayers.get(tile.id);
@@ -1766,6 +1810,95 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       ...this.renderHeatmapLayers(tiles),
       ...this.renderLabelLayers(tiles)
     ];
+  }
+
+  /**
+   * Counts the zoom steps: the update triggers of the tile sublayers name the style zoom step
+   * first. The work of a step can wait for later frames only while no other trigger and no prop
+   * changes: a style, sprite, light or feature state change shows in all tiles at once.
+   */
+  private updateZoomStep(): void {
+    const triggers = this.props.updateTriggers?.renderSubLayers;
+    const [key, ...others]: unknown[] = Array.isArray(triggers) ? triggers : [triggers];
+    const last = this.state.zoomStep;
+    const isSame = isSameList(last?.others, others);
+    const isNew = !last || !isSame || last.key !== key;
+    this.state.zoomStep = {
+      step: (last?.step ?? 0) + (isNew ? 1 : 0),
+      key,
+      others,
+      isNew,
+      canWait: isSame && !this.state.didPropsChange
+    };
+    this.state.didPropsChange = false;
+  }
+
+  /**
+   * Shares the tiles of a zoom step between frames (see `ZoomStepBudget`). The tiles that wait
+   * draw their sublayers of an earlier step, which `renderLayers` keeps, for a few frames more.
+   */
+  private shareZoomStep(tiles: readonly VectorTile[]): void {
+    const {tileLayers} = this.state;
+    const kept = this.state.keptTileLayers!;
+    const waiting = (this.state.waitingTiles ??= new Set());
+    const budget = this.getZoomStepBudget();
+    budget.begin();
+    const shown = new Map(
+      tiles.filter(tile => this.isTileShown(tile)).map(tile => [tile.id, tile])
+    );
+    const {isNew, canWait} = this.state.zoomStep!;
+    for (const id of waiting) {
+      if (shown.has(id) && kept.has(id)) {
+        if (!tileLayers.delete(id) && !isNew) {
+          // Cleared for another reason than a zoom step, such as new content: it cannot wait.
+          waiting.delete(id);
+        }
+      } else {
+        // A tile hidden while it waits is made again when it is shown.
+        waiting.delete(id);
+        if (kept.has(id)) {
+          this.state.staleTiles!.add(id);
+        }
+      }
+    }
+    for (const [id, tile] of shown) {
+      if (!tile.content || tileLayers.has(id)) {
+        continue;
+      }
+      const isStep = isNew || waiting.has(id);
+      if (canWait && isStep && kept.has(id) && !this.state.shownAgainTiles?.has(id)) {
+        waiting.add(id);
+      } else {
+        waiting.delete(id);
+        budget.charge('newTile');
+      }
+    }
+    for (const id of waiting) {
+      if (budget.take('tile')) {
+        waiting.delete(id);
+      } else {
+        tileLayers.set(id, kept.get(id)!);
+      }
+    }
+    if (waiting.size) {
+      this.requestZoomStepFrame();
+    }
+  }
+
+  /** The budget of all basemap layers of the deck, as they update in the same frame. */
+  private getZoomStepBudget(): ZoomStepBudget {
+    return getZoomStepBudget(this.context);
+  }
+
+  /** Asks for a frame for the work that waits. */
+  private requestZoomStepFrame(): void {
+    const {state} = this;
+    this.getZoomStepBudget().onFrameEnd(() => {
+      const layer = this.getCurrentLayer();
+      if (layer?.state === state) {
+        layer.setNeedsUpdate();
+      }
+    });
   }
 
   /**
@@ -1791,7 +1924,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       // The same instance has the same props, as in deck.gl, which then renders no new sublayers.
       let drawn = previous === layer ? detachedGeometryLayers.get(layer) : undefined;
       if (!drawn) {
-        const rendered = keepsParent(layer) ? [] : tryRenderDetachedGeometryLayers(layer, this, previous);
+        const rendered = shouldKeepParent(layer) ? [] : tryRenderDetachedGeometryLayers(layer, this, previous);
         if (rendered.length !== 1) {
           // deck.gl initializes it, or moves the state of the layer of this id in the tree.
           attachedGeometryLayers.add(layer);
@@ -1827,7 +1960,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
   }
 
   /** A map fill has a single clip rectangle per tile. Other views can select different tiles. */
-  private usesMapFills(): boolean {
+  private shouldUseMapFills(): boolean {
     // GlobeView also uses a Web Mercator viewport above zoom 12. Only a single MapView
     // without world copies can use one visibility flag per tile.
     const views = this.context.deck?.getViews?.();
@@ -1961,9 +2094,23 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
    */
   renderLabelLayers(tiles: readonly VectorTile[]): Layer[] {
     const views = this.state.tilesetViews;
+    const last = this.state.labelLayers;
+    // The labels of all tiles change together, after the last tile of a zoom step.
+    const waitFrames = this.state.waitingTiles?.size ? (this.state.labelWaitFrames ?? 0) + 1 : 0;
+    this.state.labelWaitFrames = waitFrames;
     // Each view draws the labels of the tiles it shows: a tile drawn in one view would otherwise
     // label, and hide the parent labels of, another.
-    if (!views || views.size <= 1) {
+    const isSingleView = !views || views.size <= 1;
+    if (waitFrames > 0 && waitFrames <= MAX_LABEL_WAIT_FRAMES) {
+      // Only of the views drawn now: `last` also keeps the labels of an earlier set of views.
+      const kept = (isSingleView ? [''] : [...views.keys()]).map(key => last?.get(key));
+      if (kept.every(byStyleLayer => byStyleLayer !== undefined)) {
+        return kept.flatMap(byStyleLayer =>
+          [...byStyleLayer!.values()].flatMap(({layers}) => layers)
+        );
+      }
+    }
+    if (isSingleView) {
       return this.renderViewLabelLayers(tiles, null, tile => this.isTileShown(tile));
     }
     return [...views].flatMap(([viewKey, view]) =>
@@ -2082,20 +2229,49 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     // instance that shows it again is compared with this one, so it then takes every change made
     // meanwhile. A new style has no hidden label layers (see above).
     const lastLayers = this.state.labelLayers.get(cacheKey);
-    const byStyleLayer = new Map<
-      number,
-      {tiles: LabelTile[]; isHidden: boolean; layers: Layer[]}
-    >();
+    const byStyleLayer = new Map<number, RenderedLabelLayers>();
+    const {step, canWait} = this.state.zoomStep!;
+    const isCurrent = (last: RenderedLabelLayers, tiles: LabelTile[], isHidden: boolean) =>
+      (last.props === this.props || isHidden) &&
+      last.tiles === tiles &&
+      last.isHidden === isHidden;
+    // The label layers of an earlier zoom step can wait for a later frame, the oldest first.
+    const waiting = new Set<number>();
+    if (canWait && lastLayers) {
+      const budget = this.getZoomStepBudget();
+      const old = [...next.keys()]
+        .map(index => ({index, last: lastLayers.get(index)}))
+        .filter(
+          ({index, last}) =>
+            last &&
+            last.step !== step &&
+            !isCurrent(last, next.get(index)!.tiles, hidden.has(index))
+        )
+        .sort((a, b) => a.last!.step - b.last!.step);
+      // Labels that waited too long for the tiles do not also wait for the time the tiles leave:
+      // the oldest label layer then changes in each frame.
+      let isOverdue = (this.state.labelWaitFrames ?? 0) > MAX_LABEL_WAIT_FRAMES;
+      for (const {index} of old) {
+        if (isOverdue) {
+          budget.charge('label');
+          isOverdue = false;
+        } else if (!budget.take('label')) {
+          waiting.add(index);
+        }
+      }
+      if (waiting.size) {
+        this.requestZoomStepFrame();
+      }
+    }
     const layers: Layer[] = [];
     // In style order, whichever tile first had a style layer.
     for (const [styleLayerIndex, entry] of [...next].sort(([a], [b]) => a - b)) {
       const isHidden = hidden.has(styleLayerIndex);
-      const kept =
-        lastLayers?.props === this.props || isHidden
-          ? lastLayers?.byStyleLayer.get(styleLayerIndex)
-          : undefined;
-      let rendered = kept;
-      if (!kept || kept.tiles !== entry.tiles || kept.isHidden !== isHidden) {
+      let rendered = lastLayers?.get(styleLayerIndex);
+      if (
+        !rendered ||
+        (!waiting.has(styleLayerIndex) && !isCurrent(rendered, entry.tiles, isHidden))
+      ) {
         const styleLayerLayers = render(
           new Map([[styleLayerIndex, entry.tiles]]),
           id => this.getSubLayerProps({id: viewKey === null ? id : `${id}-view-${viewKey}`}),
@@ -2104,12 +2280,12 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
         for (const layer of styleLayerLayers) {
           labelLayerViews.set(layer, viewKey);
         }
-        rendered = {tiles: entry.tiles, isHidden, layers: styleLayerLayers};
+        rendered = {props: this.props, step, tiles: entry.tiles, isHidden, layers: styleLayerLayers};
       }
-      byStyleLayer.set(styleLayerIndex, rendered!);
-      layers.push(...rendered!.layers);
+      byStyleLayer.set(styleLayerIndex, rendered);
+      layers.push(...rendered.layers);
     }
-    this.state.labelLayers.set(cacheKey, {props: this.props, byStyleLayer});
+    this.state.labelLayers.set(cacheKey, byStyleLayer);
     return layers;
   }
 
@@ -2119,7 +2295,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
    */
   filterSubLayer(context: any): boolean {
     const {layer} = context;
-    if (skipsShadowCaster(context)) {
+    if (shouldSkipShadowCaster(context)) {
       return false;
     }
     if (layer.props.tile) {
@@ -2735,7 +2911,7 @@ const ASYNC_ORIGINAL_PROPS = Symbol.for('asyncPropOriginal');
  * - A layer draped on terrain picks fewer pixels of its lines without its parent in the tree (see
  *   the terrain picking test in `style-terrain.browser.spec.ts`).
  */
-function keepsParent(layer: StyledGeoJsonLayer): boolean {
+function shouldKeepParent(layer: StyledGeoJsonLayer): boolean {
   const props = layer.props as Record<string | symbol, unknown>;
   const originals = props[ASYNC_ORIGINAL_PROPS] as Record<string, unknown> | undefined;
   if (originals && Object.keys(originals).length > 0) {
@@ -3337,7 +3513,7 @@ function createVectorLayerGroup({
       };
       const features = getTileFeatures(props.data);
       // All style layers of the tile share one filter pass (see `TileFilterPass`).
-      const tileFilter = tileFilters.forTile(features);
+      const tileFilter = tileFilters.createTilePass(features);
       const layers: any[] = [];
       // Where the tile layer collects them, a tile's labels are drawn with the other tiles'.
       const labelFeatures = (props as any)[TILE_LABEL_FEATURES] as Map<number, any[]> | undefined;
@@ -3434,7 +3610,7 @@ function createVectorLayerGroup({
           // and batch stay the same across the step, and are not made again (see
           // `createGeometrySubLayer`, which hides a sublayer that draws nothing).
           if (zoomPaintContext && !(styleProps[WEBGPU_DEVICE] && styleLayerProps?.has(styleLayer)) &&
-            takesZoomPaint(style, styleProps[WEBGPU_DEVICE])) {
+            canUseZoomPaint(style, styleProps[WEBGPU_DEVICE])) {
             keepGeometryPaint(style, mode);
           }
           if (style.drawsFill || style.drawsLines || style.deferredPaint) {
@@ -3513,7 +3689,11 @@ function createVectorLayerGroup({
   } as any);
 }
 
-function inferWaterColor(
+/**
+ * Guesses the north-pole cap color from the first fill whose source layer contains "water",
+ * or uses a dark blue if there is no such fill. MapLibre GL JS extends edge tiles to the poles.
+ */
+function guessPoleColor(
   styleLayers: BasemapStyleLayer[],
   zoom: number
 ): [number, number, number, number] {
@@ -3540,6 +3720,7 @@ export function getBasemapLayers({
   idPrefix = 'basemap',
   mode = 'map',
   globe,
+  poleColor,
   styleDefinition,
   zoom = 0,
   loadOptions,
@@ -3561,7 +3742,7 @@ export function getBasemapLayers({
   styleLayerProps,
   insertLayers
 }: BasemapLayerGroup) {
-  const config = getConfig(globe);
+  const config = getConfig(globe, poleColor);
   const styleLayers = (styleDefinition.layers || []).filter(layer =>
     SUPPORTED_TYPES.has(layer.type)
   );
@@ -4194,7 +4375,7 @@ function getGeometryPaintProperties(styleLayer: BasemapStyleLayer, mode: Basemap
 }
 
 /** Whether the fill draws an antialiasing outline at the evaluated style zoom. */
-function drawsFillOutline(styleLayer: BasemapStyleLayer, mode: BasemapMode, antialias: unknown) {
+function shouldDrawFillOutline(styleLayer: BasemapStyleLayer, mode: BasemapMode, antialias: unknown) {
   return (
     styleLayer.type === 'fill' &&
     (hasOutlineColor(styleLayer) || (styleLayer.paint?.['fill-pattern'] === undefined && mode !== 'globe')) &&
@@ -4232,7 +4413,7 @@ function getGeometryPaint(
   // a low zoom, as a line. A patterned fill's own outline draws the pattern, and a globe's fills
   // are opaque: both are left without it unless the style sets an explicit outline color.
   const antialias = getCompiledStyleProperty(styleLayer, 'fill-antialias')?.evaluate(getZoomBucket(zoom));
-  const hasOutline = drawsFillOutline(styleLayer, mode, antialias);
+  const hasOutline = shouldDrawFillOutline(styleLayer, mode, antialias);
   // A fill's outline is MapLibre's 1 pixel antialiasing line.
   return {
     fillColor,
@@ -4495,7 +4676,7 @@ function hasZoomPaint(styleLayer: GeometryStyle['styleLayer']): boolean {
 }
 
 /** Whether a geometry style can use paint from the texture. */
-function takesZoomPaint(style: GeometryStyle, webgpu = false): boolean {
+function canUseZoomPaint(style: GeometryStyle, webgpu = false): boolean {
   // Keep translated lines and static attribute batches on their existing WebGPU path.
   if (webgpu && (style.hasLineTranslate ||
     ((style.dashArray || typeof style.lineWidth.value === 'function' ||
@@ -4565,7 +4746,7 @@ function getBatchKey(style: GeometryStyle, webgpuZoomPaint = false): string | nu
   // On WebGPU a batch takes paint from the texture only when all of its styles can (see
   // `createGeometrySubLayer`). Keep the styles that cannot out of batches with those that can,
   // so that one of them does not stop the others from following the zoom.
-  return key !== null && webgpuZoomPaint && !takesZoomPaint(style, true) ? `${key}-attributes` : key;
+  return key !== null && webgpuZoomPaint && !canUseZoomPaint(style, true) ? `${key}-attributes` : key;
 }
 
 function getBatchShapeKey(style: GeometryStyle): string | null {
@@ -4737,8 +4918,8 @@ function createGeometrySubLayer({
   const useZoomPaint = Boolean(
     zoomPaintContext && allStyles.length <= MAX_ZOOM_PAINT_PARTS &&
     (props[WEBGPU_DEVICE]
-      ? allStyles.every(style => takesZoomPaint(style, true)) && allStyles.some(({styleLayer}) => hasZoomPaint(styleLayer))
-      : takesZoomPaint(allStyles[0]))
+      ? allStyles.every(style => canUseZoomPaint(style, true)) && allStyles.some(({styleLayer}) => hasZoomPaint(styleLayer))
+      : canUseZoomPaint(allStyles[0]))
   );
   if (useZoomPaint) {
     allStyles.forEach(style => keepGeometryPaint(style, mode));
@@ -6212,6 +6393,7 @@ function getGlobePostLayers({
   const layers = [];
 
   if (mode === 'globe' && config.basemap) {
+    const {poleColor} = config;
     layers.push(
       new SolidPolygonLayer({
         id: `${idPrefix}-background-north-pole`,
@@ -6219,7 +6401,9 @@ function getGlobePostLayers({
         getPolygon: d => d,
         stroked: false,
         filled: true,
-        getFillColor: inferWaterColor(styleLayers, zoom),
+        getFillColor: poleColor
+          ? [poleColor[0], poleColor[1], poleColor[2], poleColor[3] ?? 255]
+          : guessPoleColor(styleLayers, zoom),
         parameters: getBackgroundParameters(mode)
       })
     );

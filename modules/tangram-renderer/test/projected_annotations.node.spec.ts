@@ -181,3 +181,104 @@ test('large authored padding indexes only visible cells while retaining conserva
     layoutProjectedAnnotations([padded, other], frame());
     expect(mask(other)).toEqual([0, 0, 0, 0]);
 });
+
+test('labels of one mesh share one data view, and labels off screen stay hidden', () => {
+    const value = tile(1);
+    const mesh = value.meshes.points[0];
+    const source = mesh.vertex_data!;
+    const count = 50;
+    const vertices = new Uint8Array(source.length * count);
+    const labels: NonNullable<LabelMesh['labels']> = {};
+    for (let index = 0; index < count; index++) {
+        const start = index * source.length;
+        vertices.set(source, start);
+        // One label at the center of the screen, then one off screen, and so on.
+        const data = new DataView(vertices.buffer, start, source.length);
+        for (let vertex = 0; vertex < 4; vertex++) data.setFloat32(vertex * 24, index % 2 ? 5 : 0, true);
+        const label = Object.values(tile(index + 1, 0, {collide: false}).meshes.points[0].labels!)[0];
+        labels[index + 1] = {...label, ranges: [[start, 4]]};
+    }
+    mesh.vertex_data = vertices;
+    mesh.labels = labels;
+    let views = 0;
+    vi.stubGlobal('DataView', new Proxy(DataView, {
+        construct(target, parameters: ConstructorParameters<typeof DataView>) {
+            views++;
+            return new target(...parameters);
+        }
+    }));
+    try {
+        layoutProjectedAnnotations([value], frame());
+    } finally {
+        vi.unstubAllGlobals();
+    }
+    expect(views).toBe(1);
+    const data = new DataView(vertices.buffer);
+    for (let index = 0; index < count; index++) {
+        expect(data.getInt16(index * source.length + 18, true), `label ${index + 1}`).toBe(index % 2 ? 0 : 1);
+    }
+    // A pan brings the other labels to the screen.
+    layoutProjectedAnnotations([value], frame(undefined, -5));
+    for (let index = 0; index < count; index++) {
+        expect(data.getInt16(index * source.length + 18, true), `label ${index + 1}`).toBe(index % 2 ? 1 : 0);
+    }
+});
+
+test('a camera move reads the positions of labels near the view only', () => {
+    const count = 40;
+    const tiles = Array.from({length: count}, (_, index) => tile(index + 1, index ? 5 + 2 * index : 0, {collide: false}));
+    layoutProjectedAnnotations(tiles, frame());
+    const read = vi.spyOn(DataView.prototype, 'getFloat32');
+    try {
+        layoutProjectedAnnotations(tiles, frame(undefined, 0.1));
+        // Three coordinates for each of the four vertices of the one label on screen.
+        expect(read).toHaveBeenCalledTimes(12);
+    } finally {
+        read.mockRestore();
+    }
+    expect(tiles.map(value => mask(value)[0])).toEqual([1, ...Array(count - 1).fill(0)]);
+    // The label that leaves the view hides, and one that comes into the view shows.
+    layoutProjectedAnnotations(tiles, frame(undefined, -7));
+    expect(tiles.map(value => mask(value)[0])).toEqual([0, 1, ...Array(count - 2).fill(0)]);
+});
+
+test('a label with one part on screen shows its part in another mesh too', () => {
+    const value = tile(1);
+    const other = tile(1, 5);
+    value.meshes = {points: value.meshes.points, text: other.meshes.points};
+    layoutProjectedAnnotations([value], frame());
+    expect(mask(value)).toEqual([1, 1, 1, 1]);
+    expect(mask(other)).toEqual([1, 1, 1, 1]);
+});
+
+test('an anchor off screen does not hide a label whose padding or offset reaches the screen', () => {
+    // The anchor is 20 pixels to the right of the screen. The quad starts 10 pixels before the anchor.
+    const bare = tile(1, 1.2, {collide: false});
+    const padded = tile(2, 1.2, {collide: false, buffer: [15, 0]});
+    layoutProjectedAnnotations([bare, padded], frame());
+    expect(mask(bare)).toEqual([0, 0, 0, 0]);
+    expect(mask(padded)).toEqual([1, 1, 1, 1]);
+});
+
+test.each([{name: 'one-way', parentLink: undefined}, {name: 'reciprocal', parentLink: 2}])(
+    'a $name link to a label off screen hides the child until both are on screen', ({parentLink}) => {
+    const parent = tile(1, 1.5, {linked: parentLink});
+    const child = tile(2, 0, {linked: 1});
+    layoutProjectedAnnotations([parent, child], frame());
+    expect(mask(parent)).toEqual([0, 0, 0, 0]);
+    expect(mask(child)).toEqual([0, 0, 0, 0]);
+    // A pan brings both labels to the screen.
+    layoutProjectedAnnotations([parent, child], frame(undefined, -0.75));
+    expect(mask(parent)).toEqual([1, 1, 1, 1]);
+    expect(mask(child)).toEqual([1, 1, 1, 1]);
+});
+
+test('a child off screen still places its parent before a label with a lower rank', () => {
+    const child = tile(1, 5, {linked: 3});
+    const rival = tile(2);
+    const parent = tile(3);
+    layoutProjectedAnnotations([child, rival, parent], frame());
+    expect(mask(child)).toEqual([0, 0, 0, 0]);
+    expect(mask(rival)).toEqual([0, 0, 0, 0]);
+    expect(mask(parent)).toEqual([1, 1, 1, 1]);
+});

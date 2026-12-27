@@ -83,7 +83,7 @@ describe('label rows of a tiles layer near the view', () => {
     const rows = state.labelData;
     const panned = viewAt(200);
     (layer as any).context.viewport = panned;
-    expect(layer.needsRowArea(panned)).toBe(false);
+    expect(layer.shouldUpdateRowArea(panned)).toBe(false);
     update(panned, state);
     expect(state.labelData).toBe(rows);
   });
@@ -92,7 +92,7 @@ describe('label rows of a tiles layer near the view', () => {
     const {layer, state} = update(viewAt());
     const rowsOfTile = state.tileRows.get('544,355,10').rows;
     const panned = viewAt(1700);
-    expect(layer.needsRowArea(panned)).toBe(true);
+    expect(layer.shouldUpdateRowArea(panned)).toBe(true);
     update(panned, state);
     // View center at 1,700: offsets 0 and 300 are 1,300 and 1,000 pixels left of the view.
     expect(names(state)).toEqual(['p1100', 'p1500', 'p2500']);
@@ -101,7 +101,7 @@ describe('label rows of a tiles layer near the view', () => {
 
     const back = viewAt();
     const {layer: next} = update(back, state);
-    expect(next.needsRowArea(back)).toBe(false);
+    expect(next.shouldUpdateRowArea(back)).toBe(false);
     expect(names(state)).toEqual(['p0', 'p300', 'p1100']);
     expect(state.labelData[0]).toBe(rowsOfTile[0]);
   });
@@ -110,7 +110,7 @@ describe('label rows of a tiles layer near the view', () => {
     const {layer, state} = update(viewAt(0, 12.5));
     expect(names(state)).toEqual(['p0', 'p300', 'p1100', 'p1500', 'p2500']);
     const zoomed = viewAt(0, 14);
-    expect(layer.needsRowArea(zoomed)).toBe(true);
+    expect(layer.shouldUpdateRowArea(zoomed)).toBe(true);
     update(zoomed, state);
     expect(names(state)).toEqual(names(update(zoomed).state));
     expect(state.rowArea).toEqual(update(zoomed).state.rowArea);
@@ -128,7 +128,7 @@ describe('label rows of a tiles layer near the view', () => {
     const {state} = update(viewAt());
     const panned = viewAt(1700);
     const hidden = update(panned, state, {visible: false});
-    expect(hidden.layer.needsRowArea(panned)).toBe(false);
+    expect(hidden.layer.shouldUpdateRowArea(panned)).toBe(false);
     expect(names(state)).toEqual(['p0', 'p300', 'p1100']);
     update(panned, state, {visible: true});
     expect(names(state)).toEqual(['p1100', 'p1500', 'p2500']);
@@ -145,7 +145,7 @@ describe('label rows of a tiles layer near the view', () => {
     // A view that starts to filter again updates its rows.
     const {layer, state} = update(pitched);
     expect(state.rowArea).toBeNull();
-    expect(layer.needsRowArea(viewAt())).toBe(true);
+    expect(layer.shouldUpdateRowArea(viewAt())).toBe(true);
   });
 
   test('a pitched view near the horizon does not keep its rows again at each frame', () => {
@@ -155,14 +155,14 @@ describe('label rows of a tiles layer near the view', () => {
     expect(getLabelRowArea(near, LABEL_ROW_MARGIN)).toBeNull();
     const {layer: a, state: stateA} = update(near);
     expect(stateA.rowArea).toBeNull();
-    expect(a.needsRowArea(near)).toBe(false);
+    expect(a.shouldUpdateRowArea(near)).toBe(false);
     // At pitch 30 the box with 640 pixels exists and the box with 1,280 pixels does not.
     const pitched = viewAt(0, 14, {pitch: 30});
     expect(getLabelRowArea(pitched, 2 * LABEL_ROW_MARGIN)).toBeNull();
     const {layer: b, state: stateB} = update(pitched);
     expect(stateB.rowArea).toHaveLength(4);
-    expect(b.needsRowArea(pitched)).toBe(false);
-    expect(b.needsRowArea(viewAt(100, 14, {pitch: 30}))).toBe(false);
+    expect(b.shouldUpdateRowArea(pitched)).toBe(false);
+    expect(b.shouldUpdateRowArea(viewAt(100, 14, {pitch: 30}))).toBe(false);
   });
 
   test('a pitched view below the horizon keeps the rows of the box of its screen', () => {
@@ -244,8 +244,8 @@ describe('label rows of a tiles layer near the view', () => {
     expect(state.rowArea[2]).toBeGreaterThan(plain[2]);
     expect(width).toBeCloseTo(((WIDTH + 3 * LABEL_ROW_MARGIN) / (WIDTH + 2 * LABEL_ROW_MARGIN)) * (plain[2] - plain[0]), 9);
     // 1,100 more pixels east still need no new rows; 1,150 do.
-    expect(layer.needsRowArea(viewAt(1500))).toBe(false);
-    expect(layer.needsRowArea(viewAt(1550))).toBe(true);
+    expect(layer.shouldUpdateRowArea(viewAt(1500))).toBe(false);
+    expect(layer.shouldUpdateRowArea(viewAt(1550))).toBe(true);
   });
 
   test('a tile change keeps the kept area while it holds the view', () => {
@@ -310,7 +310,7 @@ describe('label rows of a tiles layer near the view', () => {
     for (const labelSizeUnits of ['meters', 'common']) {
       const {state, layer} = update(viewAt(), {}, {labelSizeUnits});
       expect(names(state)).toHaveLength(OFFSETS.length);
-      expect(layer.needsRowArea(viewAt(5000))).toBe(false);
+      expect(layer.shouldUpdateRowArea(viewAt(5000))).toBe(false);
     }
   });
 });

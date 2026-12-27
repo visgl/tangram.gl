@@ -266,7 +266,7 @@ const TILE_KEEPING_PROPS = new Set(['opacity', 'hidden', 'updateTriggers']);
  * itself (`changeFlags.updateTriggersChanged`). Plain objects and arrays, such as `parameters`,
  * are made again at each render with the same values, so they are compared by value.
  */
-function changesOnly(
+function hasOnlyChangesIn(
   props: Record<string, unknown>,
   oldProps: Record<string, unknown>,
   keys: ReadonlySet<string>
@@ -341,7 +341,7 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
   }
 
   /** Tiles fade when the duration is positive. */
-  private fades(): boolean {
+  private shouldFade(): boolean {
     return this.props.rasterFadeDuration! > 0;
   }
 
@@ -358,7 +358,7 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
       changeFlags.propsChanged &&
       !changeFlags.dataChanged &&
       !changeFlags.updateTriggersChanged &&
-      changesOnly(props as Record<string, unknown>, oldProps as Record<string, unknown>, TILE_KEEPING_PROPS)
+      hasOnlyChangesIn(props as Record<string, unknown>, oldProps as Record<string, unknown>, TILE_KEEPING_PROPS)
     ) {
       if (props.hidden !== oldProps.hidden) {
         // The tileset takes the new option first, so that this update selects the tiles with it.
@@ -384,7 +384,7 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
     if (!tile.content) {
       return null;
     }
-    const fade = this.fades() ? this.getTileFade(tile) : null;
+    const fade = this.shouldFade() ? this.getTileFade(tile) : null;
     const {opacity} = this.props;
     this.state.tileSubLayerProps ||= new WeakMap();
     const last = this.state.tileSubLayerProps.get(tile);
@@ -431,7 +431,7 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
     if (!super.isLoaded) {
       return false;
     }
-    if (!this.fades()) {
+    if (!this.shouldFade()) {
       return true;
     }
     return (this.state.tileset?.selectedTiles || []).every(tile => {

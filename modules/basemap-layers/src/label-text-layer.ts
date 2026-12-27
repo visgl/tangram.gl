@@ -176,7 +176,7 @@ export function bindLabelAnchor(row: object, anchor: object): void {
   labelAnchors.set(row, anchor);
 }
 
-function atlasEntries<T>(tables: WeakMap<object, WeakMap<object, T>>, atlas: object) {
+function getAtlasEntries<T>(tables: WeakMap<object, WeakMap<object, T>>, atlas: object) {
   let entries = tables.get(atlas);
   if (!entries) {
     entries = new WeakMap<object, T>();
@@ -422,9 +422,9 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
         // Location 12 is reserved for collision priorities.
         source: withGlobeHorizonWGSL(source).replace(clip, `${clip}
   @location(13) instanceLineGlyphs: vec4<f32>,
-  @location(14) instanceGlyphCentres: f32,`)
+  @location(14) instanceGlyphCenters: f32,`)
           .replace(turn, `if (inp.instanceLineGlyphs.w > 0.5) {
-    pixelOffset.x -= inp.instanceGlyphCentres;
+    pixelOffset.x -= inp.instanceGlyphCenters;
     pixelOffset = rotate_by_angle(pixelOffset, inp.instanceLineGlyphs.z) * instanceScale +
       inp.instanceLineGlyphs.xy;
   } else {
@@ -450,13 +450,13 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
       vs: vs
         .replace(
           'in vec4 instanceClipRect;',
-          'in vec4 instanceClipRect;\nin vec4 instanceLineGlyphs;\nin float instanceGlyphCentres;'
+          'in vec4 instanceClipRect;\nin vec4 instanceLineGlyphs;\nin float instanceGlyphCenters;'
         )
         .replace(
           TURN_CHARACTER,
           `if (instanceLineGlyphs.w > 0.5) {
   // A glyph along a line: turned about its advance centre, placed on the line.
-  pixelOffset.x -= instanceGlyphCentres;
+  pixelOffset.x -= instanceGlyphCenters;
   pixelOffset = rotate_by_angle(pixelOffset, instanceLineGlyphs.z) * instanceScale + instanceLineGlyphs.xy;
 } else {
 ${TURN_CHARACTER}
@@ -480,10 +480,10 @@ ${HIDE_CHARACTER_BEFORE}`
         accessor: 'getLineGlyphs',
         update: this.calculateInstanceLineGlyphs
       },
-      instanceGlyphCentres: {
+      instanceGlyphCenters: {
         size: 1,
         accessor: ['getIcon', 'getIconOffsets', 'getLineGlyphs'],
-        update: this.calculateInstanceGlyphCentres
+        update: this.calculateInstanceGlyphCenters
       }
     });
   }
@@ -494,11 +494,11 @@ ${HIDE_CHARACTER_BEFORE}`
     const attributes = this.getAttributeManager();
     if (attributes) {
       if (props.iconMapping !== oldProps.iconMapping) {
-        attributes.invalidate('instanceGlyphCentres');
+        attributes.invalidate('instanceGlyphCenters');
       }
       // Without glyphs along lines, both attributes are constant; with them, the centres are needed.
       if (Boolean(props.getLineGlyphs) !== Boolean(oldProps.getLineGlyphs)) {
-        attributes.invalidate('instanceGlyphCentres');
+        attributes.invalidate('instanceGlyphCenters');
       }
     }
   }
@@ -746,7 +746,7 @@ ${HIDE_CHARACTER_BEFORE}`
    * Each character's advance centre in the label, in font atlas pixels, about which a glyph along a
    * line turns: its offset in the label, less its frame's anchor, plus half its advance.
    */
-  protected calculateInstanceGlyphCentres(
+  protected calculateInstanceGlyphCenters(
     attribute: Attribute,
     {startRow, endRow}: {startRow: number; endRow: number}
   ): void {
@@ -801,7 +801,7 @@ ${HIDE_CHARACTER_BEFORE}`
         isObject && iconMapping && typeof iconMapping === 'object'
           ? labelAnchors.get(object as object)
           : undefined;
-      const entries = anchor ? atlasEntries(anchorDefinitions, iconMapping) : cache;
+      const entries = anchor ? getAtlasEntries(anchorDefinitions, iconMapping) : cache;
       const key = anchor || (object as object);
       const texture = anchor ? undefined : iconAtlas;
       let entry = isObject ? entries.get(key) : undefined;
@@ -1084,7 +1084,7 @@ Object.defineProperty(LabelTextLayer.prototype, 'transformParagraph', {
     const {atlas} = this.state.fontAtlasManager;
     const key = object && typeof object === 'object' ? object : undefined;
     const identity = key && atlas && labelAnchors.get(key);
-    const cache = identity && atlas ? atlasEntries(anchorLayouts, atlas) : this.state.layouts;
+    const cache = identity && atlas ? getAtlasEntries(anchorLayouts, atlas) : this.state.layouts;
     const cached = key ? cache?.get(identity || key) : undefined;
     if (
       cached &&

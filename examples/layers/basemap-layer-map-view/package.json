@@ -19,6 +19,7 @@
     "@luma.gl/core": "10.0.7",
     "@luma.gl/engine": "10.0.7",
     "@luma.gl/shaders": "10.0.7",
+    "@math.gl/geospatial": "5.0.7",
     "@tangram.gl/basemap-layers": "workspace:*"
   },
   "devDependencies": {

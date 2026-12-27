@@ -246,6 +246,29 @@ describe("a fill's outline", () => {
     expect(difference).toBeLessThanOrEqual(2);
   }, 60_000);
 
+  test('uploads all segments when new data needs larger buffers', async () => {
+    const makeLayer = (id: string, count: number) => new FillOutlineLayer({
+      id,
+      // The corners are whole numbers: each position is a 32-bit float.
+      data: Array.from({length: count}, (_, index) => getRing(2 * index - 9, -4, 2 * index - 8, 4)),
+      getPath: (ring: number[][]) => ring,
+      getColor: [255, 0, 0],
+      getWidth: 1
+    });
+    // The frame wait needs two layers: the first one does not change.
+    const makeLayers = (count: number) => [makeLayer('first', 1), makeLayer('outline', count)];
+    const view = new MapView({id: 'map', repeat: false});
+    const viewState = {longitude: 0, latitude: 0, zoom: 3.5};
+    const reference = await render(makeLayers(9), view, viewState);
+    await render(makeLayers(5), view, viewState);
+    // Fewer than two times the segments: the new values without their low part fit the old buffer.
+    const grown = stableFrames.waitForStableFrame({frames: 5, timeout: 45_000});
+    deck!.setProps({layers: makeLayers(9)});
+    const image = await grown;
+    expect(countRed(reference.image)).toBeGreaterThan(0);
+    expect(countRed(image)).toBe(countRed(reference.image));
+  }, 60_000);
+
   test.runIf(deviceType === 'webgl')('shares one WebGL program for tile outlines and batched outlines', async () => {
     const layer = new BasemapLayer({
       id: 'basemap',

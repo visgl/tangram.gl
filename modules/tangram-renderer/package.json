@@ -91,7 +91,7 @@
     "pbf": "3.1.0",
     "quickselect": "3.0.0",
     "topojson-client": "^3.1.0",
-    "zod": "^4.1.12"
+    "zod": "^4.6.6"
   },
   "peerDependencies": {
     "@math.gl/geospatial": "5.0.7"

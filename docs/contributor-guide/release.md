@@ -6,8 +6,8 @@ Copyright (c) vis.gl contributors
 
 # Release workflow
 
-The three public packages are published from a version tag on `master`. The
-scripts below prepare version changes only; they do not publish.
+The three public packages are published from a version tag on `master`. No local
+command publishes them.
 
 See [npm publishing preparation](./npm-publishing.md) for the intended package
 names, first-publish bootstrap, and trusted-publishing configuration.
@@ -21,18 +21,12 @@ names, first-publish bootstrap, and trusted-publishing configuration.
    build. Check generated exports, declarations, schemas and worker assets.
 4. Inspect packed contents: `prepack` rebuilds `dist/` from source. Keep generated
    files out of Git.
-5. Push the version tag as described in [npm publishing](./npm-publishing.md). The
-   tag starts the publish workflow.
-
-The root commands use Ocular's version-only modes:
-
-```sh
-yarn publish:beta  # ocular-publish version-only-beta
-yarn publish:prod  # ocular-publish version-only-prod
-```
-
-Review resulting manifest/lockfile changes. A command's name is not evidence that
-an artifact was published; verify the release workflow and registry explicitly.
+5. Open a pull request that changes the version by hand in the three package
+   manifests and in the install commands of the documentation. `master` accepts
+   changes only through the merge queue, so a script cannot push the version to it.
+6. After the merge, push the version tag as described in
+   [npm publishing](./npm-publishing.md). The tag starts the publish workflow.
+7. Verify the publish workflow and the packages in the npm registry.
 
 ## Branches and website
 

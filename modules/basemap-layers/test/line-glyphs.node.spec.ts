@@ -17,7 +17,7 @@ import {
   placeSymbol,
   type PlacementSymbol
 } from '../src/label-placement';
-import {getPathCircles, needsFlip, placeLineGlyphs, type LabelLine} from '../src/line-glyphs';
+import {getPathCircles, shouldFlip, placeLineGlyphs, type LabelLine} from '../src/line-glyphs';
 import {LINE_GLYPH_STATS, MVTLabelLayer} from '../src/mvt-label-layer';
 import {getTextLayerFontWeight} from '../src/text-font';
 import {FALLBACK_CHARACTER_WIDTH, forgetCharacterWidths} from '../src/text-layout';
@@ -169,17 +169,17 @@ describe('placeLineGlyphs, as MapLibre GL JS places glyphs along a line', () => 
 
   test('flips a label that would read right to left on screen', () => {
     const glyphs = placeLineGlyphs(line, {offsets: OFFSETS, scale: 1, flip: false})!;
-    expect(needsFlip(glyphs, 0)).toBe(false);
-    expect(needsFlip(glyphs, 180)).toBe(true);
+    expect(shouldFlip(glyphs, 0)).toBe(false);
+    expect(shouldFlip(glyphs, 180)).toBe(true);
     const reversed = placeLineGlyphs(
       {points: BEND_REVERSED, segment: 2, t: 0.6},
       {offsets: OFFSETS, scale: 1, flip: false}
     )!;
-    expect(needsFlip(reversed, 0)).toBe(true);
+    expect(shouldFlip(reversed, 0)).toBe(true);
     // The line runs down and to the right, ~30 degrees below east: turned 90 degrees
     // counter-clockwise, it runs up and to the right on screen, and still reads left to right.
-    expect(needsFlip(glyphs, 90)).toBe(false);
-    expect(needsFlip(glyphs, -90)).toBe(true);
+    expect(shouldFlip(glyphs, 90)).toBe(false);
+    expect(shouldFlip(glyphs, -90)).toBe(true);
   });
 });
 
@@ -469,22 +469,22 @@ describe('MVTLabelLayer glyphs along lines', () => {
   test('curves line-aligned text on a flat map on both backends', () => {
     const layer = lineLayer();
     rowsOf(layer, EAST);
-    expect(layer.curvesLineText({zoom: 14})).toBe(true);
-    expect(layer.curvesLineText({zoom: 14, projectionMode: 2})).toBe(false);
+    expect(layer.shouldCurveLineText({zoom: 14})).toBe(true);
+    expect(layer.shouldCurveLineText({zoom: 14, projectionMode: 2})).toBe(false);
     // deck.gl v10 sets `resolution` to 0 on a globe too.
     const camera = {width: 256, height: 256, longitude: 0, latitude: 0, zoom: 2};
     const globe = new GlobeViewport(camera);
     const globeAtResolution0 = new GlobeViewport({...camera, resolution: 0});
-    expect(layer.curvesLineText(globe)).toBe(false);
-    expect(layer.curvesLineText(globeAtResolution0)).toBe(false);
+    expect(layer.shouldCurveLineText(globe)).toBe(false);
+    expect(layer.shouldCurveLineText(globeAtResolution0)).toBe(false);
     (layer.context as any).device = {type: 'webgpu'};
-    expect(layer.curvesLineText({zoom: 14})).toBe(true);
-    expect(layer.curvesLineText(globe)).toBe(false);
+    expect(layer.shouldCurveLineText({zoom: 14})).toBe(true);
+    expect(layer.shouldCurveLineText(globe)).toBe(false);
     const viewport = lineLayer({'text-rotation-alignment': 'viewport'});
     rowsOf(viewport, EAST);
-    expect(viewport.curvesLineText({zoom: 14})).toBe(false);
+    expect(viewport.shouldCurveLineText({zoom: 14})).toBe(false);
     const point = lineLayer({'symbol-placement': 'point'});
-    expect(point.curvesLineText({zoom: 14})).toBe(false);
+    expect(point.shouldCurveLineText({zoom: 14})).toBe(false);
   });
 
   test('viewport-pitched line text keeps the default curved glyph placement in MapView', () => {
@@ -557,7 +557,7 @@ describe('LabelCharactersLayer glyphs along lines', () => {
       iconMapping: {a: {anchorX: 8, advance: 12}, b: {anchorX: 4, advance: 20}}
     });
     const target = attribute([2], 1);
-    layer.calculateInstanceGlyphCentres(target, {startRow: 0, endRow: Infinity});
+    layer.calculateInstanceGlyphCenters(target, {startRow: 0, endRow: Infinity});
     expect(Array.from(target.value)).toEqual([10 - 8 + 6, 30 - 4 + 10]);
   });
 
@@ -571,7 +571,7 @@ describe('LabelCharactersLayer glyphs along lines', () => {
   test('turns curved glyphs about their centres in the vertex shader, on WebGL only', () => {
     const {vs} = charactersLayer({}).getShaders();
     expect(vs).toContain('in vec4 instanceLineGlyphs;');
-    expect(vs).toContain('pixelOffset.x -= instanceGlyphCentres;');
+    expect(vs).toContain('pixelOffset.x -= instanceGlyphCenters;');
     expect(vs).toContain('rotate_by_angle(pixelOffset, instanceLineGlyphs.z)');
     expect(vs).toContain('if (instanceLineGlyphs.w < -0.5)');
     const webgpu = new (LabelCharactersLayer as any)({id: 'characters'});
