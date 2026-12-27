@@ -144,6 +144,22 @@ describe("MLT vector sources", () => {
         ]);
     });
 
+    test("a tile whose URL and content type do not name MLT loads with the MLT loader", async () => {
+        const response = new Response(encodeTile(["water"]), {
+            headers: { "Content-Type": "application/octet-stream" },
+        });
+        Object.defineProperty(response, "url", {
+            value: "https://example.com/0/0/0",
+        });
+        const { loaders } = getVectorTileLoaders(MLT_SOURCE);
+        const table: any = await parse(
+            response,
+            loaders as any,
+            getSourceLoadOptions(undefined, null, MLT_SOURCE) as any,
+        );
+        expect(table.features).toHaveLength(1);
+    });
+
     test("tiles decode only the source layers the style draws", async () => {
         const tile = encodeTile(["housenumber", "poi", "water"]);
         const table = await decode(
