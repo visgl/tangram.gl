@@ -18,12 +18,18 @@ import type {TerrainSurfaceCollection} from '../selection/terrain_surface';
 const terrainVisibility = new WeakMap<TerrainSurfaceCollection, {eyes: string; results: Map<string, boolean>}>();
 
 type Bounds = ScreenBounds;
+/** One mesh range of a candidate, with the shared view of the vertex data of its mesh. */
+interface CandidatePart {
+    mesh: LabelMesh;
+    label: MeshLabel;
+    data: DataView;
+}
 /** One worker identity may have multiple atlas/outline mesh ranges. */
 interface Candidate extends ScreenLabelCandidate, GeographicLabelAnchor {
     id: string;
     label: MeshLabel;
     tile: LabelTile;
-    parts: {mesh: LabelMesh; label: MeshLabel}[];
+    parts: CandidatePart[];
     boxes: Map<string, Bounds>;
     anchor: [number, number];
     height: number;
@@ -68,6 +74,8 @@ export function layoutProjectedAnnotations(tiles: readonly LabelTile[], frame: H
             for (const mesh of parts) {
                 if (!mesh.valid || !mesh.labels || !mesh.vertex_data || !mesh.vertex_layout.offset || mesh.vertex_layout.offset.a_shape === undefined ||
                     (mesh.vertex_layout.offset.a_projected_position === undefined && mesh.vertex_layout.offset.a_position === undefined)) continue;
+                // A mesh can hold thousands of labels: make one view for all of them, not one per label.
+                const data = new DataView(mesh.vertex_data.buffer, mesh.vertex_data.byteOffset, mesh.vertex_data.byteLength);
                 for (const label of Object.values(mesh.labels)) {
                     const id = String(label.container.label.id);
                     let candidate = candidates.get(id);
@@ -75,7 +83,6 @@ export function layoutProjectedAnnotations(tiles: readonly LabelTile[], frame: H
                         const position = label.container.label.position;
                         const unitsPerMeter = 4096 * 2 ** tile.coords.z / (2 * Math.PI * 6378137);
                         const first = label.ranges[0]?.[0];
-                        const data = new DataView(mesh.vertex_data.buffer, mesh.vertex_data.byteOffset, mesh.vertex_data.byteLength);
                         const height = label.container.label.layout.projected_height ?? (first === undefined ||
                             mesh.vertex_layout.offset.a_position === undefined ? 0 : (mesh.vertex_layout.offset.a_terrain === undefined ? data.getInt16(first + mesh.vertex_layout.offset.a_position + 4, true) : data.getFloat32(first + mesh.vertex_layout.offset.a_position + 8, true)));
                         const layout = label.container.label.layout;
@@ -86,9 +93,9 @@ export function layoutProjectedAnnotations(tiles: readonly LabelTile[], frame: H
                             tile.min.x + position[0] / unitsPerMeter, tile.min.y + position[1] / unitsPerMeter]};
                         candidates.set(id, candidate);
                     }
-                    candidate.parts.push({mesh, label});
+                    candidate.parts.push({mesh, label, data});
                     for (const {eye, matrix, inverse} of cameras) {
-                        const box = getScreenBounds(mesh, label, tile, frame, eye.camera.position, matrix,
+                        const box = getScreenBounds(mesh, data, label, tile, frame, eye.camera.position, matrix,
                             eye.viewport.width, eye.viewport.height, clockwiseRotation, terrainExaggeration, terrainTransitionDuration, terrainTime, terrainSurface, terrainCache?.results, inverse, eye.id);
                         if (box) candidate.boxes.set(eye.id, unionBounds(candidate.boxes.get(eye.id), box));
                     }
@@ -96,7 +103,13 @@ export function layoutProjectedAnnotations(tiles: readonly LabelTile[], frame: H
             }
         }
     }
-    const sorted = [...candidates.values()].sort((left, right) =>
+    // A label without a box on screen stays hidden and blocks no other label. Most labels of the
+    // resident tiles are off screen, so do not sort and place them, unless a link needs their order.
+    const linkedIds = new Set<string | undefined>();
+    for (const candidate of candidates.values()) linkedIds.add(candidate.linkedId);
+    const placeable = [...candidates.values()].filter(candidate => candidate.boxes.size > 0 ||
+        linkedIds.has(candidate.id) || (candidate.linkedId !== undefined && candidates.has(candidate.linkedId)));
+    const sorted = placeable.sort((left, right) =>
         left.label.container.label.layout.priority - right.label.container.label.layout.priority ||
         left.tile.build_id - right.tile.build_id || Number(left.id) - Number(right.id));
     const visibility = resolveLabelPlacement(sorted, {
@@ -107,14 +120,13 @@ export function layoutProjectedAnnotations(tiles: readonly LabelTile[], frame: H
         })
     });
     const uploads = new Set<LabelMesh>();
-    for (const candidate of sorted) for (const {mesh, label} of candidate.parts) {
-        if (!mesh.vertex_data || !mesh.vertex_layout.offset) continue;
-        const view = new DataView(mesh.vertex_data.buffer, mesh.vertex_data.byteOffset, mesh.vertex_data.byteLength);
+    for (const candidate of candidates.values()) for (const {mesh, label, data} of candidate.parts) {
+        if (!mesh.vertex_layout.offset) continue;
+        const shown = visibility.get(candidate) && eligible.get(mesh)?.get(label) ? 1 : 0;
         for (const [start, count] of label.ranges) for (let index = 0; index < count; index++) {
             const offset = start + index * mesh.vertex_layout.stride + mesh.vertex_layout.offset.a_shape + 6;
-            const shown = visibility.get(candidate) && eligible.get(mesh)?.get(label) ? 1 : 0;
-            if (view.getInt16(offset, true) !== shown) {
-                view.setInt16(offset, shown, true);
+            if (data.getInt16(offset, true) !== shown) {
+                data.setInt16(offset, shown, true);
                 uploads.add(mesh);
             }
         }
@@ -126,14 +138,13 @@ export function layoutProjectedAnnotations(tiles: readonly LabelTile[], frame: H
 }
 
 /** Reconstruct the shader's rotated pixel quad from retained packed geometry, including atlas ranges. */
-function getScreenBounds(mesh: LabelMesh, label: MeshLabel, tile: LabelTile, frame: HostFrame,
+function getScreenBounds(mesh: LabelMesh, data: DataView, label: MeshLabel, tile: LabelTile, frame: HostFrame,
     eye: readonly number[], matrix: Matrix4, width: number, height: number,
     clockwiseRotation: boolean, terrainExaggeration: number, transitionDuration: number, terrainTime: number,
     terrainSurface?: TerrainSurfaceCollection, terrainCache?: Map<string, boolean>, inverse?: Matrix4, eyeId?: string): Bounds | null {
     let eligibility = eligible.get(mesh);
     if (!eligibility) eligible.set(mesh, eligibility = new Map());
-    if (!mesh.vertex_data || !mesh.vertex_layout.offset) return null;
-    const data = new DataView(mesh.vertex_data.buffer, mesh.vertex_data.byteOffset, mesh.vertex_data.byteLength);
+    if (!mesh.vertex_layout.offset) return null;
     const {stride, offset} = mesh.vertex_layout;
     const first = label.ranges[0]?.[0];
     if (first === undefined) return null;
