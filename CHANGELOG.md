@@ -17,12 +17,12 @@ All notable changes to the Tangram layers packages are documented here.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.
-- Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
-  step, the layer updates the tiles and then the labels in a few frames, not
-  all in one long frame.
 - Draw no label at the point features of a `BasemapLayer` symbol layer with
   `symbol-placement: line` or `line-center`, as in MapLibre. Before, the
   Americana style showed the names of road junctions at low zooms.
+- Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
+  step, the layer updates the tiles and then the labels in a few frames, not
+  all in one long frame.
 
 ## 10.0.0-beta.2
 
