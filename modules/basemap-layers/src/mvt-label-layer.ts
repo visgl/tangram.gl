@@ -2238,7 +2238,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return true;
     }
     const texts = new Map<string, string[]>();
+    const linePlacement = isLinePlacement(this.getSymbolPlacement());
     for (const feature of features) {
+      // Line placement does not label points (see `getLabelAnchors`): do not load their glyphs.
+      if (linePlacement && /Point$/.test(feature.geometry.type)) {
+        continue;
+      }
       const text = this.getUnwrappedLabelText(feature);
       if (text) {
         const fontStack = this.getFontStack(feature);
@@ -2770,8 +2775,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * Extracts candidate label anchor positions from a feature geometry. Points are labelled where
-   * they are. Lines are labelled at the middle vertex of their first part here; with
+   * Extracts candidate label anchor positions from a feature geometry. With
+   * `symbol-placement: point`, points are labelled where they are; as in MapLibre, the other
+   * placements do not label points. Lines are labelled at the middle vertex of their first part here; with
    * `symbol-placement: line` or `line-center`, `getLabelData` places them along the line instead
    * (see `getLineLabelPlacements`). With `symbol-placement: point`, each polygon of a feature is
    * labelled at its pole of inaccessibility, as in MapLibre, if that point lies in this tile;
@@ -2789,9 +2795,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const zoom = this.props.zoom || 0;
     switch (type) {
       case 'Point':
-        return [coordinates];
+        return placement === 'point' ? [coordinates] : [];
       case 'MultiPoint':
-        return coordinates;
+        return placement === 'point' ? coordinates : [];
       case 'LineString': {
         const midpoint = getLineMidpoint(coordinates);
         return midpoint ? [midpoint] : [];

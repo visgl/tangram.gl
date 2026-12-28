@@ -542,6 +542,30 @@ describe('MVTLabelLayer line placement', () => {
     }
   );
 
+  test.each(['line', 'line-center'])('does not label points with %s placement', placement => {
+    const points = [
+      {type: 'Point', coordinates: [0.5, 0.5]},
+      {type: 'MultiPoint', coordinates: [[0.25, 0.5], [0.75, 0.5]]}
+    ].map(geometry => ({...ACROSS_TILE, geometry}));
+    const getRows = (symbolPlacement: string) =>
+      lineLayer({}, {'symbol-placement': symbolPlacement}).getLabelData(points as any, false);
+    expect(getRows('point')).toHaveLength(3);
+    expect(getRows(placement)).toEqual([]);
+  });
+
+  test.each([
+    ['point', ['Main', 'Exit']],
+    ['line', ['Main']]
+  ])('loads the glyphs of the features that %s placement labels', (placement, texts) => {
+    const load = vi.fn((_fontStack: string, _texts: string[]) => null);
+    const glyphs = {retain: () => true, hasGlyphs: () => false, load};
+    const layer = lineLayer({glyphs}, {'symbol-placement': placement});
+    layer.state = {} as any;
+    const point = {geometry: {type: 'Point', coordinates: [0.5, 0.5]}, properties: {name: 'Exit'}};
+    layer.hasLabelGlyphs([ACROSS_TILE, point] as any, new Set());
+    expect(load.mock.calls.flatMap(call => call[1])).toEqual(texts);
+  });
+
   test('keeps point placement on lines at the middle vertex', () => {
     const rows = lineLayer({}, {'symbol-placement': 'point'}).getLabelData(
       [ACROSS_TILE],

@@ -14,7 +14,7 @@ import type {
   XRSpatialRay,
   XRSurfaceHit,
   XRVector3
-} from './types.ts';
+} from './types';
 
 const TANGRAM_HALF_WORLD_METERS = 20037508.342789244;
 const GLOBE_RADIUS = PROJECTION_CONSTANTS.globeRadius;

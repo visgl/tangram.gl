@@ -967,8 +967,9 @@ function getExtensionProps(props: any): Record<string, unknown> {
   return extensionProps;
 }
 
+/** The color of a fill: opaque on a globe, unless it is fully transparent and draws nothing. */
 function getGlobeFillColor(color: [number, number, number, number], mode: BasemapMode) {
-  if (mode !== 'globe') {
+  if (mode !== 'globe' || !(color[3] > 0)) {
     return color;
   }
 
@@ -1936,6 +1937,11 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
         drawn = [getDetachedDrawingLayer(layer, rendered[0])];
         detachedGeometryLayers.set(layer, drawn);
         detachedGeometryParents.set(drawn[0], layer);
+        if (previous && previous !== layer) {
+          // After a partial data update, the unchanged rows keep `previous` as their parent. Its
+          // old drawing layer holds older rows with an older parent: do not keep that chain.
+          detachedGeometryLayers.set(previous, NO_LAYERS);
+        }
       }
       next.set(layer.id, layer);
       result.push(...drawn);
@@ -2881,6 +2887,8 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
  * `StyledMVTLayer.detachGeometryLayers`). Only a layer with exactly one drawing layer is detached.
  */
 const detachedGeometryLayers = new WeakMap<StyledGeoJsonLayer, Layer[]>();
+/** The drawing layers of a detached layer that a new layer of the same id has replaced. */
+const NO_LAYERS: Layer[] = [];
 /** The detached `StyledGeoJsonLayer` that made each drawing layer in this map. */
 const detachedGeometryParents = new WeakMap<Layer, StyledGeoJsonLayer>();
 /** The `StyledGeoJsonLayer` instances with more than one drawing layer, or none. */
