@@ -44,9 +44,9 @@ export type LineAnchorOptions = {
    */
   isContinued: boolean;
   /**
-   * How many times larger than at its own zoom the tile is laid out: 1 up to the last zoom of the
-   * source, then 2 at the next zoom, 4, and so on. The first label starts this many times further
-   * along the line, so labels keep their places from one zoom to the next. Default 1.
+   * How many times larger than at its own zoom the tile, or the part of it from `splitLine`, is
+   * laid out: 1, then 2 at the next zoom, 4, and so on. The first label starts this many times
+   * further along the line, so labels keep their places from one zoom to the next. Default 1.
    */
   overscaling?: number;
   /**
@@ -277,6 +277,53 @@ export function getLineAnchors(line: number[][], options: LineAnchorOptions): Li
     ? ((spacing / 2) * overscaling) % spacing
     : ((labelLength / 2 + FIXED_EXTRA_OFFSET_EMS * textSize) * overscaling) % spacing;
   return resample(line, offset, spacing, options, false, budget);
+}
+
+/** A part of a line inside one part of a tile, see `splitLine`. */
+export type LineTilePart = {line: number[][]; box: number[]};
+
+/**
+ * Splits `box`, a tile as `[minX, minY, maxX, maxY]`, into four equal parts, `levels` times, and
+ * returns the parts of `line` in each, clipped to it. MapLibre GL JS lays labels out in such parts
+ * where it draws a tile past the last zoom of its source. Only the parts that the line reaches are
+ * visited, and each visit draws on `budget`.
+ */
+export function splitLine(
+  line: number[][],
+  box: number[],
+  levels: number,
+  budget: LineAnchorBudget
+): LineTilePart[] {
+  if (levels <= 0) {
+    return [{line, box}];
+  }
+  budget.steps -= line.length;
+  if (budget.steps < 0) {
+    return [];
+  }
+  let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [x, y] of line) {
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x);
+    bottom = Math.max(bottom, y);
+  }
+  const [minX, minY, maxX, maxY] = box;
+  const x = (minX + maxX) / 2;
+  const y = (minY + maxY) / 2;
+  return [
+    [minX, minY, x, y],
+    [x, minY, maxX, y],
+    [minX, y, x, maxY],
+    [x, y, maxX, maxY]
+  ].flatMap(part => {
+    if (right < part[0] || left > part[2] || bottom < part[1] || top > part[3]) {
+      return [];
+    }
+    const isInside = left > part[0] && right < part[2] && top > part[1] && bottom < part[3];
+    const lines = isInside ? [line] : clipLine(line, part);
+    return lines.flatMap(clipped => splitLine(clipped, part, levels - 1, budget));
+  });
 }
 
 /** A line to merge: its label text, or none, and its vertices. */

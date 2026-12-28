@@ -227,6 +227,8 @@ type BasemapLayerGroup = {
   glyphs?: GlyphStore | null;
   /** The label placement shared by the map's label layers (see `LabelPlacement`). */
   labelPlacement?: LabelPlacement | null;
+  /** Keeps line labels in place past the source `maxzoom` (see `BasemapLayerProps`). */
+  stableLineLabels?: boolean;
   /** The states that `["feature-state", ...]` reads (see `BasemapLayerProps.featureState`). */
   featureState?: BasemapFeatureState | null;
   /** Makes the features of vector and GeoJSON sources pickable (see `BasemapPickedFeature`). */
@@ -3157,6 +3159,7 @@ function createStyledVectorSubLayer({
   fontFamily,
   glyphs,
   labelPlacement,
+  stableLineLabels,
   light,
   featureState,
   wrapped,
@@ -3181,6 +3184,8 @@ function createStyledVectorSubLayer({
   glyphs?: GlyphStore | null;
   /** The label placement shared by the map's label layers (see `LabelPlacement`). */
   labelPlacement?: LabelPlacement | null;
+  /** Keeps line labels in place past the source `maxzoom` (see `BasemapLayerProps`). */
+  stableLineLabels?: boolean;
   /** The style's `light`, which shades `fill-extrusion` layers. */
   light?: FillExtrusionLight;
   /** The feature states the style layer's paint reads, if it reads any. */
@@ -3211,7 +3216,8 @@ function createStyledVectorSubLayer({
       loadOptions,
       fontFamily,
       glyphs,
-      labelPlacement
+      labelPlacement,
+      stableLineLabels
     });
   }
 
@@ -3341,6 +3347,7 @@ function createVectorLayerGroup({
   fontFamily,
   glyphs,
   labelPlacement,
+  stableLineLabels: stableLineLabelsProp,
   styleLayerProps,
   onError,
   featureState,
@@ -3373,6 +3380,8 @@ function createVectorLayerGroup({
   glyphs?: GlyphStore | null;
   /** The label placement shared by the map's label layers (see `LabelPlacement`). */
   labelPlacement?: LabelPlacement | null;
+  /** Keeps line labels in place past the source `maxzoom` (see `BasemapLayerProps`). */
+  stableLineLabels?: boolean;
   /** Extra sublayer props by style layer; tiles regenerate when it changes. */
   styleLayerProps?: StyleLayerPropsMap | null;
   /** The states that `["feature-state", ...]` reads; tiles regenerate when those read change. */
@@ -3382,6 +3391,8 @@ function createVectorLayerGroup({
   /** Which lights shade the extrusions; tile sublayers read it in `getSubLayerBaseProps`. */
   extrusionLighting?: ExtrusionLighting;
 }) {
+  // MapLibre splits only the overzoomed tiles of `vector` sources, not those of `geojson` ones.
+  const stableLineLabels = Boolean(stableLineLabelsProp) || source.type === 'geojson';
   const tileFilters = new TileFilters();
   // The feature states each style layer's paint reads, by style layer index.
   const featureStates = styleLayers.map(styleLayer =>
@@ -3446,6 +3457,7 @@ function createVectorLayerGroup({
         fontFamily,
         glyphs,
         labelPlacement,
+        stableLineLabels,
         styleLayerProps,
         // The states read by the run's paint: only the paint attributes that read them change.
         featureStates.map(lookup => lookup?.token ?? -1).join(',')
@@ -3478,7 +3490,8 @@ function createVectorLayerGroup({
           loadOptions,
           fontFamily,
           glyphs,
-          labelPlacement
+          labelPlacement,
+          stableLineLabels
         });
         return withStyleLayerProps(labelLayer, styleLayerProps?.get(styleLayer));
       })) as RenderLabelLayers,
@@ -3667,6 +3680,7 @@ function createVectorLayerGroup({
           fontFamily,
           glyphs,
           labelPlacement,
+          stableLineLabels,
           light: getFillExtrusionLight(styleDefinition, zoom),
           featureState: featureStates[styleLayerIndex],
           wrapped: source.type === 'geojson',
@@ -3728,6 +3742,7 @@ export function getBasemapLayers({
   fontFamily,
   glyphs,
   labelPlacement,
+  stableLineLabels,
   featureState,
   pickable,
   extrusionLighting,
@@ -3780,6 +3795,7 @@ export function getBasemapLayers({
         fontFamily,
         glyphs,
         labelPlacement,
+        stableLineLabels,
         featureState,
         pickable,
         extrusionLighting,
@@ -3889,6 +3905,7 @@ function createSymbolSubLayer({
   fontFamily,
   glyphs,
   labelPlacement,
+  stableLineLabels,
   tiles
 }: {
   props: any;
@@ -3909,6 +3926,8 @@ function createSymbolSubLayer({
   glyphs?: GlyphStore | null;
   /** The label placement shared by the map's label layers (see `LabelPlacement`). */
   labelPlacement?: LabelPlacement | null;
+  /** Keeps line labels in place past the source `maxzoom` (see `BasemapLayerProps`). */
+  stableLineLabels?: boolean;
 }) {
   return new MVTLabelLayer({
     ...getSubLayerBaseProps(props),
@@ -3924,6 +3943,7 @@ function createSymbolSubLayer({
     fontFamily,
     glyphs,
     labelPlacement,
+    stableLineLabels,
     // Polygon labels outside the tile's own extent are left to the neighbouring tile.
     tileBoundingBox: props.tile?.bbox ?? null,
     // The source limit and tile zoom are both in tile-index zoom.
@@ -6048,6 +6068,7 @@ function getStyleLayers({
   fontFamily,
   glyphs,
   labelPlacement,
+  stableLineLabels,
   featureState,
   pickable,
   extrusionLighting,
@@ -6084,6 +6105,8 @@ function getStyleLayers({
   glyphs?: GlyphStore | null;
   /** The label placement shared by the map's label layers (see `LabelPlacement`). */
   labelPlacement?: LabelPlacement | null;
+  /** Keeps line labels in place past the source `maxzoom` (see `BasemapLayerProps`). */
+  stableLineLabels?: boolean;
   tilesets?: Map<BasemapSource, Tileset2D<any, Viewport>>;
 }) {
   const labelPriorityRanges = getLabelPriorityRanges(
@@ -6247,6 +6270,7 @@ function getStyleLayers({
       fontFamily,
       glyphs,
       labelPlacement,
+      stableLineLabels,
       styleLayerProps,
       onError,
       featureState,

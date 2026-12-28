@@ -103,6 +103,7 @@ import {
   getLineAnchors,
   getUprightAngle,
   mergeLines,
+  splitLine,
   type LineAnchorBudget
 } from './line-placement';
 
@@ -255,6 +256,11 @@ export type MVTLabelLayerProps = {
   tileMaxZoom?: number | null;
   /** The tile's size in pixels at its own zoom. Default: 512. */
   tileSize?: number | null;
+  /**
+   * Keeps labels along lines at their places at the zooms past `tileMaxZoom` (see
+   * `BasemapLayerProps.stableLineLabels`). Default `false`.
+   */
+  stableLineLabels?: boolean;
   /**
    * The label features of several tiles, labelled together in one layer instead of `data`: each
    * tile's anchors are placed as for a layer of its own, using its `tileBoundingBox`, `tileZoom`,
@@ -1271,6 +1277,12 @@ type LinePlacementContext = {
 };
 
 /**
+ * The deepest tile zoom to which an overzoomed tile is split to place labels along lines: MapLibre
+ * splits up to `maxZoom - zoomLevelsToOverscale`, 22 and 4 by default.
+ */
+const MAX_SPLIT_TILE_ZOOM = 18;
+
+/**
  * MapLibre's `anchorIsTooClose`: whether `point` lies within `distance` of an anchor already
  * placed for `text`; if not, the point is recorded. Anchors are kept in a grid of `distance`
  * cells, so each check reads a few cells, rather than every anchor of the same text.
@@ -1346,7 +1358,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     renderGeometry: false,
     labelSizeUnits: 'pixels',
     fontFamily: null,
-    glyphs: null
+    glyphs: null,
+    stableLineLabels: false
   };
 
   /** Current label-row state. */
@@ -2811,11 +2824,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * The tile's own zoom accounts for its size. For a 256 px tile it is one less than its index zoom.
    * At the source's deepest tile level, or if the limit is unknown, placement can scale up to
    * the integer map zoom. Coarser tiles always use their own zoom.
+   *
+   * As MapLibre does by default, an overzoomed tile is split `splitLevels` times into four parts, up
+   * to tile zoom `MAX_SPLIT_TILE_ZOOM`, and labels are placed in each part on its own. Past it, and
+   * at all these zooms with `stableLineLabels`, a part is laid out `overscaling` times larger.
    */
   getLinePlacementScale(): {
     zoom: number;
     tileZoom: number;
     tileSize: number;
+    splitLevels: number;
     overscaling: number;
   } {
     const mapZoom = Math.floor(this.props.zoom || 0);
@@ -2827,8 +2845,17 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const canOverzoom =
       tileMaxZoom == null || !Number.isFinite(tileMaxZoom) || tileZoom >= tileMaxZoom;
     const zoom = canOverzoom ? Math.max(ownZoom, mapZoom) : ownZoom;
-    const overscaling = 2 ** (zoom - ownZoom);
-    return {zoom, tileZoom, tileSize: size * overscaling, overscaling};
+    const overzoom = zoom - ownZoom;
+    const splitLevels = this.props.stableLineLabels
+      ? 0
+      : Math.floor(Math.max(0, Math.min(overzoom, MAX_SPLIT_TILE_ZOOM - tileZoom)));
+    return {
+      zoom,
+      tileZoom,
+      tileSize: size * 2 ** overzoom,
+      splitLevels,
+      overscaling: 2 ** (overzoom - splitLevels)
+    };
   }
 
   /**
@@ -2905,7 +2932,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (!lines.length || !(budget.steps > 0)) {
       return [];
     }
-    const {zoom, tileZoom, tileSize, overscaling} = this.getLinePlacementScale();
+    const {zoom, tileZoom, tileSize, splitLevels, overscaling} = this.getLinePlacementScale();
     const evaluate = (name: string, at = zoom) =>
       Number(this.getStyleProperty(name)?.evaluate(at, feature) ?? getStylePropertyDefault(name));
     const maxTextSize = evaluate('text-size', 18);
@@ -2948,6 +2975,21 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const scale = geographic ? tileSize * 2 ** tileZoom : tileSize;
     const bounds = this.getTileBounds(geographic);
     const clipBounds = options.placement === 'line' ? bounds : null;
+    const toPixel = (point: number[]) => {
+      const [x, y] = geographic ? lngLatToWorld(point) : point;
+      return [x * scale, y * scale];
+    };
+    // The tile in pixels, where MapLibre splits it. Latitude and y have opposite directions.
+    const corners = bounds && [toPixel([bounds[0], bounds[1]]), toPixel([bounds[2], bounds[3]])];
+    const tileBox =
+      clipBounds && corners && splitLevels > 0
+        ? [
+            corners[0][0],
+            Math.min(corners[0][1], corners[1][1]),
+            corners[1][0],
+            Math.max(corners[0][1], corners[1][1])
+          ]
+        : null;
     // MapLibre's `anchorIsTooClose`: labels of the same text repeat no closer than this.
     const repeatDistance = options.placement === 'line' && text ? spacing / 2 : 0;
 
@@ -2960,13 +3002,18 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         if (featureBudget.steps <= 0) {
           return [];
         }
-        const pixels = part.map(point => {
-          const [x, y] = geographic ? lngLatToWorld(point) : point;
-          return [x * scale, y * scale];
-        });
-        const isContinued = Boolean(bounds) && !isStrictlyInsideBounds(part[0], bounds!);
-        let points: Float64Array | null = null;
-        return (
+        const tileLine = part.map(toPixel);
+        const pieces: {line: number[][]; box: number[] | null}[] = tileBox
+          ? splitLine(tileLine, tileBox, splitLevels, featureBudget)
+          : [{line: tileLine, box: null}];
+        return pieces.flatMap(({line: pixels, box}) => {
+          const isContinued = box
+            ? !isStrictlyInsideBounds(pixels[0], box)
+            : Boolean(bounds) && !isStrictlyInsideBounds(part[0], bounds!);
+          // Each part of a split tile drops its own repeated labels, as a tile does.
+          const repeatKey = box ? `${box[0]},${box[1]},${text}` : text!;
+          let points: Float64Array | null = null;
+          return (
           getLineAnchors(pixels, {...options, isContinued, budget: featureBudget})
             .map(({segment, t, angle}) => {
               const [a, b] = [pixels[segment], pixels[segment + 1]];
@@ -2980,13 +3027,18 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
               return {position, angle, pixel, line: {points, segment, t, zoom}};
             })
             // Only anchors in the tile count as placed, as MapLibre's lie in the tile.
-            .filter(({position}) => !bounds || isInsideBounds(position, bounds))
+            .filter(
+              ({position, pixel}) =>
+                (!bounds || isInsideBounds(position, bounds)) && (!box || isInsideBounds(pixel, box))
+            )
             .filter(
               ({pixel}) =>
-                !repeatDistance || !isNearSameText(context.placed, text!, pixel, repeatDistance)
+                !repeatDistance ||
+                !isNearSameText(context.placed, repeatKey, pixel, repeatDistance)
             )
             .map(({position, angle, line}) => ({position, angle, line}))
-        );
+          );
+        });
       });
     });
     budget.steps -= start - Math.max(0, featureBudget.steps);

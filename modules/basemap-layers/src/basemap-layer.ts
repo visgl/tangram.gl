@@ -281,6 +281,13 @@ export type BasemapLayerProps = {
    */
   separateLabelPlacement?: boolean;
   /**
+   * Keeps the labels along lines of vector sources at their places when the view zooms in past the
+   * `maxzoom` of the source: new labels appear between them. With the default, `false`, each integer
+   * zoom up to 18 places them again, as MapLibre GL JS does. `true` is as its map option
+   * `zoomLevelsToOverscale: undefined`.
+   */
+  stableLineLabels?: boolean;
+  /**
    * Milliseconds that vector tile loads wait after the last zoom change of a view (default 0: no
    * wait). In a zoom gesture the view passes through several tile zooms; each tile loaded at one
    * of them is decoded and triangulated, and is drawn for a fraction of a second. With a wait, a
@@ -553,6 +560,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     insertLayers: {type: 'object', value: null, compare: false},
     labelPlacementInterval: DEFAULT_PLACEMENT_INTERVAL,
     separateLabelPlacement: false,
+    stableLineLabels: false,
     zoomLoadDelay: 0,
     projectedMaxStretch: DEFAULT_MAX_STRETCH,
     onStyleLoad: {type: 'function', optional: true, value: null},
@@ -1602,6 +1610,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       // A label font of the caller's is drawn with the browser's fonts.
       glyphs: this.props.fontFamily ? null : this.state.glyphs,
       labelPlacement: this.getLabelPlacement(),
+      stableLineLabels: this.props.stableLineLabels,
       tilesets: this.state.tilesets,
       projected: isProjectedViewport(viewport),
       firstPerson: isGeographicFirstPersonViewport(viewport),

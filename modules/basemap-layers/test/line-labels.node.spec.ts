@@ -10,7 +10,8 @@ import {
   getLineAnchors,
   getUprightAngle,
   mergeLines,
-  MIN_LABEL_GAP
+  MIN_LABEL_GAP,
+  splitLine
 } from '../src/line-placement';
 import {getTextLengthEms, MVTLabelLayer, rotatePixelOffset} from '../src/mvt-label-layer';
 import {GlobeLineAngleExtension} from '../src/globe-line-angle-extension';
@@ -40,6 +41,47 @@ function distances(anchors: {segment: number; t: number}[], line: number[][]): n
     return Math.round(a[0] + (b[0] - a[0]) * t);
   });
 }
+
+describe('splitLine', () => {
+  const BOX = [0, 0, 512, 512];
+  const split = (line: number[][], levels: number, budget = {steps: 1e5}) =>
+    splitLine(line, BOX, levels, budget);
+
+  test('returns the line without levels', () => {
+    expect(split(STRAIGHT, 0)).toEqual([{line: STRAIGHT, box: BOX}]);
+  });
+
+  test('clips the line to each part that it reaches', () => {
+    const line = [
+      [0, 100],
+      [512, 100]
+    ];
+    const parts = split(line, 2);
+    expect(parts.map(part => part.box)).toEqual(
+      [0, 1, 2, 3].map(i => [i * 128, 0, (i + 1) * 128, 128])
+    );
+    expect(parts.map(part => part.line)).toEqual(
+      [0, 1, 2, 3].map(i => [
+        [i * 128, 100],
+        [(i + 1) * 128, 100]
+      ])
+    );
+  });
+
+  test('keeps a line inside one part', () => {
+    const line = [
+      [300, 300],
+      [310, 320]
+    ];
+    const parts = split(line, 2);
+    expect(parts).toEqual([{line, box: [256, 256, 384, 384]}]);
+    expect(parts[0].line).toBe(line);
+  });
+
+  test('stops when the budget is spent', () => {
+    expect(split(STRAIGHT, 30, {steps: 100}).length).toBeLessThan(100);
+  });
+});
 
 describe('getLineAnchors', () => {
   test('repeats labels every symbol-spacing pixels, starting past the label', () => {
@@ -336,11 +378,12 @@ describe('MVTLabelLayer line placement', () => {
   });
 
   test.each([14, undefined, null, Infinity])(
-    'spaces an overzoomed tile with source maxzoom %s at the map zoom',
+    'keeps the labels of an overzoomed tile with source maxzoom %s with stableLineLabels',
     tileMaxZoom => {
       // At zoom 16 the zoom-14 tile is 2048 px wide. Its anchors at zoom 14, 125 and 375 px, are
       // at 500 and 1500 px here, with others every 250 px between them.
-      const rows = lineLayer({zoom: 16, tileMaxZoom}).getLabelData([ACROSS_TILE], false);
+      const layer = lineLayer({zoom: 16, tileMaxZoom, stableLineLabels: true});
+      const rows = layer.getLabelData([ACROSS_TILE], false);
       expect(rows).toHaveLength(8);
       expect(rows.every(row => row.position[0] >= 0 && row.position[0] < 1)).toBe(true);
       expect(rows.map(row => row.position[0] * 512)).toEqual(
@@ -348,6 +391,74 @@ describe('MVTLabelLayer line placement', () => {
       );
     }
   );
+
+  test.each([14, undefined, null, Infinity])(
+    'splits an overzoomed tile with source maxzoom %s into tiles of the map zoom',
+    tileMaxZoom => {
+      // At zoom 16 the zoom-14 tile is 4 tiles wide. Each has labels at 125 and 375 of its 512 px.
+      const rows = lineLayer({zoom: 16, tileMaxZoom}).getLabelData([ACROSS_TILE], false);
+      const places = rows.map(row => row.position[0] * 2048).sort((a, b) => a - b);
+      const expected = [0, 1, 2, 3].flatMap(tile => [tile * 512 + 125, tile * 512 + 375]);
+      expect(places).toHaveLength(expected.length);
+      places.forEach((place, i) => expect(place).toBeCloseTo(expected[i], 6));
+    }
+  );
+
+  test('splits a tile in longitude/latitude at the same places as a tile in local coordinates', () => {
+    const [z, x, y] = [14, 4825, 6157];
+    const toLngLat = ([u, v]: number[]) => {
+      const mercator = Math.PI * (1 - (2 * (y + v)) / 2 ** z);
+      return [((x + u) / 2 ** z) * 360 - 180, (Math.atan(Math.sinh(mercator)) * 180) / Math.PI];
+    };
+    const line = [
+      [-0.05, 0.1],
+      [0.4, 0.45],
+      [1.05, 0.8]
+    ];
+    const [west, north] = toLngLat([0, 0]);
+    const [east, south] = toLngLat([1, 1]);
+    const props = {zoom: 16, tileZoom: z, tileMaxZoom: z};
+    const feature = (coordinates: number[][]) => ({
+      geometry: {type: 'LineString', coordinates},
+      properties: {name: 'Main'}
+    });
+    const local = lineLayer(props).getLabelData([feature(line)], false);
+    const geographic = lineLayer({
+      ...props,
+      tileBoundingBox: {west, south, east, north}
+    }).getLabelData([feature(line.map(toLngLat))], true);
+    expect(local.length).toBeGreaterThan(4);
+    expect(geographic).toHaveLength(local.length);
+    // The parts of the tile are visited in the same order: north is up in both.
+    geographic.forEach((row, i) => {
+      const [lng, lat] = toLngLat(local[i].position);
+      expect(row.position[0]).toBeCloseTo(lng, 6);
+      expect(row.position[1]).toBeCloseTo(lat, 6);
+    });
+  });
+
+  test('splits an overzoomed tile up to tile zoom 18 and keeps its labels past it', () => {
+    const scale = (props: Record<string, unknown>) => {
+      const {splitLevels, overscaling, tileSize} = lineLayer(props).getLinePlacementScale();
+      return {splitLevels, overscaling, tileSize};
+    };
+    const tile = {tileZoom: 16, tileMaxZoom: 16};
+    expect(scale({...tile, zoom: 16})).toEqual({splitLevels: 0, overscaling: 1, tileSize: 512});
+    expect(scale({...tile, zoom: 17})).toEqual({splitLevels: 1, overscaling: 1, tileSize: 1024});
+    expect(scale({...tile, zoom: 20})).toEqual({splitLevels: 2, overscaling: 4, tileSize: 8192});
+    expect(scale({...tile, zoom: 20, stableLineLabels: true})).toEqual({
+      splitLevels: 0,
+      overscaling: 16,
+      tileSize: 8192
+    });
+    // A 256 px tile of index zoom 16 is laid out at map zoom 15.
+    expect(scale({...tile, tileSize: 256, zoom: 18})).toEqual({
+      splitLevels: 2,
+      overscaling: 2,
+      tileSize: 2048
+    });
+    expect(scale({tileZoom: 20, tileMaxZoom: 20, zoom: 21}).splitLevels).toBe(0);
+  });
 
   test('evaluates symbol-spacing', () => {
     // Every 100 px from 50 px along the clipped line, up to 450 px.
@@ -402,7 +513,12 @@ describe('MVTLabelLayer line placement', () => {
   ])(
     'spaces a globe tile with source maxzoom $tileMaxZoom at zoom $placementZoom',
     ({tileMaxZoom, placementZoom, count, first}) => {
-      const rows = lineLayer({tileZoom: 8, zoom: 10, tileMaxZoom}).getLabelData(
+      const rows = lineLayer({
+        tileZoom: 8,
+        zoom: 10,
+        tileMaxZoom,
+        stableLineLabels: true
+      }).getLabelData(
         [
           {
             geometry: {

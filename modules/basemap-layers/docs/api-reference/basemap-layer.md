@@ -484,6 +484,14 @@ By default (`false`), the labels of every `BasemapLayer` in a deck are placed to
 
 The shared placement takes the `labelPlacementInterval` of the last `BasemapLayer` rendered: give layers that share it the same interval.
 
+### `stableLineLabels`
+
+Type: `boolean`
+
+Applies to the labels along lines (`symbol-placement: line`) of vector sources, when the view zooms in past the `maxzoom` of the source. By default (`false`), each integer zoom up to 18 places these labels again, at the places where MapLibre GL JS draws them by default. Set `true` to keep the labels at their places from one zoom to the next: new labels appear between them. This is as the MapLibre map option `zoomLevelsToOverscale: undefined`.
+
+Labels can still move on short lines, and with a `symbol-spacing` that changes with the zoom. The labels of GeoJSON sources always keep their places, as in MapLibre.
+
 ### `projectedMaxStretch`
 
 Type: `number`
