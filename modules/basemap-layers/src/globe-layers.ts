@@ -408,7 +408,9 @@ function getBackgroundParameters(mode: BasemapMode) {
  *
  * On a map, a layer drawn after a deck.gl layer of `insertLayers` is `depthTested` too: the inserted
  * layer can write depth, with the deck.gl default bias of its layer index. The layer keeps that
- * default bias, which follows the draw order, so that it draws over the inserted layer.
+ * default bias, which follows the draw order, so that it draws over the inserted layer. On a globe,
+ * all `depthTested` layers and the extrusions keep it, for the same reason: the background and the
+ * extrusions write depth with the default bias.
  */
 /** The deck.gl depth bias step between two layers (`LAYER_DEPTH_BIAS_STEP` in deck.gl). */
 const MAP_FLAT_DEPTH_BIAS = -100;
@@ -417,7 +419,9 @@ const MAP_EXTRUSION_DEPTH_BIAS = 0;
 
 function getTileParameters(mode: BasemapMode, depthTested = false) {
   if (mode === 'globe' && !depthTested) {
-    return {depthCompare: 'always', depthWriteEnabled: false, cullMode: 'back'} as any;
+    // Without a depth test or depth write, the bias changes no pixel. On WebGPU, one bias lets
+    // these layers share render pipelines, as the flat layers of a map do (see below).
+    return {depthCompare: 'always', depthWriteEnabled: false, cullMode: 'back', depthBias: 0} as any;
   }
   return {
     depthWriteEnabled: false,
@@ -3230,15 +3234,12 @@ function createStyledVectorSubLayer({
         styleLayer.paint?.['circle-translate'] === undefined
           ? null
           : getTranslateProps(styleLayer, zoom, 'circle'),
-      // Depth-tested against the globe without writing depth: a circle's quad, blur and
-      // antialiased edge included, would otherwise cut holes in the circles drawn after it.
+      // Always depth-tested against the globe, without writing depth: a circle's quad, blur and
+      // antialiased edge included, would otherwise cut holes in the circles drawn after it. So on
+      // a globe, circles keep the deck.gl depth bias, which draws them over the background.
       // Back-face culling hides the circles that lie on the globe past its horizon. Billboards face
       // the viewer, so ScatterplotLayer's shader hides those.
-      parameters: {
-        ...getTileParameters(mode, depthTested),
-        depthCompare: 'less-equal',
-        depthWriteEnabled: false
-      }
+      parameters: getTileParameters(mode, depthTested || mode === 'globe')
     });
   }
 

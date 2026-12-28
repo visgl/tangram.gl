@@ -544,7 +544,7 @@ describe('globe draw order', () => {
     }
   });
 
-  test('on a map, flat layers share one depth bias nearer than the shared extrusion bias; the globe keeps the deck.gl bias', () => {
+  test('on a map, flat layers share one depth bias nearer than the shared extrusion bias', () => {
     // On WebGPU the bias is part of the render pipeline. A bias for each layer index gave each
     // flat layer its own pipeline and shader compile.
     const map = getExtrusionLayers('map', 15);
@@ -553,10 +553,49 @@ describe('globe draw order', () => {
     }
     // One step farther than the flat layers, so a later road draws over a zero-height roof.
     expect(map.building).toMatchObject({depthBias: 0});
-    const globe = getExtrusionLayers('globe', 15);
-    for (const parameters of [globe.water, globe.boundary, globe.relief, globe.roads, globe.building]) {
+  });
+
+  test('on a globe, flat layers without a depth test share one depth bias; the others keep the deck.gl bias', () => {
+    // The bias of a layer without a depth test or a depth write changes no pixel.
+    const flat = getExtrusionLayers('globe', 13);
+    for (const parameters of [flat.water, flat.boundary, flat.relief, flat.reliefTile, flat.roads]) {
+      expect(parameters).toMatchObject({depthCompare: 'always', depthBias: 0});
+    }
+    const {water, building, boundary, relief, reliefTile, roads} = getExtrusionLayers('globe', 15);
+    expect(water).toMatchObject({depthCompare: 'always', depthBias: 0});
+    // These are tested against the depth of the globe background and the buildings, whose bias
+    // follows the draw order.
+    for (const parameters of [building, boundary, relief, reliefTile, roads]) {
+      expect(parameters).toMatchObject({depthCompare: 'less-equal'});
       expect(parameters).not.toHaveProperty('depthBias');
     }
+  });
+
+  test('circles on a globe are depth-tested, and keep the deck.gl bias to draw over the background', () => {
+    const getCircleParameters = (mode: 'map' | 'globe') => {
+      const layers: any[] = getBasemapLayers({
+        idPrefix: 'test',
+        mode,
+        zoom: 4,
+        styleDefinition: {
+          version: 8,
+          sources: SOURCES,
+          layers: [{id: 'towns', type: 'circle', source: 'tiles', 'source-layer': 'place'}]
+        } as any
+      });
+      const [circles] = layers
+        .find(layer => layer.id === 'test-tiles')
+        .props.renderSubLayers({
+          id: 'tile',
+          data: [{type: 'Feature', geometry: {type: 'Point', coordinates: [1, 1]}, properties: {layerName: 'place'}}],
+          tile: {index: {x: 8, y: 7, z: 4}, bbox: {west: 0, south: 0, east: 22.5, north: 21.9}}
+        })
+        .flat(Infinity);
+      return circles.props.parameters;
+    };
+    expect(getCircleParameters('map')).toMatchObject({depthCompare: 'less-equal', depthBias: -100});
+    expect(getCircleParameters('globe')).toMatchObject({depthCompare: 'less-equal'});
+    expect(getCircleParameters('globe')).not.toHaveProperty('depthBias');
   });
 });
 

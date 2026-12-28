@@ -20,6 +20,8 @@ All notable changes to the Tangram layers packages are documented here.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.
+- Compile fewer render pipelines for a `BasemapLayer` on a globe on WebGPU. The
+  flat layers share one depth bias, as they already do in map views.
 
 ## 10.0.0-beta.2
 
