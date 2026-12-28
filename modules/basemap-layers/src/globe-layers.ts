@@ -965,8 +965,9 @@ function getExtensionProps(props: any): Record<string, unknown> {
   return extensionProps;
 }
 
+/** The color of a fill: opaque on a globe, unless it is fully transparent and draws nothing. */
 function getGlobeFillColor(color: [number, number, number, number], mode: BasemapMode) {
-  if (mode !== 'globe') {
+  if (mode !== 'globe' || !(color[3] > 0)) {
     return color;
   }
 

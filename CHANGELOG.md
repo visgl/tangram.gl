@@ -35,6 +35,8 @@ All notable changes to the Tangram layers packages are documented here.
   webpack applications. Before, the page stopped with
   "`__filename is not defined`". The workers of `@tangram.gl/basemap-layers`
   failed for the same reason, and the main thread did their work.
+- Fix fully transparent fills on a globe. `BasemapLayer` drew them as opaque
+  black areas, for example the water of the Carto Positron style.
 
 ## 10.0.0-beta.2
 
