@@ -122,6 +122,14 @@ for (const bundlePath of ['dist/tangram.debug.mjs', 'dist/tangram.min.mjs', 'dis
   }
 }
 
+// webpack replaces `typeof __filename` in an ES module package but keeps the variable (see `browserDefines`
+// in the renderer build), so a bundle that tests for it throws when a page loads it.
+for (const bundlePath of ['dist/tangram.debug.mjs', 'dist/tangram.min.mjs', 'dist/core.js', 'dist/scene-worker.js']) {
+  if (/\b__(?:file|dir)name\b/.test(readFileSync(resolve(rendererDirectory, bundlePath), 'utf8'))) {
+    throw new Error(`${bundlePath} uses a Node.js path variable, which breaks webpack applications.`);
+  }
+}
+
 for (const bundlePath of ['dist/tangram.debug.mjs']) {
   const bundle = readFileSync(resolve(rendererDirectory, bundlePath), 'utf8');
   if (!/workerURL\s*=\s*(?:window\.)?URL\.createObjectURL/.test(bundle)) {
