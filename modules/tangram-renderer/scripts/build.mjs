@@ -21,6 +21,13 @@ const targets = ocularConfig.bundle.target;
 const gitSha = execFileSync('git', ['rev-parse', 'HEAD'], {cwd: repositoryDirectory, encoding: 'utf8'}).trim();
 const licenseBanner = `// Tangram\n// SPDX-License-Identifier: MIT\n// Copyright (c) 2013-2016 Brett Camper and Mapzen`;
 
+/**
+ * `@math.gl/tasks` tests for the Node.js variable `__filename`. webpack replaces `typeof __filename`
+ * with "string" in an ES module package but keeps the variable, which no browser has. All bundles
+ * here are for browsers: set the variable to an empty path.
+ */
+const browserDefines = {__filename: '""'};
+
 /** Options for the separately packaged classic scene worker. */
 function getSceneWorkerBuildOptions() {
   return {
@@ -30,6 +37,7 @@ function getSceneWorkerBuildOptions() {
     format: 'iife',
     platform: 'browser',
     target: targets,
+    define: browserDefines,
     loader: {'.glsl': 'text'},
     banner: {js: licenseBanner},
     sourcemap: 'external',
@@ -55,6 +63,7 @@ function createWorkerPlugin(minified) {
           format: 'iife',
           platform: 'browser',
           target: targets,
+          define: browserDefines,
           loader: {'.glsl': 'text'},
           minify: minified,
           sourcemap: false
@@ -173,6 +182,7 @@ function getRendererBuildOptions(minified) {
     format: 'esm',
     platform: 'browser',
     target: targets,
+    define: browserDefines,
     loader: {'.glsl': 'text'},
     banner: {js: licenseBanner},
     sourcemap: minified ? false : 'external',
@@ -249,6 +259,7 @@ async function buildTestWorker() {
     format: 'iife',
     platform: 'browser',
     target: targets,
+    define: browserDefines,
     loader: {'.glsl': 'text'},
     sourcemap: 'inline',
     logLevel: 'info'

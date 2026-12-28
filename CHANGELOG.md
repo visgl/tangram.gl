@@ -20,6 +20,10 @@ All notable changes to the Tangram layers packages are documented here.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.
+- Start `@tangram.gl/tangram-renderer` and `@tangram.gl/tangram-layers` in
+  webpack applications. Before, the page stopped with
+  "`__filename is not defined`". The workers of `@tangram.gl/basemap-layers`
+  failed for the same reason, and the main thread did their work.
 
 ## 10.0.0-beta.2
 
