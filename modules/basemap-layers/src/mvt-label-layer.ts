@@ -2225,7 +2225,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return true;
     }
     const texts = new Map<string, string[]>();
+    const linePlacement = isLinePlacement(this.getSymbolPlacement());
     for (const feature of features) {
+      // Line placement does not label points (see `getLabelAnchors`): do not load their glyphs.
+      if (linePlacement && /Point$/.test(feature.geometry.type)) {
+        continue;
+      }
       const text = this.getUnwrappedLabelText(feature);
       if (text) {
         const fontStack = this.getFontStack(feature);
