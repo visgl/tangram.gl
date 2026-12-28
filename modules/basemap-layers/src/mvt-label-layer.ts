@@ -103,6 +103,9 @@ import {
   getLineAnchors,
   getUprightAngle,
   mergeLines,
+  getSplitPlacementSteps,
+  getSplitSteps,
+  isInsideTilePart,
   splitLine,
   type LineAnchorBudget
 } from './line-placement';
@@ -1281,6 +1284,13 @@ type LinePlacementContext = {
  * splits up to `maxZoom - zoomLevelsToOverscale`, 22 and 4 by default.
  */
 const MAX_SPLIT_TILE_ZOOM = 18;
+
+/**
+ * The most steps that the split of one line of an overzoomed tile may take. A line that needs more
+ * is laid out whole, as with `stableLineLabels`. Else the split alone could spend the placement
+ * budget, and the line would have no labels.
+ */
+const MAX_LINE_SPLIT_STEPS = DEFAULT_LINE_ANCHOR_STEPS / 8;
 
 /**
  * MapLibre's `anchorIsTooClose`: whether `point` lies within `distance` of an anchor already
@@ -2833,7 +2843,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    *
    * As MapLibre does by default, an overzoomed tile is split `splitLevels` times into four parts, up
    * to tile zoom `MAX_SPLIT_TILE_ZOOM`, and labels are placed in each part on its own. Past it, and
-   * at all these zooms with `stableLineLabels`, a part is laid out `overscaling` times larger.
+   * at all these zooms with `stableLineLabels`, a part is laid out `overscaling` times larger. A line
+   * whose split needs more than `MAX_LINE_SPLIT_STEPS` is not split.
    */
   getLinePlacementScale(): {
     zoom: number;
@@ -2998,6 +3009,20 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         : null;
     // MapLibre's `anchorIsTooClose`: labels of the same text repeat no closer than this.
     const repeatDistance = options.placement === 'line' && text ? spacing / 2 : 0;
+    // Each part of a split tile drops its own repeated labels, as a tile does. The labels of a line
+    // that is not split count in the parts that they are in.
+    const getRepeatKey = ([x, y]: number[]) => {
+      if (!tileBox) {
+        return text!;
+      }
+      const count = 2 ** splitLevels;
+      // A label on the right or bottom edge of the tile is in the last part.
+      const getIndex = (value: number, min: number, max: number) =>
+        Math.min(count - 1, Math.floor(((value - min) / (max - min)) * count));
+      const column = getIndex(x, tileBox[0], tileBox[2]);
+      const row = getIndex(y, tileBox[1], tileBox[3]);
+      return `${column},${row},${text}`;
+    };
 
     const placements = lines.flatMap(line => {
       if (!Array.isArray(line) || line.length < 2 || featureBudget.steps <= 0) {
@@ -3009,18 +3034,29 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           return [];
         }
         const tileLine = part.map(toPixel);
-        const pieces: {line: number[][]; box: number[] | null}[] = tileBox
-          ? splitLine(tileLine, tileBox, splitLevels, featureBudget)
-          : [{line: tileLine, box: null}];
+        // Decided before any label is placed, so that a line that is too long to split costs no
+        // more than without splits, and its labels reach its end.
+        const isSplit =
+          tileBox !== null &&
+          getSplitSteps(tileLine, tileBox, splitLevels) <= MAX_LINE_SPLIT_STEPS &&
+          // Twice the estimate: a line that crosses the same edges many times needs more.
+          2 * getSplitPlacementSteps(tileLine, tileBox, splitLevels, spacing) <=
+            featureBudget.steps;
+        const pieces: {line: number[][]; box: number[] | null}[] =
+          isSplit
+            ? splitLine(tileLine, tileBox, splitLevels, featureBudget)
+            : [{line: tileLine, box: null}];
+        const lineOptions = {
+          ...options,
+          overscaling: isSplit ? overscaling : overscaling * 2 ** splitLevels
+        };
         return pieces.flatMap(({line: pixels, box}) => {
           const isContinued = box
             ? !isStrictlyInsideBounds(pixels[0], box)
             : Boolean(bounds) && !isStrictlyInsideBounds(part[0], bounds!);
-          // Each part of a split tile drops its own repeated labels, as a tile does.
-          const repeatKey = box ? `${box[0]},${box[1]},${text}` : text!;
           let points: Float64Array | null = null;
           return (
-          getLineAnchors(pixels, {...options, isContinued, budget: featureBudget})
+          getLineAnchors(pixels, {...lineOptions, isContinued, budget: featureBudget})
             .map(({segment, t, angle}) => {
               const [a, b] = [pixels[segment], pixels[segment + 1]];
               const pixel = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
@@ -3035,12 +3071,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             // Only anchors in the tile count as placed, as MapLibre's lie in the tile.
             .filter(
               ({position, pixel}) =>
-                (!bounds || isInsideBounds(position, bounds)) && (!box || isInsideBounds(pixel, box))
+                (!bounds || isInsideBounds(position, bounds)) &&
+                (!box || !tileBox || isInsideTilePart(pixel, box, tileBox))
             )
             .filter(
               ({pixel}) =>
                 !repeatDistance ||
-                !isNearSameText(context.placed, repeatKey, pixel, repeatDistance)
+                !isNearSameText(context.placed, getRepeatKey(pixel), pixel, repeatDistance)
             )
             .map(({position, angle, line}) => ({position, angle, line}))
           );

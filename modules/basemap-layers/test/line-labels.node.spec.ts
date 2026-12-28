@@ -8,6 +8,7 @@ import {mergeLines as mapLibreMergeLines} from '@maplibre-test/merge-lines';
 import {
   clipLine,
   getLineAnchors,
+  getSplitSteps,
   getUprightAngle,
   mergeLines,
   MIN_LABEL_GAP,
@@ -76,6 +77,31 @@ describe('splitLine', () => {
     const parts = split(line, 2);
     expect(parts).toEqual([{line, box: [256, 256, 384, 384]}]);
     expect(parts[0].line).toBe(line);
+  });
+
+  test.each([
+    ['a straight line', [[0, 100], [512, 100]]],
+    ['a diagonal line', [[0, 0], [512, 512]]],
+    ['a short line', [[0, 100], [0.1, 100]]],
+    ['a zigzag', Array.from({length: 50}, (_, i) => [i * 10, i % 2 ? 400 : 100])]
+  ])('needs about as many steps as getSplitSteps for %s', (_, line) => {
+    const budget = {steps: 1e6};
+    split(line, 10, budget);
+    const steps = 1e6 - budget.steps;
+    const estimate = getSplitSteps(line, BOX, 10);
+    expect(estimate).toBeGreaterThan(steps / 2);
+    expect(estimate).toBeLessThan(steps * 3);
+  });
+
+  test('puts a line along the edge of two parts in one of them', () => {
+    const line = [
+      [0, 256],
+      [512, 256]
+    ];
+    expect(split(line, 1).map(part => part.box)).toEqual([
+      [0, 256, 256, 512],
+      [256, 256, 512, 512]
+    ]);
   });
 
   test('stops when the budget is spent', () => {
@@ -458,6 +484,190 @@ describe('MVTLabelLayer line placement', () => {
       tileSize: 2048
     });
     expect(scale({tileZoom: 20, tileMaxZoom: 20, zoom: 21}).splitLevels).toBe(0);
+  });
+
+  test.each([4, 5, 6])(
+    'labels all of each line in a tile with source maxzoom %s at zoom 18',
+    tileMaxZoom => {
+      // The lines cross the tile. The split alone could spend their budget at a low maxzoom.
+      const lines = Array.from({length: 3}, (_, i) => ({
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [-0.05, (i + 0.37) / 3],
+            [1.05, (i + 0.37) / 3]
+          ]
+        },
+        properties: {name: `Main ${i}`}
+      }));
+      const layer = lineLayer({zoom: 18, tileZoom: tileMaxZoom, tileMaxZoom});
+      const rows = layer.getLabelData(lines, false);
+      for (const {geometry} of lines) {
+        const places = rows
+          .filter(row => Math.abs(row.position[1] - geometry.coordinates[0][1]) < 1e-9)
+          .map(row => row.position[0]);
+        // MapLibre has a label in the first and the last of the split tiles.
+        const splitTile = 2 ** (tileMaxZoom - 18);
+        expect(places.reduce((a, b) => Math.min(a, b), 1)).toBeLessThan(splitTile);
+        expect(places.reduce((a, b) => Math.max(a, b), 0)).toBeGreaterThan(1 - splitTile);
+      }
+    }
+  );
+
+  test('labels a long line along the edges of the split tiles', () => {
+    const line = {
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [0, 0.5],
+          [0.5, 0.5]
+        ]
+      },
+      properties: {name: 'Main'}
+    };
+    const layer = lineLayer({zoom: 18, tileZoom: 5, tileMaxZoom: 5}, {'symbol-spacing': 50});
+    const places = layer.getLabelData([line], false).map(row => row.position[0]);
+    expect(places.reduce((a, b) => Math.max(a, b), 0)).toBeGreaterThan(0.499);
+  });
+
+  test('labels a line up to its end when the split uses the whole budget', () => {
+    const line = {
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [0, 0.5],
+          [0.75, 0.5]
+        ]
+      },
+      properties: {name: 'Main'}
+    };
+    const layer = lineLayer({zoom: 18, tileZoom: 5, tileMaxZoom: 5}, {'symbol-spacing': 64});
+    const places = layer.getLabelData([line], false).map(row => row.position[0]);
+    expect(places.reduce((a, b) => Math.max(a, b), 0)).toBeGreaterThan(0.749);
+  });
+
+  describe('with long and short lines in one overzoomed tile', () => {
+    // In pixels of a tile of source maxzoom 5 at zoom 18.
+    const WIDTH = 512 * 2 ** 13;
+    const line = (x0: number, x1: number, y: number) => ({
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [x0 / WIDTH, y / WIDTH],
+          [x1 / WIDTH, y / WIDTH]
+        ]
+      },
+      properties: {name: 'Main'}
+    });
+    const long = line(0, 2883584, 512);
+    /** The labels at the height `y`, in pixels. */
+    const place = (lines: unknown[], y: number) =>
+      lineLayer({zoom: 18, tileZoom: 5, tileMaxZoom: 5}, {'symbol-spacing': 60, 'text-size': 10})
+        .getLabelData(lines as any, false)
+        .filter(row => Math.abs(row.position[1] * WIDTH - y) < 1e-3)
+        .map(row => row.position[0] * WIDTH);
+
+    test('drops a label only near a label that is drawn', () => {
+      const drawn = place([long], 512);
+      for (const x of [4096, 8192 + 7, 2752512]) {
+        for (const dy of [10, 28]) {
+          const all = [long, line(x, x + 60, 512 + dy)];
+          const [label] = place([all[1]], 512 + dy);
+          const isNear = drawn.some(
+            // Only labels in the same 512 px part of the tile count.
+            at =>
+              Math.hypot(at - label, dy) < 30 && Math.floor(at / 512) === Math.floor(label / 512)
+          );
+          expect(place(all, 512 + dy)).toHaveLength(isNear ? 0 : 1);
+        }
+      }
+    });
+
+    test('spends no more of the budget than without splits', () => {
+      const steps = (props: Record<string, unknown>) => {
+        const budget = {steps: 1e6};
+        const layer = lineLayer(
+          {zoom: 18, tileZoom: 5, tileMaxZoom: 5, ...props},
+          {'symbol-spacing': 60, 'text-size': 10}
+        );
+        layer.getLineLabelPlacements(long as any, false, 'line', budget);
+        return 1e6 - budget.steps;
+      };
+      expect(steps({})).toBe(steps({stableLineLabels: true}));
+    });
+  });
+
+  test('labels a line that crosses the same edge many times up to its end', () => {
+    const coordinates = Array.from({length: 960}, (_, i) => [
+      (i % 2 ? 8193 : 8191) / 16384,
+      i / 1024
+    ]);
+    coordinates.push([8193 / 16384, 1]);
+    const line = {geometry: {type: 'LineString', coordinates}, properties: {name: 'Main'}};
+    const rows = lineLayer({zoom: 22, tileZoom: 8, tileMaxZoom: 8}).getLabelData([line], false);
+    expect(rows.reduce((max, row) => Math.max(max, row.position[1]), 0)).toBeGreaterThan(0.999);
+  });
+
+  test('drops a label near one on the south edge of a globe tile', () => {
+    const size = 360 / 2 ** 14;
+    // 48 of the 1024 pixels of the tile.
+    const line = (lat: number) => ({
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [0, lat],
+          [size, lat]
+        ]
+      },
+      properties: {name: 'Main'}
+    });
+    const rows = lineLayer({
+      zoom: 15,
+      tileZoom: 14,
+      tileMaxZoom: 14,
+      tileBoundingBox: {west: 0, south: 0, east: size, north: size}
+    }).getLabelData([line(0), line((size * 48) / 1024)], true);
+    expect(rows).toHaveLength(4);
+  });
+
+  test('labels a line along the edge of two globe tiles in one of them', () => {
+    const size = 360 / 2 ** 14;
+    const line = {
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [0, 0],
+          [size, 0]
+        ]
+      },
+      properties: {name: 'Main'}
+    };
+    const count = (south: number) =>
+      lineLayer({
+        zoom: 15,
+        tileZoom: 14,
+        tileMaxZoom: 14,
+        tileBoundingBox: {west: 0, south, east: size, north: south + size}
+      }).getLabelData([line], true).length;
+    expect([count(0), count(-size)].sort()).toEqual([0, 4]);
+  });
+
+  test('splits a short line in a tile far past the source maxzoom', () => {
+    // 256 px at zoom 18. Its label is 125 px from the edge of the tile, as in MapLibre.
+    const length = 1 / 16384;
+    const line = {
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [0, 0.37],
+          [length, 0.37]
+        ]
+      },
+      properties: {name: 'Main'}
+    };
+    const rows = lineLayer({zoom: 18, tileZoom: 5, tileMaxZoom: 5}).getLabelData([line], false);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].position[0] / length).toBeCloseTo(125 / 256, 6);
   });
 
   test('evaluates symbol-spacing', () => {

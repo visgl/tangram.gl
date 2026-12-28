@@ -283,6 +283,56 @@ export function getLineAnchors(line: number[][], options: LineAnchorOptions): Li
 export type LineTilePart = {line: number[][]; box: number[]};
 
 /**
+ * Returns whether a point of `tile` belongs to its part `box`. The left and top edges belong to the
+ * part. The right and bottom ones do so only at the edge of the tile, where the caller decides
+ * which tile has the point.
+ */
+export function isInsideTilePart([x, y]: number[], box: number[], tile: number[]): boolean {
+  return (
+    x >= box[0] &&
+    y >= box[1] &&
+    (x < box[2] || (x === box[2] && x === tile[2])) &&
+    (y < box[3] || (y === box[3] && y === tile[3]))
+  );
+}
+
+/**
+ * Estimates the steps that `splitLine` takes. At each level it reads the vertices of the line, and
+ * two more for each part that the line crosses. The parts that it reads at all levels are about as many as
+ * those of the last one, which it does not read.
+ */
+export function getSplitSteps(line: number[][], box: number[], levels: number): number {
+  return levels * (line.length + 2) + 2 * getCrossedParts(line, box, levels);
+}
+
+/** About how many of the `4 ** levels` parts of `box` a line crosses. */
+function getCrossedParts(line: number[][], box: number[], levels: number): number {
+  const [minX, minY, maxX, maxY] = box;
+  let crossed = 0;
+  for (let i = 1; i < line.length; i++) {
+    crossed += Math.abs(line[i][0] - line[i - 1][0]) / (maxX - minX);
+    crossed += Math.abs(line[i][1] - line[i - 1][1]) / (maxY - minY);
+  }
+  return crossed * 2 ** levels;
+}
+
+/**
+ * Estimates, on the high side, the steps that `splitLine` takes and that `getLineAnchors` then takes
+ * for all the parts, with an anchor every `spacing` pixels.
+ */
+export function getSplitPlacementSteps(
+  line: number[][],
+  box: number[],
+  levels: number,
+  spacing: number
+): number {
+  const parts = getCrossedParts(line, box, levels);
+  const partSize = Math.max(box[2] - box[0], box[3] - box[1]) / 2 ** levels;
+  const anchors = parts * (1 + (spacing > 0 ? partSize / spacing : 0));
+  return getSplitSteps(line, box, levels) + 4 * line.length + 2 * (parts + anchors);
+}
+
+/**
  * Splits `box`, a tile as `[minX, minY, maxX, maxY]`, into four equal parts, `levels` times, and
  * returns the parts of `line` in each, clipped to it. MapLibre GL JS lays labels out in such parts
  * where it draws a tile past the last zoom of its source. Only the parts that the line reaches are
@@ -292,7 +342,8 @@ export function splitLine(
   line: number[][],
   box: number[],
   levels: number,
-  budget: LineAnchorBudget
+  budget: LineAnchorBudget,
+  tile = box
 ): LineTilePart[] {
   if (levels <= 0) {
     return [{line, box}];
@@ -320,9 +371,14 @@ export function splitLine(
     if (right < part[0] || left > part[2] || bottom < part[1] || top > part[3]) {
       return [];
     }
+    // An anchor on the edge of two parts belongs to the right or lower one, so a line along it does
+    // too. See `isInsideTilePart`.
+    if ((left === part[2] && left < tile[2]) || (top === part[3] && top < tile[3])) {
+      return [];
+    }
     const isInside = left > part[0] && right < part[2] && top > part[1] && bottom < part[3];
     const lines = isInside ? [line] : clipLine(line, part);
-    return lines.flatMap(clipped => splitLine(clipped, part, levels - 1, budget));
+    return lines.flatMap(clipped => splitLine(clipped, part, levels - 1, budget, tile));
   });
 }
 
