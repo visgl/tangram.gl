@@ -131,6 +131,16 @@ describe('fill-extrusion-pattern', () => {
     ).toEqual([]);
   });
 
+  test('a data-driven pattern finds the image of a building above the ground', () => {
+    const [, layer] = renderExtrusions(
+      {'fill-extrusion-pattern': ['get', 'kind'], 'fill-extrusion-base': 5},
+      [building({kind: 'bricks'})]
+    );
+    const [raised] = layer.props.data;
+    expect(layer.props.getFillPattern(raised)).toBe('bricks');
+    expect(layer.props.fillPatternMapping[layer.props.getFillPattern(raised)].pixelRatio).toBe(2);
+  });
+
   test('a data-driven pattern draws one sublayer per sprite', () => {
     const features = [
       building({pattern: 'bricks'}),

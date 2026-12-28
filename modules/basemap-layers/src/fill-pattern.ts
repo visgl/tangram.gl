@@ -192,6 +192,8 @@ export function getFillPatternGroups(
   }
 
   const icons = new Map<StyleFeature, ResolvedFadeIcons>();
+  // Extrusions above the ground draw copies of the features, with the same properties.
+  const getIcons = (feature: StyleFeature) => icons.get(feature) ?? resolve(feature)!;
   const groups = new Map<SpriteAtlas, FillPatternGroup>();
   const pixelRatios = new Map<SpriteAtlas, Set<number>>();
   for (const feature of features) {
@@ -207,13 +209,13 @@ export function getFillPatternGroups(
         atlas: icon.atlas,
         atlasIndex: spriteAtlases.indexOf(icon.atlas),
         features: [],
-        getFillPattern: feature => icons.get(feature)!.to.name,
-        getPixelRatio: feature => icons.get(feature)!.to.entry.pixelRatio,
+        getFillPattern: feature => getIcons(feature).to.name,
+        getPixelRatio: feature => getIcons(feature).to.entry.pixelRatio,
         names: [],
         getFillPatternFade: {
-          zoomIn: feature => icons.get(feature)!.zoomIn.name,
-          zoomOut: feature => icons.get(feature)!.zoomOut.name,
-          scales: feature => getFadeScales(icons.get(feature)!)
+          zoomIn: feature => getIcons(feature).zoomIn.name,
+          zoomOut: feature => getIcons(feature).zoomOut.name,
+          scales: feature => getFadeScales(getIcons(feature))
         }
       };
       groups.set(icon.atlas, group);

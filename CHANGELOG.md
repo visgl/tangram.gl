@@ -10,6 +10,9 @@ All notable changes to the Tangram layers packages are documented here.
 
 ## Unreleased
 
+- Draw `fill-extrusion-pattern` values from the data on the buildings of
+  `BasemapLayer` with a `fill-extrusion-base` above 0. Before, such a layer
+  stopped with an error.
 - Draw the pixels at the center of a blurred round cap or join with the correct
   color. Before, they were too dark on some GPUs.
 - Make `TangramLayer` maps with many labels faster while the view moves. The
