@@ -20,6 +20,8 @@ All notable changes to the Tangram layers packages are documented here.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.
+- Fix fully transparent fills on a globe. `BasemapLayer` drew them as opaque
+  black areas, for example the water of the Carto Positron style.
 
 ## 10.0.0-beta.2
 
