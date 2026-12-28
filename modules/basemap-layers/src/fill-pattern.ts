@@ -86,6 +86,18 @@ function warnMissingPattern(propertyName: string, name: string): void {
   }
 }
 
+/** The feature that a copy with other coordinates was made from. */
+const patternFeatureSources = new WeakMap<StyleFeature, StyleFeature>();
+
+/**
+ * Records that `copy` draws the feature `source` with other coordinates and the same properties,
+ * as an extrusion above the ground does. The accessors of the feature's pattern group then give
+ * the copy the images of `source`, without a new evaluation of the pattern.
+ */
+export function setPatternFeatureSource(copy: StyleFeature, source: StyleFeature): void {
+  patternFeatureSources.set(copy, source);
+}
+
 /** The latest groups per tile content and style layer, reused while their inputs are unchanged. */
 const patternGroupCache = new WeakMap<
   any[],
@@ -180,7 +192,8 @@ export function getFillPatternGroups(
     ];
   }
 
-  const key = [spriteAtlases, property.isZoomDependent ? patternZoom : null];
+  // The compiled property is another object when the style layer has a new pattern value.
+  const key = [spriteAtlases, property.isZoomDependent ? patternZoom : null, property];
   let byStyleLayer = patternGroupCache.get(features);
   if (!byStyleLayer) {
     byStyleLayer = new WeakMap();
@@ -192,8 +205,18 @@ export function getFillPatternGroups(
   }
 
   const icons = new Map<StyleFeature, ResolvedFadeIcons>();
-  // Extrusions above the ground draw copies of the features, with the same properties.
-  const getIcons = (feature: StyleFeature) => icons.get(feature) ?? resolve(feature)!;
+  // Extrusions above the ground draw copies of the features, with the same properties (see
+  // `setPatternFeatureSource`). A copy without a recorded source is evaluated once.
+  const copyIcons = new WeakMap<StyleFeature, ResolvedFadeIcons>();
+  const getIcons = (feature: StyleFeature): ResolvedFadeIcons => {
+    let resolved = icons.get(feature) ?? copyIcons.get(feature);
+    if (!resolved) {
+      const source = patternFeatureSources.get(feature);
+      resolved = (source && icons.get(source)) ?? resolve(feature)!;
+      copyIcons.set(feature, resolved);
+    }
+    return resolved;
+  };
   const groups = new Map<SpriteAtlas, FillPatternGroup>();
   const pixelRatios = new Map<SpriteAtlas, Set<number>>();
   for (const feature of features) {
