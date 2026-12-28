@@ -14,6 +14,9 @@ All notable changes to the Tangram layers packages are documented here.
   color. Before, they were too dark on some GPUs.
 - Make `TangramLayer` maps with many labels faster while the view moves. The
   label layout reads and places only the labels near the screen.
+- Publish the types of `@tangram.gl/tangram-layers/experimental/webxr` as
+  declarations, and add the types of `@tangram.gl/tangram-renderer/style-schema`.
+  Before, TypeScript applications with these imports had type errors.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
