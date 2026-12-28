@@ -20,6 +20,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.
+- Draw no label at the point features of a `BasemapLayer` symbol layer with
+  `symbol-placement: line` or `line-center`, as in MapLibre. Before, the
+  Americana style showed the names of road junctions at low zooms.
 
 ## 10.0.0-beta.2
 

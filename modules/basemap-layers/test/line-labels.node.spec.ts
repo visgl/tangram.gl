@@ -406,6 +406,17 @@ describe('MVTLabelLayer line placement', () => {
     }
   );
 
+  test.each(['line', 'line-center'])('does not label points with %s placement', placement => {
+    const points = [
+      {type: 'Point', coordinates: [0.5, 0.5]},
+      {type: 'MultiPoint', coordinates: [[0.25, 0.5], [0.75, 0.5]]}
+    ].map(geometry => ({...ACROSS_TILE, geometry}));
+    const getRows = (symbolPlacement: string) =>
+      lineLayer({}, {'symbol-placement': symbolPlacement}).getLabelData(points as any, false);
+    expect(getRows('point')).toHaveLength(3);
+    expect(getRows(placement)).toEqual([]);
+  });
+
   test('keeps point placement on lines at the middle vertex', () => {
     const rows = lineLayer({}, {'symbol-placement': 'point'}).getLabelData(
       [ACROSS_TILE],
