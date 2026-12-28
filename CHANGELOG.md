@@ -12,6 +12,9 @@ All notable changes to the Tangram layers packages are documented here.
 
 - Make `TangramLayer` maps with many labels faster while the view moves. The
   label layout reads and places only the labels near the screen.
+- Publish the types of `@tangram.gl/tangram-layers/experimental/webxr` as
+  declarations, and add the types of `@tangram.gl/tangram-renderer/style-schema`.
+  Before, TypeScript applications with these imports had type errors.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
@@ -20,9 +23,6 @@ All notable changes to the Tangram layers packages are documented here.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.
-- Publish the types of `@tangram.gl/tangram-layers/experimental/webxr` as
-  declarations, and add the types of `@tangram.gl/tangram-renderer/style-schema`.
-  Before, TypeScript applications with these imports had type errors.
 
 ## 10.0.0-beta.2
 
