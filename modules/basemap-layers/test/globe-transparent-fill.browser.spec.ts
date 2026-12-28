@@ -17,6 +17,7 @@ async function drawFill(mode: 'map' | 'globe', paint: Record<string, unknown>): 
   const parent = document.createElement('div');
   document.body.append(parent);
   let deck: FixtureDeck<any> | null = null;
+  const errors: Error[] = [];
   const wait = createStableFrameWait({getDeck: () => deck, width: SIZE, background: '#ffffff'});
   const frame = wait.waitForStableFrame({frames: 5, timeout: 20000});
   deck = new FixtureDeck({
@@ -31,6 +32,8 @@ async function drawFill(mode: 'map' | 'globe', paint: Record<string, unknown>): 
       new BasemapLayer({
         id: 'basemap',
         mode,
+        // A tile that does not load must fail the test, not look like a transparent fill.
+        onError: (error: Error) => errors.push(error),
         style: {
           version: 8,
           sources: {
@@ -54,6 +57,7 @@ async function drawFill(mode: 'map' | 'globe', paint: Record<string, unknown>): 
   } as any);
   try {
     const {data} = await frame;
+    expect(errors).toEqual([]);
     const index = (SIZE * (SIZE / 2) + SIZE / 2) * 4;
     return [...data.slice(index, index + 3)];
   } finally {
