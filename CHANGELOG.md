@@ -20,6 +20,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.
+- Release the old rows of the shared line and outline draws of `BasemapLayer`.
+  Before, the memory grew by some megabytes each time the map moved away from
+  its tiles and back.
 
 ## 10.0.0-beta.2
 

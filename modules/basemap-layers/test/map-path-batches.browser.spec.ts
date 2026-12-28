@@ -239,3 +239,28 @@ test('a tilted view draws and picks as a new deck after its layers are hidden an
     panned.close();
   }
 }, 120_000);
+
+// After a partial data update, the unchanged rows keep the replaced batch as their parent. If that
+// batch kept its old drawing layer, each pan would add one more generation of rows to the memory.
+test('a replaced batch does not keep its old drawing layer', async () => {
+  const {deck, wait, close} = await openDeck(0);
+  try {
+    await wait.waitForStableFrame({frames: 2, timeout: 30_000});
+    deck.setProps({viewState: {longitude: -20, latitude: 0, zoom: 4}});
+    await wait.waitForStableFrame({frames: 2, timeout: 30_000});
+    const {layerManager} = deck as unknown as {layerManager: {getLayers: () => Layer[]}};
+    const replaced = new Set<CompositeLayer>();
+    for (const layer of layerManager.getLayers()) {
+      const {data} = layer.props as {data?: unknown};
+      if (layer.isComposite || !Array.isArray(data)) continue;
+      for (const row of data as {__source?: {parent: CompositeLayer}}[]) {
+        const parent = row.__source?.parent;
+        if (parent && parent !== layer.parent) replaced.add(parent);
+      }
+    }
+    expect(replaced.size).toBeGreaterThan(0);
+    expect([...replaced].flatMap(parent => parent.getSubLayers()).map(layer => layer.id)).toEqual([]);
+  } finally {
+    close();
+  }
+}, 120_000);
