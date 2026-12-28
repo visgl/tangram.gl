@@ -20,6 +20,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.
+- Draw every line of a `BasemapLayer` on WebGPU with a deck.gl `MaskExtension`,
+  a `TerrainExtension` or shadows. Before, a dashed line with an offset or a gap
+  used more vertex outputs than WebGPU permits, and the frame was empty.
 
 ## 10.0.0-beta.2
 

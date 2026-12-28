@@ -54,9 +54,8 @@ struct LinePatternUniforms {
   vertexInputs: {instanceLinePatternFrames: 'vec4<f32>', instanceLinePatternDistances: 'vec3<f32>'},
   interStageVariables: {
     linePattern_frame: {type: 'vec4<f32>', interpolation: 'flat'},
-    linePattern_repeat: {type: 'f32', interpolation: 'flat'},
-    linePattern_distance: {type: 'f32'},
-    linePattern_across: {type: 'f32'}
+    // The distance along the line, the position across the line, and the length of one repeat.
+    linePattern_position: {type: 'vec3<f32>'}
   },
   injections: {
     'wgsl:vs:#decl': 'var<private> linePattern_widthRatio: f32 = 1.0;',
@@ -71,23 +70,24 @@ struct LinePatternUniforms {
 #endif
 `,
     'wgsl:vs:DECKGL_FILTER_PATH_COLOR_VERTEX': /* wgsl */ `
-  linePattern_across = pathPosition.x * linePattern_widthRatio;
   let along = select(0.0, pathPosition.y / pathLength, pathLength > 0.0);
-  linePattern_distance = mix(instanceLinePatternDistances.x, instanceLinePatternDistances.y, along)
-    * linePattern.pixelsPerUnit;
   linePattern_frame = instanceLinePatternFrames;
-  linePattern_repeat = select(0.0,
-    instanceLinePatternFrames.z / instanceLinePatternFrames.w * instanceLinePatternDistances.z,
-    instanceLinePatternFrames.w > 0.0);
+  linePattern_position = vec3<f32>(
+    mix(instanceLinePatternDistances.x, instanceLinePatternDistances.y, along) * linePattern.pixelsPerUnit,
+    pathPosition.x * linePattern_widthRatio,
+    select(0.0,
+      instanceLinePatternFrames.z / instanceLinePatternFrames.w * instanceLinePatternDistances.z,
+      instanceLinePatternFrames.w > 0.0)
+  );
 `,
     'wgsl:fs:DECKGL_PATH_STYLE_COLOR': /* wgsl */ `
   if (picking.isActive <= 0.5) {
-    if (linePattern_repeat <= 0.0) { discard; }
+    if (linePattern_position.z <= 0.0) { discard; }
     // At a repeat boundary, interpolation can put the same pixel just below or above
     // the integer. Use the first border texel on both backends within 1e-5 repeats.
-    let phase = fract(linePattern_distance / linePattern_repeat);
+    let phase = fract(linePattern_position.x / linePattern_position.z);
     let position = vec2<f32>(select(phase, 0.0, phase > 0.99999),
-      clamp(0.5 * linePattern_across + 0.5, 0.0, 1.0));
+      clamp(0.5 * linePattern_position.y + 0.5, 0.0, 1.0));
     let texel = 1.0 / linePattern.textureSize;
     let uv = mix(linePattern_frame.xy * texel - texel,
       (linePattern_frame.xy + linePattern_frame.zw) * texel + texel, position);

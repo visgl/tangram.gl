@@ -2,17 +2,18 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {getShaderAssembler, shadowPlugin} from '@deck.gl/core';
+import {_SunLight as SunLight, getShaderAssembler, LightingEffect} from '@deck.gl/core';
 import type {LayerExtension} from '@deck.gl/core';
-import {ClipExtension, PathStyleExtension, _TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
+import {ClipExtension, MaskExtension, _TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {PathLayer} from '@deck.gl/layers';
+import {NullDevice} from '@luma.gl/core/test-utils';
 import {resolveShaderPlugins} from '@luma.gl/shaders';
 import {describe, expect, test} from 'vitest';
 import {LineBlurExtension} from '../src/line-blur-extension';
 import {LineDashExtension} from '../src/line-dash-extension';
 import {LineGradientExtension} from '../src/line-gradient-extension';
 import {LinePatternExtension} from '../src/line-pattern-extension';
-import {GapCapOffsetExtension, LineShapeExtension} from '../src/line-shape-extension';
+import {GapCapOffsetExtension, LineShapeExtension, PackedPathStyleExtension} from '../src/line-shape-extension';
 import {pathRangeClip} from '../src/path-range-clip';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 
@@ -63,7 +64,7 @@ function getVertexOutputs(
   }));
 }
 
-const DASH = new PathStyleExtension({dash: true, dashMode: 'path'});
+const DASH = new PackedPathStyleExtension({dash: true, dashMode: 'path'});
 const OFFSET = new GapCapOffsetExtension({offset: true});
 const DASH_OFFSET = new GapCapOffsetExtension({dash: true, dashMode: 'path', offset: true});
 const LINE_DASH = new LineDashExtension();
@@ -99,19 +100,32 @@ const BLURS: Record<string, LayerExtension> = {
   'feature-blur': new LineBlurExtension({perFeature: true})
 };
 
+const MASK = new MaskExtension();
+
 /** deck.gl adds these plugins to every layer: terrain for `TerrainExtension`, shadows for lights. */
 const TERRAIN_PLUGIN = (new TerrainExtension().getShaders as () => {plugins: unknown[]})().plugins[0];
 const DEFAULT_PLUGINS: Record<string, unknown[]> = {
   terrain: [TERRAIN_PLUGIN],
-  shadow: [shadowPlugin]
+  shadow: getShadowPlugins()
 };
+
+/** The plugins that a light with shadows adds to every layer. */
+function getShadowPlugins(): unknown[] {
+  const plugins: unknown[] = [];
+  const effect = new LightingEffect({sun: new SunLight({timestamp: 0, _shadow: true} as any)});
+  const deck = {_addDefaultShaderPlugin: (plugin: unknown) => plugins.push(plugin)};
+  // The shadow renderer accepts a WebGL or a WebGPU device only.
+  const device = Object.defineProperty(new NullDevice({}), 'type', {value: 'webgl'});
+  effect.setup({device, deck} as any);
+  return plugins;
+}
 
 type Case = {name: string; extensions: LayerExtension[]; props: Record<string, unknown>};
 
 /** Orders the extensions as `getBasemapLayers` does. */
-function getCases(styles = LINE_STYLES, blurs = BLURS): Case[] {
+function getCases(): Case[] {
   const cases: Case[] = [];
-  for (const [styleName, style] of Object.entries(styles)) {
+  for (const [styleName, style] of Object.entries(LINE_STYLES)) {
     const geometry = style.filter(extension => typeof extension !== 'string');
     const gradient = (style as unknown[]).includes('gradient');
     const pattern = (style as unknown[]).includes('pattern');
@@ -122,7 +136,7 @@ function getCases(styles = LINE_STYLES, blurs = BLURS): Case[] {
         // `MapPathBatches` takes only solid and dashed lines with layer-constant paint and blur.
         const batch = clipName === 'range-clip';
         if ((paintName === 'tile') !== batch || (batch && !['plain', 'dash'].includes(styleName))) continue;
-        for (const [blurName, blur] of Object.entries(blurs)) {
+        for (const [blurName, blur] of Object.entries(BLURS)) {
           if (batch && blurName !== 'blur') continue;
           for (const shape of [false, true]) {
             cases.push({
@@ -167,10 +181,17 @@ describe('basemap path WGSL inter-stage variables', () => {
     expect(getOverflows(getCases())).toEqual([]);
   });
 
-  test.each(Object.keys(DEFAULT_PLUGINS))('solid and dashed lines fit with the deck.gl %s plugin', name => {
-    // Dashed casing and railway lines, as in the OpenFreeMap styles, under a deck.gl
-    // TerrainExtension layer or a light with shadows.
-    const cases = getCases({plain: LINE_STYLES.plain, dash: LINE_STYLES.dash}, {blur: BLURS.blur});
-    expect(getOverflows(cases, DEFAULT_PLUGINS[name])).toEqual([]);
+  test('every line style combination fits with a deck.gl MaskExtension', () => {
+    // An application gives `extensions` to a BasemapLayer, which gives them to each sublayer.
+    const cases = getCases();
+    for (const {extensions} of cases) extensions.push(MASK);
+    expect(getOverflows(cases)).toEqual([]);
+  });
+
+  test.each(Object.keys(DEFAULT_PLUGINS))('every line style combination fits with the deck.gl %s plugin', name => {
+    // Any line of a basemap under a deck.gl TerrainExtension layer, or a light with shadows.
+    const count = (plugins: unknown[]) => getVertexOutputs([], {}, plugins).length;
+    expect(count(DEFAULT_PLUGINS[name])).toBeGreaterThan(count([]));
+    expect(getOverflows(getCases(), DEFAULT_PLUGINS[name])).toEqual([]);
   });
 });

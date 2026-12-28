@@ -42,7 +42,7 @@ import {
   type Viewport,
   log
 } from '@deck.gl/core';
-import {ClipExtension, PathStyleExtension} from '@deck.gl/extensions';
+import {ClipExtension} from '@deck.gl/extensions';
 import {GeoJsonLayer, PathLayer, PolygonLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import {Matrix4} from '@math.gl/core/matrix';
 import {ProjectedBackgroundLayer} from './projected-background-layer';
@@ -102,6 +102,7 @@ import {
 import {LinePatternExtension} from './line-pattern-extension';
 import {
   GapCapOffsetExtension,
+  PackedPathStyleExtension,
   LineShapeExtension,
   MAX_LINE_SHAPE_MITER_RATIO
 } from './line-shape-extension';
@@ -489,7 +490,7 @@ const TRANSPARENT_COLOR: [number, number, number, number] = [0, 0, 0, 0];
  * extensions change. `dashMode: 'path'` runs the pattern continuously along each line, as MapLibre
  * does, instead of restarting it at every vertex.
  */
-const DASH_EXTENSION = new PathStyleExtension({dash: true, dashMode: 'path'});
+const DASH_EXTENSION = new PackedPathStyleExtension({dash: true, dashMode: 'path'});
 /** The dash array of a solid line in a dashed sublayer: no gaps. */
 const SOLID_DASH_ARRAY: StyleAccessor<[number, number]> = {value: [0, 0]};
 /** `line-offset` and `line-gap-width`, alone and with dashes; shared for the same reason. */

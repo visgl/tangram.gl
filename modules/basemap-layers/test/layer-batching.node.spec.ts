@@ -182,7 +182,7 @@ describe('consecutive style layers share a sublayer', () => {
     expect(idsOf(layers)).toEqual([['rail', 'hatching', 'next']]);
     // The dashes, and the fade of every line (see LineBlurExtension).
     expect(layers[0].props.extensions.map((extension: any) => extension.constructor.name)).toEqual([
-      'PathStyleExtension',
+      'PackedPathStyleExtension',
       'LineDashExtension',
       'LineBlurExtension',
       'LineShapeExtension'
