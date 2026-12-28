@@ -19,6 +19,9 @@ All notable changes to the Tangram layers packages are documented here.
   Before, TypeScript applications with these imports had type errors.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
+- Release the old rows of the shared line and outline draws of `BasemapLayer`.
+  Before, the memory grew by some megabytes each time the map moved away from
+  its tiles and back.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.
