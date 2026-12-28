@@ -53,6 +53,21 @@ describe('getLineAnchors', () => {
     ]);
   });
 
+  test.each([false, true])(
+    'keeps the labels of a tile when the tile is laid out larger (continued line: %s)',
+    isContinued => {
+      const options = {...OPTIONS, isContinued};
+      const parent = distances(getLineAnchors(STRAIGHT, options), STRAIGHT);
+      expect(parent.length).toBeGreaterThan(1);
+      for (const overscaling of [2, 4]) {
+        const line = STRAIGHT.map(([x, y]) => [x * overscaling, y * overscaling]);
+        const child = distances(getLineAnchors(line, {...options, overscaling}), line);
+        expect(child.length).toBeGreaterThan(parent.length);
+        expect(child).toEqual(expect.arrayContaining(parent.map(x => x * overscaling)));
+      }
+    }
+  );
+
   test('widens a spacing that is not much longer than the label', () => {
     // 250 - 240 < 250 / 4, so the spacing becomes 240 + 62.5.
     const anchors = getLineAnchors(STRAIGHT, {...OPTIONS, labelLength: 240});
@@ -323,10 +338,14 @@ describe('MVTLabelLayer line placement', () => {
   test.each([14, undefined, null, Infinity])(
     'spaces an overzoomed tile with source maxzoom %s at the map zoom',
     tileMaxZoom => {
-      // At zoom 16 the zoom-14 tile is 2048 px wide: anchors every 250 px from 125.
+      // At zoom 16 the zoom-14 tile is 2048 px wide. Its anchors at zoom 14, 125 and 375 px, are
+      // at 500 and 1500 px here, with others every 250 px between them.
       const rows = lineLayer({zoom: 16, tileMaxZoom}).getLabelData([ACROSS_TILE], false);
       expect(rows).toHaveLength(8);
       expect(rows.every(row => row.position[0] >= 0 && row.position[0] < 1)).toBe(true);
+      expect(rows.map(row => row.position[0] * 512)).toEqual(
+        expect.arrayContaining([expect.closeTo(125, 6), expect.closeTo(375, 6)])
+      );
     }
   );
 

@@ -44,6 +44,12 @@ export type LineAnchorOptions = {
    */
   isContinued: boolean;
   /**
+   * How many times larger than at its own zoom the tile is laid out: 1 up to the last zoom of the
+   * source, then 2 at the next zoom, 4, and so on. The first label starts this many times further
+   * along the line, so labels keep their places from one zoom to the next. Default 1.
+   */
+  overscaling?: number;
+  /**
    * Work the placement may spend, in steps along the line and vertices checked for bends. It is
    * drawn down as the placement runs; once it is spent, no further anchors are placed. Tile
    * geometry is untrusted, so callers share one budget across a tile.
@@ -266,9 +272,10 @@ export function getLineAnchors(line: number[][], options: LineAnchorOptions): Li
     spacing = labelLength + spacing / 4;
   }
   spacing = Math.max(spacing, labelLength + MIN_LABEL_GAP);
+  const {overscaling = 1} = options;
   const offset = options.isContinued
-    ? (spacing / 2) % spacing
-    : (labelLength / 2 + FIXED_EXTRA_OFFSET_EMS * textSize) % spacing;
+    ? ((spacing / 2) * overscaling) % spacing
+    : ((labelLength / 2 + FIXED_EXTRA_OFFSET_EMS * textSize) * overscaling) % spacing;
   return resample(line, offset, spacing, options, false, budget);
 }
 

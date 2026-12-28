@@ -20,6 +20,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.
+- Keep the labels along lines of a `BasemapLayer` at their places when the view
+  zooms in past the last zoom of the source. Before, each integer zoom moved
+  them along the line.
 
 ## 10.0.0-beta.2
 

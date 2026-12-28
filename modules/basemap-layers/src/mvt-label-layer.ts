@@ -2812,7 +2812,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * At the source's deepest tile level, or if the limit is unknown, placement can scale up to
    * the integer map zoom. Coarser tiles always use their own zoom.
    */
-  getLinePlacementScale(): {zoom: number; tileZoom: number; tileSize: number} {
+  getLinePlacementScale(): {
+    zoom: number;
+    tileZoom: number;
+    tileSize: number;
+    overscaling: number;
+  } {
     const mapZoom = Math.floor(this.props.zoom || 0);
     const tileProps = this.getTileProps();
     const size = tileProps.tileSize || 512;
@@ -2822,7 +2827,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const canOverzoom =
       tileMaxZoom == null || !Number.isFinite(tileMaxZoom) || tileZoom >= tileMaxZoom;
     const zoom = canOverzoom ? Math.max(ownZoom, mapZoom) : ownZoom;
-    return {zoom, tileZoom, tileSize: size * 2 ** (zoom - ownZoom)};
+    const overscaling = 2 ** (zoom - ownZoom);
+    return {zoom, tileZoom, tileSize: size * overscaling, overscaling};
   }
 
   /**
@@ -2899,7 +2905,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (!lines.length || !(budget.steps > 0)) {
       return [];
     }
-    const {zoom, tileZoom, tileSize} = this.getLinePlacementScale();
+    const {zoom, tileZoom, tileSize, overscaling} = this.getLinePlacementScale();
     const evaluate = (name: string, at = zoom) =>
       Number(this.getStyleProperty(name)?.evaluate(at, feature) ?? getStylePropertyDefault(name));
     const maxTextSize = evaluate('text-size', 18);
@@ -2934,6 +2940,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       maxAngle: evaluate('text-max-angle'),
       textSize,
       hasText: Boolean(text),
+      overscaling,
       labelLength: Math.max(textLength, iconLength)
     };
     // `tileSize` is the tile's size at the placement zoom, so the world is `2 ** tileZoom` tiles
