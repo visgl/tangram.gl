@@ -41,10 +41,11 @@ Settings:
 
 Limits:
 
-- The extension has GLSL shaders only. The example asks for a WebGL device.
+- The example uses WebGL. Add `?device=webgpu` to the address to draw it with WebGPU.
 - The extension takes the position of a fragment on the ground from its position on the screen.
   The view must fill the canvas. In a pitched view, the roof of an extruded building takes the mask
   of the ground behind it.
+- On WebGPU, the outline of a fill can take the mask from one pixel beside it.
 - The mask texture of deck.gl has 2048 pixels on each side. The edge of the mask is correct to
   approximately one CSS pixel.
 - The example needs a Web Mercator `MapView`. In deck.gl 10.0.0-alpha.1, the mask of

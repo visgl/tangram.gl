@@ -53,9 +53,24 @@ layout(std140) uniform basemapMaskUniforms {
 } basemapMask;
 `;
 
+const UNIFORMS_WGSL = /* wgsl */ `
+struct BasemapMaskUniforms {
+  fragmentToMask: mat3x3<f32>,
+  outsideTint: vec4<f32>,
+  outsideSaturation: f32,
+  outsideInverted: i32,
+  channel: i32,
+  enabled: i32,
+  inverted: i32,
+  drawOutside: i32,
+};
+@group(0) @binding(auto) var<uniform> basemapMask: BasemapMaskUniforms;
+`;
+
 const basemapMaskModule = {
   name: 'basemapMask',
   fs: UNIFORMS,
+  source: UNIFORMS_WGSL,
   uniformTypes: {
     fragmentToMask: 'mat3x3<f32>',
     outsideTint: 'vec4<f32>',
@@ -72,6 +87,10 @@ const basemapMaskModule = {
  * Reads the mask texture of deck.gl's `MaskExtension` at the position of each fragment on the
  * ground. `mask_texture` comes from that extension's shader module. A mask layer draws 0 into its
  * channel of the texture.
+ *
+ * WGSL has no `gl_FragCoord` in a hook, and a WebGPU line has no free inter-stage location. The
+ * shader thus uses `mask_commonPosition` of `MaskExtension`, which is off in `draw` below. A clip
+ * position that is not divided by its w stays linear between the vertices.
  */
 const basemapMaskPlugin: ShaderPlugin = {
   name: 'basemapMask',
@@ -111,6 +130,40 @@ const basemapMaskPlugin: ShaderPlugin = {
       }
     }
   }
+`,
+      wgsl: /* wgsl */ `
+  if (basemapMask.enabled != 0) {
+    let maskCoords = mask_commonPosition.xy / mask_commonPosition.z;
+    // Sample in every fragment: the texture has one level.
+    let maskValue = textureSampleLevel(mask_texture, mask_textureSampler, maskCoords, 0.0)[u32(basemapMask.channel)];
+    let inTexture = all(maskCoords >= vec2<f32>(0.0)) && all(maskCoords <= vec2<f32>(1.0));
+    // The linear filter of the mask texture smooths the edge of the mask.
+    var outside = select(1.0, smoothstep(0.25, 0.75, maskValue), inTexture);
+    if (basemapMask.inverted != 0) { outside = 1.0 - outside; }
+    if (basemapMask.drawOutside != 0) {
+      let luminance = vec3<f32>(0.299, 0.587, 0.114);
+      var outsideColor = mix(vec3<f32>(dot((*color).rgb, luminance)), (*color).rgb, basemapMask.outsideSaturation);
+      if (basemapMask.outsideInverted != 0) {
+        // Inverts the lightness, and keeps the hue.
+        outsideColor += 1.0 - 2.0 * dot(outsideColor, luminance);
+      }
+      outsideColor = mix(outsideColor, basemapMask.outsideTint.rgb, basemapMask.outsideTint.a);
+      *color = vec4<f32>(mix((*color).rgb, outsideColor, outside), (*color).a);
+    } else {
+      (*color).a *= 1.0 - outside;
+      if ((*color).a <= 0.0) { discard; }
+    }
+  }
+`
+    },
+    {
+      stage: 'vertex',
+      target: 'DECKGL_FILTER_GL_POSITION',
+      order: 100,
+      wgsl: /* wgsl */ `
+  if (basemapMask.enabled != 0) {
+    mask_commonPosition = basemapMask.fragmentToMask * vec3<f32>((*position).xy, (*position).w);
+  }
 `
     }
   ]
@@ -124,7 +177,7 @@ const basemapMaskPlugin: ShaderPlugin = {
  * `MaskExtension` supplies the mask texture, and masks a label by its anchor. This extension
  * reads the texture at each fragment instead, so that a label changes at the edge of the mask as
  * fills and lines do. It takes the place on the ground of a fragment from the position of the
- * fragment on the screen: the view must fill the canvas. WebGL only.
+ * fragment on the screen: the view must fill the canvas.
  */
 export class BasemapMaskExtension extends MaskExtension {
   static extensionName = 'BasemapMaskExtension';
@@ -149,7 +202,7 @@ export class BasemapMaskExtension extends MaskExtension {
       fragmentToMask: getFragmentToMaskMatrix(
         params.context.viewport,
         channel.bounds,
-        project?.devicePixelRatio
+        this.context.device.type === 'webgpu' ? null : project?.devicePixelRatio
       ),
       outsideTint: maskOutside.tint,
       outsideSaturation: maskOutside.saturation,
@@ -169,11 +222,13 @@ export class BasemapMaskExtension extends MaskExtension {
  * The fragment is taken to lie on the ground.
  *
  * @param bounds The bounds of the mask texture, `[west, south, east, north]`.
+ * @param devicePixelRatio Null for the matrix of WGSL, from the x, y and w of the clip position to
+ * a WebGPU texture, whose y axis points down.
  */
 function getFragmentToMaskMatrix(
   viewport: Viewport,
   bounds: number[],
-  devicePixelRatio = 1
+  devicePixelRatio: number | null = 1
 ): Matrix3 {
   // Rows x, y and w of the matrix from common space to pixels, for a position with z = 0.
   const m = viewport.pixelProjectionMatrix;
@@ -183,10 +238,16 @@ function getFragmentToMaskMatrix(
   const [right, top] = viewport.projectPosition([bounds[2], bounds[3], 0]);
   const width = right - left;
   const height = top - bottom;
-  const groundToMask: Matrix3 = [1 / width, 0, -left / width, 0, 1 / height, -bottom / height, 0, 0, 1];
-  // The y axis of `gl_FragCoord` points up, and that of pixels down.
-  const scale = 1 / devicePixelRatio;
-  const fragmentToPixel: Matrix3 = [scale, 0, 0, 0, -scale, viewport.height, 0, 0, 1];
+  const isClipSpace = devicePixelRatio === null;
+  const groundToMask: Matrix3 = isClipSpace
+    ? [1 / width, 0, -left / width, 0, -1 / height, top / height, 0, 0, 1]
+    : [1 / width, 0, -left / width, 0, 1 / height, -bottom / height, 0, 0, 1];
+  // The y axis of `gl_FragCoord` and of clip space points up, and that of pixels down.
+  const scale = 1 / (devicePixelRatio ?? 1);
+  const [halfWidth, halfHeight] = [viewport.width / 2, viewport.height / 2];
+  const fragmentToPixel: Matrix3 = isClipSpace
+    ? [halfWidth, 0, halfWidth, 0, -halfHeight, halfHeight, 0, 0, 1]
+    : [scale, 0, 0, 0, -scale, viewport.height, 0, 0, 1];
   const [a, b, c, d, e, f, g, h, i] = multiply(multiply(groundToMask, pixelToGround), fragmentToPixel);
   return [a, d, g, b, e, h, c, f, i];
 }
