@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 import ts from 'typescript';
 import {expect, test} from 'vitest';
@@ -28,7 +29,8 @@ test.each([ts.ModuleKind.Node16, ts.ModuleKind.NodeNext])('public layer declarat
     import {WebXRMapView, createXRPoseMatrix, type XRPlacement} from '@tangram.gl/tangram-layers/experimental/webxr';
     import {TangramStyleSheetSchema} from '@tangram.gl/tangram-renderer/style-schema';
     const placements: XRPlacement[] = [];
-    new WebXRMapView({id: 'eye'});
+    // @ts-expect-error The class has its declaration: without it, any member is allowed.
+    new WebXRMapView({id: 'eye'}).unknownMember;
     // @ts-expect-error The declarations are present, so an unknown argument is an error.
     createXRPoseMatrix('no pose');
     // @ts-expect-error A schema has no such method.
@@ -97,4 +99,9 @@ test.each([ts.ModuleKind.Node16, ts.ModuleKind.NodeNext])('public layer declarat
     .filter(path => /\/modules\/tangram-[^/]+\/src\//.test(path))).toEqual([]);
   const entry = program.getSourceFiles().find(file => file.fileName.endsWith('/tangram-layers/dist/types/index.d.ts'));
   expect(entry).toBeDefined();
+});
+
+test('CommonJS code can load the style schema entry', () => {
+  const {TangramStyleSheetSchema} = createRequire(import.meta.url)('@tangram.gl/tangram-renderer/style-schema');
+  expect(TangramStyleSheetSchema).toBeDefined();
 });
