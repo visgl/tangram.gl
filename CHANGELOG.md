@@ -20,6 +20,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.
+- Publish the types of `@tangram.gl/tangram-layers/experimental/webxr` as
+  declarations, and add the types of `@tangram.gl/tangram-renderer/style-schema`.
+  Before, TypeScript applications with these imports had type errors.
 
 ## 10.0.0-beta.2
 

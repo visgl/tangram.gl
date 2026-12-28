@@ -15,6 +15,7 @@ const requiredArtifacts = [
   'dist/types/map-logic/index.d.ts',
   'dist/map-logic.js',
   'dist/types/shader-modules/index.d.ts',
+  'dist/types/styles/style-schema.d.ts',
   'dist/shader-modules.js',
   'dist/index.js',
   'dist/core.js',
