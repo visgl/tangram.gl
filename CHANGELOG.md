@@ -10,6 +10,8 @@ All notable changes to the Tangram layers packages are documented here.
 
 ## Unreleased
 
+- Draw the pixels at the center of a blurred round cap or join with the correct
+  color. Before, they were too dark on some GPUs.
 - Make `TangramLayer` maps with many labels faster while the view moves. The
   label layout reads and places only the labels near the screen.
 - Update labels faster when the visible tiles change. The text of a label is
@@ -20,8 +22,6 @@ All notable changes to the Tangram layers packages are documented here.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.
-- Draw the pixels at the center of a blurred round cap or join with the correct
-  color. Before, they were too dark on some GPUs.
 
 ## 10.0.0-beta.2
 
