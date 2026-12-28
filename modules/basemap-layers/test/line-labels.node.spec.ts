@@ -397,11 +397,11 @@ describe('MVTLabelLayer line placement', () => {
   });
 
   test.each([
-    {tileMaxZoom: 8, placementZoom: 10, count: 12},
-    {tileMaxZoom: 9, placementZoom: 8, count: 3}
+    {tileMaxZoom: 8, placementZoom: 10, count: 12, first: 4 * 32},
+    {tileMaxZoom: 9, placementZoom: 8, count: 3, first: 32}
   ])(
     'spaces a globe tile with source maxzoom $tileMaxZoom at zoom $placementZoom',
-    ({tileMaxZoom, placementZoom, count}) => {
+    ({tileMaxZoom, placementZoom, count, first}) => {
       const rows = lineLayer({tileZoom: 8, zoom: 10, tileMaxZoom}).getLabelData(
         [
           {
@@ -419,6 +419,7 @@ describe('MVTLabelLayer line placement', () => {
       );
       const pixels = (2 / 360) * 512 * 2 ** placementZoom;
       expect(rows).toHaveLength(count);
+      expect(rows[0].position[0]).toBeCloseTo(-1 + (2 * first) / pixels, 6);
       rows.slice(1).forEach((row, i) => {
         expect(row.position[0] - rows[i].position[0]).toBeCloseTo((2 * 250) / pixels, 6);
       });
