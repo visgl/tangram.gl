@@ -259,6 +259,7 @@ describe('transformRequest', () => {
     });
     const [image] = getBasemapLayers({styleDefinition, loadOptions: {fetch}, transformRequest});
     image.internalState = {};
+    image.initializeState();
     const bitmap = image.renderLayers();
     bitmap.context = {resourceManager: {contains: () => false}};
     const signal = new AbortController().signal;

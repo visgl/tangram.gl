@@ -82,7 +82,8 @@ import {
   getFillPatternGroups,
   getPatternRuns,
   getLinePatternProps,
-  getFillPatternProps
+  getFillPatternProps,
+  setPatternFeatureSource
 } from './fill-pattern';
 import {
   FillPatternExtension,
@@ -1362,12 +1363,15 @@ function createImageLayer({
     getRasterPaintValue(paint, 'resampling') === 'nearest';
   const corners = getImageSourceCorners(source) as ImageSourceCorners;
   const imageLoadOptions = withTransformRequest(loadOptions, transformRequest);
+  // MapLibre requests the image of an image source with the resource type 'Image'.
+  const loadImage = getBasemapTileFetch(fetch || DEFAULT_LAYER_FETCH, 'image', transformRequest, 'Image');
+  // Async, so that an error that `fetch` or `transformRequest` throws is a failed request.
+  const fetchImage: typeof loadImage = async (url, context) => loadImage(url, context);
   return new ImageSourceLayer({
     id: `${idPrefix}-${layer.id}`,
     image: source.url as string,
     corners,
-    // MapLibre requests the image of an image source with the resource type 'Image'.
-    fetch: getBasemapTileFetch(fetch || DEFAULT_LAYER_FETCH, 'image', transformRequest, 'Image'),
+    fetch: fetchImage,
     ...(imageLoadOptions ? {loadOptions: imageLoadOptions} : {}),
     // As for raster tiles: deck.gl draws with `opacity ** (1 / 2.2)`.
     opacity: getRasterPaintValue(paint, 'raster-opacity') ** 2.2,
@@ -1384,6 +1388,8 @@ function createImageLayer({
           sourceId: layer.source
         });
       }
+      // `onError` gives the error to the deck.
+      return true;
     },
     parameters:
       mode === 'globe' && hasFlippedWinding(corners)
@@ -5408,13 +5414,16 @@ function getRaisedFeatures(
       return feature;
     }
     raisedAny = true;
-    return {
+    const raisedFeature = {
       ...feature,
       geometry: {
         ...feature.geometry,
         coordinates: raiseCoordinates(feature.geometry.coordinates, featureBase)
       }
     };
+    // A data-driven `fill-extrusion-pattern` keeps the images of the feature for its copy.
+    setPatternFeatureSource(raisedFeature, feature);
+    return raisedFeature;
   });
   const result = raisedAny ? raised : features;
   byStyleLayer.set(styleLayer, {key, bases, features: result});

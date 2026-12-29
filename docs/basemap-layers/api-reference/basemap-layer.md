@@ -268,7 +268,7 @@ How a request is made:
 
 For PMTiles archives, the hook receives the resolved HTTP(S) archive URL, with `'Source'` for header and directory reads and `'Tile'` for tile data reads. Synthetic `pmtiles://` URLs are not passed to it. The returned URL and request fields apply to each range request; its `Range` header is always retained.
 
-Relative URLs in a style or TileJSON resolve against the original URL, not the URL that `transformRequest` returned. Pass a stable function: when the function changes, the style and its tiles load again.
+Relative URLs in a style or TileJSON resolve against the original URL, not the URL that `transformRequest` returned. Pass a stable function: when the function changes, the style and its tiles load again, and an image that failed to load.
 
 URLs with a custom scheme load with a registered handler instead (see [Custom protocols](#custom-protocols)).
 
@@ -579,10 +579,11 @@ not draw an attribution control. Defaults to `null`.
 
 ### `isLoaded`
 
-`BasemapLayer.isLoaded`, and thus deck.gl's `Deck.isLoaded`, is `false` while the style resolves,
-while its sprites load, and while the tiles of the current viewport load, as `TileLayer.isLoaded`.
-It is also `false` while a paint transition runs, as MapLibre GL JS's `loaded()`. A style, a
-sprite or a tile that failed to load counts as loaded.
+`BasemapLayer.isLoaded` is `false` while the style resolves, while its sprites load, and while the
+tiles of the current viewport load, as `TileLayer.isLoaded`.
+It is also `false` while an `image` source has no picture yet, and while a paint transition runs, as
+MapLibre GL JS's `loaded()`. A style, a sprite, a tile or an image that failed to load counts as
+loaded.
 
 ## Draping on terrain (experimental)
 
