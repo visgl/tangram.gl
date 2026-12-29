@@ -4,9 +4,11 @@
 
 import {MapView, _GlobeView as GlobeView} from '@deck.gl/core';
 import {describe, expect, test} from 'vitest';
+import {BasemapLayer} from '../src/basemap-layer';
 import {
   type BackendPaintTestOptions,
   createBackendRenderer,
+  SIZE,
   vectorTile
 } from './backend-paint-tests';
 
@@ -17,12 +19,16 @@ import {
 
 const RADIUS = 10;
 
-/** The width and height of the box around the drawn (dark) pixels, or zero when none are drawn. */
-function getSize(image: ImageData): {width: number; height: number} {
+/**
+ * The width and height of the box around the drawn (dark) pixels, or zero when none are drawn, and
+ * the number of these pixels.
+ */
+function getSize(image: ImageData): {width: number; height: number; area: number} {
   let left = image.width;
   let right = -1;
   let top = image.height;
   let bottom = -1;
+  let area = 0;
   for (let row = 0; row < image.height; row++) {
     for (let column = 0; column < image.width; column++) {
       const i = (row * image.width + column) * 4;
@@ -31,10 +37,11 @@ function getSize(image: ImageData): {width: number; height: number} {
         right = Math.max(right, column);
         top = Math.min(top, row);
         bottom = Math.max(bottom, row);
+        area++;
       }
     }
   }
-  return {width: Math.max(0, right - left + 1), height: Math.max(0, bottom - top + 1)};
+  return {width: Math.max(0, right - left + 1), height: Math.max(0, bottom - top + 1), area};
 }
 
 const point = (coordinates: number[]) => ({
@@ -121,8 +128,84 @@ export function defineCirclePitchTests(options: BackendPaintTestOptions): void {
       const paint = {'circle-pitch-alignment': 'map', 'circle-radius': 20};
       const visible = await renderGlobe([70, 0], paint);
       expect(visible.width, 'width before the horizon').toBeGreaterThan(2);
-      const hidden = await renderGlobe([84, 0], paint);
-      expect(hidden, 'pixels drawn past the horizon').toEqual({width: 0, height: 0});
+      // The west side of this circle is before the horizon, 28 degrees from its center.
+      const partial = await renderGlobe([84, 0], paint);
+      expect(partial.area, 'pixels before the horizon').toBeGreaterThan(20);
+      expect(partial.width, 'width before the horizon').toBeLessThan(6);
+      const hidden = await renderGlobe([115, 0], paint);
+      expect(hidden, 'pixels drawn past the horizon').toEqual({width: 0, height: 0, area: 0});
+    });
+
+    test('on a globe, a large circle with a map alignment follows the sphere', async () => {
+      const radius = 30;
+      const size = await renderGlobe([0, 0], {
+        'circle-pitch-alignment': 'map',
+        'circle-radius': radius
+      });
+      // The edge is as many pixels from the center on the sphere as the radius, not on the plane that
+      // touches the sphere at the center: there, the circle would be 60 pixels wide.
+      const viewport = globe.view.makeViewport({width: SIZE, height: SIZE, viewState: globe.viewState})!;
+      const globeRadius = (512 * 2 ** globe.viewState.zoom) / (2 * Math.PI);
+      const angle = (radius / globeRadius / Math.PI) * 180;
+      const expected = viewport.project([angle, 0])[0] - viewport.project([-angle, 0])[0];
+      expect(expected).toBeCloseTo(51.9, 0);
+      expect(Math.abs(size.width - expected), `width ${size.width}`).toBeLessThanOrEqual(2);
+      expect(Math.abs(size.height - expected), `height ${size.height}`).toBeLessThanOrEqual(2);
+    });
+
+    /** Draws one circle over the ground of a globe, as the last layer of a style. */
+    const renderOnGround = (
+      coordinates: number[],
+      paint: Record<string, unknown>,
+      viewState: Record<string, number>,
+      layers: Record<string, unknown>[] = []
+    ) => {
+      const style = {
+        version: 8,
+        sources: {points: {type: 'geojson', data: point(coordinates)}},
+        layers: [
+          {id: 'background', type: 'background', paint: {'background-color': '#ffffff'}},
+          ...layers,
+          {id: 'circle', source: 'points', ...circle(paint)}
+        ]
+      };
+      const basemap = new BasemapLayer({id: 'basemap', mode: 'globe', style} as any);
+      return draw([basemap], {view: globe.view, viewState}).then(getSize);
+    };
+
+    // The edge of a circle fades over its last pixel, so about half of these pixels are light. A circle
+    // on the map is a little smaller, because the ground turns away from the camera.
+    test.each(['viewport', 'map'])('on a globe, the ground hides no part of a circle with a %s alignment', async alignment => {
+      const radius = 24;
+      const paint = {'circle-pitch-alignment': alignment, 'circle-radius': radius};
+      // The center is 18 pixels from the middle of the view, where the ground is nearest to the camera.
+      const {width, height, area} = await renderOnGround([4, 4], paint, {longitude: 0, latitude: 0, zoom: 1.2});
+      expect(2 * radius - width, `width ${width}`).toBeLessThanOrEqual(3);
+      expect(2 * radius - height, `height ${height}`).toBeLessThanOrEqual(3);
+      expect(area).toBeGreaterThan(0.89 * Math.PI * radius ** 2);
+    });
+
+    test('on a globe, the ground hides no part of a large circle on the map after an extrusion', async () => {
+      const radius = 50;
+      const {area} = await renderOnGround(
+        [0, 0],
+        {'circle-pitch-alignment': 'map', 'circle-radius': radius},
+        {longitude: 0, latitude: 0, zoom: 1},
+        // The source has no polygons, so this layer draws nothing.
+        [{id: 'buildings', type: 'fill-extrusion', source: 'points'}]
+      );
+      expect(area).toBeGreaterThan(0.89 * Math.PI * radius ** 2);
+    });
+
+    test('on a globe, a circle that a translation moves over a pole stays behind the ground', async () => {
+      // The circle is behind the horizon, 10 degrees from the pole. The translation is 35 degrees north.
+      const paint = {
+        'circle-pitch-alignment': 'map',
+        'circle-radius': 6,
+        'circle-translate': [0, -50]
+      };
+      const {area} = await renderOnGround([0, 80], paint, {longitude: 0, latitude: -45, zoom: 0});
+      expect(area).toBe(0);
     });
   });
 }

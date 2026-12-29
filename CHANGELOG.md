@@ -73,6 +73,10 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the edges of circles in `BasemapLayer` as MapLibre does: inside the radius
   and one device pixel wide. Before, circles were half a pixel larger. `circle-blur`
   also fades the edge between the fill and the stroke, and can be more than 1.
+- Draw the circles of `BasemapLayer` on a globe as MapLibre does. Before, the ground
+  hid a piece of some circles near the center of the view, and circles with
+  `circle-pitch-alignment: map` were flat. Circles after a visible extrusion or on a
+  terrain draw as before.
 - Report an `image` source that fails to load to the `onError` of `BasemapLayer`,
   and count it as loaded. Before, only the `onError` of the `Deck` received an
   error, without the source, and `isLoaded` stayed `false`. The image loads again

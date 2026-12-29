@@ -121,6 +121,7 @@ import {
 import {ColorReliefTileLayer, createColorRamp, isColorRampVisible} from './color-relief-layer';
 import type {LabelPlacement} from './label-placement';
 import {MVTLabelLayer, type LabelTile} from './mvt-label-layer';
+import {hasTerrainExtension} from './terrain-layer';
 import {isSameList} from './util';
 import {
   type RasterColorAdjustments,
@@ -3266,11 +3267,14 @@ function createStyledVectorSubLayer({
   }
 
   if (styleLayer.type === 'circle') {
+    const isGlobe = mode === 'globe';
+    const isOnTerrain = [props.extensions, styleProps?.extensions].some(hasTerrainExtension);
     return createCircleSubLayer({
       baseProps: {...getSubLayerBaseProps(props), [STYLE_LAYER_IDS]: [styleLayer.id]},
       id: getStyleSubLayerId(props.id, styleLayer.id),
       styleLayer,
-      globeBounds: mode === 'globe' ? props.tile?.bbox : undefined,
+      isGlobe,
+      globeBounds: isGlobe ? props.tile?.bbox : undefined,
       wrapped,
       features,
       tileFeatures: props.data,
@@ -3281,12 +3285,11 @@ function createStyledVectorSubLayer({
         styleLayer.paint?.['circle-translate'] === undefined
           ? null
           : getTranslateProps(styleLayer, zoom, 'circle'),
-      // Always depth-tested against the globe, without writing depth: a circle's quad, blur and
-      // antialiased edge included, would otherwise cut holes in the circles drawn after it. So on
-      // a globe, circles keep the deck.gl depth bias, which draws them over the background.
-      // Back-face culling hides the circles that lie on the globe past its horizon. Billboards face
-      // the viewer, so ScatterplotLayer's shader hides those.
-      parameters: getTileParameters(mode, depthTested || mode === 'globe')
+      // On a globe, the ground does not hide a circle: it rises in front of one that faces the viewer.
+      // Back-face culling hides the circles that lie on the globe past its horizon, and the shader of
+      // ScatterplotLayer those that face the viewer. A terrain hides the circles behind it.
+      depthTested: depthTested || (isGlobe && isOnTerrain),
+      getParameters: isDepthTested => getTileParameters(mode, isDepthTested)
     });
   }
 
@@ -6210,7 +6213,10 @@ function getStyleLayers({
   const extrusionIndex =
     mode === 'globe'
       ? styleLayers.findIndex(
-          layer => layer.type === 'fill-extrusion' && isStyleLayerVisibleAtZoom(layer, zoom)
+          layer =>
+            layer.type === 'fill-extrusion' &&
+            isStyleLayerVisibleAtZoom(layer, zoom) &&
+            styleLayerProps?.get(layer)?.visible !== false
         )
       : -1;
   const depthTestedFrom =
