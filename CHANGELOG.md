@@ -51,6 +51,9 @@ All notable changes to the Tangram layers packages are documented here.
   with another `url`, `loadOptions` or `transformRequest`.
 - Keep the characters of the absolute `url` of an `image` source. Before, `%25`
   became `%`, which can be the URL of another file.
+- Draw the mountains of a style's `terrain` in front of its `sky` in
+  `BasemapLayer`. Before, the sky covered the parts of a mountain that are above
+  the horizon line.
 
 ## 10.0.0-beta.2
 
