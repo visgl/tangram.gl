@@ -15,6 +15,7 @@ const requiredArtifacts = [
   'dist/types/map-logic/index.d.ts',
   'dist/map-logic.js',
   'dist/types/shader-modules/index.d.ts',
+  'dist/types/styles/style-schema.d.ts',
   'dist/shader-modules.js',
   'dist/index.js',
   'dist/core.js',
@@ -119,6 +120,14 @@ for (const bundlePath of ['dist/tangram.debug.mjs', 'dist/tangram.min.mjs', 'dis
     for (const exportName of ['PROJECTION_CONSTANTS', 'projectGeographicPosition', 'projectGeographicVector', 'unprojectGlobePosition']) {
       if (!bundleExportNames.has(exportName)) throw new Error(`${bundlePath} is missing export: ${exportName}`);
     }
+  }
+}
+
+// webpack replaces `typeof __filename` in an ES module package but keeps the variable (see `browserDefines`
+// in the renderer build), so a bundle that tests for it throws when a page loads it.
+for (const bundlePath of ['dist/tangram.debug.mjs', 'dist/tangram.min.mjs', 'dist/core.js', 'dist/scene-worker.js']) {
+  if (/\b__(?:file|dir)name\b/.test(readFileSync(resolve(rendererDirectory, bundlePath), 'utf8'))) {
+    throw new Error(`${bundlePath} uses a Node.js path variable, which breaks webpack applications.`);
   }
 }
 

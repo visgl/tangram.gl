@@ -187,9 +187,13 @@ describe('a line at width 0 for one zoom step', () => {
     expect(idsOf(renderTile(style, 5))).toEqual(['hidden:["a","b"]']);
   });
 
-  test('on a globe, and with highlighting, draws alone and hidden', () => {
+  test('draws in a batch on a globe too', () => {
     const style = [line('casing', {'line-width': 3}), line('road', {'line-width': STARTS_AT_5})];
-    expect(idsOf(renderTile(style, 5, {mode: 'globe'}))).toEqual(['"casing"', 'hidden:"road"']);
+    expect(idsOf(renderTile(style, 5, {mode: 'globe'}))).toEqual(['["casing","road"]']);
+  });
+
+  test('with highlighting, draws alone and hidden', () => {
+    const style = [line('casing', {'line-width': 3}), line('road', {'line-width': STARTS_AT_5})];
     const highlighted = renderTile(style, 5, {tileProps: {highlightedFeatureId: 1}});
     expect(idsOf(highlighted)).toEqual(['"casing"', 'hidden:"road"']);
     expect(highlighted[1].filterSubLayer({viewport: {zoom: 5}})).toBe(false);

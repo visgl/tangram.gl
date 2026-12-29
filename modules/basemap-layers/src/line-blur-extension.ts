@@ -186,8 +186,15 @@ in float lineBlur_padPixels;
     length(vec2(dFdx(vPathPosition.x), dFdy(vPathPosition.x))), 1e-6
   );
   float lineBlur_cornerCoord = length(vCornerOffset);
+  // Around the corner's center, neighboring pixels can have the same distance from it, so take the
+  // gradient of the offset along its own direction, not the difference of the distances.
+  vec2 lineBlur_cornerDirection = vCornerOffset / max(lineBlur_cornerCoord, 1e-6);
   float lineBlur_cornerGradient = max(
-    length(vec2(dFdx(lineBlur_cornerCoord), dFdy(lineBlur_cornerCoord))), 1e-6
+    length(vec2(
+      dot(dFdx(vCornerOffset), lineBlur_cornerDirection),
+      dot(dFdy(vCornerOffset), lineBlur_cornerDirection)
+    )),
+    1e-6
   );
 `,
         'fs:#main-end': `

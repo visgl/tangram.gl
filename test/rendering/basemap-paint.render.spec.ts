@@ -12,6 +12,7 @@ import {defineBackendPaintTests} from '../../modules/basemap-layers/test/backend
 import {defineCirclePitchTests} from '../../modules/basemap-layers/test/circle-pitch-tests';
 import {defineExtrusionPatternTests} from '../../modules/basemap-layers/test/extrusion-pattern-tests';
 import {defineFillStyleTests} from '../../modules/basemap-layers/test/fill-style-tests';
+import {defineGlobeTileClipTests} from '../../modules/basemap-layers/test/globe-tile-clip-tests';
 import {defineSkyTests} from '../../modules/basemap-layers/test/sky-tests';
 import {defineTranslateTests} from '../../modules/basemap-layers/test/translate-tests';
 import {RenderingHarness, readCanvasPixels} from './harness';
@@ -30,6 +31,7 @@ defineFillStyleTests(options);
 defineExtrusionPatternTests(options);
 defineTranslateTests(options);
 defineCirclePitchTests(options);
+defineGlobeTileClipTests(options);
 defineSkyTests(options);
 
 test(`${__TEST_DEVICE__}: viewport-pitched road text billboards and follows the line in FirstPersonView`, async () => {

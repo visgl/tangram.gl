@@ -418,7 +418,8 @@ fn lineOffset_corner(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
   let beyond = lineOffset_limits.xy > vec2<f32>(0.0);
   let bevel = lineOffset_limits.zw;
   let chord = clamp(vec2<f32>(0.5) - bevel / max(fwidth(bevel), vec2<f32>(1e-6)), vec2<f32>(0.0), vec2<f32>(1.0));
-  let distance = min(radii.x - r, r - radii.y);
+  // Without a hole there is no inner edge, and the center is inside.
+  let distance = select(radii.x - r, min(radii.x - r, r - radii.y), radii.y > 0.0);
   let fade = clamp(distance / gradient + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
   let coverage = select(chord, fade, beyond);
   lineOffset_coverage = min(coverage.x, coverage.y);

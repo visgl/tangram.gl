@@ -85,6 +85,42 @@ test('passes the source maxzoom to shared label tiles and individual label subla
   expect(tileLabels.props).toMatchObject({tileZoom: 2, tileMaxZoom: 15});
 });
 
+test.each([
+  {type: 'vector', stableLineLabels: undefined, expected: false},
+  {type: 'vector', stableLineLabels: true, expected: true},
+  // MapLibre does not split the overzoomed tiles of a geojson source.
+  {type: 'geojson', stableLineLabels: undefined, expected: true}
+])(
+  'passes stableLineLabels $stableLineLabels of a $type source to its label layers as $expected',
+  ({type, stableLineLabels, expected}) => {
+    const styleDefinition = style();
+    if (type === 'geojson') {
+      const data = {type: 'FeatureCollection', features: [point('place', 'Town')]};
+      styleDefinition.sources.tiles = {type, data};
+    }
+    const [layer]: any[] = getBasemapLayers({
+      idPrefix: 'test',
+      mode: 'map',
+      zoom: 19,
+      styleDefinition,
+      stableLineLabels
+    }).filter((l: any) => l.id.startsWith('test-tiles'));
+    const [sharedLabels] = layer.props.renderLabelLayers(
+      new Map([[0, []]]),
+      (id: string) => ({id}),
+      new Set()
+    );
+    const [tileLabels] = layer.props.renderSubLayers({
+      ...layer.props,
+      id: withPlace.id,
+      data: withPlace.content,
+      tile: withPlace
+    });
+    expect(sharedLabels.props.stableLineLabels).toBe(expected);
+    expect(tileLabels.props.stableLineLabels).toBe(expected);
+  }
+);
+
 describe('a label layer whose drawn tiles lose its features', () => {
   test('is not made while no drawn tile has its features', () => {
     const layer = tileLayer(2, freshState());

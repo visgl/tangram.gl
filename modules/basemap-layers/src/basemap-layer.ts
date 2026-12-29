@@ -7,6 +7,7 @@ import {Tileset2D, type Tile2D, type Tile2DRequestScheduler, type Tileset2DAdapt
 import {RequestScheduler} from '@loaders.gl/core/loader-utils';
 import {TileLayer, _Tile2DLayer as Tile2DLayer, _Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
 import {pickTerrainSurface, type TerrainSurface, type TerrainSurfaceHit} from './terrain-query';
+import {BasemapSkyLayer} from './atmosphere-layer';
 import {isGlobeViewport} from './is-globe-viewport';
 import {TileCenterPriority} from './tile-center-priority';
 import {TileResultQueue} from './tile-result-queue';
@@ -281,6 +282,13 @@ export type BasemapLayerProps = {
    */
   separateLabelPlacement?: boolean;
   /**
+   * Keeps the labels along lines of vector sources at their places when the view zooms in past the
+   * `maxzoom` of the source: new labels appear between them. With the default, `false`, each integer
+   * zoom up to 18 places them again, as MapLibre GL JS does. `true` is as its map option
+   * `zoomLevelsToOverscale: undefined`.
+   */
+  stableLineLabels?: boolean;
+  /**
    * Milliseconds that vector tile loads wait after the last zoom change of a view (default 0: no
    * wait). In a zoom gesture the view passes through several tile zooms; each tile loaded at one
    * of them is decoded and triangulated, and is drawn for a fraction of a second. With a wait, a
@@ -553,6 +561,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     insertLayers: {type: 'object', value: null, compare: false},
     labelPlacementInterval: DEFAULT_PLACEMENT_INTERVAL,
     separateLabelPlacement: false,
+    stableLineLabels: false,
     zoomLoadDelay: 0,
     projectedMaxStretch: DEFAULT_MAX_STRETCH,
     onStyleLoad: {type: 'function', optional: true, value: null},
@@ -631,8 +640,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
   }
 
   /**
-   * False while the style, its sprites or the tiles of the current viewport load, as deck.gl's
-   * `TileLayer.isLoaded`. A style or tile that failed to load counts as loaded.
+   * False while the style, its sprites, the tiles of the current viewport, or an image of the style
+   * load, as deck.gl's `TileLayer.isLoaded`. One that failed to load counts as loaded.
    */
   get isLoaded(): boolean {
     const state = this.state;
@@ -1602,6 +1611,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       // A label font of the caller's is drawn with the browser's fonts.
       glyphs: this.props.fontFamily ? null : this.state.glyphs,
       labelPlacement: this.getLabelPlacement(),
+      stableLineLabels: this.props.stableLineLabels,
       tilesets: this.state.tilesets,
       projected: isProjectedViewport(viewport),
       firstPerson: isGeographicFirstPersonViewport(viewport),
@@ -1625,8 +1635,12 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       const extended = extensions.length ? this.addExtensions(layer) : layer;
       return terrainLayer ? addTerrainExtension(extended) : extended;
     });
-    // The surface is drawn first, as MapLibre GL JS draws the terrain under its layers.
-    return this.addTileCallbacks(terrainLayer ? [terrainLayer, ...basemapLayers] : basemapLayers);
+    if (terrainLayer) {
+      // The surface is drawn over the sky, which is the first layer of a style that has one, and
+      // under the other layers, as in MapLibre GL JS.
+      basemapLayers.splice(basemapLayers[0] instanceof BasemapSkyLayer ? 1 : 0, 0, terrainLayer);
+    }
+    return this.addTileCallbacks(basemapLayers);
   }
 
   /**
@@ -1655,7 +1669,11 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
           message: 'DEM tile failed to load',
           details: {sourceId}
         });
-      }
+      },
+      // The draw index of the basemap itself, also after a sky. deck.gl's depth bias grows with the
+      // index: with a higher one, the surface would hide the circles on flat ground. The prop is not
+      // in the types of deck.gl.
+      ...({_offset: 0} as object)
     });
   }
 

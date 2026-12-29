@@ -5,6 +5,7 @@
 import {WebMercatorViewport} from '@deck.gl/core';
 import type {Layer, UpdateParameters} from '@deck.gl/core';
 import {PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
+import type {GlobeTileClipExtensionProps} from './globe-tile-clip-extension';
 
 type DrawOptions = Parameters<Layer['draw']>[0];
 
@@ -51,8 +52,20 @@ export function shouldSkipDrapedGeometry(layer: Layer, options: DrawOptions): bo
     !terrain.drawToTerrainHeightMap && !terrain.useTerrainHeightMap;
 }
 
+/**
+ * The subdivision step of a layer that draws the lines of a tile. On a globe, the lines have all their
+ * vertices already (see `getTileFeaturesInLngLat`), and the step is 0.
+ */
+export function getPathSubdivisionStep(layer: Layer, viewStep: number): number {
+  return (layer.props as GlobeTileClipExtensionProps).globeTile ? 0 : viewStep;
+}
+
 export class DrapedPathLayer extends PathLayer {
   static layerName = 'DrapedPathLayer';
+
+  getSubdivisionStep(): number {
+    return getPathSubdivisionStep(this, super.getSubdivisionStep());
+  }
 
   /**
    * A path-mode dash (`PathStyleExtension({dashMode: 'path'})`) stores the distance along each
@@ -116,6 +129,15 @@ export class DrapedPathLayer extends PathLayer {
 
 export class DrapedPolygonLayer extends SolidPolygonLayer {
   static layerName = 'DrapedPolygonLayer';
+
+  /**
+   * On a globe, the polygons of a tile are cut into cells that are small enough for the zoom level of
+   * the tile, whatever the `resolution` of the view is. The number of cells is limited for this size
+   * (see `getGlobeCellSize`): a smaller step of the view would give more of them.
+   */
+  getSubdivisionStep(): number {
+    return (this.props as GlobeTileClipExtensionProps).globeCellSize || super.getSubdivisionStep();
+  }
 
   draw(options: DrawOptions) {
     if (!shouldSkipDrapedGeometry(this, options)) {

@@ -9,7 +9,7 @@ import {Tileset2D, type Tile2D, type TileLoadProps} from '@loaders.gl/tiles/tile
 import {MVTLoader} from '@loaders.gl/tiles/mvt';
 import {isGlobeViewport} from './is-globe-viewport';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport, MERCATOR_WORLD_SIZE} from './projected-viewport';
-import {getTileFeaturesInLngLat} from './projected-tile-data';
+import {getGlobeCellSize, getSourceFeature, getTileFeaturesInLngLat, hasTileBuffer} from './projected-tile-data';
 import {MapPathBatches, getPathOwner, getPathDraw} from './map-path-batches';
 import {pathRangeClip} from './path-range-clip';
 import {PersistentFillLayer} from './persistent-fill-layer';
@@ -72,6 +72,7 @@ import {sortFeaturesByKey} from './sort-key';
 import {
   getGeoJsonMaxZoom,
   getGeoJsonTileFeatures,
+  getGeoJsonVtOptions,
   isGeoJsonSource,
   type GeoJsonTileOptions
 } from './geojson-source';
@@ -82,7 +83,8 @@ import {
   getFillPatternGroups,
   getPatternRuns,
   getLinePatternProps,
-  getFillPatternProps
+  getFillPatternProps,
+  setPatternFeatureSource
 } from './fill-pattern';
 import {
   FillPatternExtension,
@@ -91,6 +93,7 @@ import {
 } from './fill-style-extensions';
 import {DrapedPathLayer, DrapedPolygonLayer} from './draped-geometry';
 import {FillOutlineLayer} from './fill-outline-layer';
+import {GlobeTileClipExtension} from './globe-tile-clip-extension';
 import {LineBlurExtension, getBlurredLineWidth} from './line-blur-extension';
 import {LineDashExtension, getDashPattern, getDashPatternRow} from './line-dash-extension';
 import {
@@ -228,6 +231,8 @@ type BasemapLayerGroup = {
   glyphs?: GlyphStore | null;
   /** The label placement shared by the map's label layers (see `LabelPlacement`). */
   labelPlacement?: LabelPlacement | null;
+  /** Keeps line labels in place past the source `maxzoom` (see `BasemapLayerProps`). */
+  stableLineLabels?: boolean;
   /** The states that `["feature-state", ...]` reads (see `BasemapLayerProps.featureState`). */
   featureState?: BasemapFeatureState | null;
   /** Makes the features of vector and GeoJSON sources pickable (see `BasemapPickedFeature`). */
@@ -498,6 +503,8 @@ const OFFSET_EXTENSION = new GapCapOffsetExtension({offset: true});
 const DASH_OFFSET_EXTENSION = new GapCapOffsetExtension({dash: true, dashMode: 'path', offset: true});
 const LINE_DASH_EXTENSION = new LineDashExtension();
 const LINE_SHAPE_EXTENSION = new LineShapeExtension();
+/** Cuts a tile at its edges on a globe, shared for the same reason. */
+const GLOBE_TILE_CLIP_EXTENSION = new GlobeTileClipExtension();
 /** `line-blur`, shared for the same reason: by layer, and per feature. */
 const LINE_BLUR_EXTENSION = new LineBlurExtension();
 const LINE_BLUR_PER_FEATURE_EXTENSION = new LineBlurExtension({perFeature: true});
@@ -506,7 +513,7 @@ const LINE_GRADIENT_EXTENSION = new LineGradientExtension();
 const LINE_PATTERN_EXTENSION = new LinePatternExtension();
 const warnedGradientLayers = new Set<string>();
 /** The pinned flat polygon WGSL has a position hook but no vertex color hook. */
-class ZoomPaintPolygonLayer extends SolidPolygonLayer {
+class ZoomPaintPolygonLayer extends DrapedPolygonLayer {
   static layerName = 'ZoomPaintPolygonLayer';
 
   getShaders(type: 'top' | 'side') {
@@ -754,14 +761,14 @@ function toUnorm8(value: number): number {
 }
 
 /** Compiles the texture paint of one fill or line style layer. */
-function compileGeometryZoomPaint(styleLayer: BasemapStyleLayer, mode: BasemapMode) {
-  const {lineWidth, lineColor, fillColor} = getGeometryPaintProperties(styleLayer, mode);
+function compileGeometryZoomPaint(styleLayer: BasemapStyleLayer) {
+  const {lineWidth, lineColor, fillColor} = getGeometryPaintProperties(styleLayer);
   const antialias = getCompiledStyleProperty(styleLayer, 'fill-antialias');
   return {
     width: lineWidth ? compileZoomPaintProperty(styleLayer, lineWidth) : null,
     lineColor: compileZoomPaintProperty(styleLayer, lineColor),
     fillColor: compileZoomPaintProperty(styleLayer, fillColor),
-    outline: (bucket: number) => shouldDrawFillOutline(styleLayer, mode, antialias?.evaluate(bucket)),
+    outline: (bucket: number) => shouldDrawFillOutline(styleLayer, antialias?.evaluate(bucket)),
     antialiasChangesWithZoom: antialias?.isZoomDependent
   };
 }
@@ -798,16 +805,8 @@ function evaluateZoomPaint(
  * are per feature. Layer-wide paint is evaluated at the supplied zoom, which also determines
  * the blend factors for composite paint between the two enclosing style zoom steps.
  */
-export function getZoomPaintValues(
-  styleLayers: BasemapStyleLayer[],
-  mode: BasemapMode,
-  zoom: number
-): ZoomPaintValues {
-  return evaluateZoomPaint(
-    styleLayers.map(layer => compileGeometryZoomPaint(layer, mode)),
-    zoom,
-    getZoomBucket(zoom)
-  );
+export function getZoomPaintValues(styleLayers: BasemapStyleLayer[], zoom: number): ZoomPaintValues {
+  return evaluateZoomPaint(styleLayers.map(compileGeometryZoomPaint), zoom, getZoomBucket(zoom));
 }
 
 /**
@@ -846,8 +845,8 @@ export class ZoomPaintContext {
    * at the viewport zoom, with blend factors relative to the sublayer's attribute zoom. Values
    * are shared across draws at the same zooms and evaluated again when a paint property is replaced.
    */
-  get(styleLayers: BasemapStyleLayer[], mode: BasemapMode): ZoomPaint {
-    const key = `${mode} ${JSON.stringify(styleLayers.map(layer => layer.id))}`;
+  get(styleLayers: BasemapStyleLayer[]): ZoomPaint {
+    const key = JSON.stringify(styleLayers.map(layer => layer.id));
     this.unused.delete(key);
     const cached = this.zoomPaints.get(key);
     if (
@@ -882,7 +881,7 @@ export class ZoomPaintContext {
     let last: {zoom: number; bucket: number; values: ZoomPaintValues} | null = null;
     const zoomPaint = new ZoomPaint((zoom, bucket) => {
       if (inputsChanged() || !last) {
-        paints = styleLayers.map(layer => compileGeometryZoomPaint(layer, mode));
+        paints = styleLayers.map(compileGeometryZoomPaint);
         isZoomDependent = paints.some(
           paint =>
             paint.width?.isZoomDependent ||
@@ -964,14 +963,6 @@ function getExtensionProps(props: any): Record<string, unknown> {
     }
   }
   return extensionProps;
-}
-
-function getGlobeFillColor(color: [number, number, number, number], mode: BasemapMode) {
-  if (mode !== 'globe') {
-    return color;
-  }
-
-  return [color[0], color[1], color[2], 255] as [number, number, number, number];
 }
 
 function getConfig(
@@ -1360,12 +1351,15 @@ function createImageLayer({
     getRasterPaintValue(paint, 'resampling') === 'nearest';
   const corners = getImageSourceCorners(source) as ImageSourceCorners;
   const imageLoadOptions = withTransformRequest(loadOptions, transformRequest);
+  // MapLibre requests the image of an image source with the resource type 'Image'.
+  const loadImage = getBasemapTileFetch(fetch || DEFAULT_LAYER_FETCH, 'image', transformRequest, 'Image');
+  // Async, so that an error that `fetch` or `transformRequest` throws is a failed request.
+  const fetchImage: typeof loadImage = async (url, context) => loadImage(url, context);
   return new ImageSourceLayer({
     id: `${idPrefix}-${layer.id}`,
     image: source.url as string,
     corners,
-    // MapLibre requests the image of an image source with the resource type 'Image'.
-    fetch: getBasemapTileFetch(fetch || DEFAULT_LAYER_FETCH, 'image', transformRequest, 'Image'),
+    fetch: fetchImage,
     ...(imageLoadOptions ? {loadOptions: imageLoadOptions} : {}),
     // As for raster tiles: deck.gl draws with `opacity ** (1 / 2.2)`.
     opacity: getRasterPaintValue(paint, 'raster-opacity') ** 2.2,
@@ -1382,6 +1376,8 @@ function createImageLayer({
           sourceId: layer.source
         });
       }
+      // `onError` gives the error to the deck.
+      return true;
     },
     parameters:
       mode === 'globe' && hasFlippedWinding(corners)
@@ -1935,6 +1931,11 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
         drawn = [getDetachedDrawingLayer(layer, rendered[0])];
         detachedGeometryLayers.set(layer, drawn);
         detachedGeometryParents.set(drawn[0], layer);
+        if (previous && previous !== layer) {
+          // After a partial data update, the unchanged rows keep `previous` as their parent. Its
+          // old drawing layer holds older rows with an older parent: do not keep that chain.
+          detachedGeometryLayers.set(previous, NO_LAYERS);
+        }
       }
       next.set(layer.id, layer);
       result.push(...drawn);
@@ -2415,9 +2416,17 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     } else {
       info = super.getPickingInfo(params);
     }
-    // The picked sublayer can still belong to the previous view.
-    if (info.object && coordinateSystem === 'cartesian') {
-      info.object = getTileFeaturesInLngLat([info.object], info.sourceTile.index, false)[0];
+    if (info.object && info.sourceTile) {
+      // The object has the geometry of the tile, without the vertices and the cuts of a view. The picked
+      // sublayer can still belong to the previous view.
+      const {index: tileIndex, content} = info.sourceTile;
+      const feature =
+        coordinateSystem === 'cartesian'
+          ? info.object
+          : getSourceFeature(getAllTileFeatures(content), info.object);
+      if (feature) {
+        info.object = getTileFeaturesInLngLat([feature], tileIndex, null)[0];
+      }
     }
     const styleLayerId = getPickedStyleLayerId(sourceLayer?.props, index);
     if (info.object && styleLayerId !== undefined) {
@@ -2499,16 +2508,25 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     const {x, y, z} = props.tile.index;
     const scale = MERCATOR_WORLD_SIZE / 2 ** z;
     const globe = isGlobeViewport(this.context.viewport);
+    const {styleSource} = this.props as {styleSource?: BasemapSource};
     return super.renderSubLayers({
       ...props,
       autoHighlight: false,
       data: globe
-        ? getTileFeaturesInLngLat(getAllTileFeatures(props.data) || [], props.tile.index, false)
+        ? getTileFeaturesInLngLat(getAllTileFeatures(props.data) || [], props.tile.index, 'globe')
         : props.data,
       modelMatrix: globe ? new Matrix4() : new Matrix4().scale([scale, -scale, 1]),
       coordinateOrigin: globe ? [0, 0, 0] : [scale * x, MERCATOR_WORLD_SIZE - scale * y, 0],
       coordinateSystem: globe ? 'lnglat' : 'cartesian',
-      extensions: globe ? props.extensions : [...(props.extensions || []), new ClipExtension()]
+      // On a globe, the sublayers of lines and fills cut the tile (see `createGeometrySubLayer`).
+      ...(globe
+        ? {
+            globeTile: [x, y, z],
+            // Known for a GeoJSON source. The features of a vector tile show it (see `hasTileBuffer`).
+            hasGlobeTileBuffer:
+              styleSource?.type === 'geojson' ? getGeoJsonVtOptions(styleSource).buffer! > 0 : undefined
+          }
+        : {extensions: [...(props.extensions || []), new ClipExtension()]})
     });
   }
 
@@ -2880,6 +2898,8 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
  * `StyledMVTLayer.detachGeometryLayers`). Only a layer with exactly one drawing layer is detached.
  */
 const detachedGeometryLayers = new WeakMap<StyledGeoJsonLayer, Layer[]>();
+/** The drawing layers of a detached layer that a new layer of the same id has replaced. */
+const NO_LAYERS: Layer[] = [];
 /** The detached `StyledGeoJsonLayer` that made each drawing layer in this map. */
 const detachedGeometryParents = new WeakMap<Layer, StyledGeoJsonLayer>();
 /** The `StyledGeoJsonLayer` instances with more than one drawing layer, or none. */
@@ -3158,6 +3178,7 @@ function createStyledVectorSubLayer({
   fontFamily,
   glyphs,
   labelPlacement,
+  stableLineLabels,
   light,
   featureState,
   wrapped,
@@ -3182,6 +3203,8 @@ function createStyledVectorSubLayer({
   glyphs?: GlyphStore | null;
   /** The label placement shared by the map's label layers (see `LabelPlacement`). */
   labelPlacement?: LabelPlacement | null;
+  /** Keeps line labels in place past the source `maxzoom` (see `BasemapLayerProps`). */
+  stableLineLabels?: boolean;
   /** The style's `light`, which shades `fill-extrusion` layers. */
   light?: FillExtrusionLight;
   /** The feature states the style layer's paint reads, if it reads any. */
@@ -3212,7 +3235,8 @@ function createStyledVectorSubLayer({
       loadOptions,
       fontFamily,
       glyphs,
-      labelPlacement
+      labelPlacement,
+      stableLineLabels
     });
   }
 
@@ -3288,7 +3312,6 @@ function createStyledVectorSubLayer({
         const style = getGeometryStyle({
           styleLayer,
           features: run.features,
-          mode,
           zoom,
           depthTested,
           pattern: run.group,
@@ -3306,7 +3329,7 @@ function createStyledVectorSubLayer({
         layers.push(
           createGeometrySubLayer({
             props,
-            styles: [getGeometryStyle({styleLayer, features, mode, zoom, depthTested, featureState})],
+            styles: [getGeometryStyle({styleLayer, features, zoom, depthTested, featureState})],
             mode,
             idSuffix: '-outline'
           })
@@ -3318,7 +3341,7 @@ function createStyledVectorSubLayer({
 
   return createGeometrySubLayer({
     props,
-    styles: [getGeometryStyle({styleLayer, features, mode, zoom, depthTested, featureState})],
+    styles: [getGeometryStyle({styleLayer, features, zoom, depthTested, featureState})],
     mode
   });
 }
@@ -3342,6 +3365,7 @@ function createVectorLayerGroup({
   fontFamily,
   glyphs,
   labelPlacement,
+  stableLineLabels: stableLineLabelsProp,
   styleLayerProps,
   onError,
   featureState,
@@ -3374,6 +3398,8 @@ function createVectorLayerGroup({
   glyphs?: GlyphStore | null;
   /** The label placement shared by the map's label layers (see `LabelPlacement`). */
   labelPlacement?: LabelPlacement | null;
+  /** Keeps line labels in place past the source `maxzoom` (see `BasemapLayerProps`). */
+  stableLineLabels?: boolean;
   /** Extra sublayer props by style layer; tiles regenerate when it changes. */
   styleLayerProps?: StyleLayerPropsMap | null;
   /** The states that `["feature-state", ...]` reads; tiles regenerate when those read change. */
@@ -3383,6 +3409,8 @@ function createVectorLayerGroup({
   /** Which lights shade the extrusions; tile sublayers read it in `getSubLayerBaseProps`. */
   extrusionLighting?: ExtrusionLighting;
 }) {
+  // MapLibre splits only the overzoomed tiles of `vector` sources, not those of `geojson` ones.
+  const stableLineLabels = Boolean(stableLineLabelsProp) || source.type === 'geojson';
   const tileFilters = new TileFilters();
   // The feature states each style layer's paint reads, by style layer index.
   const featureStates = styleLayers.map(styleLayer =>
@@ -3447,6 +3475,7 @@ function createVectorLayerGroup({
         fontFamily,
         glyphs,
         labelPlacement,
+        stableLineLabels,
         styleLayerProps,
         // The states read by the run's paint: only the paint attributes that read them change.
         featureStates.map(lookup => lookup?.token ?? -1).join(',')
@@ -3479,7 +3508,8 @@ function createVectorLayerGroup({
           loadOptions,
           fontFamily,
           glyphs,
-          labelPlacement
+          labelPlacement,
+          stableLineLabels
         });
         return withStyleLayerProps(labelLayer, styleLayerProps?.get(styleLayer));
       })) as RenderLabelLayers,
@@ -3595,7 +3625,6 @@ function createVectorLayerGroup({
         const style = getBatchableGeometryStyle(
           styleLayer,
           layerFeatures,
-          mode,
           zoom,
           depthTested,
           featureStates[styleLayerIndex]
@@ -3608,18 +3637,19 @@ function createVectorLayerGroup({
           // `createGeometrySubLayer`, which hides a sublayer that draws nothing).
           if (zoomPaintContext && !(styleProps[WEBGPU_DEVICE] && styleLayerProps?.has(styleLayer)) &&
             canUseZoomPaint(style, styleProps[WEBGPU_DEVICE])) {
-            keepGeometryPaint(style, mode);
+            keepGeometryPaint(style);
           }
           if (style.drawsFill || style.drawsLines || style.deferredPaint) {
-            // A batch draws all of its style layers in one tile before the next tile. On a map,
-            // tiles are clipped to their bounds, so that draws the same pixels as each style layer
-            // across all tiles in turn; on the globe, tiles are not clipped, and where their
-            // buffers overlap a tile's later style layer would draw under a neighbour's earlier one.
+            // A batch draws all of its style layers in one tile before the next tile. Tiles are
+            // clipped to their bounds, so that draws the same pixels as each style layer across all
+            // tiles in turn. On a globe, features that end at the edges of the tile are not clipped
+            // (see `GlobeTileClipExtension`): their wide lines reach into the next tile, where a
+            // later style layer would draw under a neighbour's earlier one.
             // A highlight colors one object of a sublayer: in a batch, a feature drawn by two
             // style layers would be highlighted only under the second one's copy.
             // A style layer with extra props draws in a sublayer of its own, which takes them.
             const key =
-              mode === 'globe' || highlights || styleLayerProps?.has(styleLayer) ||
+              !isCutAtTileEdges(props, styleLayer) || highlights || styleLayerProps?.has(styleLayer) ||
               (styleProps.mapFills && style.isFill && !style.hasFillStyle)
                 ? null
                 : getBatchKey(style, webgpuZoomPaint);
@@ -3668,6 +3698,7 @@ function createVectorLayerGroup({
           fontFamily,
           glyphs,
           labelPlacement,
+          stableLineLabels,
           light: getFillExtrusionLight(styleDefinition, zoom),
           featureState: featureStates[styleLayerIndex],
           wrapped: source.type === 'geojson',
@@ -3729,6 +3760,7 @@ export function getBasemapLayers({
   fontFamily,
   glyphs,
   labelPlacement,
+  stableLineLabels,
   featureState,
   pickable,
   extrusionLighting,
@@ -3781,6 +3813,7 @@ export function getBasemapLayers({
         fontFamily,
         glyphs,
         labelPlacement,
+        stableLineLabels,
         featureState,
         pickable,
         extrusionLighting,
@@ -3890,6 +3923,7 @@ function createSymbolSubLayer({
   fontFamily,
   glyphs,
   labelPlacement,
+  stableLineLabels,
   tiles
 }: {
   props: any;
@@ -3910,6 +3944,8 @@ function createSymbolSubLayer({
   glyphs?: GlyphStore | null;
   /** The label placement shared by the map's label layers (see `LabelPlacement`). */
   labelPlacement?: LabelPlacement | null;
+  /** Keeps line labels in place past the source `maxzoom` (see `BasemapLayerProps`). */
+  stableLineLabels?: boolean;
 }) {
   return new MVTLabelLayer({
     ...getSubLayerBaseProps(props),
@@ -3925,6 +3961,7 @@ function createSymbolSubLayer({
     fontFamily,
     glyphs,
     labelPlacement,
+    stableLineLabels,
     // Polygon labels outside the tile's own extent are left to the neighbouring tile.
     tileBoundingBox: props.tile?.bbox ?? null,
     // The source limit and tile zoom are both in tile-index zoom.
@@ -4095,7 +4132,6 @@ function createLineSubLayers({
       getGeometryStyle({
         styleLayer,
         features: styleFeatures,
-        mode,
         zoom,
         depthTested,
         lineShape: shape,
@@ -4151,7 +4187,6 @@ function getLineShapeAccessor(styleLayer: BasemapStyleLayer, zoom: number) {
 function getBatchableGeometryStyle(
   styleLayer: BasemapStyleLayer,
   features: any[],
-  mode: BasemapMode,
   zoom: number,
   depthTested: boolean,
   featureState?: FeatureStateLookup
@@ -4160,7 +4195,7 @@ function getBatchableGeometryStyle(
     // A patterned fill draws a sublayer per sprite atlas of its images (see `getFillPatternGroups`).
     return styleLayer.paint?.['fill-pattern'] !== undefined
       ? null
-      : getGeometryStyle({styleLayer, features, mode, zoom, depthTested, featureState});
+      : getGeometryStyle({styleLayer, features, zoom, depthTested, featureState});
   }
   // A gradient takes its source's `lineMetrics`, which `createStyledVectorSubLayer` checks, and a
   // pattern its sprites.
@@ -4177,7 +4212,6 @@ function getBatchableGeometryStyle(
     : getGeometryStyle({
         styleLayer,
         features,
-        mode,
         zoom,
         depthTested,
         lineShape: lineShape.value,
@@ -4347,7 +4381,7 @@ function hasOutlineColor(styleLayer: BasemapStyleLayer): boolean {
 const DEFAULT_FILL_COLOR = getStylePropertyDefault('fill-color') as number[];
 
 /** Describes the widths and colors shared by attributes and texture paint. */
-function getGeometryPaintProperties(styleLayer: BasemapStyleLayer, mode: BasemapMode) {
+function getGeometryPaintProperties(styleLayer: BasemapStyleLayer) {
   const isLine = styleLayer.type === 'line';
   const ownOutline = hasOutlineColor(styleLayer);
   const lineWidth: PaintProperty<number> | null = isLine
@@ -4355,8 +4389,7 @@ function getGeometryPaintProperties(styleLayer: BasemapStyleLayer, mode: Basemap
     : null;
   const fillColor: PaintProperty<number[]> = {
     names: ['fill-color', 'fill-opacity'],
-    combine: ([color, opacity]) =>
-      getGlobeFillColor(withOpacity(color ?? DEFAULT_FILL_COLOR, opacity ?? 1), mode)
+    combine: ([color, opacity]) => withOpacity(color ?? DEFAULT_FILL_COLOR, opacity ?? 1)
   };
   const lineColor: PaintProperty<number[]> = {
     names: isLine
@@ -4372,29 +4405,28 @@ function getGeometryPaintProperties(styleLayer: BasemapStyleLayer, mode: Basemap
 }
 
 /** Whether the fill draws an antialiasing outline at the evaluated style zoom. */
-function shouldDrawFillOutline(styleLayer: BasemapStyleLayer, mode: BasemapMode, antialias: unknown) {
+function shouldDrawFillOutline(styleLayer: BasemapStyleLayer, antialias: unknown) {
   return (
     styleLayer.type === 'fill' &&
-    (hasOutlineColor(styleLayer) || (styleLayer.paint?.['fill-pattern'] === undefined && mode !== 'globe')) &&
+    (hasOutlineColor(styleLayer) || styleLayer.paint?.['fill-pattern'] === undefined) &&
     antialias !== false
   );
 }
 
 function getGeometryPaint(
   styleLayer: BasemapStyleLayer,
-  mode: BasemapMode,
   zoom: number,
   pattern?: FillPatternGroup,
   featureState?: FeatureStateLookup
 ): GeometryPaint {
-  const properties = getGeometryPaintProperties(styleLayer, mode);
+  const properties = getGeometryPaintProperties(styleLayer);
   /** Builds the lower endpoint attribute for a width or color. */
   const accessor = <T>(property: PaintProperty<T>) =>
     getStyleAccessor(styleLayer, property.names, zoom, property.combine, featureState);
 
   // A `fill-pattern` disables `fill-color`: the image supplies the colors and `fill-opacity` the
-  // opacity, also on a globe. Without its images (sprites loading, or missing) the fill draws
-  // nothing rather than its color or the default black.
+  // opacity. Without its images (sprites loading, or missing) the fill draws nothing rather than its
+  // color or the default black.
   const hasFillPattern = styleLayer.type === 'fill' && styleLayer.paint?.['fill-pattern'] !== undefined;
   const fillColor = hasFillPattern
     ? pattern
@@ -4407,10 +4439,10 @@ function getGeometryPaint(
   // MapLibre draws a fill's outline only with `fill-antialias`, in `fill-outline-color` or, without
   // it, in `fill-color`. That outline is more than antialiasing: it closes the cracks between
   // polygons that meet at an edge, and it draws a polygon narrower than a pixel, such as a river at
-  // a low zoom, as a line. A patterned fill's own outline draws the pattern, and a globe's fills
-  // are opaque: both are left without it unless the style sets an explicit outline color.
+  // a low zoom, as a line. MapLibre draws the outline of a patterned fill with the pattern: here,
+  // such a fill has no outline, unless the style sets an explicit outline color.
   const antialias = getCompiledStyleProperty(styleLayer, 'fill-antialias')?.evaluate(getZoomBucket(zoom));
-  const hasOutline = shouldDrawFillOutline(styleLayer, mode, antialias);
+  const hasOutline = shouldDrawFillOutline(styleLayer, antialias);
   // A fill's outline is MapLibre's 1 pixel antialiasing line.
   return {
     fillColor,
@@ -4422,11 +4454,10 @@ function getGeometryPaint(
 
 /** Builds attributes at the next style zoom for paint that depends on both features and zoom. */
 function getNextGeometryPaint(
-  style: GeometryStyle,
-  mode: BasemapMode
+  style: GeometryStyle
 ): Partial<Pick<GeometryPaint, 'lineWidth' | 'lineColor' | 'fillColor'>> {
   const {styleLayer, zoom, featureState} = style;
-  const properties = getGeometryPaintProperties(styleLayer, mode);
+  const properties = getGeometryPaintProperties(styleLayer);
   /** Samples the upper endpoint when the combined paint depends on both feature and zoom. */
   const next = <T>(property: PaintProperty<T> | null, current: StyleAccessor<T>) => {
     if (!property) {
@@ -4462,7 +4493,6 @@ function getNextGeometryPaint(
 function getGeometryStyle({
   styleLayer,
   features,
-  mode,
   zoom,
   depthTested,
   lineShape,
@@ -4472,7 +4502,6 @@ function getGeometryStyle({
 }: {
   styleLayer: BasemapStyleLayer;
   features: any[];
-  mode: BasemapMode;
   zoom: number;
   depthTested?: boolean;
   lineShape?: LineShape;
@@ -4484,7 +4513,7 @@ function getGeometryStyle({
   const isLine = styleLayer.type === 'line';
   const isFill = styleLayer.type === 'fill';
 
-  const paint = getGeometryPaint(styleLayer, mode, zoom, pattern, featureState);
+  const paint = getGeometryPaint(styleLayer, zoom, pattern, featureState);
   const {fillColor, hasOutline} = paint;
   const hasOffset =
     isLine &&
@@ -4698,7 +4727,7 @@ function canUseZoomPaint(style: GeometryStyle, webgpu = false): boolean {
  * where their width starts, is left out. Lines with an offset or a blur take their width in
  * attributes and do not need this test.
  */
-function keepGeometryPaint(style: GeometryStyle, mode: BasemapMode): void {
+function keepGeometryPaint(style: GeometryStyle): void {
   if (style.deferredPaint !== undefined) {
     return;
   }
@@ -4710,7 +4739,7 @@ function keepGeometryPaint(style: GeometryStyle, mode: BasemapMode): void {
   }
   /** Evaluates an adjacent step with the same style and feature state as this one. */
   const paintAt = (step: number) =>
-    getGeometryPaint(style.styleLayer, mode, step, undefined, style.featureState);
+    getGeometryPaint(style.styleLayer, step, undefined, style.featureState);
   const bucket = getZoomBucket(style.zoom);
   const next = paintAt(bucket + STYLE_ZOOM_STEP);
   const fill = testFill && !isTransparent(next.fillColor);
@@ -4892,6 +4921,18 @@ export function mergeStyleAccessors<T>(
 }
 
 /**
+ * Whether a tile cuts the lines and fills of a style layer at its edges. On a globe, features that end
+ * at the edges, without a buffer, are not cut (see `GlobeTileClipExtension`).
+ */
+function isCutAtTileEdges(props: any, styleLayer: BasemapStyleLayer): boolean {
+  return (
+    !props.globeTile ||
+    (props.hasGlobeTileBuffer ??
+      hasTileBuffer(getTileFeatures(props.data) as any[], styleLayer['source-layer']))
+  );
+}
+
+/**
  * The sublayer for one fill or line style layer, or for consecutive style layers that share a
  * batch key (see `getBatchKey`), drawn one after another. A line with a gap adds a second
  * sublayer for the other side of the gap.
@@ -4919,7 +4960,7 @@ function createGeometrySubLayer({
       : canUseZoomPaint(allStyles[0]))
   );
   if (useZoomPaint) {
-    allStyles.forEach(style => keepGeometryPaint(style, mode));
+    allStyles.forEach(keepGeometryPaint);
   }
   // Without the texture, style layers that draw nothing at the bucket zoom are left out.
   const styles = allStyles.filter(
@@ -4960,6 +5001,9 @@ function createGeometrySubLayer({
     return null;
   }
   const baseProps = getSubLayerBaseProps(props);
+  const tileExtensions = props.globeTile
+    ? [...(baseProps.extensions || []), GLOBE_TILE_CLIP_EXTENSION]
+    : baseProps.extensions;
   // The tile's content keys the batches of its features.
   const tileFeatures = getTileFeatures(props.data) as any[];
   // A batch is named after all of its style layers (see `getStyleSubLayerId`).
@@ -4977,10 +5021,7 @@ function createGeometrySubLayer({
     mergeStyleAccessors(styles.map(get), partIndices);
   const zoomPaint =
     zoomPaintContext && useZoomPaint
-      ? zoomPaintContext.get(
-          styles.map(style => style.styleLayer),
-          mode
-        )
+      ? zoomPaintContext.get(styles.map(style => style.styleLayer))
       : null;
   const perFeature = <T>(accessor: StyleAccessor<T>, constant: T): StyleAccessor<T> =>
     zoomPaint && typeof accessor.value !== 'function' ? {value: constant} : accessor;
@@ -4990,7 +5031,7 @@ function createGeometrySubLayer({
   // feature.
   const lineWidth = merge(style => perFeature(style.lineWidth, 1));
   const nextPaint = zoomPaint
-    ? styles.map(style => getNextGeometryPaint(style, mode))
+    ? styles.map(getNextGeometryPaint)
     : [];
   const hasComposite = nextPaint.some(paint => paint.lineWidth || paint.lineColor || paint.fillColor);
   /** Merges upper endpoint attributes with the current value for parts that do not blend. */
@@ -5093,7 +5134,7 @@ function createGeometrySubLayer({
   const geometryExtensions =
     dashArray || lineOffset || fadesLines || zoomPaint || translatesLine
       ? [
-          ...(baseProps.extensions || []),
+          ...(tileExtensions || []),
           ...(dashArray
             ? [lineOffset ? DASH_OFFSET_EXTENSION : DASH_EXTENSION, LINE_DASH_EXTENSION]
             : []),
@@ -5120,7 +5161,7 @@ function createGeometrySubLayer({
       ? getFillStyleProps(
           first.styleLayer,
           zoom,
-          geometryExtensions ?? baseProps.extensions,
+          geometryExtensions ?? tileExtensions,
           pattern
         )
       : {};
@@ -5143,7 +5184,15 @@ function createGeometrySubLayer({
     getFillColor: isFill ? (fillColor.value as any) : [0, 0, 0, 0],
     getLineColor: lineColor.value as any,
     getLineWidth: lineWidth.value as any,
-    ...(geometryExtensions ? {extensions: geometryExtensions} : {}),
+    extensions: geometryExtensions ?? tileExtensions,
+    ...(props.globeTile
+      ? {
+          globeTile: props.globeTile,
+          globeCellSize: getGlobeCellSize(tileFeatures, props.globeTile[2]),
+          // All style layers of a batch are cut.
+          hasGlobeTileBuffer: isCutAtTileEdges(props, first.styleLayer)
+        }
+      : {}),
     ...(subLayerTypes ? {
       _subLayerProps: shareOutline
         ? {...subLayerTypes, 'polygons-stroke': zoomPaint ? ZOOM_PAINT_TILE_OUTLINE : TILE_OUTLINE}
@@ -5381,13 +5430,16 @@ function getRaisedFeatures(
       return feature;
     }
     raisedAny = true;
-    return {
+    const raisedFeature = {
       ...feature,
       geometry: {
         ...feature.geometry,
         coordinates: raiseCoordinates(feature.geometry.coordinates, featureBase)
       }
     };
+    // A data-driven `fill-extrusion-pattern` keeps the images of the feature for its copy.
+    setPatternFeatureSource(raisedFeature, feature);
+    return raisedFeature;
   });
   const result = raisedAny ? raised : features;
   byStyleLayer.set(styleLayer, {key, bases, features: result});
@@ -6049,6 +6101,7 @@ function getStyleLayers({
   fontFamily,
   glyphs,
   labelPlacement,
+  stableLineLabels,
   featureState,
   pickable,
   extrusionLighting,
@@ -6085,6 +6138,8 @@ function getStyleLayers({
   glyphs?: GlyphStore | null;
   /** The label placement shared by the map's label layers (see `LabelPlacement`). */
   labelPlacement?: LabelPlacement | null;
+  /** Keeps line labels in place past the source `maxzoom` (see `BasemapLayerProps`). */
+  stableLineLabels?: boolean;
   tilesets?: Map<BasemapSource, Tileset2D<any, Viewport>>;
 }) {
   const labelPriorityRanges = getLabelPriorityRanges(
@@ -6248,6 +6303,7 @@ function getStyleLayers({
       fontFamily,
       glyphs,
       labelPlacement,
+      stableLineLabels,
       styleLayerProps,
       onError,
       featureState,

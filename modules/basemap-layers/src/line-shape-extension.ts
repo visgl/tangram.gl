@@ -265,7 +265,9 @@ flat in vec4 lineOffset_radii;
 
 /** The coverage of a ring: 1 inside, 0 outside, over a pixel at its edges. */
 float lineOffset_getRingCoverage(float radius, vec2 radii, float gradient) {
-  return clamp(min(radii.x - radius, radius - radii.y) / gradient + 0.5, 0.0, 1.0);
+  // Without a hole there is no inner edge, and the center is inside.
+  float inside = radii.y > 0.0 ? min(radii.x - radius, radius - radii.y) : radii.x - radius;
+  return clamp(inside / gradient + 0.5, 0.0, 1.0);
 }
 
 /**
@@ -390,8 +392,13 @@ float lineOffset_getCoverage(
   vec2 lineOffset_radius = vec2(length(lineOffset_q.xy), length(lineOffset_q.zw));
   // A radius changes in every direction around its center, where fwidth would be up to 1.41
   // times its Euclidean gradient and shorten a blurred fade: the radii take the gradient's length.
-  vec2 lineOffset_radiusDx = dFdx(lineOffset_radius);
-  vec2 lineOffset_radiusDy = dFdy(lineOffset_radius);
+  // Neighboring pixels around a center can have the same radius, so take the gradient of the
+  // offset from the center along its own direction, not the difference of the radii.
+  vec4 lineOffset_direction = lineOffset_q / max(lineOffset_radius.xxyy, vec4(1e-6));
+  vec4 lineOffset_qDx = dFdx(lineOffset_q) * lineOffset_direction;
+  vec4 lineOffset_qDy = dFdy(lineOffset_q) * lineOffset_direction;
+  vec2 lineOffset_radiusDx = lineOffset_qDx.xz + lineOffset_qDx.yw;
+  vec2 lineOffset_radiusDy = lineOffset_qDy.xz + lineOffset_qDy.yw;
   vec4 lineOffset_gradient = max(
     vec4(
       length(vec2(lineOffset_radiusDx.x, lineOffset_radiusDy.x)),
