@@ -318,4 +318,13 @@ describe('image source loading', () => {
     expect(style.sources.overlay.url).toBe('https://styles.example.com/v1/overlay.png');
     expect(style.sources.overlay.coordinates).toEqual(SKEWED);
   });
+
+  test('an absolute or empty url keeps its characters', async () => {
+    const urls = ['https://media.example.com/a%252Fb c.png', 'data:image/png;base64,AAAA', ''];
+    const baseUrl = 'https://styles.example.com/v1/style.json';
+    for (const url of urls) {
+      const style = await resolveBasemapStyle(getImageStyle({url}), {baseUrl});
+      expect(style.sources.overlay.url).toBe(url);
+    }
+  });
 });

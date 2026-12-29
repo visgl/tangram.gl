@@ -161,6 +161,21 @@ function normalizeUrl(url: string | undefined, baseUrl?: string) {
   }
 }
 
+/**
+ * Resolves the URL of an image against the provided base URL. An absolute URL keeps its characters, as
+ * in MapLibre GL JS: it has no `{z}` for which `normalizeUrl` decodes a URL.
+ */
+function resolveMediaUrl(url: string, baseUrl?: string): string {
+  if (!url || /^[a-z][a-z\d+.-]*:/i.test(url)) {
+    return url;
+  }
+  try {
+    return new URL(url, baseUrl).href;
+  } catch {
+    return url;
+  }
+}
+
 /** Resolves all tile templates in a source against the source base URL. */
 function normalizeTiles(tiles: string[] | undefined, baseUrl?: string) {
   return Array.isArray(tiles) ? tiles.map(tile => normalizeUrl(tile, baseUrl) || tile) : tiles;
@@ -300,9 +315,8 @@ async function resolveSource(
     return await resolveGeoJsonSource(source, baseUrl, loadOptions);
   }
 
-  // An image's url resolves against the style's base url, as tile templates do.
   if (source.type === 'image' && typeof source.url === 'string') {
-    return {...source, url: normalizeUrl(source.url, baseUrl)};
+    return {...source, url: resolveMediaUrl(source.url, baseUrl)};
   }
 
   if (!source.url || !TILEJSON_SOURCE_TYPES.has(String(source.type))) {
