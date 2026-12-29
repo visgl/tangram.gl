@@ -42,6 +42,9 @@ All notable changes to the Tangram layers packages are documented here.
   failed for the same reason, and the main thread did their work.
 - Fix fully transparent fills on a globe. `BasemapLayer` drew them as opaque
   black areas, for example the water of the Carto Positron style.
+- Draw the mountains of a style's `terrain` in front of its `sky` in
+  `BasemapLayer`. Before, the sky covered the parts of a mountain that are above
+  the horizon line.
 
 ## 10.0.0-beta.2
 

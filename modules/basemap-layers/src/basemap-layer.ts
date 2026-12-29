@@ -7,6 +7,7 @@ import {Tileset2D, type Tile2D, type Tile2DRequestScheduler, type Tileset2DAdapt
 import {RequestScheduler} from '@loaders.gl/core/loader-utils';
 import {TileLayer, _Tile2DLayer as Tile2DLayer, _Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
 import {pickTerrainSurface, type TerrainSurface, type TerrainSurfaceHit} from './terrain-query';
+import {BasemapSkyLayer} from './atmosphere-layer';
 import {isGlobeViewport} from './is-globe-viewport';
 import {TileCenterPriority} from './tile-center-priority';
 import {TileResultQueue} from './tile-result-queue';
@@ -1634,8 +1635,12 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       const extended = extensions.length ? this.addExtensions(layer) : layer;
       return terrainLayer ? addTerrainExtension(extended) : extended;
     });
-    // The surface is drawn first, as MapLibre GL JS draws the terrain under its layers.
-    return this.addTileCallbacks(terrainLayer ? [terrainLayer, ...basemapLayers] : basemapLayers);
+    if (terrainLayer) {
+      // The surface is drawn over the sky, which is the first layer of a style that has one, and
+      // under the other layers, as in MapLibre GL JS.
+      basemapLayers.splice(basemapLayers[0] instanceof BasemapSkyLayer ? 1 : 0, 0, terrainLayer);
+    }
+    return this.addTileCallbacks(basemapLayers);
   }
 
   /**
@@ -1664,7 +1669,11 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
           message: 'DEM tile failed to load',
           details: {sourceId}
         });
-      }
+      },
+      // The draw index of the basemap itself, also after a sky. deck.gl's depth bias grows with the
+      // index: with a higher one, the surface would hide the circles on flat ground. The prop is not
+      // in the types of deck.gl.
+      ...({_offset: 0} as object)
     });
   }
 
