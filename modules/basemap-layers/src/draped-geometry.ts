@@ -132,12 +132,11 @@ export class DrapedPolygonLayer extends SolidPolygonLayer {
 
   /**
    * On a globe, the polygons of a tile are cut into cells that are small enough for the zoom level of
-   * the tile, whatever the `resolution` of the view is.
+   * the tile, whatever the `resolution` of the view is. The number of cells is limited for this size
+   * (see `getGlobeCellSize`): a smaller step of the view would give more of them.
    */
   getSubdivisionStep(): number {
-    const viewStep = super.getSubdivisionStep();
-    const {globeCellSize = 0} = this.props as GlobeTileClipExtensionProps;
-    return viewStep && globeCellSize ? Math.min(viewStep, globeCellSize) : viewStep || globeCellSize;
+    return (this.props as GlobeTileClipExtensionProps).globeCellSize || super.getSubdivisionStep();
   }
 
   draw(options: DrawOptions) {

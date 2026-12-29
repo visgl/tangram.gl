@@ -143,7 +143,12 @@ describe('BasemapLayer north-pole cap', () => {
 });
 
 describe('BasemapLayer polygons on a globe', () => {
-  test('have the cells of their tile, and none far outside it', async () => {
+  // The cells of a tile are counted and limited for the size of the cells of the tile. The `resolution`
+  // of a view, here one for cells of 0.25 degrees, must not give more of them.
+  test.each([
+    {name: 'a view without a resolution', resolution: undefined},
+    {name: 'a view with a high resolution', resolution: 1440}
+  ])('have the cells of their tile, and none far outside it, in $name', async ({resolution}) => {
     const reach = 1000;
     const water = {
       type: 'Feature',
@@ -168,7 +173,7 @@ describe('BasemapLayer polygons on a globe', () => {
     };
     const layerManager = mount(
       new BasemapLayer({id: 'basemap', mode: 'globe', style, fetch: async () => [water]}),
-      new GlobeViewport({width: 128, height: 128, longitude: 0, latitude: 0, zoom: 3})
+      new GlobeViewport({width: 128, height: 128, longitude: 0, latitude: 0, zoom: 3, resolution})
     );
     await settle();
     const fills = layerManager
@@ -178,6 +183,7 @@ describe('BasemapLayer polygons on a globe', () => {
     for (const fill of fills) {
       const tileWidth = 360 / 2 ** fill.props.globeTile[2];
       const cellSize = fill.getSubdivisionStep();
+      expect(cellSize).toBe(fill.props.globeCellSize);
       expect(cellSize).toBeGreaterThan(0);
       expect(cellSize).toBeLessThan(tileWidth / 8);
       // The cells of the tile and of the tile on each side of it. A cell has two triangles, and more
