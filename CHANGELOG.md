@@ -45,6 +45,12 @@ All notable changes to the Tangram layers packages are documented here.
   failed for the same reason, and the main thread did their work.
 - Fix fully transparent fills on a globe. `BasemapLayer` drew them as opaque
   black areas, for example the water of the Carto Positron style.
+- Report an `image` source that fails to load to the `onError` of `BasemapLayer`,
+  and count it as loaded. Before, only the `onError` of the `Deck` received an
+  error, without the source, and `isLoaded` stayed `false`. The image loads again
+  with another `url`, `loadOptions` or `transformRequest`.
+- Keep the characters of the absolute `url` of an `image` source. Before, `%25`
+  became `%`, which can be the URL of another file.
 
 ## 10.0.0-beta.2
 
