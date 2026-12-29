@@ -76,7 +76,13 @@ import {
 import {MapStyleLoader, type MapStyleLoaderOptions} from './map-style-loader';
 import {BasemapStyleSchema, ResolvedBasemapStyleSchema} from './map-style-schema';
 import {type DemTileHeader, getDemUnpackVector} from './hillshade-layer';
-import {addTerrainExtension, getStyleTerrain, TerrainTileLayer} from './terrain-layer';
+import {
+  addTerrainExtension,
+  getStyleTerrain,
+  hasTerrainExtension,
+  LOST_TERRAIN_EFFECT,
+  TerrainTileLayer
+} from './terrain-layer';
 import {getTileLoadOptions} from './pmtiles-source';
 import {getStyleZoomKey} from './style-accessor';
 import {PaintTransitions} from './style-transition';
@@ -1590,6 +1596,11 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
 
     const insertLayers = this.getValidInsertions(styleWithSourceData);
     const styleConfig = this.getStyleConfig();
+    const styleLayerProps = getDrawnStyleLayerProps(
+      this.getStyleLayerPropsMap(styleWithSourceData),
+      styleWithSourceData,
+      resolvedStyle
+    );
     const layers = getBasemapLayers({
       insertLayers,
       idPrefix: this.props.id,
@@ -1616,15 +1627,16 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       projected: isProjectedViewport(viewport),
       firstPerson: isGeographicFirstPersonViewport(viewport),
       projectedMaxStretch: this.props.projectedMaxStretch,
-      styleLayerProps: getDrawnStyleLayerProps(
-        this.getStyleLayerPropsMap(styleWithSourceData),
-        styleWithSourceData,
-        resolvedStyle
-      )
+      styleLayerProps
     });
     this.setInsertedLayers(insertLayers);
     const terrainLayer = this.getTerrainLayer(resolvedStyle);
     const {extensions} = this.props;
+    const styleLayerExtensions = Array.from(styleLayerProps?.values() ?? [], props => props.extensions);
+    if (terrainLayer || [extensions, ...styleLayerExtensions].some(value => hasTerrainExtension(value))) {
+      // For the layers that lose the terrain later. A deck adds the same effect only once.
+      this.context.deck?._addDefaultEffect(LOST_TERRAIN_EFFECT);
+    }
     if (extensions.length === 0 && !terrainLayer) {
       return this.addTileCallbacks(layers);
     }

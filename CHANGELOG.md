@@ -79,6 +79,10 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the background of `BasemapLayer` when a projected view changes to a map or
   a globe. Before, deck.gl reported an error, and the background was missing. A
   `background-pattern` could keep the scale of the view before the change.
+- Draw a `BasemapLayer` map flat again when its style loses its `terrain`, or
+  when its view becomes a projected view. Before, the background disappeared, and
+  the labels, circles and buildings stayed at the height of the last terrain. On
+  a globe, the fills and lines also disappeared.
 - Draw the mountains of a style's `terrain` in front of its `sky` in
   `BasemapLayer`. Before, the sky covered the parts of a mountain that are above
   the horizon line.
