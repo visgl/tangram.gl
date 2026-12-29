@@ -4,7 +4,9 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {afterEach, describe, expect, test, vi} from 'vitest';
+import {LayerManager, WebMercatorViewport} from '@deck.gl/core';
 import {load} from '@loaders.gl/core';
+import {NullDevice} from '@luma.gl/core/test-utils';
 import {BasemapLayer} from '../src/basemap-layer.ts';
 import {loadDemTile} from '../src/hillshade-layer.ts';
 import {RasterTileLoader} from '../src/raster-tile-loader.ts';
@@ -156,21 +158,133 @@ describe('BasemapLayer onError', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
-  test('a failed image source calls onError once', async () => {
-    const url = `${TILES_URL}/image.png`;
-    const {layer, onError} = basemap({
-      style: style({
-        sources: {image: {type: 'image', url, coordinates: [[0, 1], [1, 1], [1, 0], [0, 0]]}},
-        layers: [{id: 'image-layer', type: 'raster', source: 'image'}]
-      })
+  // Sublayers load these sources, so the tests need all layers of the basemap.
+  describe('image sources', () => {
+    let manager: LayerManager;
+    afterEach(() => manager.finalize());
+
+    /** Draws a basemap with one source until `isDone` does not throw. */
+    async function drawSource(
+      source: Record<string, unknown>,
+      {paint, ...props}: Record<string, unknown>,
+      isDone: () => void
+    ) {
+      const layer = new BasemapLayer({
+        id: 'basemap',
+        style: style({
+          sources: {overlay: {coordinates: [[0, 1], [1, 1], [1, 0], [0, 0]], ...source}},
+          layers: [{id: 'overlay-layer', type: 'raster', source: 'overlay', paint}]
+        }),
+        ...props
+      } as any);
+      manager.setLayers([layer]);
+      await vi.waitFor(() => {
+        while (manager.needsUpdate()) manager.updateLayers();
+        isDone();
+      });
+      return layer;
+    }
+
+    function createManager() {
+      const deckOnError = vi.fn();
+      manager = new LayerManager(new NullDevice({}), {
+        viewport: new WebMercatorViewport({width: 128, height: 128, longitude: 0, latitude: 0, zoom: 5})
+      });
+      manager.setProps({onError: deckOnError});
+      return deckOnError;
+    }
+
+    const IMAGE = {type: 'image', url: `${TILES_URL}/a.png`};
+
+    test.each([
+      ['image', 'only the layer onError, which returns true', IMAGE, {url: IMAGE.url, status: 500}, true, 0],
+      ['image', 'the layer onError and the deck onError', IMAGE, {url: IMAGE.url, status: 500}, undefined, 1]
+    ])('a failed %s calls %s, once, and the map is loaded', async (kind, _, source, details, isHandled, deckCallCount) => {
+      const deckOnError = createManager();
+      const onError = vi.fn(() => isHandled);
+      const props = {onError, loadOptions: {fetch: fakeFetch({}, 500)}};
+      const layer = await drawSource(source, props, () => expect(onError).toHaveBeenCalled());
+      const error = {kind, sourceId: 'overlay', ...details};
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError.mock.calls[0]).toEqual([expect.any(BasemapLoadError)]);
+      expect(onError.mock.calls[0]).toMatchObject([error]);
+      expect(deckOnError).toHaveBeenCalledTimes(deckCallCount);
+      if (deckCallCount) expect(deckOnError.mock.calls[0][0]).toMatchObject(error);
+      expect(layer.isLoaded).toBe(true);
     });
-    await settled(layer);
-    const image = layer.renderLayers().flat(Infinity).find((item: any) => item.id === 'basemap-image-layer');
-    const cause = new Error('image load failed');
-    image.props.onError(cause);
-    expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError.mock.calls[0][0]).toBeInstanceOf(BasemapLoadError);
-    expect(onError.mock.calls[0][0]).toMatchObject({kind: 'image', sourceId: 'image', url, cause});
+
+    test.each(['transformRequest', 'fetch'])('an error of %s is a failed image', async name => {
+      const deckOnError = createManager();
+      const cause = new Error('The token is not there');
+      const props = {
+        [name]: () => {
+          throw cause;
+        }
+      };
+      await drawSource(IMAGE, props, () => expect(deckOnError).toHaveBeenCalled());
+      expect(deckOnError.mock.calls).toMatchObject([[{kind: 'image', url: IMAGE.url, cause}, {}]]);
+    });
+
+    /** Draws an image that fails, then an edit of it until `isDone` does not throw. */
+    async function editFailedImage(
+      source: Record<string, unknown>,
+      props: Record<string, unknown>,
+      isDone: (fetch: any) => void
+    ) {
+      const deckOnError = createManager();
+      const fetch = vi.fn(() => new Promise<Response>(() => {}));
+      fetch.mockImplementationOnce(fakeFetch({}, 500) as any);
+      const loadOptions = {fetch};
+      await drawSource(IMAGE, {loadOptions}, () => expect(deckOnError).toHaveBeenCalled());
+      if (props.loadOptions) props = {loadOptions: {...loadOptions}};
+      return drawSource({...IMAGE, ...source}, {loadOptions, ...props}, () => isDone(fetch));
+    }
+
+    test.each([
+      ['its url', {url: `${TILES_URL}/b.png`}, {}],
+      ['loadOptions', {}, {loadOptions: {}}],
+      ['transformRequest', {}, {transformRequest: () => undefined}]
+    ])('an image that failed loads again after an edit of %s', async (_, source, props) => {
+      const layer = await editFailedImage(source, props, fetch => expect(fetch).toHaveBeenCalledTimes(2));
+      expect(layer.isLoaded).toBe(false);
+    });
+
+    test('an image that failed loads again when its onError changes the request', async () => {
+      createManager();
+      const fetch = vi.fn(() => new Promise<Response>(() => {}));
+      fetch.mockImplementationOnce(fakeFetch({}, 500) as any);
+      const onError = vi.fn(() => {
+        const layer = manager.getLayers().find(({id}) => id === 'basemap') as BasemapLayer;
+        manager.setLayers([layer.clone({loadOptions: {fetch: fetch as any}})]);
+        return true;
+      });
+      const isDone = () => expect(fetch).toHaveBeenCalledTimes(2);
+      await drawSource(IMAGE, {onError, loadOptions: {fetch}}, isDone);
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    test('an image that failed does not load again with another filter', async () => {
+      const paint = {'raster-resampling': 'nearest'};
+      const layer = await editFailedImage({}, {paint}, fetch => {
+        const image = manager.getLayers().find(({id}) => id.endsWith('overlay-layer'));
+        expect(image?.props).toMatchObject({textureParameters: {magFilter: 'nearest'}});
+        expect(fetch).toHaveBeenCalledTimes(1);
+      });
+      expect(layer.isLoaded).toBe(true);
+      // deck.gl counts a bitmap whose image failed as loading.
+      expect(manager.getLayers().every(({isLoaded}) => isLoaded)).toBe(true);
+    });
+
+    test('an error of a draw is not a failed image', async () => {
+      const deckOnError = createManager();
+      const onError = vi.fn();
+      const fetch = vi.fn(() => new Promise<Response>(() => {}));
+      await drawSource(IMAGE, {onError, loadOptions: {fetch}}, () => expect(fetch).toHaveBeenCalled());
+      const bitmap = manager.getLayers().find(({id}) => id.endsWith('overlay-layer-image'))!;
+      bitmap.raiseError(new Error('context lost'), 'drawing');
+      expect(onError).not.toHaveBeenCalled();
+      expect(deckOnError.mock.calls).toMatchObject([[{message: 'drawing: context lost'}, bitmap]]);
+    });
   });
 
   describe('tiles', () => {

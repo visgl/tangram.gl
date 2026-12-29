@@ -44,6 +44,12 @@ export type LineAnchorOptions = {
    */
   isContinued: boolean;
   /**
+   * How many times larger than at its own zoom the tile, or the part of it from `splitLine`, is
+   * laid out: 1, then 2 at the next zoom, 4, and so on. The first label starts this many times
+   * further along the line, so labels keep their places from one zoom to the next. Default 1.
+   */
+  overscaling?: number;
+  /**
    * Work the placement may spend, in steps along the line and vertices checked for bends. It is
    * drawn down as the placement runs; once it is spent, no further anchors are placed. Tile
    * geometry is untrusted, so callers share one budget across a tile.
@@ -71,19 +77,19 @@ export const MIN_LABEL_GAP = 16;
  */
 const FIXED_EXTRA_OFFSET_EMS = 2;
 
-function distance(a: number[], b: number[]): number {
+function getDistance(a: number[], b: number[]): number {
   return Math.hypot(b[0] - a[0], b[1] - a[1]);
 }
 
 /** Direction from `a` to `b`, in radians counter-clockwise on screen (y down). */
-function direction(a: number[], b: number[]): number {
+function getDirection(a: number[], b: number[]): number {
   return Math.atan2(a[1] - b[1], b[0] - a[0]);
 }
 
 function getLineLength(line: number[][]): number {
   let length = 0;
   for (let i = 0; i < line.length - 1; i++) {
-    length += distance(line[i], line[i + 1]);
+    length += getDistance(line[i], line[i + 1]);
   }
   return length;
 }
@@ -110,13 +116,13 @@ function checkMaxAngle(
     if (index < 0 || --budget.steps < 0) {
       return false;
     }
-    anchorDistance -= distance(line[index], point);
+    anchorDistance -= getDistance(line[index], point);
     point = line[index];
   }
   if (!line[index + 1]) {
     return false;
   }
-  anchorDistance += distance(line[index], line[index + 1]);
+  anchorDistance += getDistance(line[index], line[index + 1]);
   index++;
 
   // Move forward along the label, summing the bends within the window.
@@ -131,7 +137,7 @@ function checkMaxAngle(
     if (!next || --budget.steps < 0) {
       return false;
     }
-    let angleDelta = direction(previous, current) - direction(current, next);
+    let angleDelta = getDirection(previous, current) - getDirection(current, next);
     angleDelta = Math.abs(((angleDelta + 3 * Math.PI) % (Math.PI * 2)) - Math.PI);
     recentCorners.push({distance: anchorDistance, angleDelta});
     recentAngleDelta += angleDelta;
@@ -142,7 +148,7 @@ function checkMaxAngle(
       return false;
     }
     index++;
-    anchorDistance += distance(current, next);
+    anchorDistance += getDistance(current, next);
   }
   return true;
 }
@@ -176,7 +182,7 @@ function resample(
   for (let i = 0; i < line.length - 1; i++) {
     const a = line[i];
     const b = line[i + 1];
-    const segmentLength = distance(a, b);
+    const segmentLength = getDistance(a, b);
     if (--budget.steps < 0) {
       return anchors;
     }
@@ -200,7 +206,7 @@ function resample(
             budget
           ))
       ) {
-        anchors.push({segment: i, t, angle: (direction(a, b) * 180) / Math.PI});
+        anchors.push({segment: i, t, angle: (getDirection(a, b) * 180) / Math.PI});
       }
     }
     travelled += segmentLength;
@@ -238,7 +244,7 @@ export function getLineAnchors(line: number[][], options: LineAnchorOptions): Li
     const windowSize = getAngleWindowSize(options);
     let travelled = 0;
     for (let i = 0; i < line.length - 1; i++) {
-      const segmentLength = distance(line[i], line[i + 1]);
+      const segmentLength = getDistance(line[i], line[i + 1]);
       if (--budget.steps < 0) {
         return [];
       }
@@ -251,7 +257,7 @@ export function getLineAnchors(line: number[][], options: LineAnchorOptions): Li
         const placed =
           !windowSize || checkMaxAngle(line, anchor, labelLength, windowSize, maxAngle, budget);
         return placed
-          ? [{segment: i, t, angle: (direction(line[i], line[i + 1]) * 180) / Math.PI}]
+          ? [{segment: i, t, angle: (getDirection(line[i], line[i + 1]) * 180) / Math.PI}]
           : [];
       }
       travelled += segmentLength;
@@ -266,10 +272,114 @@ export function getLineAnchors(line: number[][], options: LineAnchorOptions): Li
     spacing = labelLength + spacing / 4;
   }
   spacing = Math.max(spacing, labelLength + MIN_LABEL_GAP);
+  const {overscaling = 1} = options;
   const offset = options.isContinued
-    ? (spacing / 2) % spacing
-    : (labelLength / 2 + FIXED_EXTRA_OFFSET_EMS * textSize) % spacing;
+    ? ((spacing / 2) * overscaling) % spacing
+    : ((labelLength / 2 + FIXED_EXTRA_OFFSET_EMS * textSize) * overscaling) % spacing;
   return resample(line, offset, spacing, options, false, budget);
+}
+
+/** A part of a line inside one part of a tile, see `splitLine`. */
+export type LineTilePart = {line: number[][]; box: number[]};
+
+/**
+ * Returns whether a point of `tile` belongs to its part `box`. The left and top edges belong to the
+ * part. The right and bottom ones do so only at the edge of the tile, where the caller decides
+ * which tile has the point.
+ */
+export function isInsideTilePart([x, y]: number[], box: number[], tile: number[]): boolean {
+  return (
+    x >= box[0] &&
+    y >= box[1] &&
+    (x < box[2] || (x === box[2] && x === tile[2])) &&
+    (y < box[3] || (y === box[3] && y === tile[3]))
+  );
+}
+
+/**
+ * Estimates the steps that `splitLine` takes. At each level it reads the vertices of the line, and
+ * two more for each part that the line crosses. The parts that it reads at all levels are about as many as
+ * those of the last one, which it does not read.
+ */
+export function getSplitSteps(line: number[][], box: number[], levels: number): number {
+  return levels * (line.length + 2) + 2 * getCrossedParts(line, box, levels);
+}
+
+/** About how many of the `4 ** levels` parts of `box` a line crosses. */
+function getCrossedParts(line: number[][], box: number[], levels: number): number {
+  const [minX, minY, maxX, maxY] = box;
+  let crossed = 0;
+  for (let i = 1; i < line.length; i++) {
+    crossed += Math.abs(line[i][0] - line[i - 1][0]) / (maxX - minX);
+    crossed += Math.abs(line[i][1] - line[i - 1][1]) / (maxY - minY);
+  }
+  return crossed * 2 ** levels;
+}
+
+/**
+ * Estimates, on the high side, the steps that `splitLine` takes and that `getLineAnchors` then takes
+ * for all the parts, with an anchor every `spacing` pixels.
+ */
+export function getSplitPlacementSteps(
+  line: number[][],
+  box: number[],
+  levels: number,
+  spacing: number
+): number {
+  const parts = getCrossedParts(line, box, levels);
+  const partSize = Math.max(box[2] - box[0], box[3] - box[1]) / 2 ** levels;
+  const anchors = parts * (1 + (spacing > 0 ? partSize / spacing : 0));
+  return getSplitSteps(line, box, levels) + 4 * line.length + 2 * (parts + anchors);
+}
+
+/**
+ * Splits `box`, a tile as `[minX, minY, maxX, maxY]`, into four equal parts, `levels` times, and
+ * returns the parts of `line` in each, clipped to it. MapLibre GL JS lays labels out in such parts
+ * where it draws a tile past the last zoom of its source. Only the parts that the line reaches are
+ * visited, and each visit draws on `budget`.
+ */
+export function splitLine(
+  line: number[][],
+  box: number[],
+  levels: number,
+  budget: LineAnchorBudget,
+  tile = box
+): LineTilePart[] {
+  if (levels <= 0) {
+    return [{line, box}];
+  }
+  budget.steps -= line.length;
+  if (budget.steps < 0) {
+    return [];
+  }
+  let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [x, y] of line) {
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x);
+    bottom = Math.max(bottom, y);
+  }
+  const [minX, minY, maxX, maxY] = box;
+  const x = (minX + maxX) / 2;
+  const y = (minY + maxY) / 2;
+  return [
+    [minX, minY, x, y],
+    [x, minY, maxX, y],
+    [minX, y, x, maxY],
+    [x, y, maxX, maxY]
+  ].flatMap(part => {
+    if (right < part[0] || left > part[2] || bottom < part[1] || top > part[3]) {
+      return [];
+    }
+    // An anchor on the edge of two parts belongs to the right or lower one, so a line along it does
+    // too. See `isInsideTilePart`.
+    if ((left === part[2] && left < tile[2]) || (top === part[3] && top < tile[3])) {
+      return [];
+    }
+    const isInside = left > part[0] && right < part[2] && top > part[1] && bottom < part[3];
+    const lines = isInside ? [line] : clipLine(line, part);
+    return lines.flatMap(clipped => splitLine(clipped, part, levels - 1, budget, tile));
+  });
 }
 
 /** A line to merge: its label text, or none, and its vertices. */
@@ -316,7 +426,7 @@ export function mergeLines(lines: MergeableLine[]): (number[][] | null)[] {
       head.last = tail.last;
       byEnd.delete(startKey);
       byStart.delete(endKey);
-      byEnd.set(key(text, lastPoint(tail.last.line)), before);
+      byEnd.set(key(text, getLastPoint(tail.last.line)), before);
       chains[after] = null;
       // As in MapLibre, the joined line keeps the feature of the chain it was appended to.
       result[index] = null;
@@ -357,7 +467,7 @@ export function mergeLines(lines: MergeableLine[]): (number[][] | null)[] {
   return result;
 }
 
-function lastPoint(line: number[][]): number[] {
+function getLastPoint(line: number[][]): number[] {
   return line[line.length - 1];
 }
 

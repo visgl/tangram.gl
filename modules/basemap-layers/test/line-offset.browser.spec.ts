@@ -294,6 +294,24 @@ describe('the joins and caps of offset lines', () => {
     expect(Math.abs(lastInkedRow(image, CENTER) + 0.5 - chordRow)).toBeLessThanOrEqual(1);
   });
 
+  test('the center of an offset round cap has the full color', async () => {
+    // The end is a quarter of a pixel from a pixel's center, on the end's side.
+    const path = [
+      [-40, 0.25],
+      [40.25, 0.25]
+    ];
+    const image = await render(
+      styleSublayers({'line-width': 10, 'line-offset': 10}, [feature('LineString', path)], {
+        'line-cap': 'round'
+      })
+    );
+    for (let row = CENTER + 8; row <= CENTER + 11; row++) {
+      for (let column = CENTER + 38; column <= CENTER + 42; column++) {
+        expect(inkAt(image, column, row), `${column - CENTER}, ${row - CENTER}`).toBeGreaterThan(0.99);
+      }
+    }
+  });
+
   test('round caps join the two lines of a gap in a half ring', async () => {
     // As MapLibre's stroke with a hole of line-gap-width: past each end, a half ring around the
     // gap's center, from half the gap (6 pixels) to half the gap and the line width (10 pixels).

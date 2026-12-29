@@ -4,7 +4,7 @@
 
 import {AttributeManager, type Attribute, type Layer, type UpdateParameters} from '@deck.gl/core';
 import {PathLayer} from '@deck.gl/layers';
-import {skipsDrapedGeometry} from './draped-geometry';
+import {getPathSubdivisionStep, shouldSkipDrapedGeometry} from './draped-geometry';
 import {Model} from '@luma.gl/engine';
 
 // Each segment of a path is drawn on its own as an aliased line, one device pixel across, as
@@ -365,6 +365,10 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   if (size.x <= 0.0 || majorLength == 0.0 || !isVisible) {
     varyings.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
   }
+#ifdef GLOBE_TILE_CLIP_ENABLED
+  // The position hook runs before the strip gets its width.
+  globeTileClip_position = vec4<f32>(varyings.position.xyw, geometry.worldPosition.x);
+#endif
   return varyings;
 }
 
@@ -440,13 +444,13 @@ const INVALID_SEGMENT = 4;
 const STRIP_INDICES = [0, 1, 2, 2, 1, 3];
 
 /** The tesselated positions of an object, from its first to the start of its last segment. */
-function objectSpan({instanceCount, objectStarts}: TesselatedPaths, object: number): [number, number] {
+function getObjectSpan({instanceCount, objectStarts}: TesselatedPaths, object: number): [number, number] {
   return [objectStarts[object], Math.min(objectStarts[object + 1] ?? instanceCount, instanceCount - 1)];
 }
 
 /** The number of segments of an object: each joins one of its positions to the next. */
 function countSegments(paths: TesselatedPaths, object: number): number {
-  const [start, end] = objectSpan(paths, object);
+  const [start, end] = getObjectSpan(paths, object);
   let count = 0;
   for (let index = start; index < end; index++) {
     if (paths.segmentTypes[index] < INVALID_SEGMENT) {
@@ -460,7 +464,7 @@ function countSegments(paths: TesselatedPaths, object: number): number {
 function writeSegments(outline: OutlineGeometry, paths: TesselatedPaths, object: number, segment: number) {
   const {startPositions, endPositions, indices} = outline;
   const {positions, segmentTypes} = paths;
-  const [start, end] = objectSpan(paths, object);
+  const [start, end] = getObjectSpan(paths, object);
   for (let index = start; index < end; index++) {
     if (segmentTypes[index] >= INVALID_SEGMENT) {
       continue;
@@ -632,6 +636,10 @@ export class FillOutlineLayer extends PathLayer<any> {
     outlineChanged?: boolean | {startRow: number; endRow?: number}[];
   };
 
+  getSubdivisionStep(): number {
+    return getPathSubdivisionStep(this, super.getSubdivisionStep());
+  }
+
   getShaders() {
     const tiled = 'getPathTile' in this.props;
     return {...super.getShaders(), vs: outlineVS(tiled), fs: FILL_OUTLINE_FS, source: outlineWGSL(tiled)};
@@ -723,7 +731,7 @@ export class FillOutlineLayer extends PathLayer<any> {
   }
 
   draw(options: Parameters<Layer['draw']>[0]) {
-    if (skipsDrapedGeometry(this, options)) {
+    if (shouldSkipDrapedGeometry(this, options)) {
       return;
     }
     this.state.model?.setVertexCount(this.state.outline?.indices.length ?? 0);

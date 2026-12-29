@@ -75,13 +75,13 @@ import {
 import {getGlyphMetricVersion, type GlyphStore} from './glyph-store';
 import {
   getPathCircles,
-  needsFlip,
+  shouldFlip,
   placeLineGlyphs,
   type LabelLine,
   type LineGlyphs
 } from './line-glyphs';
 import {
-  allowsLetterSpacing,
+  canUseLetterSpacing,
   canMeasureText,
   forgetCharacterWidths,
   getCharacterWidthsRevision,
@@ -103,6 +103,10 @@ import {
   getLineAnchors,
   getUprightAngle,
   mergeLines,
+  getSplitPlacementSteps,
+  getSplitSteps,
+  isInsideTilePart,
+  splitLine,
   type LineAnchorBudget
 } from './line-placement';
 
@@ -154,7 +158,7 @@ type LabelRow = {
  */
 type RowLine = LabelLine & {zoom: number};
 
-function sameNumbers(a?: ArrayLike<number>, b?: ArrayLike<number>): boolean {
+function areNumbersEqual(a?: ArrayLike<number>, b?: ArrayLike<number>): boolean {
   if (a === b) return true;
   if (!a || !b || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
@@ -163,17 +167,17 @@ function sameNumbers(a?: ArrayLike<number>, b?: ArrayLike<number>): boolean {
   return true;
 }
 
-function sameTileRows(previous: LabelRow[], rows: LabelRow[]): boolean {
+function areTileRowsEqual(previous: LabelRow[], rows: LabelRow[]): boolean {
   return previous.length === rows.length && rows.every((row, i) => {
     const old = previous[i];
     return old.__source?.object === row.__source?.object &&
       old.__source?.index === row.__source?.index &&
       old.textAnchorIndex === row.textAnchorIndex && old.textAnchorCount === row.textAnchorCount &&
-      Object.is(old.angle, row.angle) && sameNumbers(old.position, row.position) &&
-      sameNumbers((old as any).world, (row as any).world) &&
-      sameNumbers((old as any).pixel, (row as any).pixel) &&
+      Object.is(old.angle, row.angle) && areNumbersEqual(old.position, row.position) &&
+      areNumbersEqual((old as any).world, (row as any).world) &&
+      areNumbersEqual((old as any).pixel, (row as any).pixel) &&
       old.line?.zoom === row.line?.zoom && old.line?.segment === row.line?.segment &&
-      Object.is(old.line?.t, row.line?.t) && sameNumbers(old.line?.points, row.line?.points);
+      Object.is(old.line?.t, row.line?.t) && areNumbersEqual(old.line?.points, row.line?.points);
   });
 }
 
@@ -255,6 +259,11 @@ export type MVTLabelLayerProps = {
   tileMaxZoom?: number | null;
   /** The tile's size in pixels at its own zoom. Default: 512. */
   tileSize?: number | null;
+  /**
+   * Keeps labels along lines at their places at the zooms past `tileMaxZoom` (see
+   * `BasemapLayerProps.stableLineLabels`). Default `false`.
+   */
+  stableLineLabels?: boolean;
   /**
    * The label features of several tiles, labelled together in one layer instead of `data`: each
    * tile's anchors are placed as for a layer of its own, using its `tileBoundingBox`, `tileZoom`,
@@ -1255,7 +1264,7 @@ function getViewportBox(viewport: WebMercatorViewport, margin: number): number[]
 }
 
 /** Whether box `outer` holds box `inner`. */
-function containsBox(outer: number[], inner: number[]): boolean {
+function isBoxInside(outer: number[], inner: number[]): boolean {
   return (
     outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3]
   );
@@ -1269,6 +1278,19 @@ type LinePlacementContext = {
   measureText: (text: string) => number;
   placed: Map<string, number[][]>;
 };
+
+/**
+ * The deepest tile zoom to which an overzoomed tile is split to place labels along lines: MapLibre
+ * splits up to `maxZoom - zoomLevelsToOverscale`, 22 and 4 by default.
+ */
+const MAX_SPLIT_TILE_ZOOM = 18;
+
+/**
+ * The most steps that the split of one line of an overzoomed tile may take. A line that needs more
+ * is laid out whole, as with `stableLineLabels`. Else the split alone could spend the placement
+ * budget, and the line would have no labels.
+ */
+const MAX_LINE_SPLIT_STEPS = DEFAULT_LINE_ANCHOR_STEPS / 8;
 
 /**
  * MapLibre's `anchorIsTooClose`: whether `point` lies within `distance` of an anchor already
@@ -1323,7 +1345,7 @@ type SymbolPartGroup = {
 };
 
 /** `accessor` for the rows in `rows` and `fallback` for the others; `accessor` when `rows` is null. */
-function forRows<T>(
+function createRowsAccessor<T>(
   rows: boolean[] | null,
   accessor: (row: LabelRow, info: {index: number}) => T,
   fallback: T
@@ -1346,7 +1368,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     renderGeometry: false,
     labelSizeUnits: 'pixels',
     fontFamily: null,
-    glyphs: null
+    glyphs: null,
+    stableLineLabels: false
   };
 
   /** Current label-row state. */
@@ -2194,7 +2217,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * draw their characters into the font atlas as empty cells, and keep drawing them so once the
    * store retains the font stack and its glyphs load.
    */
-  withoutRefusedLabels(features: FeatureLike[], refused: ReadonlySet<string>): FeatureLike[] {
+  removeRefusedLabels(features: FeatureLike[], refused: ReadonlySet<string>): FeatureLike[] {
     return refused.size
       ? features.filter(
           feature =>
@@ -2213,7 +2236,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * others that the layer draws or waits for. A feature whose font stack the store will not
    * retain (see `GlyphStore.retain`) is not waited for: its label is left undrawn, as that of a
    * glyph range that fails to load, so that the labels of the other features settle. Its font
-   * stack is added to `refused`, and its row left out (see `withoutRefusedLabels`).
+   * stack is added to `refused`, and its row left out (see `removeRefusedLabels`).
    */
   hasLabelGlyphs(
     features: FeatureLike[],
@@ -2225,7 +2248,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return true;
     }
     const texts = new Map<string, string[]>();
+    const linePlacement = isLinePlacement(this.getSymbolPlacement());
     for (const feature of features) {
+      // Line placement does not label points (see `getLabelAnchors`): do not load their glyphs.
+      if (linePlacement && /Point$/.test(feature.geometry.type)) {
+        continue;
+      }
       const text = this.getUnwrappedLabelText(feature);
       if (text) {
         const fontStack = this.getFontStack(feature);
@@ -2388,7 +2416,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       this.evaluateStyleProperty('text-letter-spacing', feature) ??
         getStylePropertyDefault('text-letter-spacing')
     );
-    return Number.isFinite(spacing) && spacing && allowsLetterSpacing(text) ? spacing : 0;
+    return Number.isFinite(spacing) && spacing && canUseLetterSpacing(text) ? spacing : 0;
   }
 
   /**
@@ -2757,8 +2785,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * Extracts candidate label anchor positions from a feature geometry. Points are labelled where
-   * they are. Lines are labelled at the middle vertex of their first part here; with
+   * Extracts candidate label anchor positions from a feature geometry. With
+   * `symbol-placement: point`, points are labelled where they are; as in MapLibre, the other
+   * placements do not label points. Lines are labelled at the middle vertex of their first part here; with
    * `symbol-placement: line` or `line-center`, `getLabelData` places them along the line instead
    * (see `getLineLabelPlacements`). With `symbol-placement: point`, each polygon of a feature is
    * labelled at its pole of inaccessibility, as in MapLibre, if that point lies in this tile;
@@ -2776,9 +2805,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const zoom = this.props.zoom || 0;
     switch (type) {
       case 'Point':
-        return [coordinates];
+        return placement === 'point' ? [coordinates] : [];
       case 'MultiPoint':
-        return coordinates;
+        return placement === 'point' ? coordinates : [];
       case 'LineString': {
         const midpoint = getLineMidpoint(coordinates);
         return midpoint ? [midpoint] : [];
@@ -2811,8 +2840,19 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * The tile's own zoom accounts for its size. For a 256 px tile it is one less than its index zoom.
    * At the source's deepest tile level, or if the limit is unknown, placement can scale up to
    * the integer map zoom. Coarser tiles always use their own zoom.
+   *
+   * As MapLibre does by default, an overzoomed tile is split `splitLevels` times into four parts, up
+   * to tile zoom `MAX_SPLIT_TILE_ZOOM`, and labels are placed in each part on its own. Past it, and
+   * at all these zooms with `stableLineLabels`, a part is laid out `overscaling` times larger. A line
+   * whose split needs more than `MAX_LINE_SPLIT_STEPS` is not split.
    */
-  getLinePlacementScale(): {zoom: number; tileZoom: number; tileSize: number} {
+  getLinePlacementScale(): {
+    zoom: number;
+    tileZoom: number;
+    tileSize: number;
+    splitLevels: number;
+    overscaling: number;
+  } {
     const mapZoom = Math.floor(this.props.zoom || 0);
     const tileProps = this.getTileProps();
     const size = tileProps.tileSize || 512;
@@ -2822,7 +2862,17 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const canOverzoom =
       tileMaxZoom == null || !Number.isFinite(tileMaxZoom) || tileZoom >= tileMaxZoom;
     const zoom = canOverzoom ? Math.max(ownZoom, mapZoom) : ownZoom;
-    return {zoom, tileZoom, tileSize: size * 2 ** (zoom - ownZoom)};
+    const overzoom = zoom - ownZoom;
+    const splitLevels = this.props.stableLineLabels
+      ? 0
+      : Math.floor(Math.max(0, Math.min(overzoom, MAX_SPLIT_TILE_ZOOM - tileZoom)));
+    return {
+      zoom,
+      tileZoom,
+      tileSize: size * 2 ** overzoom,
+      splitLevels,
+      overscaling: 2 ** (overzoom - splitLevels)
+    };
   }
 
   /**
@@ -2899,7 +2949,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (!lines.length || !(budget.steps > 0)) {
       return [];
     }
-    const {zoom, tileZoom, tileSize} = this.getLinePlacementScale();
+    const {zoom, tileZoom, tileSize, splitLevels, overscaling} = this.getLinePlacementScale();
     const evaluate = (name: string, at = zoom) =>
       Number(this.getStyleProperty(name)?.evaluate(at, feature) ?? getStylePropertyDefault(name));
     const maxTextSize = evaluate('text-size', 18);
@@ -2917,7 +2967,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // As MapLibre's shaping, the letter spacing follows every character but the last. MapLibre
     // lays symbols out at the tile's zoom, so the spacing is the one at the placement zoom, not
     // at the map's.
-    const letterSpacing = text && allowsLetterSpacing(text) ? evaluate('text-letter-spacing') : 0;
+    const letterSpacing = text && canUseLetterSpacing(text) ? evaluate('text-letter-spacing') : 0;
     const textLength =
       text && featureBudget.steps > 0
         ? (context.measureText(text) +
@@ -2934,6 +2984,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       maxAngle: evaluate('text-max-angle'),
       textSize,
       hasText: Boolean(text),
+      overscaling,
       labelLength: Math.max(textLength, iconLength)
     };
     // `tileSize` is the tile's size at the placement zoom, so the world is `2 ** tileZoom` tiles
@@ -2941,8 +2992,37 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const scale = geographic ? tileSize * 2 ** tileZoom : tileSize;
     const bounds = this.getTileBounds(geographic);
     const clipBounds = options.placement === 'line' ? bounds : null;
+    const toPixel = (point: number[]) => {
+      const [x, y] = geographic ? lngLatToWorld(point) : point;
+      return [x * scale, y * scale];
+    };
+    // The tile in pixels, where MapLibre splits it. Latitude and y have opposite directions.
+    const corners = bounds && [toPixel([bounds[0], bounds[1]]), toPixel([bounds[2], bounds[3]])];
+    const tileBox =
+      clipBounds && corners && splitLevels > 0
+        ? [
+            corners[0][0],
+            Math.min(corners[0][1], corners[1][1]),
+            corners[1][0],
+            Math.max(corners[0][1], corners[1][1])
+          ]
+        : null;
     // MapLibre's `anchorIsTooClose`: labels of the same text repeat no closer than this.
     const repeatDistance = options.placement === 'line' && text ? spacing / 2 : 0;
+    // Each part of a split tile drops its own repeated labels, as a tile does. The labels of a line
+    // that is not split count in the parts that they are in.
+    const getRepeatKey = ([x, y]: number[]) => {
+      if (!tileBox) {
+        return text!;
+      }
+      const count = 2 ** splitLevels;
+      // A label on the right or bottom edge of the tile is in the last part.
+      const getIndex = (value: number, min: number, max: number) =>
+        Math.min(count - 1, Math.floor(((value - min) / (max - min)) * count));
+      const column = getIndex(x, tileBox[0], tileBox[2]);
+      const row = getIndex(y, tileBox[1], tileBox[3]);
+      return `${column},${row},${text}`;
+    };
 
     const placements = lines.flatMap(line => {
       if (!Array.isArray(line) || line.length < 2 || featureBudget.steps <= 0) {
@@ -2953,14 +3033,30 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         if (featureBudget.steps <= 0) {
           return [];
         }
-        const pixels = part.map(point => {
-          const [x, y] = geographic ? lngLatToWorld(point) : point;
-          return [x * scale, y * scale];
-        });
-        const isContinued = Boolean(bounds) && !isStrictlyInsideBounds(part[0], bounds!);
-        let points: Float64Array | null = null;
-        return (
-          getLineAnchors(pixels, {...options, isContinued, budget: featureBudget})
+        const tileLine = part.map(toPixel);
+        // Decided before any label is placed, so that a line that is too long to split costs no
+        // more than without splits, and its labels reach its end.
+        const isSplit =
+          tileBox !== null &&
+          getSplitSteps(tileLine, tileBox, splitLevels) <= MAX_LINE_SPLIT_STEPS &&
+          // Twice the estimate: a line that crosses the same edges many times needs more.
+          2 * getSplitPlacementSteps(tileLine, tileBox, splitLevels, spacing) <=
+            featureBudget.steps;
+        const pieces: {line: number[][]; box: number[] | null}[] =
+          isSplit
+            ? splitLine(tileLine, tileBox, splitLevels, featureBudget)
+            : [{line: tileLine, box: null}];
+        const lineOptions = {
+          ...options,
+          overscaling: isSplit ? overscaling : overscaling * 2 ** splitLevels
+        };
+        return pieces.flatMap(({line: pixels, box}) => {
+          const isContinued = box
+            ? !isStrictlyInsideBounds(pixels[0], box)
+            : Boolean(bounds) && !isStrictlyInsideBounds(part[0], bounds!);
+          let points: Float64Array | null = null;
+          return (
+          getLineAnchors(pixels, {...lineOptions, isContinued, budget: featureBudget})
             .map(({segment, t, angle}) => {
               const [a, b] = [pixels[segment], pixels[segment + 1]];
               const pixel = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
@@ -2973,13 +3069,19 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
               return {position, angle, pixel, line: {points, segment, t, zoom}};
             })
             // Only anchors in the tile count as placed, as MapLibre's lie in the tile.
-            .filter(({position}) => !bounds || isInsideBounds(position, bounds))
+            .filter(
+              ({position, pixel}) =>
+                (!bounds || isInsideBounds(position, bounds)) &&
+                (!box || !tileBox || isInsideTilePart(pixel, box, tileBox))
+            )
             .filter(
               ({pixel}) =>
-                !repeatDistance || !isNearSameText(context.placed, text!, pixel, repeatDistance)
+                !repeatDistance ||
+                !isNearSameText(context.placed, getRepeatKey(pixel), pixel, repeatDistance)
             )
             .map(({position, angle, line}) => ({position, angle, line}))
-        );
+          );
+        });
       });
     });
     budget.steps -= start - Math.max(0, featureBudget.steps);
@@ -3138,8 +3240,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       super.shouldUpdateState(params) ||
       (params.changeFlags.viewportChanged &&
         (isGeographicFirstPersonViewport(params.context.viewport) !== Boolean(this.state.firstPersonText) ||
-          (this.turnsWithLines() && this.getBearingStep(params.context.viewport) !== this.state.bearingStep) ||
-          this.needsRowArea(params.context.viewport)))
+          (this.isTurnedWithLines() && this.getBearingStep(params.context.viewport) !== this.state.bearingStep) ||
+          this.shouldUpdateRowArea(params.context.viewport)))
     );
   }
 
@@ -3159,7 +3261,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     }
     const inner = getLabelRowArea(viewport, LABEL_ROW_REFRESH_MARGIN, views);
     const ahead = getLabelRowArea(viewport, 2 * LABEL_ROW_MARGIN, views);
-    if (!inner || !ahead || containsBox(previous, inner)) {
+    if (!inner || !ahead || isBoxInside(previous, inner)) {
       return area;
     }
     const dx = area[0] + area[2] - previous[0] - previous[2];
@@ -3190,7 +3292,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * `LABEL_ROW_REFRESH_MARGIN` leaves the area of the rows kept, the area is larger than the view
    * with twice `LABEL_ROW_MARGIN`, or the view starts or stops filtering rows.
    */
-  needsRowArea(viewport: Viewport | undefined = this.context?.viewport): boolean {
+  shouldUpdateRowArea(viewport: Viewport | undefined = this.context?.viewport): boolean {
     // A hidden layer keeps its rows until it is shown again, when its props change.
     if (!this.props.tiles || !this.props.visible || this.state.rowArea === undefined) {
       return false;
@@ -3208,7 +3310,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const outer = getLabelRowArea(viewport, 2 * LABEL_ROW_MARGIN, views);
     return (
       !inner ||
-      !containsBox(area, inner) ||
+      !isBoxInside(area, inner) ||
       Boolean(
         outer && (area[2] - area[0] > outer[2] - outer[0] || area[3] - area[1] > outer[3] - outer[1])
       )
@@ -3220,7 +3322,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * `getLineLabelProps` and `getIconAngleProps`). Only then do they depend on the bearing. Text
    * needs a `text-field`, and icons an `icon-image` and loaded sprites.
    */
-  turnsWithLines(): boolean {
+  isTurnedWithLines(): boolean {
     const placement = this.getSymbolPlacement();
     if (!isLinePlacement(placement)) {
       return false;
@@ -3237,7 +3339,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /** First-person viewport pitch can be combined with map-relative rotation. */
-  usesMercatorLineBillboard(viewport: unknown = this.context?.viewport): boolean {
+  shouldUseMercatorLineBillboard(viewport: unknown = this.context?.viewport): boolean {
     return this.props.billboard !== false &&
       isGeographicFirstPersonViewport(viewport) &&
       this.getStyleProperty('text-pitch-alignment')?.evaluate(getZoomBucket(this.props.zoom || 0)) === 'viewport';
@@ -3272,7 +3374,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       ? (row: LabelRow) => getProjectedPlaneAngle(viewport, row.position, row.angle ?? 0)
       : (row: LabelRow) => row.angle ?? 0;
     return {
-      billboard: geographic ? this.props.billboard : this.usesMercatorLineBillboard(viewport),
+      billboard: geographic ? this.props.billboard : this.shouldUseMercatorLineBillboard(viewport),
       getAngle: (row: LabelRow) => getUprightAngle(getLineAngle(row), bearingStep, keepUpright)
     };
   }
@@ -3334,10 +3436,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * pixels. Otherwise labels are drawn straight, turned to their anchor's segment. On a
    * globe, labels are billboards turned on screen, and stay straight.
    */
-  curvesLineText(viewport: any = this.context?.viewport): boolean {
+  shouldCurveLineText(viewport: any = this.context?.viewport): boolean {
     // In a projected view, glyph offsets along a line, measured in Web Mercator space, have
     // another direction and length: labels stay straight there.
-    if (!viewport || isGeographicViewport(viewport) || this.usesMercatorLineBillboard(viewport)) {
+    if (!viewport || isGeographicViewport(viewport) || this.shouldUseMercatorLineBillboard(viewport)) {
       return false;
     }
     if (this.props.labelSizeUnits !== 'pixels' || !this.getStyleProperty('text-field')) {
@@ -3396,7 +3498,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     getLineGlyphKey: ((viewport: any) => string) | null;
     trigger: string;
   } {
-    if (!this.curvesLineText()) {
+    if (!this.shouldCurveLineText()) {
       return {getLineGlyphs: null, getLineGlyphKey: null, trigger: 'straight'};
     }
     const styleTrigger = this.getLineGlyphStyleTrigger();
@@ -3474,7 +3576,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     }
     const flip =
       placements.count > 1
-        ? needsFlip(placements.layout!, bearingStep)
+        ? shouldFlip(placements.layout!, bearingStep)
         : // MapLibre turns a single glyph by its anchor's segment.
           getUprightAngle(row.angle ?? 0, bearingStep, true) !== (row.angle ?? 0);
     return flip ? placements.turned : placements.unturned;
@@ -3561,7 +3663,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     isLineDirection = true
   ): GlobeLineAngleExtension[] {
     const isGlobeBillboard = isGlobeViewport(this.context?.viewport) && this.props.billboard;
-    const isMercatorBillboard = keepUpright === 'text-keep-upright' && this.usesMercatorLineBillboard();
+    const isMercatorBillboard = keepUpright === 'text-keep-upright' && this.shouldUseMercatorLineBillboard();
     if (!turnsWithLine || !(isGlobeBillboard || isMercatorBillboard)) {
       return [];
     }
@@ -3704,7 +3806,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (haloKey[0] !== this.state.haloKey?.[0] || haloKey[1] !== this.state.haloKey?.[1]) {
       this.setState({halos: this.getLabelHalos(this.state.labelData || []), haloKey});
     }
-    if (this.turnsWithLines()) {
+    if (this.isTurnedWithLines()) {
       // The bearing the labels are turned for, so that `shouldUpdateState` updates the layer only
       // when it crosses a step, whichever of the text and icons turn.
       this.state.bearingStep = this.getBearingStep();
@@ -3766,7 +3868,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       // they were placed while one was: the new text may be in font stacks the store retains.
       if (anchorsChanged || refused.size || refusedGeneration !== undefined) {
         const labelData = this.getLabelData(
-          this.withoutRefusedLabels(features, refused),
+          this.removeRefusedLabels(features, refused),
           geographic
         );
         this.setState({labelData, anchorKey, glyphKey});
@@ -3784,7 +3886,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    */
   updateTileRows(tiles: LabelTile[], geographic: boolean): void {
     const previous = this.state.tileRows || new Map<string, TileRows>();
-    const newRowArea = this.needsRowArea();
+    const newRowArea = this.shouldUpdateRowArea();
     let changed = tiles !== this.state.rowTiles || newRowArea;
     const next = new Map<string, TileRows>();
     // The font stacks of tiles that wait for their glyphs.
@@ -3903,7 +4005,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           ? labelBlock.anchors.map(({row, index}) =>
               this.getSubLayerRow({...row}, tile.features[index], index)
             )
-          : this.getLabelData(this.withoutRefusedLabels(tile.features, refused), geographic);
+          : this.getLabelData(this.removeRefusedLabels(tile.features, refused), geographic);
         if (!labelBlock && !geographic) {
           const scale = 2 ** z;
           rows = rows
@@ -3932,7 +4034,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           cached && cached.placement === placement && cached.features === tile.features && cached.tile === tile.tile &&
           cached.glyphKey === glyphKey && cached.labelBlock?.metricVersion === metricVersion &&
           cached.labelBlock?.atlas === atlas && cached.refusedGeneration === undefined &&
-          !refused.size && sameTileRows(cached.rows, rows)
+          !refused.size && areTileRowsEqual(cached.rows, rows)
         ) {
           rows = cached.rows;
         }
@@ -3989,7 +4091,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       }
       const fontRow = combined[0];
       // Rows far outside the view do no attribute or layout work (see `LABEL_ROW_MARGIN`).
-      // A tile change keeps the area while it holds the view (see `needsRowArea`), so that the
+      // A tile change keeps the area while it holds the view (see `shouldUpdateRowArea`), so that the
       // rows of the other tiles stay the same.
       const rowArea =
         geographic || !this.hasPixelSizedLabels()
@@ -4448,7 +4550,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       (scaleText || scaleIcon) && firstPerson ? getFirstPersonLabelReferenceDepth(viewport) : 0;
     const toScreen = [1, 0, 0, 1];
     // Glyphs placed along lines, as drawn (see `getLineGlyphProps`).
-    const curves = textInMapPlane && this.curvesLineText(viewport);
+    const curves = textInMapPlane && this.shouldCurveLineText(viewport);
     const bearingStep = curves ? this.getBearingStep(viewport) : 0;
     const styleKey = curves ? this.getLineGlyphStyleKey() : '';
     const spritesLoading = rules.hasIconData && this.props.spriteAtlases === null;
@@ -4817,7 +4919,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       for (const {idSuffix, rows} of groups) {
         // Accessors over every row: `fallback` for rows outside the group.
         const forGroupRows = <T>(accessor: (feature: FeatureLike) => T, fallback: T) =>
-          forRows(rows, this.getSubLayerAccessor(accessor) as any, fallback) as any;
+          createRowsAccessor(rows, this.getSubLayerAccessor(accessor) as any, fallback) as any;
         const updateTriggers = this.getLabelUpdateTriggers();
         const getText = forGroupRows((feature: FeatureLike) => this.getLabel(feature), undefined);
         // Which rows have an icon decides the group's rows. `all` is always set, so that a change
@@ -4875,7 +4977,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           // turns (see `withIconAngle`).
           getPixelOffset: withIconAngle(
             withLineDirection(
-              forRows(rows, (row: LabelRow) => this.getRowPixelOffset(row), [0, 0]) as any,
+              createRowsAccessor(rows, (row: LabelRow) => this.getRowPixelOffset(row), [0, 0]) as any,
               Boolean(lineLabelProps.getAngle)
             ),
             getTextRotate
@@ -4883,12 +4985,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           getLineGlyphs: lineGlyphs.getLineGlyphs,
           getLineGlyphKey: lineGlyphs.getLineGlyphKey,
           // A row of a label with variable anchors is drawn at its own anchor.
-          getTextAnchor: forRows(
+          getTextAnchor: createRowsAccessor(
             rows,
             (row: LabelRow) => getTextAnchorProps(this.getRowAnchor(row)).textAnchor,
             'middle'
           ),
-          getAlignmentBaseline: forRows(
+          getAlignmentBaseline: createRowsAccessor(
             rows,
             (row: LabelRow) => getTextAnchorProps(this.getRowAnchor(row)).alignmentBaseline,
             'center'

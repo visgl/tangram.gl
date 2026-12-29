@@ -5,6 +5,7 @@
 import {WebMercatorViewport} from '@deck.gl/core';
 import type {Layer, UpdateParameters} from '@deck.gl/core';
 import {PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
+import type {GlobeTileClipExtensionProps} from './globe-tile-clip-extension';
 
 type DrawOptions = Parameters<Layer['draw']>[0];
 
@@ -34,12 +35,12 @@ function hasFlatPositions(positions: ArrayLike<number> | null | undefined): bool
 }
 
 /** Whether a model matrix keeps z = 0 for each position with z = 0. */
-function keepsFlat(modelMatrix: ArrayLike<number> | null | undefined): boolean {
+function isFlatModelMatrix(modelMatrix: ArrayLike<number> | null | undefined): boolean {
   return !modelMatrix || (modelMatrix[2] === 0 && modelMatrix[6] === 0 && modelMatrix[14] === 0);
 }
 
 /** A draped vector layer writes its color in the terrain cover pass. */
-export function skipsDrapedGeometry(layer: Layer, options: DrawOptions): boolean {
+export function shouldSkipDrapedGeometry(layer: Layer, options: DrawOptions): boolean {
   const terrain = options.shaderModuleProps?.terrain;
   if (!terrain?.dummyHeightMap || terrain.terrainSkipRender !== true) {
     return false;
@@ -51,8 +52,20 @@ export function skipsDrapedGeometry(layer: Layer, options: DrawOptions): boolean
     !terrain.drawToTerrainHeightMap && !terrain.useTerrainHeightMap;
 }
 
+/**
+ * The subdivision step of a layer that draws the lines of a tile. On a globe, the lines have all their
+ * vertices already (see `getTileFeaturesInLngLat`), and the step is 0.
+ */
+export function getPathSubdivisionStep(layer: Layer, viewStep: number): number {
+  return (layer.props as GlobeTileClipExtensionProps).globeTile ? 0 : viewStep;
+}
+
 export class DrapedPathLayer extends PathLayer {
   static layerName = 'DrapedPathLayer';
+
+  getSubdivisionStep(): number {
+    return getPathSubdivisionStep(this, super.getSubdivisionStep());
+  }
 
   /**
    * A path-mode dash (`PathStyleExtension({dashMode: 'path'})`) stores the distance along each
@@ -67,7 +80,7 @@ export class DrapedPathLayer extends PathLayer {
     const {changeFlags} = params;
     const state = this.state as FlatPathState;
     // Test this first. PathLayer calculates the projection uniforms of the layer to compare its key.
-    if (!changeFlags.propsOrDataChanged && !changeFlags.extensionsChanged && this.keepsDashDistances() &&
+    if (!changeFlags.propsOrDataChanged && !changeFlags.extensionsChanged && this.canKeepDashDistances() &&
       state.subdivisionStep === this.getSubdivisionStep()) {
       state.keptViewport = this.context.viewport;
       return false;
@@ -80,7 +93,7 @@ export class DrapedPathLayer extends PathLayer {
     if (state.keptViewport) {
       // Record the key of the last viewport that kept the distances. PathLayer then does not
       // calculate them again for a viewport change that it did not see.
-      if (this.keepsDashDistances()) {
+      if (this.canKeepDashDistances()) {
         state.pathProjectionScale = (this as unknown as {getPathProjectionScale(viewport: unknown): unknown})
           .getPathProjectionScale(state.keptViewport);
       }
@@ -96,19 +109,19 @@ export class DrapedPathLayer extends PathLayer {
   }
 
   /** Whether the dash distances of this layer stay the same for any Web Mercator viewport. */
-  private keepsDashDistances(): boolean {
+  private canKeepDashDistances(): boolean {
     const {props} = this;
     const data = props.data as {attributes?: unknown} | null;
     const state = this.state as FlatPathState;
     return Boolean(state.flatPaths && state.mercatorUpdate) &&
       this.context.viewport instanceof WebMercatorViewport &&
       props.coordinateSystem === 'cartesian' && !props.wrapLongitude && !data?.attributes &&
-      keepsFlat(props.modelMatrix as ArrayLike<number> | null) &&
+      isFlatModelMatrix(props.modelMatrix as ArrayLike<number> | null) &&
       Boolean(this.getAttributeManager()?.getAttributes().instanceDashOffsets);
   }
 
   draw(options: DrawOptions) {
-    if (!skipsDrapedGeometry(this, options)) {
+    if (!shouldSkipDrapedGeometry(this, options)) {
       super.draw(options);
     }
   }
@@ -117,8 +130,17 @@ export class DrapedPathLayer extends PathLayer {
 export class DrapedPolygonLayer extends SolidPolygonLayer {
   static layerName = 'DrapedPolygonLayer';
 
+  /**
+   * On a globe, the polygons of a tile are cut into cells that are small enough for the zoom level of
+   * the tile, whatever the `resolution` of the view is. The number of cells is limited for this size
+   * (see `getGlobeCellSize`): a smaller step of the view would give more of them.
+   */
+  getSubdivisionStep(): number {
+    return (this.props as GlobeTileClipExtensionProps).globeCellSize || super.getSubdivisionStep();
+  }
+
   draw(options: DrawOptions) {
-    if (!skipsDrapedGeometry(this, options)) {
+    if (!shouldSkipDrapedGeometry(this, options)) {
       super.draw(options);
     }
   }

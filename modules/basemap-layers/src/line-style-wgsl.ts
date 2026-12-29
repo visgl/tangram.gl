@@ -17,7 +17,7 @@ export function hasPathOffset(layer: Layer): boolean {
 }
 
 /** Use a different function name for each extension. Both can be active on one path. */
-function jointCutWGSL(name: string): string {
+function getJointCutWGSL(name: string): string {
   return /* wgsl */ `fn ${name}(a: vec2<f32>, b: vec2<f32>, delta: vec2<f32>, cap: bool) -> f32 {
   if (cap || path.jointType > 0.5 || length(a) == 0.0 || length(b) == 0.0) {
     return -1.0;
@@ -72,7 +72,7 @@ export function getLineShapeWGSL(offset: boolean): ShaderPlugin {
 struct LineShapeUniforms { squareCap: f32 };
 @group(0) @binding(auto) var<uniform> lineShape: LineShapeUniforms;
 
-${jointCutWGSL('lineShape_cut')}
+${getJointCutWGSL('lineShape_cut')}
 ${projectPointsWGSL('lineShape_projectPoints')}
 `,
       uniformTypes: {squareCap: 'f32'}
@@ -300,7 +300,7 @@ export const lineOffsetWGSL: ShaderPlugin = {
 struct LineOffsetUniforms { capRing: f32 };
 @group(0) @binding(auto) var<uniform> lineOffset: LineOffsetUniforms;
 
-${jointCutWGSL('lineOffset_cut')}
+${getJointCutWGSL('lineOffset_cut')}
 ${projectPointsWGSL('lineOffset_projectPoints')}
 fn lineOffset_corner(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
   let scale = 1.0 + dot(a, b);
@@ -377,7 +377,8 @@ fn lineOffset_corner(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
   let beyond = lineOffset_limits.xy > vec2<f32>(0.0);
   let bevel = lineOffset_limits.zw;
   let chord = clamp(vec2<f32>(0.5) - bevel / max(fwidth(bevel), vec2<f32>(1e-6)), vec2<f32>(0.0), vec2<f32>(1.0));
-  let distance = min(radii.x - r, r - radii.y);
+  // Without a hole there is no inner edge, and the center is inside.
+  let distance = select(radii.x - r, min(radii.x - r, r - radii.y), radii.y > 0.0);
   let fade = clamp(distance / gradient + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
   let coverage = select(chord, fade, beyond);
   lineOffset_coverage = min(coverage.x, coverage.y);

@@ -65,7 +65,7 @@ type ResolvedFadeIcons = {
 };
 
 /** The "from" icon, or the "to" icon where the "from" icon is missing or in another sprite. */
-function sameAtlasOr(icon: ResolvedSpriteIcon | null, to: ResolvedSpriteIcon): ResolvedSpriteIcon {
+function getIconInSameAtlas(icon: ResolvedSpriteIcon | null, to: ResolvedSpriteIcon): ResolvedSpriteIcon {
   return icon && icon.atlas === to.atlas ? icon : to;
 }
 
@@ -84,6 +84,18 @@ function warnMissingPattern(propertyName: string, name: string): void {
     warnedMissingPatterns.add(key);
     log.warn(`[BasemapLayer] ${propertyName} "${name}" is not in the style's sprite; skipped`)();
   }
+}
+
+/** The feature that a copy with other coordinates was made from. */
+const patternFeatureSources = new WeakMap<StyleFeature, StyleFeature>();
+
+/**
+ * Records that `copy` draws the feature `source` with other coordinates and the same properties,
+ * as an extrusion above the ground does. The accessors of the feature's pattern group then give
+ * the copy the images of `source`, without a new evaluation of the pattern.
+ */
+export function setPatternFeatureSource(copy: StyleFeature, source: StyleFeature): void {
+  patternFeatureSources.set(copy, source);
 }
 
 /** The latest groups per tile content and style layer, reused while their inputs are unchanged. */
@@ -143,8 +155,8 @@ export function getFillPatternGroups(
     if (!property.isZoomDependent) {
       return {to, zoomIn: to, zoomOut: to};
     }
-    const zoomIn = sameAtlasOr(resolveAt(patternZoom - 1, feature), to);
-    const zoomOut = sameAtlasOr(resolveAt(patternZoom + 1, feature), to);
+    const zoomIn = getIconInSameAtlas(resolveAt(patternZoom - 1, feature), to);
+    const zoomOut = getIconInSameAtlas(resolveAt(patternZoom + 1, feature), to);
     // MapLibre GL JS draws a fill with the images of its tile's atlas, which its worker fills
     // without a zoom history: a `fill-pattern` that depends only on the zoom adds the images of
     // the tile's zoom and the zoom above. Zooming in, it draws the "to" image in place of a "from"
@@ -180,7 +192,8 @@ export function getFillPatternGroups(
     ];
   }
 
-  const key = [spriteAtlases, property.isZoomDependent ? patternZoom : null];
+  // The compiled property is another object when the style layer has a new pattern value.
+  const key = [spriteAtlases, property.isZoomDependent ? patternZoom : null, property];
   let byStyleLayer = patternGroupCache.get(features);
   if (!byStyleLayer) {
     byStyleLayer = new WeakMap();
@@ -192,6 +205,18 @@ export function getFillPatternGroups(
   }
 
   const icons = new Map<StyleFeature, ResolvedFadeIcons>();
+  // Extrusions above the ground draw copies of the features, with the same properties (see
+  // `setPatternFeatureSource`). A copy without a recorded source is evaluated once.
+  const copyIcons = new WeakMap<StyleFeature, ResolvedFadeIcons>();
+  const getIcons = (feature: StyleFeature): ResolvedFadeIcons => {
+    let resolved = icons.get(feature) ?? copyIcons.get(feature);
+    if (!resolved) {
+      const source = patternFeatureSources.get(feature);
+      resolved = (source && icons.get(source)) ?? resolve(feature)!;
+      copyIcons.set(feature, resolved);
+    }
+    return resolved;
+  };
   const groups = new Map<SpriteAtlas, FillPatternGroup>();
   const pixelRatios = new Map<SpriteAtlas, Set<number>>();
   for (const feature of features) {
@@ -207,13 +232,13 @@ export function getFillPatternGroups(
         atlas: icon.atlas,
         atlasIndex: spriteAtlases.indexOf(icon.atlas),
         features: [],
-        getFillPattern: feature => icons.get(feature)!.to.name,
-        getPixelRatio: feature => icons.get(feature)!.to.entry.pixelRatio,
+        getFillPattern: feature => getIcons(feature).to.name,
+        getPixelRatio: feature => getIcons(feature).to.entry.pixelRatio,
         names: [],
         getFillPatternFade: {
-          zoomIn: feature => icons.get(feature)!.zoomIn.name,
-          zoomOut: feature => icons.get(feature)!.zoomOut.name,
-          scales: feature => getFadeScales(icons.get(feature)!)
+          zoomIn: feature => getIcons(feature).zoomIn.name,
+          zoomOut: feature => getIcons(feature).zoomOut.name,
+          scales: feature => getFadeScales(getIcons(feature))
         }
       };
       groups.set(icon.atlas, group);

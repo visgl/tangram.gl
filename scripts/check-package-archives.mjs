@@ -73,6 +73,9 @@ for (const packageName of packages) {
       if (/^\s*import\s/m.test(worker)) {
         throw new Error(`basemap-layers: ${path} has unresolved module imports.`);
       }
+      if (/\b__(?:file|dir)name\b/.test(worker)) {
+        throw new Error(`basemap-layers: ${path} uses a Node.js path variable, which breaks webpack applications.`);
+      }
     }
   }
   console.log(`${manifest.name}@${manifest.version}: package exports verified`);

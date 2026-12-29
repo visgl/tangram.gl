@@ -246,7 +246,7 @@ function toDeckAngle(radians: number): number {
 /**
  * Places each glyph of a label along `line`, as MapLibre GL JS draws text along a line. Returns
  * null when the first or the last glyph does not fit on the line: MapLibre then hides the label.
- * `flip` is decided by the caller (see {@link needsFlip}); MapLibre's own flip test is on screen.
+ * `flip` is decided by the caller (see {@link shouldFlip}); MapLibre's own flip test is on screen.
  */
 export function placeLineGlyphs(line: LabelLine, options: LineGlyphOptions): LineGlyphs | null {
   const {offsets, flip, scale} = options;
@@ -305,7 +305,7 @@ export function placeLineGlyphs(line: LabelLine, options: LineGlyphOptions): Lin
  * MapLibre's `requiresOrientationChange` for horizontal text: whether a label placed unflipped reads
  * right to left on screen, its first glyph right of its last, on a flat map turned by `bearing`.
  */
-export function needsFlip(unflipped: LineGlyphs, bearing: number): boolean {
+export function shouldFlip(unflipped: LineGlyphs, bearing: number): boolean {
   const {glyphs} = unflipped;
   const n = glyphs.length / 3;
   const dx = glyphs[(n - 1) * 3] - glyphs[0];

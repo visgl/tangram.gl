@@ -5,6 +5,7 @@
 import {describe, expect, test, vi} from 'vitest';
 import {WebMercatorViewport} from '@deck.gl/core';
 import {StyledMVTLayer} from '../src/globe-layers';
+import {getTileFeaturesInLngLat} from '../src/projected-tile-data';
 import {Tileset2D} from '@loaders.gl/tiles/tileset-2d';
 import {BasemapLayer} from '../src/basemap-layer';
 
@@ -286,6 +287,37 @@ test('map and globe picks keep their source and feature ID across a view switch'
         expect(info.object.geometry.coordinates[1]).toBeCloseTo(66.51326044311186, 8);
         expect(local.geometry.coordinates).toEqual([0.5, 0.5]);
       }
+    }
+  } finally {
+    basemap.finalizeState();
+  }
+});
+
+test('a picked feature has the geometry of its tile, without the changes for a view', () => {
+  const basemap = createBasemap(vi.fn());
+  const [layer]: any[] = basemap.renderLayers();
+  // A line across the tile, and into the buffer at the antimeridian. A globe and a projected view add
+  // vertices to it, and a projected view cuts it.
+  const feature = {
+    type: 'Feature',
+    properties: {layerName: 'roads'},
+    geometry: {type: 'LineString', coordinates: [[-0.1, 0.5], [1, 0.5]]}
+  };
+  const tile = {id: '0-1-2', index: {x: 0, y: 1, z: 2}, content: [feature]};
+  const styleLayer = {id: 'roads'};
+  try {
+    for (const [projectionMode, view] of [[2, 'globe'], [3, 'projected']] as const) {
+      layer.context = {viewport: {projectionMode}};
+      const [converted] = getTileFeaturesInLngLat(tile.content, tile.index, view);
+      expect(converted.geometry.coordinates.length).toBeGreaterThan(16);
+      const info = layer.getPickingInfo({
+        info: {picked: true, index: 0, object: converted},
+        mode: 'hover',
+        sourceLayer: {props: {styleLayer, tile, coordinateSystem: 'lnglat'}}
+      });
+      const {coordinates} = info.object.geometry;
+      expect(coordinates.map(([longitude]: number[]) => longitude)).toEqual([-189, -90]);
+      expect(info.basemapFeature).toMatchObject({sourceLayer: 'roads', styleLayerId: 'roads'});
     }
   } finally {
     basemap.finalizeState();

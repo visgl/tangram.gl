@@ -164,7 +164,7 @@ describe('fills and lines take zoom-dependent paint from a texture', () => {
   test('evaluates the width at the exact viewport zoom', () => {
     const width = ['interpolate', ['linear'], ['zoom'], 15, 3, 16, 6];
     const style = makeStyle([line('road', {'line-width': width})]).layers;
-    expect(texel(getZoomPaintValues(style, 'map', 15.6), ZOOM_PAINT_WIDTH_ROW, 0)[0]).toBeCloseTo(4.8, 6);
+    expect(texel(getZoomPaintValues(style, 15.6), ZOOM_PAINT_WIDTH_ROW, 0)[0]).toBeCloseTo(4.8, 6);
     const accessor = (exactZoom: boolean) =>
       getStyleAccessor(style[0], ['line-width'], 15.6, ([value]) => value, undefined, {exactZoom}).value;
     expect(accessor(true)).toBeCloseTo(4.8, 6);
@@ -264,7 +264,7 @@ describe('fills and lines take zoom-dependent paint from a texture', () => {
         'line-opacity': ['interpolate', ['linear'], ['zoom'], 15, 0, 16, 1]
       })
     ]);
-    const values = getZoomPaintValues(style.layers, 'map', 15.1);
+    const values = getZoomPaintValues(style.layers, 15.1);
     expect(texel(values, ZOOM_PAINT_INTERPOLATION_ROW, 0)[1]).toBeCloseTo(0.4, 6);
     expect(texel(values, ZOOM_PAINT_LINE_COLOR_ROW, 0)[3]).toBe(-1);
   });
@@ -375,17 +375,15 @@ describe('fills and lines take zoom-dependent paint from a texture', () => {
   test('colors of one style layer stay unrounded, as deck.gl draws a layer-wide constant', () => {
     // hsl(0, 0%, 50%) is 127.5 gray.
     const gray = 'hsl(0, 0%, 50%)';
-    const alone = getZoomPaintValues([fill('a', {'fill-color': gray}) as any], 'map', 12);
+    const alone = getZoomPaintValues([fill('a', {'fill-color': gray}) as any], 12);
     expect(texel(alone, ZOOM_PAINT_FILL_COLOR_ROW, 0)[0]).toBeCloseTo(127.5 / 255, 6);
     const same = getZoomPaintValues(
       [fill('a', {'fill-color': gray}), fill('b', {'fill-color': gray})] as any,
-      'map',
       12
     );
     expect(texel(same, ZOOM_PAINT_FILL_COLOR_ROW, 1)[0]).toBeCloseTo(127.5 / 255, 6);
     const mixed = getZoomPaintValues(
       [fill('a', {'fill-color': gray}), fill('b', {'fill-color': '#000'})] as any,
-      'map',
       12
     );
     expect(texel(mixed, ZOOM_PAINT_FILL_COLOR_ROW, 0)[0]).toBeCloseTo(128 / 255, 6);
@@ -449,8 +447,8 @@ describe('zoom paint textures', () => {
   test('are created once per device and written when the values change', () => {
     const zoomPaintContext = new ZoomPaintContext();
     const styleLayers = [line('a', {'line-width': ZOOM_WIDTH})] as any[];
-    const zoomPaint = zoomPaintContext.get(styleLayers, 'map');
-    expect(zoomPaintContext.get(styleLayers, 'map')).toBe(zoomPaint);
+    const zoomPaint = zoomPaintContext.get(styleLayers);
+    expect(zoomPaintContext.get(styleLayers)).toBe(zoomPaint);
     const device = fakeDevice();
     const texture = zoomPaint.getTable(device, 12) as any;
     expect(zoomPaint.getTable(device, 12)).toBe(texture);
@@ -469,14 +467,14 @@ describe('zoom paint textures', () => {
   test('are destroyed with the tile layer, or when a new style replaces their style layers', () => {
     const zoomPaintContext = new ZoomPaintContext();
     const device = fakeDevice();
-    const first = zoomPaintContext.get([line('a', {})] as any[], 'map');
+    const first = zoomPaintContext.get([line('a', {})] as any[]);
     first.getTable(device, 12);
     // The same ids in a new style.
-    const second = zoomPaintContext.get([line('a', {})] as any[], 'map');
+    const second = zoomPaintContext.get([line('a', {})] as any[]);
     expect(second).not.toBe(first);
     expect(device.textures[0].destroy).toHaveBeenCalled();
     second.getTable(device, 12);
-    const third = zoomPaintContext.get([line('b', {})] as any[], 'globe');
+    const third = zoomPaintContext.get([line('b', {})] as any[]);
     third.getTable(device, 12);
     zoomPaintContext.destroy();
     expect(device.textures[1].destroy).toHaveBeenCalled();
@@ -487,16 +485,16 @@ describe('zoom paint textures', () => {
     const zoomPaintContext = new ZoomPaintContext();
     const device = fakeDevice();
     zoomPaintContext.setStyle('first');
-    zoomPaintContext.get([line('a', {})] as any[], 'map').getTable(device, 12);
+    zoomPaintContext.get([line('a', {})] as any[]).getTable(device, 12);
     // A new style without 'a': its sublayers ask for 'b' only.
     zoomPaintContext.setStyle('second');
     const b = [line('b', {})] as any[];
-    zoomPaintContext.get(b, 'map').getTable(device, 12);
+    zoomPaintContext.get(b).getTable(device, 12);
     expect(device.textures[0].destroy).not.toHaveBeenCalled();
     // At the next change, 'a' was not asked for since the previous one; 'b' was.
     zoomPaintContext.setStyle('third');
     expect(device.textures[0].destroy).toHaveBeenCalled();
-    zoomPaintContext.get(b, 'map');
+    zoomPaintContext.get(b);
     zoomPaintContext.setStyle('fourth');
     expect(device.textures[1].destroy).not.toHaveBeenCalled();
     // The same style changes nothing.

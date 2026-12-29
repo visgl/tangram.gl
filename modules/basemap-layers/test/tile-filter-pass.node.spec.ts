@@ -124,7 +124,7 @@ describe('TileFilterPass on the fixture tiles and styles', () => {
     for (const style of fixtureStyles) {
       for (const tile of style.tiles) {
         for (const zoom of getDrawZooms(tile.zoom)) {
-          const pass = new TileFilters().forTile(tile.features);
+          const pass = new TileFilters().createTilePass(tile.features);
           for (const styleLayer of style.layers) {
             const expected = filterOneByOne(tile.features, styleLayer, zoom);
             const actual = pass.filter(styleLayer, zoom);
@@ -154,7 +154,7 @@ describe('TileFilterPass on the fixture tiles and styles', () => {
       counts.oneByOne += evaluations.count;
 
       evaluations.count = 0;
-      const pass = new TileFilters().forTile(tile.features);
+      const pass = new TileFilters().createTilePass(tile.features);
       for (const styleLayer of style.layers) {
         pass.filter(styleLayer, zoom);
       }
@@ -237,7 +237,7 @@ describe('TileFilterPass conditions', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     for (const filter of FILTERS) {
       const styleLayer = {id: 'roads', type: 'line', 'source-layer': 'roads', filter};
-      const pass = new TileFilters().forTile(ROADS);
+      const pass = new TileFilters().createTilePass(ROADS);
       expect(pass.filter(styleLayer as any, 10), JSON.stringify(filter)).toEqual(
         filterOneByOne(ROADS, styleLayer, 10)
       );
@@ -247,7 +247,7 @@ describe('TileFilterPass conditions', () => {
 
   test('select what the full filter selects, with one pass for all filters', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const pass = new TileFilters().forTile(ROADS);
+    const pass = new TileFilters().createTilePass(ROADS);
     FILTERS.forEach((filter, index) => {
       const styleLayer = {id: `roads-${index}`, type: 'line', 'source-layer': 'roads', filter};
       expect(pass.filter(styleLayer as any, 10), JSON.stringify(filter)).toEqual(
@@ -258,7 +258,7 @@ describe('TileFilterPass conditions', () => {
   });
 
   test('skip the evaluation of features that do not meet them', () => {
-    const pass = new TileFilters().forTile(ROADS);
+    const pass = new TileFilters().createTilePass(ROADS);
     evaluations.count = 0;
     pass.filter({id: 'a', type: 'line', 'source-layer': 'roads', filter: ['==', 'class', 'primary']} as any, 10);
     expect(evaluations.count).toBe(3);
@@ -270,7 +270,7 @@ describe('TileFilterPass shared results', () => {
     const filter = ['==', ['geometry-type'], 'LineString'];
     const casing = {id: 'casing', type: 'line', 'source-layer': 'roads', filter};
     const line = {id: 'line', type: 'line', 'source-layer': 'roads', filter: [...filter]};
-    const pass = new TileFilters().forTile(ROADS);
+    const pass = new TileFilters().createTilePass(ROADS);
     evaluations.count = 0;
     const casingFeatures = pass.filter(casing as any, 10);
     const count = evaluations.count;
@@ -287,7 +287,7 @@ describe('TileFilterPass shared results', () => {
     const secondary = {id: 'secondary', type: 'line', 'source-layer': 'roads', filter: [...filter]};
     bindStyleGlobalState(primary.filter, {roadClass: 'primary'});
     bindStyleGlobalState(secondary.filter, {roadClass: 'secondary'});
-    const pass = new TileFilters().forTile(ROADS);
+    const pass = new TileFilters().createTilePass(ROADS);
     expect(pass.filter(primary as any, 10)).toEqual([ROADS[0], ROADS[1], ROADS[3]]);
     expect(pass.filter(secondary as any, 10)).toEqual([ROADS[2], ROADS[6]]);
   });
@@ -299,11 +299,11 @@ describe('TileFilterPass cache', () => {
   test('reuses a result in later renders', () => {
     const features = [...ROADS];
     const styleLayer = {id: 'a', type: 'line', 'source-layer': 'roads', filter: ['==', 'class', 'primary']};
-    const first = new TileFilters().forTile(features).filter(styleLayer as any, 10.2);
+    const first = new TileFilters().createTilePass(features).filter(styleLayer as any, 10.2);
     evaluations.count = 0;
     // A later render, a new generation of the tile layers and another zoom step.
-    expect(new TileFilters().forTile(features).filter(styleLayer as any, 10.7)).toBe(first);
-    expect(new TileFilters().forTile(features).filter(styleLayer as any, 12)).toBe(first);
+    expect(new TileFilters().createTilePass(features).filter(styleLayer as any, 10.7)).toBe(first);
+    expect(new TileFilters().createTilePass(features).filter(styleLayer as any, 12)).toBe(first);
     expect(evaluations.count).toBe(0);
   });
 
@@ -311,8 +311,8 @@ describe('TileFilterPass cache', () => {
     const features = [...ROADS];
     const styleLayer = {id: 'a', type: 'line', 'source-layer': 'roads', filter: zoomFilter};
     const filters = new TileFilters();
-    expect(filters.forTile(features).filter(styleLayer as any, 10.5)).toEqual([]);
-    expect(filters.forTile(features).filter(styleLayer as any, 11.5)).toEqual([
+    expect(filters.createTilePass(features).filter(styleLayer as any, 10.5)).toEqual([]);
+    expect(filters.createTilePass(features).filter(styleLayer as any, 11.5)).toEqual([
       ROADS[0],
       ROADS[1],
       ROADS[3]
@@ -322,12 +322,12 @@ describe('TileFilterPass cache', () => {
   test('drops a result on a style change', () => {
     const features = [...ROADS];
     const styleLayer = {id: 'a', type: 'line', 'source-layer': 'roads', filter: ['==', 'class', 'primary']};
-    const first = new TileFilters().forTile(features).filter(styleLayer as any, 10);
+    const first = new TileFilters().createTilePass(features).filter(styleLayer as any, 10);
 
     // A new style gives new style layer objects.
     const changed = {...styleLayer, filter: ['==', 'class', 'secondary']};
     evaluations.count = 0;
-    expect(new TileFilters().forTile(features).filter(changed as any, 10)).toEqual([
+    expect(new TileFilters().createTilePass(features).filter(changed as any, 10)).toEqual([
       ROADS[2],
       ROADS[6]
     ]);
@@ -335,7 +335,7 @@ describe('TileFilterPass cache', () => {
 
     // A filter edited in place.
     styleLayer.filter[2] = 'secondary';
-    const edited = new TileFilters().forTile(features).filter(styleLayer as any, 10);
+    const edited = new TileFilters().createTilePass(features).filter(styleLayer as any, 10);
     expect(edited).not.toBe(first);
     expect(edited).toEqual([ROADS[2], ROADS[6]]);
   });
@@ -343,17 +343,17 @@ describe('TileFilterPass cache', () => {
   test('filters content again when its length changes', () => {
     const features = [...ROADS];
     const styleLayer = {id: 'a', type: 'line', 'source-layer': 'roads', filter: ['==', 'class', 'primary']};
-    const first = new TileFilters().forTile(features).filter(styleLayer as any, 10);
+    const first = new TileFilters().createTilePass(features).filter(styleLayer as any, 10);
     // An `onTileLoad` callback can add features.
     const added = feature('LineString', {class: 'primary'});
     features.push(added);
-    const second = new TileFilters().forTile(features).filter(styleLayer as any, 10);
+    const second = new TileFilters().createTilePass(features).filter(styleLayer as any, 10);
     expect(second).toEqual([...first, added]);
   });
 
   test('reads properties edited before the pass', () => {
     const features = ROADS.map(road => ({...road, properties: {...road.properties}}));
-    const pass = new TileFilters().forTile(features);
+    const pass = new TileFilters().createTilePass(features);
     const styleLayer = {id: 'a', type: 'line', 'source-layer': 'roads', filter: ['==', 'class', 'primary']};
     features[2].properties.class = 'primary';
     expect(pass.filter(styleLayer as any, 10)).toEqual([features[0], features[1], features[2], features[3]]);
