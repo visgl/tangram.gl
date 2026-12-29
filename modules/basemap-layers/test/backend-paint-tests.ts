@@ -208,6 +208,10 @@ export type RenderView = {
   viewState?: Record<string, unknown>;
   /** The device pixels per CSS pixel: 1 by default. */
   pixelRatio?: number;
+  /** Replaces the layers of the last frame in the same Deck, with its view and view state. */
+  update?: boolean;
+  /** Reads the Deck of the stable frame, for example to pick. */
+  inspect?: (deck: Deck<any>) => void | Promise<void>;
 };
 
 /** The state that the clean-up of one backend paint test reads. */
@@ -259,6 +263,8 @@ export async function finishBackendTest({
 export function createBackendRenderer({deviceType, adapters, saveFrame}: BackendPaintTestOptions) {
   let deck: Deck<any> | null = null;
   let canvas: HTMLCanvasElement | null = null;
+  let frames = 0;
+  let capture: ((image: string) => void) | null = null;
   let lastFrame: string | null = null;
   let errors: string[] = [];
 
@@ -285,48 +291,8 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
 
   const wait = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
 
-  /**
-   * Renders layers on a white page and returns the first stable frame after they load and, on
-   * WebGPU, after their pipelines compile. The layers of an earlier call are released.
-   */
-  return async function render(
-    layers: unknown[],
-    {
-      view = new OrthographicView({id: 'flat'}),
-      viewState = {target: [0, 0, 0], zoom: 0},
-      pixelRatio = 1
-    }: RenderView = {}
-  ): Promise<ImageData> {
-    release();
-    canvas = document.createElement('canvas');
-    canvas.style.cssText = `position: absolute; left: 0; top: 0; width: ${SIZE}px; height: ${SIZE}px;`;
-    document.body.append(canvas);
-    let frames = 0;
-    let capture: ((image: string) => void) | null = null;
-    const target = canvas;
-    deck = new Deck({
-      canvas,
-      width: SIZE,
-      height: SIZE,
-      useDevicePixels: pixelRatio,
-      deviceProps: {type: deviceType, adapters, webgl: {preserveDrawingBuffer: true}} as any,
-      onDeviceInitialized: device => expect(device.type).toBe(deviceType),
-      views: view,
-      initialViewState: viewState as any,
-      layers: layers as any,
-      onError: error => {
-        errors.push(String(error?.message ?? error));
-      },
-      onAfterRender: () => {
-        frames++;
-        if (capture) {
-          const resolve = capture;
-          capture = null;
-          resolve(target.toDataURL('image/png'));
-        }
-      }
-    });
-    const current = deck;
+  /** Waits until the layers of `current` are loaded and drawn, and returns the frame. */
+  async function getStableFrame(current: Deck<any>): Promise<ImageData> {
     const start = performance.now();
     const isSettled = () => {
       const drawn = ((current as any).layerManager?.getLayers() ?? []) as Layer[];
@@ -375,6 +341,62 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
     context.drawImage(bitmap, 0, 0);
     bitmap.close();
     return context.getImageData(0, 0, copy.width, copy.height);
+  }
+
+  /**
+   * Renders layers on a white page and returns the first stable frame after they load and, on
+   * WebGPU, after their pipelines compile. The layers of an earlier call are released, or with
+   * `update` replaced in the same Deck, as an application changes its layers.
+   */
+  return async function render(
+    layers: unknown[],
+    {
+      view = new OrthographicView({id: 'flat'}),
+      viewState = {target: [0, 0, 0], zoom: 0},
+      pixelRatio = 1,
+      update = false,
+      inspect
+    }: RenderView = {}
+  ): Promise<ImageData> {
+    if (update && deck) {
+      frames = 0;
+      deck.setProps({layers: layers as any});
+      const updated = await getStableFrame(deck);
+      await inspect?.(deck);
+      return updated;
+    }
+    release();
+    canvas = document.createElement('canvas');
+    canvas.style.cssText = `position: absolute; left: 0; top: 0; width: ${SIZE}px; height: ${SIZE}px;`;
+    document.body.append(canvas);
+    frames = 0;
+    capture = null;
+    const target = canvas;
+    deck = new Deck({
+      canvas,
+      width: SIZE,
+      height: SIZE,
+      useDevicePixels: pixelRatio,
+      deviceProps: {type: deviceType, adapters, webgl: {preserveDrawingBuffer: true}} as any,
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType),
+      views: view,
+      initialViewState: viewState as any,
+      layers: layers as any,
+      onError: error => {
+        errors.push(String(error?.message ?? error));
+      },
+      onAfterRender: () => {
+        frames++;
+        if (capture) {
+          const resolve = capture;
+          capture = null;
+          resolve(target.toDataURL('image/png'));
+        }
+      }
+    });
+    const image = await getStableFrame(deck);
+    await inspect?.(deck);
+    return image;
   };
 }
 

@@ -39,6 +39,14 @@ All notable changes to the Tangram layers packages are documented here.
 - Add the `stableLineLabels` prop to `BasemapLayer`. With `true`, labels along
   lines keep their places at the zooms past the last zoom of the source, and new
   labels appear between them. Before, each integer zoom moved them.
+- Draw an SDF image of a `fill-pattern` in the `fill-color` of `BasemapLayer`, as
+  in MapLibre. Before, the fill showed the colors of the image.
+- Draw the outline of a `BasemapLayer` fill with its `fill-pattern` when the style
+  has no `fill-outline-color`, as MapLibre does. Before, such a fill had no outline.
+- Draw the outline of a translucent `BasemapLayer` fill in one color where it
+  crosses the edge of a tile on a map. Before, two tiles drew the pixels there.
+- Draw the outline of a `BasemapLayer` fill over a deck.gl layer on the ground in a
+  pitched view. Before, the ground hid a part of the outline.
 - Start `@tangram.gl/tangram-renderer` and `@tangram.gl/tangram-layers` in
   webpack applications. Before, the page stopped with
   "`__filename is not defined`". The workers of `@tangram.gl/basemap-layers`

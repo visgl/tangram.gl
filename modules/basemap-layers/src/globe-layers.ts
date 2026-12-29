@@ -541,6 +541,8 @@ const ZOOM_PAINT_OUTLINED_FILL_SUBLAYER_PROPS = {...FILL_OUTLINE_SUBLAYER_PROPS,
 
 /** `fill-pattern` and `fill-translate`, shared by every fill that sets them. */
 const FILL_PATTERN_EXTENSION = new FillPatternExtension();
+/** The `fill-pattern` of a fill without `fill-outline-color`, whose outline draws the pattern too. */
+const OUTLINED_FILL_PATTERN_EXTENSION = new FillPatternExtension({outline: true});
 /**
  * An extrusion's pattern, without the cross-fade: its walls already use 16 vertex attributes, as
  * many as WebGL 2 guarantees.
@@ -2668,6 +2670,8 @@ function updatePathPositions(
  */
 class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   drawsLineStrings?: boolean;
+  /** Whether a fill layer draws, whose outlines are those of the rings that it fills. */
+  isFill?: boolean;
   mapFill?: boolean;
   /** Keep the tile and its implicit outline together for picking only. */
   mapFillPickOnly?: boolean;
@@ -2754,8 +2758,8 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
 
   /**
    * A fill draws and outlines at most `MAX_FILL_RINGS` rings of each polygon (see
-   * `getFillRings`). The features and the picked objects keep all rings, and a line layer
-   * outlines all of them.
+   * `getFillRings`), also in a sublayer that draws only its outlines. The features and the picked
+   * objects keep all rings, and a line layer outlines all of them.
    *
    * A flat fill whose polygons a worker has triangulated (see `triangulateTileFills`) draws the
    * worker's triangles, and deck.gl does not run earcut. In a projected view, the worker's
@@ -2780,7 +2784,7 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     if (dataChanged) {
       layerProps.polygons.getPolygon = getFillPolygon;
       const outline = layerProps.polygonsOutline;
-      if (this.props.filled && outline?.data) {
+      if (this.props.isFill && outline?.data) {
         const data = getFillOutlineRows(outline.data, layerProps.polygons.data);
         if (data !== outline.data) {
           outline.data = data;
@@ -3301,41 +3305,47 @@ function createStyledVectorSubLayer({
       // A sublayer per run of consecutive fills whose images are in one sprite atlas, so that the
       // runs keep the fills' order (`fill-sort-key`) across atlases.
       const runs = getPatternRuns(features, groups);
-      // Features whose image is missing draw no fill, but keep their outline, as in MapLibre.
-      const outlined = hasOutlineColor(styleLayer);
-      const unpatterned = outlined ? getFeaturesWithoutPattern(features, groups) : [];
-      // MapLibre GL JS draws all fills of a layer, then all of its outlines (`drawFillAndOutline`).
-      // A sublayer draws its fills before its outlines; with more than one sublayer, the runs draw
-      // their fills only, and one last sublayer draws the outlines of all features in their order.
-      const separateOutline = outlined && (runs.length > 1 || unpatterned.length > 0);
-      const layers = runs.map(run => {
-        const style = getGeometryStyle({
+      const styles = runs.map(run =>
+        getGeometryStyle({
           styleLayer,
           features: run.features,
           zoom,
           depthTested,
           pattern: run.group,
           featureState
-        });
-        return createGeometrySubLayer({
-          props,
-          styles: [separateOutline ? {...style, drawsLines: false} : style],
-          mode,
-          idSuffix: runs.length > 1 ? `-pattern-${run.key}` : ''
-        });
-      });
-      if (separateOutline) {
-        // Without a pattern, the style draws no fill, only the outline.
-        layers.push(
-          createGeometrySubLayer({
-            props,
-            styles: [getGeometryStyle({styleLayer, features, zoom, depthTested, featureState})],
-            mode,
-            idSuffix: '-outline'
-          })
-        );
+        })
+      );
+      // deck.gl keeps a sublayer while its id stays the same, and initializes the attributes of an
+      // extension only on a new one. So the id names the run, and what draws its outline: an edit
+      // that adds or removes `fill-pattern` or `fill-outline-color` makes new sublayers.
+      const createSubLayer = (style: GeometryStyle, idSuffix: string) =>
+        createGeometrySubLayer({props, styles: [style], mode, idSuffix});
+      // Features whose image is missing draw no fill, but keep an outline in `fill-outline-color`, as
+      // in MapLibre.
+      const outlined = hasOutlineColor(styleLayer);
+      const unpatterned = outlined ? getFeaturesWithoutPattern(features, groups) : [];
+      if (runs.length === 1 && unpatterned.length === 0) {
+        return createSubLayer(styles[0], `-pattern-${runs[0].key}${outlined ? '-outline-color' : ''}`);
       }
-      return layers;
+      // MapLibre GL JS draws all fills of a layer, then all of its outlines (`drawFillAndOutline`).
+      // A sublayer draws its fills before its outlines; with more than one sublayer, the runs draw
+      // their fills only. The outlines follow: in `fill-outline-color`, one sublayer draws those of
+      // all features in their order; without it, a sublayer per run draws them with its images.
+      const fills = runs.map(({key}, index) =>
+        createSubLayer({...styles[index], drawsLines: false}, `-pattern-${key}`)
+      );
+      const outlines = outlined
+        ? // Without a pattern, the style draws no fill, only the outline.
+          [
+            createSubLayer(
+              getGeometryStyle({styleLayer, features, zoom, depthTested, featureState}),
+              '-outline'
+            )
+          ]
+        : runs.map(({key}, index) =>
+            createSubLayer({...styles[index], drawsFill: false}, `-pattern-${key}-outline`)
+          );
+      return [...fills, ...outlines];
     }
   }
 
@@ -4309,7 +4319,9 @@ function getFillStyleProps(
   return {
     extensions: [
       ...(extensions || []),
-      ...(pattern ? [FILL_PATTERN_EXTENSION] : []),
+      ...(pattern
+        ? [hasOutlineColor(styleLayer) ? FILL_PATTERN_EXTENSION : OUTLINED_FILL_PATTERN_EXTENSION]
+        : []),
       ...(hasTranslate ? [FILL_TRANSLATE_EXTENSION] : [])
     ],
     ...(pattern ? getFillPatternProps(pattern, zoom) : {}),
@@ -4404,11 +4416,15 @@ function getGeometryPaintProperties(styleLayer: BasemapStyleLayer) {
   return {lineWidth, lineColor, fillColor};
 }
 
-/** Whether the fill draws an antialiasing outline at the evaluated style zoom. */
-function shouldDrawFillOutline(styleLayer: BasemapStyleLayer, antialias: unknown) {
+/**
+ * Whether the fill draws an antialiasing outline at the evaluated style zoom: in
+ * `fill-outline-color` or, without it, as the fill, in `fill-color` or with its `pattern`.
+ */
+function shouldDrawFillOutline(styleLayer: BasemapStyleLayer, antialias: unknown, pattern?: FillPatternGroup) {
+  const drawsFill = styleLayer.paint?.['fill-pattern'] === undefined || pattern !== undefined;
   return (
     styleLayer.type === 'fill' &&
-    (hasOutlineColor(styleLayer) || styleLayer.paint?.['fill-pattern'] === undefined) &&
+    (hasOutlineColor(styleLayer) || drawsFill) &&
     antialias !== false
   );
 }
@@ -4424,29 +4440,34 @@ function getGeometryPaint(
   const accessor = <T>(property: PaintProperty<T>) =>
     getStyleAccessor(styleLayer, property.names, zoom, property.combine, featureState);
 
-  // A `fill-pattern` disables `fill-color`: the image supplies the colors and `fill-opacity` the
-  // opacity. Without its images (sprites loading, or missing) the fill draws nothing rather than its
-  // color or the default black.
+  // A `fill-pattern` disables `fill-color`, except for SDF images: the image supplies the colors and
+  // `fill-opacity` the opacity. Without its images (sprites loading, or missing) the fill draws
+  // nothing rather than its color or the default black.
   const hasFillPattern = styleLayer.type === 'fill' && styleLayer.paint?.['fill-pattern'] !== undefined;
+  // MapLibre leaves out a fill with a constant opacity of 0, whatever its colors are.
+  const isInvisible =
+    hasFillPattern &&
+    accessor({names: ['fill-opacity'], combine: ([opacity]) => Number(opacity ?? 1)}).value === 0;
   const fillColor = hasFillPattern
-    ? pattern
+    ? pattern && !isInvisible
       ? accessor({
-          names: ['fill-opacity'],
-          combine: ([opacity]) => withOpacity([255, 255, 255, 1], opacity ?? 1)
+          names: pattern.sdf ? ['fill-opacity', 'fill-color'] : ['fill-opacity'],
+          combine: ([opacity, color]) =>
+            withOpacity(pattern.sdf ? (color ?? DEFAULT_FILL_COLOR) : [255, 255, 255, 1], opacity ?? 1)
         })
       : {value: TRANSPARENT_COLOR}
     : accessor(properties.fillColor);
   // MapLibre draws a fill's outline only with `fill-antialias`, in `fill-outline-color` or, without
   // it, in `fill-color`. That outline is more than antialiasing: it closes the cracks between
   // polygons that meet at an edge, and it draws a polygon narrower than a pixel, such as a river at
-  // a low zoom, as a line. MapLibre draws the outline of a patterned fill with the pattern: here,
-  // such a fill has no outline, unless the style sets an explicit outline color.
+  // a low zoom, as a line. The outline of a patterned fill draws the pattern.
   const antialias = getCompiledStyleProperty(styleLayer, 'fill-antialias')?.evaluate(getZoomBucket(zoom));
-  const hasOutline = shouldDrawFillOutline(styleLayer, antialias);
+  const hasOutline = shouldDrawFillOutline(styleLayer, antialias, pattern);
+  const hasPatternOutline = hasFillPattern && !hasOutlineColor(styleLayer);
   // A fill's outline is MapLibre's 1 pixel antialiasing line.
   return {
     fillColor,
-    lineColor: accessor(properties.lineColor),
+    lineColor: isInvisible || hasPatternOutline ? fillColor : accessor(properties.lineColor),
     lineWidth: properties.lineWidth ? accessor(properties.lineWidth) : {value: hasOutline ? 1 : 0},
     hasOutline
   };
@@ -5181,6 +5202,7 @@ function createGeometrySubLayer({
       ? {mapFill: true} : {}),
     // A fill's line strings draw only as its 1 pixel outline.
     drawsLineStrings: drawsLines,
+    isFill,
     getFillColor: isFill ? (fillColor.value as any) : [0, 0, 0, 0],
     getLineColor: lineColor.value as any,
     getLineWidth: lineWidth.value as any,

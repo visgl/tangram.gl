@@ -33,6 +33,13 @@ export type FillPatternGroup = {
   getPixelRatio: number | ((feature: StyleFeature) => number);
   /** The names of the group's images, sorted. */
   names: string[];
+  /**
+   * Whether the images are distance fields (`sdf: true` in the sprite index), which `fill-color`
+   * colors: only for `fill-pattern`, as in MapLibre GL JS. A layer should not mix such images with
+   * others. Where it does, all images are drawn as the first one: here the first image of the group
+   * at this zoom, and in MapLibre GL JS, which warns about it, the first one that the tile requests.
+   */
+  sdf: boolean;
   /** The group's pattern atlas, made on first use and released with the group. */
   patternAtlas?: PatternAtlas;
   /**
@@ -133,6 +140,7 @@ export function getFillPatternGroups(
   }
   const patternZoom = Math.floor(zoom);
   const imageNames = getSpriteImageNames(spriteAtlases);
+  const isSdf = ({entry}: ResolvedSpriteIcon) => propertyName === 'fill-pattern' && entry.mask;
   const resolveAt = (evaluationZoom: number, feature?: StyleFeature): ResolvedSpriteIcon | null => {
     const value = property.evaluate(evaluationZoom, feature, imageNames);
     const name = value === null || value === undefined ? '' : String(value);
@@ -183,6 +191,7 @@ export function getFillPatternGroups(
         getFillPattern: icon.name,
         getPixelRatio: icon.entry.pixelRatio,
         names: [...new Set([icon.name, zoomIn.name, zoomOut.name])].sort(),
+        sdf: isSdf(icon),
         getFillPatternFade: {
           zoomIn: zoomIn.name,
           zoomOut: zoomOut.name,
@@ -235,6 +244,7 @@ export function getFillPatternGroups(
         getFillPattern: feature => getIcons(feature).to.name,
         getPixelRatio: feature => getIcons(feature).to.entry.pixelRatio,
         names: [],
+        sdf: isSdf(icon),
         getFillPatternFade: {
           zoomIn: feature => getIcons(feature).zoomIn.name,
           zoomOut: feature => getIcons(feature).zoomOut.name,
@@ -576,7 +586,7 @@ export function getFeaturesWithoutPattern(features: any[], groups: FillPatternGr
  * at its CSS-pixel size at the integer zoom, as MapLibre GL JS sizes patterns. Between integer
  * zooms the pattern scales with the map, and it steps back at the next integer zoom, where
  * `FillPatternExtension` cross-fades it with the "from" images of the group. The image supplies
- * the colors, so the fill color is only the opacity.
+ * the colors, so the fill color is only the opacity. The fill color colors a distance field.
  */
 export function getFillPatternProps(group: FillPatternGroup, zoom: number) {
   const unitScale = 2 ** -Math.floor(zoom);
@@ -588,7 +598,8 @@ export function getFillPatternProps(group: FillPatternGroup, zoom: number) {
   return {
     fillPatternAtlas: image,
     fillPatternMapping: mapping,
-    fillPatternMask: false,
+    fillPatternMask: group.sdf,
+    fillPatternSdf: group.sdf,
     // Sampled without mipmaps, as in MapLibre GL JS: a mipmap level would blend the atlas's
     // images, and an image's own quadrants. Patterns minify only where a sprite's pixel ratio
     // exceeds the screen's.

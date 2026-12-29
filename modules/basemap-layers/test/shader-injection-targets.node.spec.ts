@@ -17,7 +17,9 @@ import {VERSION} from '@deck.gl/core';
 import type {LayerExtension} from '@deck.gl/core';
 import {
   CollisionFilterExtension,
+  DataFilterExtension,
   FillStyleExtension,
+  MaskExtension,
   PathStyleExtension
 } from '@deck.gl/extensions';
 import {
@@ -598,6 +600,63 @@ describe('shader injection targets in the installed deck.gl', () => {
         "FillPatternExtension's globe pattern must run after FillStyleExtension"
       ).toBeLessThan(body.indexOf('globePattern_'));
     });
+  });
+
+  test('FillPatternExtension: the variables of an image only', () => {
+    const extension = new FillPatternExtension({outline: true});
+    for (const [Layer, props, coordinates] of [
+      [SolidPolygonLayer, {getPolygon: (d: any) => d.polygon}, 'fill_uv'],
+      // The outline sends the coordinates with the perspective of its line.
+      [FillOutlineLayer, {getPath: (d: any) => d.path}, 'fill_uvOnLine']
+    ] as [any, Record<string, unknown>, string][]) {
+      for (const {vs, fs} of getModelShaders(Layer, {...props, extensions: [extension]}, extension)) {
+        for (const shader of [vs, fs]) {
+          const variables = shader.match(/^\s*(?:flat )?(?:in|out) \w+ fill_\w+;$/gm) ?? [];
+          const names = variables.map(variable => variable.match(/(\w+);$/)![1]).sort();
+          expect(names).toEqual(['fill_patternBounds', 'fill_patternPlacement', coordinates]);
+        }
+      }
+    }
+  });
+
+  test('FillPatternExtension: its place among the extensions of an application', () => {
+    const pattern = new FillPatternExtension({outline: true});
+    const mask = new MaskExtension();
+    const filter = new DataFilterExtension({filterSize: 1});
+    for (const [Layer, props] of [
+      [SolidPolygonLayer, {getPolygon: (d: any) => d.polygon}],
+      [FillOutlineLayer, {getPath: (d: any) => d.path}]
+    ] as [any, Record<string, unknown>][]) {
+      // The extensions of the basemap come first, those of a style layer last.
+      for (const extensions of [
+        [mask, filter, pattern],
+        [pattern, filter, mask]
+      ]) {
+        for (const {fs} of getModelShaders(Layer, {...props, extensions})) {
+          // Derivatives are not defined next to a fragment that is already discarded. deck.gl reads
+          // those of `fill_uv` after that, for the level of the mipmap: a pattern atlas has one level.
+          const {start, end} = getMainBody(fs)!;
+          const main = fs.slice(start, end);
+          const discarded = main.indexOf('discard');
+          expect(discarded).toBeGreaterThan(0);
+          for (const derivative of ['dFdy(', 'fillFade_getCoverage(']) {
+            expect(main.lastIndexOf(derivative), derivative).toBeGreaterThan(0);
+            expect(main.lastIndexOf(derivative), derivative).toBeLessThan(discarded);
+          }
+          // No other extension changes the color between the three parts of the pattern.
+          const color = getHookBody(fs, 'DECKGL_FILTER_COLOR');
+          const filtered = color.indexOf('dataFilter_value');
+          const parts = ['fillFade_baseColor = color', 'fill_uv', 'fillFade_toCoverage'].map(part =>
+            color.indexOf(part)
+          );
+          expect(filtered).toBeGreaterThanOrEqual(0);
+          expect(Math.min(...parts)).toBeGreaterThanOrEqual(0);
+          expect(parts).toEqual([...parts].sort((a, b) => a - b));
+          expect(filtered < parts[0]).toBe(extensions[0] === mask);
+          expect(filtered < parts[0] || filtered > parts[2]).toBe(true);
+        }
+      }
+    }
   });
 
   test('FillExtrusionLightingExtension: main and DECKGL_FILTER_COLOR of extruded SolidPolygonLayer', () => {

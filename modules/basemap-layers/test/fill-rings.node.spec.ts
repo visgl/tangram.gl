@@ -153,6 +153,16 @@ describe('a fill of a polygon with many holes', () => {
     }
   });
 
+  test('outlines the kept rings only, also where no fill draws', () => {
+    // A patterned fill whose images are in two sprites draws its outlines in sublayers of their own.
+    const sublayers = initializeFill([feature], {
+      ...FILL,
+      paint: {'fill-color': 'rgba(0, 0, 0, 0)', 'fill-outline-color': '#0f0'}
+    });
+    expect(sublayers['polygons-fill']).toBeUndefined();
+    expect(sublayers['polygons-stroke'].props.data).toHaveLength(MAX_FILL_RINGS);
+  });
+
   test('keeps all rings of the feature, and of a line layer', () => {
     const outline = initializeFill([feature], LINE)['polygons-stroke'];
     expect(feature.geometry.coordinates).toBe(rings);

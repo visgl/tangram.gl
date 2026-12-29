@@ -135,14 +135,18 @@ describe('fill-sort-key', () => {
       area({image: 'dots', key: 1})
     ];
     const layers = render([fill('areas', {'fill-pattern': ['get', 'image']}, SORT_KEY)], features);
-    expect(
-      layers.map(layer => layer.props.data.map((feature: any) => feature.properties.key))
-    ).toEqual([[1], [2], [3]]);
-    expect(layers.map(layer => layer.props.fillPatternAtlas)).toEqual([
-      SPRITES[0].image,
-      SPRITES[1].image,
-      SPRITES[0].image
-    ]);
-    expect(new Set(layers.map(layer => layer.id)).size).toBe(3);
+    expect(new Set(layers.map(layer => layer.id)).size).toBe(6);
+    // The fills of all runs, then their outlines.
+    expect(layers.map(layer => layer.props.filled)).toEqual([true, true, true, false, false, false]);
+    for (const runs of [layers.slice(0, 3), layers.slice(3)]) {
+      expect(
+        runs.map(layer => layer.props.data.map((feature: any) => feature.properties.key))
+      ).toEqual([[1], [2], [3]]);
+      expect(runs.map(layer => layer.props.fillPatternAtlas)).toEqual([
+        SPRITES[0].image,
+        SPRITES[1].image,
+        SPRITES[0].image
+      ]);
+    }
   });
 });

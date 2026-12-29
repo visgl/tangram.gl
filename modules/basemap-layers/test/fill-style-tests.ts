@@ -6,12 +6,31 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {MapView, _GlobeView as GlobeView, type View} from '@deck.gl/core';
+import {
+  MapView,
+  FirstPersonView,
+  WebMercatorViewport,
+  _GlobeView as GlobeView,
+  type View
+} from '@deck.gl/core';
+import {
+  ClipExtension,
+  DataFilterExtension,
+  MaskExtension,
+  _TerrainExtension as TerrainExtension
+} from '@deck.gl/extensions';
+import {SolidPolygonLayer} from '@deck.gl/layers';
 import {describe, expect, test} from 'vitest';
 import {getPatternAtlas} from '../src/fill-pattern';
 import {getBasemapLayers} from '../src/index';
 import type {SpriteAtlas} from '../src/sprite';
-import {type BackendPaintTestOptions, createBackendRenderer, pixel, SIZE} from './backend-paint-tests';
+import {
+  type BackendPaintTestOptions,
+  type RenderView,
+  createBackendRenderer,
+  pixel,
+  SIZE
+} from './backend-paint-tests';
 
 /**
  * The tests of `fill-pattern` and `fill-translate`, for one GPU backend. The browser suite of this
@@ -53,6 +72,24 @@ export async function createQuadrantSprite(cell: number, pixelRatio = 1): Promis
   };
 }
 
+/**
+ * A sprite with `bar`: an SDF image of 16 x 16 pixels, whose shape is its columns 4 to 11. Its color,
+ * which must not show, is green.
+ */
+export async function createSdfSprite(): Promise<SpriteAtlas> {
+  const image = new ImageData(16, 16);
+  for (let index = 0; index < 256; index++) {
+    // The alpha channel is 192 at the edge, and falls by 32 for each pixel of distance.
+    const distance = Math.abs((index % 16) + 0.5 - 8) - 4;
+    image.data.set([0, 255, 0, 192 - distance * 32], index * 4);
+  }
+  return {
+    id: 'default',
+    image: await createImageBitmap(image),
+    mapping: {bar: {x: 0, y: 0, width: 16, height: 16, mask: true, pixelRatio: 1}}
+  };
+}
+
 /** A polygon from `west` to `east` and `south` to `north`, in degrees. */
 export function box(west: number, south: number, east: number, north: number) {
   return {
@@ -80,8 +117,15 @@ export function fillTile(
   {
     zoom,
     mode = 'map',
-    spriteAtlases = []
-  }: {zoom: number; mode?: 'map' | 'globe'; spriteAtlases?: SpriteAtlas[]}
+    spriteAtlases = [],
+    props = {}
+  }: {
+    zoom: number;
+    mode?: 'map' | 'globe';
+    spriteAtlases?: SpriteAtlas[];
+    /** Props of the tile layer, such as extensions with their props. */
+    props?: Record<string, unknown>;
+  }
 ) {
   const layers = getBasemapLayers({
     idPrefix: 'test',
@@ -112,10 +156,23 @@ export function fillTile(
     highlightedObjectIndex: -1,
     highlightColor: [0, 0, 128, 128],
     wrapLongitude: false,
+    ...props,
     id: 'test-tiles-tile',
     data: features,
     tile: {index: {x: 0, y: 0, z: Math.floor(zoom)}}
   });
+}
+
+/** The number of pixels that differ by more than `tolerance` in a channel. */
+function countDifferentPixels(actual: ImageData, expected: ImageData, tolerance = 2): number {
+  let count = 0;
+  for (let i = 0; i < expected.data.length; i += 4) {
+    const isSame = [0, 1, 2, 3].every(
+      channel => Math.abs(actual.data[i + channel] - expected.data[i + channel]) <= tolerance
+    );
+    if (!isSame) count++;
+  }
+  return count;
 }
 
 const RED = [255, 0, 0];
@@ -195,12 +252,18 @@ export function defineFillStyleTests(options: BackendPaintTestOptions): void {
   const render = (
     layers: unknown,
     viewState: {zoom: number; [key: string]: number},
-    view: View = new MapView({id: 'fill-test'})
+    view: View = new MapView({id: 'fill-test'}),
+    options: Pick<RenderView, 'update' | 'inspect'> = {}
   ) =>
     draw([layers], {
       view,
-      viewState: {longitude: 0, latitude: 0, bearing: 0, pitch: 0, ...viewState}
+      viewState: {longitude: 0, latitude: 0, bearing: 0, pitch: 0, ...viewState},
+      ...options
     });
+  /** Degrees of longitude, and near the equator of latitude, per pixel at zoom 5. */
+  const DEGREES_PER_PIXEL = 360 / (512 * 2 ** 5);
+  /** Meters per pixel at the equator at zoom 5. */
+  const METERS_PER_PIXEL = 40_075_017 / (512 * 2 ** 5);
 
   describe(`${deviceType}: fill-pattern`, () => {
     test('repeats the image at its CSS-pixel size, anchored to the world', async () => {
@@ -436,6 +499,432 @@ export function defineFillStyleTests(options: BackendPaintTestOptions): void {
         {zoom: 5}
       );
       expectPatternColor(pixel(image, CENTER + 4, CENTER + 4), [255, 128, 128]);
+    });
+
+    test('an SDF image draws its shape in fill-color', async () => {
+      const paint = {'fill-pattern': 'bar', 'fill-color': ['get', 'color'], 'fill-opacity': 0.5};
+      const spriteAtlases = [await createSdfSprite()];
+      const views = [
+        ['map', new MapView({id: 'fill-sdf-map'})],
+        ['globe', new GlobeView({id: 'fill-sdf-globe', resolution: 36})]
+      ] as const;
+      for (const [mode, view] of views) {
+        const features = [
+          {...box(-20, 0, 20, 20), properties: {color: 'rgb(255, 0, 0)'}},
+          {...box(-20, -20, 20, 0), properties: {color: 'rgb(0, 0, 255)'}}
+        ];
+        const layers = fillTile(paint, features, {zoom: 5, mode, spriteAtlases});
+        const image = await render(layers, {zoom: 5}, view);
+        for (const [y, color] of [
+          [CENTER - 20, [255, 128, 128]],
+          [CENTER + 20, [128, 128, 255]]
+        ] as const) {
+          for (const repeat of [-2, 0, 1]) {
+            const x = CENTER + repeat * 16;
+            // The edge of the shape is one pixel wide at most.
+            for (const column of [5, 8, 10]) {
+              expectPatternColor(pixel(image, x + column, y), color as any);
+            }
+            for (const column of [2, 14]) {
+              expectPatternColor(pixel(image, x + column, y), WHITE);
+            }
+          }
+        }
+      }
+    });
+
+    test('draws the outline with the image, without fill-outline-color', async () => {
+      const spriteAtlases = [await createQuadrantSprite(8)];
+      // Each edge is 0.45 px from the centers of the pixels next to it that the fill does not cover:
+      // none of their samples, on a multisampled canvas.
+      const [west, south, east, north] = [-39.05, -27.05, 36.05, 28.05].map(
+        pixels => pixels * DEGREES_PER_PIXEL
+      );
+      const features = [box(west, south, east, north)];
+      // The outline fades with the distance as in MapLibre GL JS.
+      const coverage = 1 - (3 * 0.45 ** 2 - 2 * 0.45 ** 3);
+      for (const opacity of [1, 0.5]) {
+        const paint = {'fill-pattern': 'quadrants', 'fill-opacity': opacity};
+        const image = await render(fillTile(paint, features, {zoom: 5, spriteAtlases}), {zoom: 5});
+        for (const [x, y, color] of [
+          [36, 4, RED],
+          [36, 12, GREEN],
+          [-40, 4, BLUE],
+          [4, -29, RED],
+          [12, -29, BLUE],
+          [4, 27, GREEN],
+          [12, 27, BLACK]
+        ] as const) {
+          const alpha = opacity * coverage;
+          const expected = color.map(channel => 255 + (channel - 255) * alpha);
+          // The outline is drawn 1/32 px to the right (see `FILL_OUTLINE_NUDGE`).
+          expectPatternColor(pixel(image, CENTER + x, CENTER + y), expected, 14);
+        }
+      }
+    });
+
+    test('draws the outline with the image at its place, also next to the ends of an edge', async () => {
+      const spriteAtlases = [await createQuadrantSprite(8)];
+      // As above, the edges are 0.45 px from the pixels. The image changes its color 2.05 px from each
+      // end of the north and of the west edge: a pixel before that is not on the outline of another
+      // edge.
+      const [west, south, east, north] = [5.95, -18.05, 34.05, 26.05].map(
+        pixels => pixels * DEGREES_PER_PIXEL
+      );
+      const layers = fillTile({'fill-pattern': 'quadrants'}, [box(west, south, east, north)], {
+        zoom: 5,
+        spriteAtlases
+      });
+      const image = await render(layers, {zoom: 5});
+      const coverage = 1 - (3 * 0.45 ** 2 - 2 * 0.45 ** 3);
+      for (const [x, y, color] of [
+        [7, -27, RED],
+        [8, -27, BLUE],
+        [31, -27, BLUE],
+        [32, -27, RED],
+        [5, -25, RED],
+        [5, -24, GREEN],
+        [5, 15, GREEN],
+        [5, 16, RED]
+      ] as const) {
+        const expected = color.map(channel => 255 + (channel - 255) * coverage);
+        // Software renderers place the outline a little less exactly.
+        expectPatternColor(pixel(image, CENTER + x, CENTER + y), expected, 24);
+      }
+    });
+
+    test('draws what a style edit adds to a living layer', async () => {
+      const spriteAtlases = [await createQuadrantSprite(8)];
+      const colored = {'fill-color': '#ff00ff'};
+      const patterned = {'fill-pattern': 'quadrants'};
+      const outlined = {'fill-pattern': 'quadrants', 'fill-outline-color': '#ff00ff'};
+      const features = [box(-1, -1, 1, 1)];
+      const layersOf = (paint: Record<string, unknown>) =>
+        fillTile(paint, features, {zoom: 5, spriteAtlases});
+      const fresh = new Map<object, ImageData>();
+      for (const paint of [colored, patterned, outlined]) {
+        fresh.set(paint, await render(layersOf(paint), {zoom: 5}));
+      }
+      expect(countDifferentPixels(fresh.get(colored)!, fresh.get(patterned)!)).toBeGreaterThan(1000);
+      expect(countDifferentPixels(fresh.get(patterned)!, fresh.get(outlined)!)).toBeGreaterThan(100);
+      const edits = [colored, patterned, outlined, patterned, colored, outlined, colored];
+      for (const [index, paint] of edits.entries()) {
+        const image = await render(layersOf(paint), {zoom: 5}, undefined, {update: index > 0});
+        expect(countDifferentPixels(image, fresh.get(paint)!), `after edit ${index}`).toBe(0);
+      }
+    });
+
+    test('keeps the fade of a filter of the application, also on an SDF image', async () => {
+      // A value of 0.5 is in the middle of the filter's soft edge.
+      const props = {
+        extensions: [new DataFilterExtension({filterSize: 1})],
+        getFilterValue: () => 0.5,
+        filterRange: [0, 2],
+        filterSoftRange: [1, 2]
+      };
+      const paint = {'fill-pattern': 'bar', 'fill-color': '#000000'};
+      const spriteAtlases = [await createSdfSprite()];
+      const image = await render(fillTile(paint, WORLD, {zoom: 5, spriteAtlases, props}), {zoom: 5});
+      for (const column of [5, 8, 10]) {
+        expectPatternColor(pixel(image, CENTER + column, CENTER), [128, 128, 128]);
+      }
+      expectPatternColor(pixel(image, CENTER + 14, CENTER), WHITE);
+    });
+
+    test('the outline is picked with its position', async () => {
+      const spriteAtlases = [await createQuadrantSprite(8)];
+      const north = 28.05 * DEGREES_PER_PIXEL;
+      const layers = fillTile({'fill-pattern': 'quadrants'}, [box(-1, -1, 1, north)], {
+        zoom: 5,
+        spriteAtlases,
+        props: {pickable: true}
+      });
+      // The outline and the fill two pixels below it.
+      const picked: any[] = [];
+      const inspect = async (deck: any) => {
+        for (const y of [CENTER - 29, CENTER - 27]) {
+          picked.push(await deck.pickObjectAsync({x: CENTER + 10, y, unproject3D: true}));
+        }
+      };
+      await render(layers, {zoom: 5}, undefined, {inspect});
+      expect(picked.map(info => info?.sourceLayer?.id.replace(/^.*-polygons/, 'polygons'))).toEqual([
+        'polygons-stroke',
+        'polygons-fill'
+      ]);
+      const [outline, fill] = picked.map(info => info.coordinate);
+      for (const [index, value] of [10, 28].entries()) {
+        const distance = Math.abs(outline[index] - (value + 0.5) * DEGREES_PER_PIXEL);
+        expect(distance / DEGREES_PER_PIXEL, `pixels on axis ${index}`).toBeLessThan(1);
+      }
+      // WebGPU adds the depth bias of the layer to both.
+      expect(Math.abs(outline[2] - fill[2]) / METERS_PER_PIXEL, 'height').toBeLessThan(0.004);
+    });
+
+    // The segments of the second outline are a hundredth of a pixel long. The third outline goes around the
+    // camera, and to the last row of pixels before the far plane.
+    test.each([
+      [24, 10, 60],
+      [6000, 10, 60],
+      [24, 1500, 85]
+    ])('an outline of %s segments with a radius of %s pixels draws over the ground at pitch %s', async (count, radius, pitch) => {
+      const ring = Array.from({length: count}, (_, index) => {
+        const angle = (index / count) * 2 * Math.PI;
+        return [Math.cos(angle), Math.sin(angle)].map(value => value * radius * DEGREES_PER_PIXEL);
+      });
+      const circle = {
+        type: 'Feature',
+        properties: {},
+        geometry: {type: 'Polygon', coordinates: [[...ring, ring[0]]]}
+      };
+      const paint = {'fill-color': 'transparent', 'fill-outline-color': '#000000'};
+      const outline = () => fillTile(paint, [circle], {zoom: 5});
+      const camera = {zoom: 5, pitch, bearing: 30};
+      let isSoftware = false;
+      const inspect = (deck: any) => {
+        isSoftware = deck.device.info.gpuType === 'cpu';
+      };
+      const alone = await render(outline(), camera, undefined, {inspect});
+      const reds = Array.from({length: SIZE ** 2}, (_, index) => alone.data[index * 4]);
+      expect(reds.filter(red => red < 128).length, 'pixels of the outline').toBeGreaterThan(20);
+      // A software renderer rounds the place of each vertex to a sixteenth of a pixel: there, the ground is
+      // an eighth of a pixel lower.
+      const height = isSoftware ? -METERS_PER_PIXEL / 8 : 0;
+      const ground = new SolidPolygonLayer({
+        id: 'ground',
+        data: [box(-170, -85, 170, 85).geometry.coordinates[0].map(vertex => [...vertex, height])],
+        getPolygon: (d: any) => d,
+        getFillColor: [255, 255, 255],
+        parameters: {depthWriteEnabled: true, depthCompare: 'less-equal', depthBias: 0}
+      });
+      const image = await render([ground, ...outline()], camera);
+      expect(countDifferentPixels(image, alone)).toBe(0);
+    });
+
+    /** The degrees of a distance next to longitude and latitude 0. */
+    const toDegrees = (meters: number) => (meters / 40_075_017) * 360;
+    /** The position of a point in meters: to the east, to the north, and up. */
+    const toPosition = ([x, y, z = 0]: number[]) => [toDegrees(x), toDegrees(y), z];
+    /** A polygon whose points are in meters (see `toPosition`). */
+    const createPolygon = (ring: number[][]) => ({
+      type: 'Feature',
+      properties: {},
+      geometry: {type: 'Polygon', coordinates: [[...ring, ring[0]].map(toPosition)]}
+    });
+    const OUTLINE_PAINT = {'fill-color': 'transparent', 'fill-outline-color': '#000000'};
+
+    /**
+     * Draws the outline of a polygon (see `createPolygon`) behind a white wall, 20 meters high, to a
+     * distance of 1,000 meters. Returns the columns with an outline.
+     */
+    const getOutlineColumns = async (ring: number[][], wallDistance: number, cameraHeight = 10, near = 0.1) => {
+      const [south, north] = [wallDistance, wallDistance + 10];
+      const wall = new SolidPolygonLayer({
+        id: 'wall',
+        data: [[[-100, south], [100, south], [100, north], [-100, north]].map(toPosition)],
+        getPolygon: (d: any) => d,
+        getFillColor: [255, 255, 255],
+        extruded: true,
+        getElevation: 20,
+        material: false
+      });
+      const image = await draw([wall, fillTile(OUTLINE_PAINT, [createPolygon(ring)], {zoom: 15})], {
+        view: new FirstPersonView({id: 'walk', near, far: 1000}),
+        viewState: {longitude: 0, latitude: 0, position: [0, 0, cameraHeight], bearing: 0, pitch: 0}
+      });
+      const rows = Array.from({length: SIZE}, (_, y) => y);
+      return rows.filter(x => rows.some(y => pixel(image, x, y)[0] < 128));
+    };
+
+    // The raised lines are in the first row below the horizon. In its pixels, the planes of their polygons
+    // are 1,330 meters away, behind the far plane, or 330 meters, in front of the walls.
+    test.each([
+      [0, 300, 250],
+      [2, 900, 500],
+      [8, 900, 500],
+      [8, 900, 800]
+    ])('an outline at a height of %s and a distance of %s meters is behind a wall at %s meters', async (height, distance, wallDistance) => {
+      // Only the northern line is in the view.
+      const ring = [[-5000, -100], [5000, -100], [5000, distance], [-5000, distance]];
+      const actual = await getOutlineColumns(ring.map(corner => [...corner, height]), wallDistance);
+      const focalLength = SIZE / 2 / Math.tan((75 / 2) * (Math.PI / 180));
+      const wallReach = (100 / wallDistance) * focalLength;
+      // How far each column is past the wall. The wall can cover a part of the pixels at its ends.
+      const getDistance = (x: number) => Math.abs(x + 0.5 - CENTER) - wallReach;
+      const columns = Array.from({length: SIZE}, (_, x) => x).filter(x => Math.abs(getDistance(x)) > 1);
+      expect(actual.filter(x => columns.includes(x))).toEqual(columns.filter(x => getDistance(x) > 0));
+    });
+
+    test.each([
+      // The wall covers the whole view.
+      ['with a slope is behind a wall', [[0.6, 100, 10.1], [1.6, 100, 0], [5, 100, 0]], 50, 10],
+      // The first line is a third of a pixel long, and the center of its pixel is a fifth of a pixel past it.
+      ['away from the camera is behind a wall', [[0.84, 100, 9.4], [2.52, 200, 8.8], [5, 200, 0]], 90, 10],
+      // The ground at the centers of the pixels that the southern line draws is 890 meters away.
+      ['behind the far plane does not draw', [[-500, 1100], [500, 1100], [500, 1500], [-500, 1500]], 2000, 16],
+      // The ground at the centers of the pixels that the northern line draws is 11.1 meters away.
+      ['before the near plane does not draw', [[-50, 5], [50, 5], [50, 10.6], [-50, 10.6]], 2000, 1, 10.8]
+    ])('an outline %s', async (_name, ring, wallDistance, cameraHeight, near?: number) => {
+      expect(await getOutlineColumns(ring, wallDistance, cameraHeight, near)).toEqual([]);
+    });
+
+    test('the edge of a tile does not cut an outline at a height that is inside the tile', async () => {
+      // The long edges go down from 100 to 200 meters away from the camera, on less than a pixel. The place
+      // of their line at the center of a pixel can be behind the tile, or behind the horizon.
+      const triangles = [-14, -10, -6, -2, 2, 6, 10, 14].map(x =>
+        createPolygon([[x / 2, 100, 0.8], [x, 200, 0.2], [x + 0.5, 200, 0.2]])
+      );
+      const drawTile = (clipBounds: number[]) =>
+        draw(
+          [
+            fillTile(OUTLINE_PAINT, triangles, {
+              zoom: 15,
+              props: {extensions: [new ClipExtension()], clipBounds: clipBounds.map(toDegrees)}
+            })
+          ],
+          {
+            view: new FirstPersonView({id: 'walk', near: 0.1, far: 1000}),
+            viewState: {longitude: 0, latitude: 0, position: [0, 0, 1.4], bearing: 0, pitch: 0}
+          }
+        );
+      const complete = await drawTile([-10_000, -10_000, 10_000, 10_000]);
+      const darkPixels = complete.data.filter((value, index) => index % 4 === 0 && value < 128);
+      expect(darkPixels.length).toBeGreaterThan(3);
+      expect(countDifferentPixels(await drawTile([-20, 0, 20, 250]), complete)).toBe(0);
+    });
+
+    test('an outline at the height of a terrain is behind a wall', async () => {
+      // In pixels from the center of the view. The camera is 191 pixels to the south, 16.7 pixels high.
+      const toPosition = ([x, y, z = 0]: number[]) => [
+        x * DEGREES_PER_PIXEL,
+        y * DEGREES_PER_PIXEL,
+        z * METERS_PER_PIXEL
+      ];
+      const getRing = ([west, south, east, north]: number[], height = 0) =>
+        [[west, south], [east, south], [east, north], [west, north], [west, south]].map(corner =>
+          toPosition([...corner, height])
+        );
+      const getTerrain = () =>
+        new SolidPolygonLayer({
+          id: 'terrain',
+          operation: 'terrain',
+          data: [getRing([-320, -320, 320, 320], 15.2)],
+          getPolygon: (d: any) => d
+        });
+      const getWall = () =>
+        new SolidPolygonLayer({
+          id: 'wall',
+          data: [getRing([-300, 59, 300, 60])],
+          getPolygon: (d: any) => d,
+          getFillColor: [255, 0, 0],
+          extruded: true,
+          getElevation: 40 * METERS_PER_PIXEL,
+          material: false
+        });
+      const getOutline = () => {
+        const polygon = {
+          type: 'Feature',
+          properties: {},
+          geometry: {type: 'Polygon', coordinates: [getRing([-250, 109, 250, 300])]}
+        };
+        const paint = {'fill-color': 'transparent', 'fill-outline-color': '#000000'};
+        const props = {extensions: [new TerrainExtension()], terrainDrawMode: 'offset'};
+        return fillTile(paint, [polygon], {zoom: 5, props});
+      };
+      const drawLevel = (layers: any[]) =>
+        draw(layers, {
+          view: new MapView({id: 'level'}),
+          viewState: {longitude: 0, latitude: 0, zoom: 5, pitch: 85}
+        });
+      // At the center of this row, the plane of the terrain is 200 pixels from the camera, before the wall.
+      const outline = await drawLevel([getTerrain(), getOutline()]);
+      expect(pixel(outline, CENTER, 48)[0]).toBeLessThan(128);
+      const wall = await drawLevel([getWall()]);
+      const image = await drawLevel([getTerrain(), getWall(), getOutline()]);
+      expect(countDifferentPixels(image, wall)).toBe(0);
+    });
+
+    // In a view that is almost level, each row of pixels shows much more of the ground than the next one.
+    test.each([
+      // Two pixels below the horizon, the mask starts at the center of the view.
+      ['across the view', [[24, 49.5], [104, 49.5]], [64, 104]],
+      ['away from the camera', [[64.5, 49.5], [64.5, 110.5]], [80, 110]]
+    ])('a mask cuts an outline %s at the right place in a view that is almost level', async (_name, line, [first, last]) => {
+      const viewState = {longitude: 0, latitude: 0, zoom: 5, pitch: 85};
+      const viewport = new WebMercatorViewport({width: SIZE, height: SIZE, ...viewState});
+      const isAcross = line[0][1] === line[1][1];
+      const [cutLongitude, cutLatitude] = viewport.unproject(isAcross ? [first, 49.5] : [64.5, first]);
+      const maskBox = isAcross ? box(cutLongitude, -30, 30, 30) : box(-30, -30, 30, cutLatitude);
+      const mask = new SolidPolygonLayer({
+        id: 'mask',
+        operation: 'mask',
+        data: [maskBox.geometry.coordinates[0]],
+        getPolygon: (d: any) => d
+      });
+      const ring = [...line, [200, 127], line[0]].map(pixels => viewport.unproject(pixels));
+      const triangle = {type: 'Feature', properties: {}, geometry: {type: 'Polygon', coordinates: [ring]}};
+      const paint = {'fill-color': 'transparent', 'fill-outline-color': '#000000'};
+      const props = {extensions: [new MaskExtension()], maskId: 'mask'};
+      const outline = fillTile(paint, [triangle], {zoom: 5, props});
+      const image = await draw([mask, outline], {view: new MapView({id: 'level'}), viewState});
+      const drawn = Array.from({length: SIZE}, (_, index) => index).filter(index => {
+        const [x, y] = isAcross ? [index, 49] : [64, index];
+        return pixel(image, x, y)[0] < 128;
+      });
+      expect(Math.abs(drawn[0] - first), `${drawn}`).toBeLessThanOrEqual(1);
+      expect(Math.abs(drawn[drawn.length - 1] - last), `${drawn}`).toBeLessThanOrEqual(1);
+      expect(drawn.length).toBeGreaterThan(28);
+    });
+
+    // deck.gl reads the depth buffer on WebGPU only.
+    test.runIf(deviceType === 'webgpu')('the outline has the depth of the fill in a pitched view', async () => {
+      const spriteAtlases = [await createQuadrantSprite(8)];
+      const [west, north] = [0.05 * DEGREES_PER_PIXEL, 40 * DEGREES_PER_PIXEL];
+      const layers = fillTile({'fill-pattern': 'quadrants'}, [box(west, 0, 1, north)], {
+        zoom: 5,
+        spriteAtlases,
+        props: {pickable: true}
+      });
+      const differences: number[][] = [];
+      const inspect = async (deck: any) => {
+        // The west edge goes away from the camera.
+        for (let y = CENTER - 16; y < CENTER - 1; y += 2) {
+          const [outline, fill] = [
+            await deck.pickObjectAsync({x: CENTER, y, unproject3D: true}),
+            await deck.pickObjectAsync({x: CENTER + 2, y, unproject3D: true})
+          ];
+          expect(outline.sourceLayer.id).toMatch(/polygons-stroke$/);
+          expect(fill.sourceLayer.id).toMatch(/polygons-fill$/);
+          const [, latitude, height] = outline.coordinate.map(
+            (value: number, axis: number) => value - fill.coordinate[axis]
+          );
+          differences.push([latitude / DEGREES_PER_PIXEL, height / METERS_PER_PIXEL]);
+        }
+      };
+      await render(layers, {zoom: 5, pitch: 60}, undefined, {inspect});
+      expect(differences).toHaveLength(8);
+      expect(Math.max(...differences.flat().map(Math.abs)), 'pixels').toBeLessThan(0.1);
+    });
+
+    test('draws the outline of an SDF image where its shape is', async () => {
+      const spriteAtlases = [await createSdfSprite()];
+      // The west edge is 1.05 px before the shape of the image, or 1.95 px in it.
+      for (const [edge, coverage] of [
+        [34.95, 0],
+        [37.95, 1 - (3 * 0.45 ** 2 - 2 * 0.45 ** 3)]
+      ]) {
+        const [west, south, east, north] = [edge, -20, 60, 20].map(
+          pixels => pixels * DEGREES_PER_PIXEL
+        );
+        const features = [box(west, south, east, north)];
+        const paint = {'fill-pattern': 'bar', 'fill-color': '#000000'};
+        const image = await render(fillTile(paint, features, {zoom: 5, spriteAtlases}), {zoom: 5});
+        const expected = 255 * (1 - coverage);
+        for (const y of [-11, 0, 9]) {
+          const actual = pixel(image, CENTER + Math.floor(edge), CENTER + y);
+          // The outline is drawn 1/32 px to the right (see `FILL_OUTLINE_NUDGE`).
+          expectPatternColor(actual, [expected, expected, expected], 14);
+        }
+      }
     });
 
     test('an image missing from the sprite draws nothing', async () => {

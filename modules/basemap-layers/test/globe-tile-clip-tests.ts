@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {MapView, _GlobeView as GlobeView} from '@deck.gl/core';
+import {MapView, WebMercatorViewport, _GlobeView as GlobeView} from '@deck.gl/core';
 import {describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import {
@@ -65,6 +65,7 @@ const isDouble = ([, green]: number[]) => green < 100;
 const isTranslucentRed = (color: number[]) =>
   color.every((value, channel) => Math.abs(value - TRANSLUCENT_RED[channel]) <= 2);
 const isWhite = ([, green]: number[]) => green > 252;
+const isRed = ([red, green]: number[]) => red > 252 && green < 3;
 
 /** A PNG image with one color, or with the color that `getColor` returns for each pixel. */
 async function createPng(size: number, getColor: (x: number, y: number) => number[]): Promise<Blob> {
@@ -217,6 +218,31 @@ export function defineGlobeTileClipTests(options: BackendPaintTestOptions): void
       expect(emptyColumns).toEqual([]);
     });
 
+    test('a polygon that is narrower than a pixel draws a line with its pattern', async () => {
+      const river = polygon([[-60, -40], [60, 39], [60, 39.01], [-60, -39.99], [-60, -40]]);
+      const image = await draw(mode, {type: 'fill', paint: {'fill-pattern': 'stripes'}}, river, {
+        style: {sprite: 'https://sprites.test/sprite'},
+        files: {
+          '.json': JSON.stringify({stripes: {x: 0, y: 0, width: 16, height: 16, pixelRatio: 1}}),
+          '.png': await createPng(16, x => (x < 8 ? [255, 0, 0] : [0, 0, 255]))
+        }
+      });
+      const indices = Array.from({length: SIZE}, (_, index) => index);
+      // A stripe of the image starts at longitude 0, in the center. The outline has no pixel center in
+      // the fill, and fades with the distance: its darkest pixel in a column is at half a pixel at most.
+      for (const x of indices.filter(index => Math.abs(index - SIZE / 2) < 40)) {
+        const [red, , blue] = [0, 1, 2].map(channel =>
+          Math.min(...indices.map(y => pixel(image, x, y)[channel]))
+        );
+        const place = (((x - SIZE / 2) % 16) + 16) % 16;
+        // At the edge of a stripe, a pixel shows both colors. On a globe, the stripes are narrower away
+        // from the center.
+        if (Math.min(place % 8, 7 - (place % 8)) < 2) continue;
+        expect(place < 8 ? blue : red, `column ${x}`).toBeLessThan(140);
+        expect(place < 8 ? red : blue, `column ${x}`).toBe(255);
+      }
+    });
+
     test('a translucent fill on a terrain has one color', async () => {
       // A tile of the surface, whose source ends at level 5, has the size of 16 tiles of the fill.
       const image = await draw(mode, FILL, COVER, {
@@ -234,6 +260,100 @@ export function defineGlobeTileClipTests(options: BackendPaintTestOptions): void
         files: {'.png': await createDemTile()}
       });
       expect(countPixels(image, color => !isTranslucentRed(color))).toBe(0);
+    });
+  });
+
+  describe(`${deviceType}: a map`, () => {
+    // The outline goes across the edge between two tiles in the center of the view. Both tiles have the
+    // line there, with their buffers.
+    test.each([
+      ['a color', {'fill-color': '#ff0000'}],
+      ['a pattern', {'fill-pattern': 'red'}]
+    ])('the outline of a translucent fill with %s has one color', async (_title, paint) => {
+      // The north edge is 20 pixels from the equator: the outline draws the row of pixels north of it.
+      const north = (Math.atan(Math.sinh((2 * Math.PI * 20) / (512 * 2 ** 3))) * 180) / Math.PI;
+      const layer = {type: 'fill', paint: {...paint, 'fill-opacity': 0.4}};
+      const image = await draw('map', layer, box(-60, -40, 60, north), {
+        style: {sprite: 'https://sprites.test/sprite'},
+        files: {
+          '.json': JSON.stringify({red: {x: 0, y: 0, width: 8, height: 8, pixelRatio: 1}}),
+          '.png': await createPng(8, () => [255, 0, 0])
+        }
+      });
+      const row = SIZE / 2 - 21;
+      // Half a pixel from the line, the outline has half of the opacity.
+      const color = [255, 204, 204];
+      const others = Array.from({length: SIZE}, (_, x) => ({x, color: pixel(image, x, row)})).filter(
+        actual => actual.color.some((value, channel) => Math.abs(value - color[channel]) > 3)
+      );
+      expect(others).toEqual([]);
+      expectColor(pixel(image, 10, row - 1), [255, 255, 255]);
+      expectColor(pixel(image, 10, row + 1), TRANSLUCENT_RED);
+    });
+
+    // A vertex can be nearer to the edge than the center of its pixel, which is in the tile too.
+    test.each([
+      ['of a fill', {'fill-color': '#ff0000'}],
+      ['without a fill', {'fill-color': 'transparent', 'fill-outline-color': '#ff0000'}]
+    ])('the outline %s next to the edge of a tile without a buffer is complete', async (_title, paint) => {
+      const tileSize = 512;
+      const pixels = (value: number) => value / tileSize;
+      const triangle = (x: number, y: number, isReversed: boolean) => {
+        const ring = [[0, 0], [-20, 15], [0, 20], [0, 0]].map(vertex => [
+          pixels(x + 0.25 + vertex[0]),
+          pixels(y + 0.125 + vertex[1])
+        ]);
+        return {...polygon(isReversed ? ring.reverse() : ring), properties: {layerName: 'land'}};
+      };
+      const down = 24;
+      // The north edge of the tile is 63.4375 pixels from the top of the view.
+      const camera = {latitude: (-0.5625 / (tileSize * 2 ** 3)) * 360};
+      const image = await draw('map', {type: 'fill', 'source-layer': 'land', paint}, null, {
+        camera,
+        source: {type: 'vector', tiles: ['https://tiles.test/{z}/{x}/{y}.mvt'], data: undefined},
+        tile: [25, 55].flatMap((x, index) => [
+          triangle(x, 0, index > 0),
+          triangle(x, down, index > 0)
+        ])
+      });
+      const [top, center] = [Math.floor(SIZE / 2 - 0.5625), SIZE / 2];
+      let drawn = 0;
+      const different: string[] = [];
+      for (let y = top; y < top + down - 2; y++) {
+        for (let x = center; x < SIZE; x++) {
+          const [actual, expected] = [pixel(image, x, y), pixel(image, x, y + down)];
+          drawn += isWhite(expected) ? 0 : 1;
+          if (actual.some((value, channel) => Math.abs(value - expected[channel]) > 3)) {
+            different.push(`${x - center},${y - top}: ${actual}, not ${expected}`);
+          }
+        }
+      }
+      expect(drawn).toBeGreaterThan(80);
+      expect(different).toEqual([]);
+    });
+  });
+
+  describe(`${deviceType}: a pitched map`, () => {
+    // The ground at the edge between two tiles recedes by six percent from one row of pixels to the next.
+    test('the outline next to the edge of a tile without a buffer has the place of its pixels', async () => {
+      const camera = {latitude: -0.568, pitch: 85};
+      const viewport = new WebMercatorViewport({width: SIZE, height: SIZE, longitude: 0, zoom: 3, ...camera});
+      const row = SIZE / 2 - 1;
+      const [, edge] = viewport.project([0, 0]);
+      // The centers of the row are inside the tile south of the edge.
+      expect(row + 0.5 - edge).toBeGreaterThan(0.04);
+      expect(row + 0.5 - edge).toBeLessThan(0.05);
+      const [west, north, east, south] = [4, 0.125, 60, 100].map(pixels => pixels / 512);
+      const paint = {'fill-color': 'transparent', 'fill-outline-color': '#ff0000'};
+      const image = await draw('map', {type: 'fill', 'source-layer': 'land', paint}, null, {
+        camera,
+        source: {type: 'vector', tiles: ['https://tiles.test/{z}/{x}/{y}.mvt'], data: undefined},
+        tile: [{...box(west, south, east, north), properties: {layerName: 'land'}}]
+      });
+      const others = Array.from({length: 48}, (_, index) => SIZE / 2 + 6 + index).filter(
+        x => !isRed(pixel(image, x, row))
+      );
+      expect(others).toEqual([]);
     });
   });
 
