@@ -54,6 +54,7 @@ export default getVitestConfig({
           'modules/basemap-layers/test/line-offset.browser.spec.ts',
           'modules/basemap-layers/test/line-blur.browser.spec.ts',
           'modules/basemap-layers/test/globe-labels.browser.spec.ts',
+          'modules/basemap-layers/test/globe-pipelines.browser.spec.ts',
           'modules/basemap-layers/test/persistent-fill.browser.spec.ts',
           'modules/basemap-layers/test/layer-batching.browser.spec.ts',
           'modules/basemap-layers/test/work-counts.browser.spec.ts',

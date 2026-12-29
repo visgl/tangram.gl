@@ -58,6 +58,8 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the mountains of a style's `terrain` in front of its `sky` in
   `BasemapLayer`. Before, the sky covered the parts of a mountain that are above
   the horizon line.
+- Compile fewer render pipelines for a `BasemapLayer` on a globe on WebGPU. The
+  flat layers share one depth bias, as they already do in map views.
 
 ## 10.0.0-beta.2
 
