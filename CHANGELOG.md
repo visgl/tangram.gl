@@ -55,6 +55,9 @@ All notable changes to the Tangram layers packages are documented here.
   with another `url`, `loadOptions` or `transformRequest`.
 - Keep the characters of the absolute `url` of an `image` source. Before, `%25`
   became `%`, which can be the URL of another file.
+- Draw the background of `BasemapLayer` when a projected view changes to a map or
+  a globe. Before, deck.gl reported an error, and the background was missing. A
+  `background-pattern` could keep the scale of the view before the change.
 - Draw the mountains of a style's `terrain` in front of its `sky` in
   `BasemapLayer`. Before, the sky covered the parts of a mountain that are above
   the horizon line.

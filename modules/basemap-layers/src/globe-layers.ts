@@ -1056,9 +1056,16 @@ function createBackgroundLayer({
         (paint['background-color'] ?? getStylePropertyDefault('background-color')) as number[],
         opacity
       );
-  // deck.gl adds an extension's attributes only to a new layer: the pattern draws in its own
-  // layer, made once the sprites have loaded.
-  const id = `${idPrefix}-${layer.id}${pattern ? '-pattern' : firstPerson ? '-ground' : ''}`;
+  // deck.gl gives the state of a layer to the next layer with its id, also to one of another class,
+  // and adds an extension's attributes only to a new layer. So each class, each kind of units, and a
+  // pattern, which draws once the sprites have loaded, have their own layer.
+  const suffix = [
+    projected ? 'projected' : firstPerson ? 'ground' : pattern && mode === 'globe' ? 'globe' : null,
+    pattern ? 'pattern' : null
+  ].filter(Boolean);
+  const id = suffix.length
+    ? [getStyleSubLayerId(idPrefix, layer.id), ...suffix].join('-')
+    : `${idPrefix}-${layer.id}`;
   const parameters = getBackgroundParameters(mode);
 
   if (pattern) {
