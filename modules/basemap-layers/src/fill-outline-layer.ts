@@ -4,7 +4,7 @@
 
 import {AttributeManager, type Attribute, type Layer, type UpdateParameters} from '@deck.gl/core';
 import {PathLayer} from '@deck.gl/layers';
-import {shouldSkipDrapedGeometry} from './draped-geometry';
+import {getPathSubdivisionStep, shouldSkipDrapedGeometry} from './draped-geometry';
 import {Model} from '@luma.gl/engine';
 
 // Each segment of a path is drawn on its own as an aliased line, one device pixel across, as
@@ -365,6 +365,10 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   if (size.x <= 0.0 || majorLength == 0.0 || !isVisible) {
     varyings.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
   }
+#ifdef GLOBE_TILE_CLIP_ENABLED
+  // The position hook runs before the strip gets its width.
+  globeTileClip_position = vec4<f32>(varyings.position.xyw, geometry.worldPosition.x);
+#endif
   return varyings;
 }
 
@@ -631,6 +635,10 @@ export class FillOutlineLayer extends PathLayer<any> {
      */
     outlineChanged?: boolean | {startRow: number; endRow?: number}[];
   };
+
+  getSubdivisionStep(): number {
+    return getPathSubdivisionStep(this, super.getSubdivisionStep());
+  }
 
   getShaders() {
     const tiled = 'getPathTile' in this.props;

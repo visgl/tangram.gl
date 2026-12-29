@@ -142,6 +142,52 @@ describe('BasemapLayer north-pole cap', () => {
   });
 });
 
+describe('BasemapLayer polygons on a globe', () => {
+  test('have the cells of their tile, and none far outside it', async () => {
+    const reach = 1000;
+    const water = {
+      type: 'Feature',
+      properties: {layerName: 'water'},
+      geometry: {
+        type: 'Polygon',
+        coordinates: [[[-reach, 0], [reach, 0], [reach, 1], [-reach, 1], [-reach, 0]]]
+      }
+    };
+    const style: BasemapStyle = {
+      version: 8,
+      sources: {tiles: {type: 'vector', tiles: TILES}},
+      layers: [
+        {
+          id: 'water',
+          type: 'fill',
+          source: 'tiles',
+          'source-layer': 'water',
+          paint: {'fill-color': '#123456'}
+        }
+      ]
+    };
+    const layerManager = mount(
+      new BasemapLayer({id: 'basemap', mode: 'globe', style, fetch: async () => [water]}),
+      new GlobeViewport({width: 128, height: 128, longitude: 0, latitude: 0, zoom: 3})
+    );
+    await settle();
+    const fills = layerManager
+      .getLayers()
+      .filter(layer => layer instanceof SolidPolygonLayer && (layer.props as any).globeTile) as any[];
+    expect(fills.length).toBeGreaterThan(0);
+    for (const fill of fills) {
+      const tileWidth = 360 / 2 ** fill.props.globeTile[2];
+      const cellSize = fill.getSubdivisionStep();
+      expect(cellSize).toBeGreaterThan(0);
+      expect(cellSize).toBeLessThan(tileWidth / 8);
+      // The cells of the tile and of the tile on each side of it. A cell has two triangles, and more
+      // where the edge of the polygon has added vertices.
+      const cells = ((3 * tileWidth) / cellSize) * (tileWidth / cellSize);
+      expect(fill.state.polygonTesselator.vertexCount / 3).toBeLessThan(4 * cells);
+    }
+  });
+});
+
 describe('BasemapLayer isLoaded and lifecycle callbacks', () => {
   test('is not loaded while the style loads, nor while its tiles load', async () => {
     const tileJson = deferred<unknown>();

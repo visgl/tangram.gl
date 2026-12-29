@@ -206,6 +206,8 @@ const RASTER_COLOR = [200, 80, 40];
 export type RenderView = {
   view?: View;
   viewState?: Record<string, unknown>;
+  /** The device pixels per CSS pixel: 1 by default. */
+  pixelRatio?: number;
 };
 
 /** The state that the clean-up of one backend paint test reads. */
@@ -291,7 +293,8 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
     layers: unknown[],
     {
       view = new OrthographicView({id: 'flat'}),
-      viewState = {target: [0, 0, 0], zoom: 0}
+      viewState = {target: [0, 0, 0], zoom: 0},
+      pixelRatio = 1
     }: RenderView = {}
   ): Promise<ImageData> {
     release();
@@ -305,7 +308,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       canvas,
       width: SIZE,
       height: SIZE,
-      useDevicePixels: false,
+      useDevicePixels: pixelRatio,
       deviceProps: {type: deviceType, adapters, webgl: {preserveDrawingBuffer: true}} as any,
       onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       views: view,

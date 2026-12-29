@@ -13,12 +13,9 @@
  * `__output__/circle-pitch.json`.
  */
 
-import {afterAll, afterEach, describe, expect, test} from 'vitest';
+import {afterAll, describe, expect, test} from 'vitest';
 import {commands} from 'vitest/browser';
-import {Deck, _GlobeView as GlobeView, type Layer} from '@deck.gl/core';
-import {webgl2Adapter} from '@luma.gl/core/webgl';
-import {BasemapLayer} from '../../src/index';
-import {createStableFrameWait} from '../stable-frame';
+import {createGlobeRenderer} from './globe-renderer';
 import {renderBasemapLayer, renderMapLibre} from './renderers';
 import {VIEWPORT, type ReferenceScene} from './scenes';
 
@@ -40,60 +37,7 @@ afterAll(async () => {
   }
 });
 
-let deck: Deck<any> | null = null;
-let parent: HTMLDivElement | null = null;
-// The basemap has resolved its style, and every tile layer has selected its tiles.
-const stableFrames = createStableFrameWait({
-  getDeck: () => deck,
-  width: SIZE,
-  background: '#ffffff',
-  isReady: current => {
-    const layers = (current as any).layerManager.getLayers();
-    const basemap = layers.find((candidate: any) => candidate.id === 'basemap');
-    const tileLayers = layers.filter((candidate: any) => candidate.state?.tileset);
-    return (
-      Boolean(basemap?.state?.resolvedStyle) &&
-      tileLayers.length > 0 &&
-      tileLayers.every((candidate: any) => candidate.state.tileset.selectedTiles)
-    );
-  }
-});
-
-afterEach(() => {
-  deck?.finalize();
-  deck = null;
-  stableFrames.cancel();
-  parent?.remove();
-  parent = null;
-});
-
-/** Renders `layer` on a globe once its tiles are drawn, and returns the pixels on white. */
-function renderGlobe(layer: Layer, viewState: Record<string, unknown>) {
-  parent = document.createElement('div');
-  parent.style.cssText = `position: absolute; left: 0; top: 0; width: ${SIZE}px; height: ${SIZE}px;`;
-  document.body.append(parent);
-  return new Promise<Uint8ClampedArray>((resolve, reject) => {
-    stableFrames
-      .waitForStableFrame({frames: 5, timeout: 60_000})
-      .then(image => resolve(image.data), reject);
-    deck = new Deck({
-      parent: parent!,
-      width: SIZE,
-      height: SIZE,
-      useDevicePixels: false,
-      deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
-      onDeviceInitialized: device => expect(device.type).toBe('webgl'),
-      views: new GlobeView({resolution: 10} as any),
-      initialViewState: viewState as any,
-      layers: [layer],
-      ...stableFrames.deckProps,
-      onError: error => {
-        stableFrames.cancel();
-        reject(error);
-      }
-    });
-  });
-}
+const renderGlobe = createGlobeRenderer();
 
 /** A style of one circle at `coordinates` over a black background. */
 function getStyle(coordinates: number[], paint: Record<string, unknown>, globe = false): any {
@@ -183,10 +127,7 @@ describe('circle-pitch-alignment on a globe', () => {
   test.each(['map', 'viewport'] as const)('%s', async alignment => {
     const style = getStyle(point, {'circle-pitch-alignment': alignment}, true);
     const reference = await renderMapLibre(structuredClone(style), scene as ReferenceScene);
-    const candidate = await renderGlobe(
-      new BasemapLayer({id: 'basemap', style: structuredClone(style), mode: 'globe'}),
-      viewState
-    );
+    const candidate = await renderGlobe(style, viewState);
     expect(reference.problems).toEqual([]);
     const expected = measure(reference.pixels);
     const actual = measure(candidate);
@@ -208,10 +149,7 @@ describe('circle-pitch-alignment on a globe', () => {
     const reference = await renderMapLibre(structuredClone(style), pitchedScene as ReferenceScene, {
       pitch: pitched.pitch
     });
-    const candidate = await renderGlobe(
-      new BasemapLayer({id: 'basemap', style: structuredClone(style), mode: 'globe'}),
-      pitched
-    );
+    const candidate = await renderGlobe(style, pitched);
     const expected = measure(reference.pixels);
     const actual = measure(candidate);
     measurements[`globe circle-pitch-scale ${scale}`] = {reference: expected, candidate: actual};
