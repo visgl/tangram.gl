@@ -58,6 +58,7 @@ function getImageLayer(
 function renderImage(imageLayer: any, deviceType = 'webgl'): any {
   imageLayer.context = {device: {type: deviceType}};
   imageLayer.internalState = {};
+  imageLayer.initializeState();
   const [bitmap] = [imageLayer.renderLayers()].flat();
   return bitmap;
 }

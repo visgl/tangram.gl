@@ -218,6 +218,7 @@ describe('BasemapLayer resources with a registered scheme', () => {
     });
     const [image] = getBasemapLayers({styleDefinition, loadOptions: {fetch}});
     image.internalState = {};
+    image.initializeState();
     const bitmap = image.renderLayers();
     bitmap.context = {resourceManager: {contains: () => false}};
 

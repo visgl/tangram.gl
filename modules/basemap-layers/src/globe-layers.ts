@@ -1362,12 +1362,15 @@ function createImageLayer({
     getRasterPaintValue(paint, 'resampling') === 'nearest';
   const corners = getImageSourceCorners(source) as ImageSourceCorners;
   const imageLoadOptions = withTransformRequest(loadOptions, transformRequest);
+  // MapLibre requests the image of an image source with the resource type 'Image'.
+  const loadImage = getBasemapTileFetch(fetch || DEFAULT_LAYER_FETCH, 'image', transformRequest, 'Image');
+  // Async, so that an error that `fetch` or `transformRequest` throws is a failed request.
+  const fetchImage: typeof loadImage = async (url, context) => loadImage(url, context);
   return new ImageSourceLayer({
     id: `${idPrefix}-${layer.id}`,
     image: source.url as string,
     corners,
-    // MapLibre requests the image of an image source with the resource type 'Image'.
-    fetch: getBasemapTileFetch(fetch || DEFAULT_LAYER_FETCH, 'image', transformRequest, 'Image'),
+    fetch: fetchImage,
     ...(imageLoadOptions ? {loadOptions: imageLoadOptions} : {}),
     // As for raster tiles: deck.gl draws with `opacity ** (1 / 2.2)`.
     opacity: getRasterPaintValue(paint, 'raster-opacity') ** 2.2,
@@ -1384,6 +1387,8 @@ function createImageLayer({
           sourceId: layer.source
         });
       }
+      // `onError` gives the error to the deck.
+      return true;
     },
     parameters:
       mode === 'globe' && hasFlippedWinding(corners)
