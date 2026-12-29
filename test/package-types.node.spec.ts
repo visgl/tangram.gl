@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 import ts from 'typescript';
 import {expect, test} from 'vitest';
@@ -25,6 +26,15 @@ test.each([ts.ModuleKind.Node16, ts.ModuleKind.NodeNext])('public layer declarat
     resolveTerrainClearance(collection, [0, 0, 1], 2, elevationProbe);
     import {ProjectedBasemapNavigation} from '@tangram.gl/tangram-layers/experimental/projected-basemaps';
     import {GlobeTerrainLayer} from '@tangram.gl/tangram-layers/experimental/terrain';
+    import {WebXRMapView, createXRPoseMatrix, type XRPlacement} from '@tangram.gl/tangram-layers/experimental/webxr';
+    import {TangramStyleSheetSchema} from '@tangram.gl/tangram-renderer/style-schema';
+    const placements: XRPlacement[] = [];
+    // @ts-expect-error The class has its declaration: without it, any member is allowed.
+    new WebXRMapView({id: 'eye'}).unknownMember;
+    // @ts-expect-error The declarations are present, so an unknown argument is an error.
+    createXRPoseMatrix('no pose');
+    // @ts-expect-error A schema has no such method.
+    TangramStyleSheetSchema.parseNothing({});
     import type {TerrainHeightGrid} from '@tangram.gl/tangram-renderer/map-logic';
     const heightGrids: TerrainHeightGrid[] = [];
     const terrain = new GlobeTerrainLayer({data: heightGrids, globeTerrainExaggeration: 100});
@@ -84,6 +94,14 @@ test.each([ts.ModuleKind.Node16, ts.ModuleKind.NodeNext])('public layer declarat
   const diagnostics = ts.getPreEmitDiagnostics(program);
   expect(diagnostics.map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'))).toEqual([]);
   expect(optionalPeerRequests).toEqual([]);
+  // A published entry must not give its consumers TypeScript source to check.
+  expect(program.getSourceFiles().map(file => file.fileName)
+    .filter(path => /\/modules\/tangram-[^/]+\/src\//.test(path))).toEqual([]);
   const entry = program.getSourceFiles().find(file => file.fileName.endsWith('/tangram-layers/dist/types/index.d.ts'));
   expect(entry).toBeDefined();
+});
+
+test('CommonJS code can load the style schema entry', () => {
+  const {TangramStyleSheetSchema} = createRequire(import.meta.url)('@tangram.gl/tangram-renderer/style-schema');
+  expect(TangramStyleSheetSchema).toBeDefined();
 });

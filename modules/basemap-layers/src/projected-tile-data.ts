@@ -7,16 +7,41 @@ import {MERCATOR_WORLD_SIZE, mercatorWorldToLngLat} from './projected-viewport';
 type TileIndex = {x: number; y: number; z: number};
 
 /**
- * The longest step between two vertices of a line or ring, as a share of the tile's side. A
- * straight edge in a tile is straight in Web Mercator space and curved in another projection:
- * longer steps, such as the edges of a polygon cut at the tile's sides, get more vertices, so
- * that the view projects the curve and not its chord.
+ * The view that draws the lines and rings of a tile in longitude and latitude. A straight edge in a
+ * tile is straight in Web Mercator space and curved in another projection: long steps, such as the
+ * edges of a polygon cut at the tile's sides, get more vertices, so that the view draws the curve and
+ * not its chord. In a `'projected'` view, lines and polygons also end at the antimeridian. `null`
+ * keeps the positions as they are.
  */
-const MAX_STEP = 1 / 16;
+export type GeographicTileView = 'projected' | 'globe' | null;
+
+/** The longest step between two vertices in a projected view, as a share of the tile's side. */
+const MAX_PROJECTED_STEP = 1 / 16;
+
 /**
- * The range of tile-local coordinates that a step is measured in: the tile and a buffer of its
- * own size on each side. Tiles come from servers the application does not control, and a corrupt
- * coordinate far outside the tile must not ask for millions of vertices.
+ * The longest step between two vertices on a globe, as a share of the tile's side. The distance from
+ * the curve to its chord grows with the square of the step: with this step, it is a tenth of a pixel
+ * at the tile's own zoom level, or less. That is 1/16 of a tile of level 4, and a whole one of level 12,
+ * past which a `GlobeView` draws a Web Mercator map.
+ */
+function getMaxGlobeStep(z: number): number {
+  return 2 ** (z / 2 - 6);
+}
+
+/**
+ * On a globe, the polygons of a tile are cut into cells: the triangles of a polygon are flat, and lie
+ * below the sphere. With cells of two steps, that is 0.4 pixels at the tile's own zoom level, or less.
+ * Near the limb of the globe, deeper triangles would overlap on the screen.
+ */
+const STEPS_PER_CELL = 2;
+/** The step is half a tile at this level: its polygons, and those of the next levels, need no cells. */
+const MIN_LEVEL_WITHOUT_CELLS = 10;
+
+/**
+ * The range of tile-local coordinates that a step is measured in, and that the lines and polygons of a
+ * tile are drawn in on a globe: the tile and a buffer of its own size on each side. Tiles come from
+ * servers the application does not control, and a corrupt coordinate far outside the tile must not ask
+ * for millions of vertices or cells.
  */
 const MIN_COORDINATE = -1;
 const MAX_COORDINATE = 2;
@@ -24,40 +49,53 @@ const MAX_COORDINATE = 2;
 const MAX_STEP_PARTS = 64;
 /** The most vertices added to the features of one tile. Past it, steps are left whole. */
 export const MAX_ADDED_VERTICES = 65536;
+/** The most cells added to the polygons of one tile, past the first one of each polygon. */
+const MAX_ADDED_CELLS = 65536;
 
-/** The count of vertices that the features of one tile can still get. */
-type VertexBudget = {remaining: number};
+/** The vertices and cells that the features of one tile can still get, and the size of its steps. */
+type TileBudget = {
+  vertices: number;
+  cells: number;
+  /** The longest step, as a share of the tile's side. */
+  maxStep: number;
+  /** The size of the cells of polygons, in degrees, or 0 for none. */
+  cellSize: number;
+  /** Whether a step was left whole for lack of vertices, or the polygons have too many cells. */
+  isExceeded?: boolean;
+};
 
 const clampCoordinate = (value: number) =>
   Math.max(MIN_COORDINATE, Math.min(MAX_COORDINATE, value));
 
 /** The count of parts a step between two tile-local positions is divided into: 1 or more. */
-function getStepParts(from: number[], to: number[]): number {
+function getStepParts(from: number[], to: number[], maxStep: number): number {
   const length = Math.max(
     Math.abs(clampCoordinate(to[0]) - clampCoordinate(from[0])),
     Math.abs(clampCoordinate(to[1]) - clampCoordinate(from[1]))
   );
-  const parts = Math.min(MAX_STEP_PARTS, Math.ceil(length / MAX_STEP));
+  const parts = Math.min(MAX_STEP_PARTS, Math.ceil(length / maxStep));
   // A coordinate that is not a number has no length.
   return parts >= 1 ? parts : 1;
 }
 
 /** A line or ring of tile-local positions, with vertices added along its long steps. */
-function addVertices(line: number[][], budget: VertexBudget): number[][] {
+function addVertices(line: number[][], budget: TileBudget): number[][] {
   const result: number[][] = [];
   line.forEach((position, index) => {
     const previous = line[index - 1];
     if (previous) {
-      const parts = getStepParts(previous, position);
+      const parts = getStepParts(previous, position, budget.maxStep);
       // A step that the budget does not cover is left whole.
-      if (parts - 1 <= budget.remaining) {
-        budget.remaining -= parts - 1;
+      if (parts - 1 <= budget.vertices) {
+        budget.vertices -= parts - 1;
         for (let part = 1; part < parts; part++) {
           const t = part / parts;
           result[result.length] = previous.map(
             (value, axis) => value + (position[axis] - value) * t
           );
         }
+      } else {
+        budget.isExceeded = true;
       }
     }
     result[result.length] = position;
@@ -65,25 +103,44 @@ function addVertices(line: number[][], budget: VertexBudget): number[][] {
   return result;
 }
 
+/**
+ * Takes the cells of a polygon, past the first one, from the budget of its tile. deck.gl cuts a polygon
+ * along the lines of a grid that starts at longitude and latitude 0 (see `DrapedPolygonLayer`). The ring
+ * is in degrees.
+ */
+function countCells(outerRing: number[][] | undefined, budget: TileBudget): void {
+  let count = 1;
+  for (const axis of [0, 1]) {
+    let min = Infinity;
+    let max = -Infinity;
+    for (const position of outerRing ?? []) {
+      if (position[axis] < min) min = position[axis];
+      if (position[axis] > max) max = position[axis];
+    }
+    count *= Math.max(1, Math.ceil(max / budget.cellSize) - Math.floor(min / budget.cellSize));
+  }
+  budget.cells -= count - 1;
+  budget.isExceeded ||= budget.cells < 0;
+}
+
 /** The coordinates of a geometry, with vertices added along the long steps of lines and rings. */
-function addGeometryVertices(type: string, coordinates: any, budget: VertexBudget): any {
+function addGeometryVertices(type: string, coordinates: any, budget: TileBudget): any {
   switch (type) {
     case 'LineString':
       return addVertices(coordinates, budget);
     case 'MultiLineString':
-    case 'Polygon':
       return coordinates.map((line: number[][]) => addVertices(line, budget));
+    case 'Polygon':
+      return coordinates.map((ring: number[][]) => addVertices(ring, budget));
     case 'MultiPolygon':
-      return coordinates.map((polygon: number[][][]) =>
-        polygon.map(ring => addVertices(ring, budget))
-      );
+      return coordinates.map((polygon: number[][][]) => addGeometryVertices('Polygon', polygon, budget));
     default:
       return coordinates;
   }
 }
 
-/** The range of tile-local x that is inside the world. Positions within `tolerance` are on its edge. */
-type WorldRange = {min: number; max: number; tolerance: number};
+/** A range of tile-local x, such as the part inside the world. Positions within `tolerance` are on its edge. */
+type CutRange = {min: number; max: number; tolerance: number};
 
 /**
  * How far inside the antimeridian features end, as a share of the width of the world: 4 mm. A
@@ -93,7 +150,7 @@ type WorldRange = {min: number; max: number; tolerance: number};
 const ANTIMERIDIAN_INSET = 1e-10;
 
 /** The x range of the world in a tile, or `null` if the tile is not at the antimeridian. */
-function getWorldRange({x, z}: TileIndex): WorldRange | null {
+function getWorldRange({x, z}: TileIndex): CutRange | null {
   const scale = 2 ** z;
   const inset = ANTIMERIDIAN_INSET * scale;
   const min = x === 0 ? inset : -Infinity;
@@ -102,7 +159,7 @@ function getWorldRange({x, z}: TileIndex): WorldRange | null {
 }
 
 /** A line with its positions at the antimeridian moved onto the edge, such as the 180 degree meridian. */
-function snapToEdge(line: number[][], {min, max, tolerance}: WorldRange): number[][] {
+function snapToEdge(line: number[][], {min, max, tolerance}: CutRange): number[][] {
   return line.map(position => {
     const [x, ...rest] = position;
     if (Math.abs(x - min) <= tolerance) return [min, ...rest];
@@ -143,8 +200,8 @@ function cutLineAtEdge(line: number[][], edge: number, isInside: (x: number) => 
   return parts;
 }
 
-/** The parts of a line inside the world. */
-function cutLine(source: number[][], range: WorldRange): number[][][] {
+/** The parts of a line inside a range. */
+function cutLine(source: number[][], range: CutRange): number[][][] {
   const {min, max} = range;
   const line = snapToEdge(source, range);
   if (line.every(([x]) => x >= min && x <= max)) return [line];
@@ -236,8 +293,8 @@ function cutPolygonAtEdge(
   return outerRings.map(outer => [outer, ...holes.filter((_, i) => isInRing(positions[i], outer))]);
 }
 
-/** The polygons that are left of a polygon inside the world. */
-function cutPolygon(source: number[][][], range: WorldRange): number[][][][] {
+/** The polygons that are left of a polygon inside a range. */
+function cutPolygon(source: number[][][], range: CutRange): number[][][][] {
   const {min, max} = range;
   const rings = source.map(ring => snapToEdge(ring, range));
   return cutPolygonAtEdge(rings, min, x => x > min).flatMap(polygon =>
@@ -246,12 +303,12 @@ function cutPolygon(source: number[][][], range: WorldRange): number[][][][] {
 }
 
 /**
- * The part of a line or polygon inside the world, or `null` if none is left. Points keep their
- * position. The buffer of a tile at the antimeridian goes past it: there, a projection puts the
- * vertices on the other side of the world, a line crosses the whole view, and a ring crosses
- * itself, so that its fill covers its holes.
+ * The part of a line or polygon inside a range, or `null` if none is left. Points keep their
+ * position. For a projected view, that is the range inside the world. The buffer of a tile at the
+ * antimeridian goes past it: there, a projection puts the vertices on the other side of the world, a
+ * line crosses the whole view, and a ring crosses itself, so that its fill covers its holes.
  */
-function cutGeometry(geometry: any, range: WorldRange): any {
+function cutGeometry(geometry: any, range: CutRange): any {
   const {type, coordinates} = geometry;
   const isMulti = type.startsWith('Multi');
   const cut = type.endsWith('LineString') ? cutLine : type.endsWith('Polygon') ? cutPolygon : null;
@@ -265,13 +322,153 @@ function cutGeometry(geometry: any, range: WorldRange): any {
 
 const geographicTiles = new WeakMap<object, Map<string, any[]>>();
 
+/** What the layers of a tile on a globe need to know, for its converted features. */
+type GlobeTileContent = {
+  /** The size of the cells of its polygons, in degrees, or 0 for none. */
+  cellSize: number;
+  /** The source layers whose lines and polygons end at the edges of the tile. */
+  unbufferedSourceLayers: Set<unknown>;
+};
+
+const globeTileContents = new WeakMap<object, GlobeTileContent>();
+
 /**
- * Convert local features to longitude and latitude. Only projected views need extra
- * vertices on long edges, and lines and polygons that end at the antimeridian. Keep the two
- * results separate for each tile.
+ * The greatest distance of nested tile-local coordinates from the center of the tile, along x or y, as
+ * a share of half the tile's side: 1 at an edge of the tile, and more in its buffer.
  */
-export function getTileFeaturesInLngLat(features: any[], index: TileIndex, densify = true): any[] {
-  const key = `${densify}/${index.x}/${index.y}/${index.z}`;
+function getTileReach(coordinates: any[]): number {
+  return typeof coordinates[0] === 'number'
+    ? Math.max(Math.abs(2 * coordinates[0] - 1), Math.abs(2 * coordinates[1] - 1))
+    : coordinates.reduce((reach, child) => Math.max(reach, getTileReach(child)), 0);
+}
+
+/** The reach of the range of coordinates that a tile is drawn in on a globe. */
+const MAX_TILE_REACH = 2 * MAX_COORDINATE - 1;
+
+/** Nested coordinates with x and y in the place of each other. */
+function swapAxes(coordinates: any): any {
+  if (typeof coordinates[0] === 'number') {
+    const [x, y, ...rest] = coordinates;
+    return [y, x, ...rest];
+  }
+  return coordinates.map(swapAxes);
+}
+
+/**
+ * The part of a line or polygon in the tile and the buffer around it, or `null` if none is left. Points
+ * keep their position. Few tiles have coordinates past the buffer: a server that does not cut its
+ * features, or a corrupt tile.
+ */
+function cutAtTileRange(geometry: any): any {
+  if (geometry.type.endsWith('Point')) return geometry;
+  const reach = getTileReach(geometry.coordinates);
+  if (reach <= MAX_TILE_REACH) return geometry;
+  // There would be no end to the cells of a polygon that has none.
+  if (!Number.isFinite(reach)) return null;
+  const range: CutRange = {min: MIN_COORDINATE, max: MAX_COORDINATE, tolerance: 0};
+  // Along x, and then along y in the place of x.
+  let result = geometry;
+  for (let axis = 0; axis < 2 && result; axis++) {
+    const cut = cutGeometry(result, range);
+    result = cut && {...cut, coordinates: swapAxes(cut.coordinates)};
+  }
+  return result;
+}
+
+/**
+ * Whether an edge of the tile cuts a line or a ring: the line ends there, or the ring has a side there. A
+ * road along an edge, or a building that touches it, is complete.
+ */
+function isCutAtTileEdge(positions: number[][], isRing: boolean): boolean {
+  /** Whether both positions of a step are on one edge, or only the first one is. */
+  const isOnEdge = (from: number[], to: number[], isAlong: boolean) =>
+    [0, 1].some(
+      axis =>
+        (from[axis] === 0 || from[axis] === 1) &&
+        (from[axis] === to[axis]) === isAlong &&
+        (!isAlong || from[1 - axis] !== to[1 - axis])
+    );
+  const last = positions.length - 1;
+  if (last < 1) return false;
+  return isRing
+    ? positions.some((position, index) => index > 0 && isOnEdge(positions[index - 1], position, true))
+    : isOnEdge(positions[0], positions[1], false) || isOnEdge(positions[last], positions[last - 1], false);
+}
+
+/** Whether an edge of the tile cuts one of the lines or rings of a geometry. */
+function hasCutAtTileEdge({type, coordinates}: any): boolean {
+  if (type.startsWith('Multi')) {
+    return coordinates.some((part: any) => hasCutAtTileEdge({type: type.slice(5), coordinates: part}));
+  }
+  return type === 'Polygon'
+    ? coordinates.some((ring: number[][]) => isCutAtTileEdge(ring, true))
+    : isCutAtTileEdge(coordinates, false);
+}
+
+/**
+ * The source layers whose lines and polygons end at the edges of the tile: none goes on past an edge,
+ * and an edge cuts at least one. Most tiles have a buffer: the first feature past an edge shows it.
+ */
+function getUnbufferedSourceLayers(features: any[]): Set<unknown> {
+  const buffered = new Set<unknown>();
+  const unbuffered = new Set<unknown>();
+  for (const {geometry, properties} of features) {
+    const sourceLayer = properties?.layerName;
+    if (!geometry?.coordinates || geometry.type.endsWith('Point') || buffered.has(sourceLayer)) continue;
+    const reach = getTileReach(geometry.coordinates);
+    if (reach > 1) {
+      buffered.add(sourceLayer);
+      unbuffered.delete(sourceLayer);
+    } else if (reach === 1 && !unbuffered.has(sourceLayer) && hasCutAtTileEdge(geometry)) {
+      unbuffered.add(sourceLayer);
+    }
+  }
+  return unbuffered;
+}
+
+/**
+ * Whether the lines and polygons of a source layer go on past the edges of the tile, in a buffer.
+ * `features` are the converted features of a tile on a globe (see `getTileFeaturesInLngLat`).
+ */
+export function hasTileBuffer(features: any[], sourceLayer?: string): boolean {
+  return !globeTileContents.get(features)?.unbufferedSourceLayers.has(sourceLayer);
+}
+
+/**
+ * The size of the cells, in degrees, that the polygons of a tile are cut into on a globe, or 0 for
+ * none. `features` are the converted features of the tile, and `z` is its zoom level.
+ */
+export function getGlobeCellSize(features: any[], z: number): number {
+  return globeTileContents.get(features)?.cellSize ?? getCellSize(z, getMaxGlobeStep(z));
+}
+
+/** The size of the cells of a tile, in degrees, for a step as a share of the tile's side. */
+function getCellSize(z: number, maxStep: number): number {
+  return z < MIN_LEVEL_WITHOUT_CELLS ? (360 / 2 ** z) * STEPS_PER_CELL * maxStep : 0;
+}
+
+/**
+ * The feature of a tile that `converted` was made from for a view (see `getTileFeaturesInLngLat`), or
+ * `undefined` if the tile has other features now.
+ */
+export function getSourceFeature(features: any[] | null, converted: any): any {
+  for (const results of (features && geographicTiles.get(features)?.values()) || []) {
+    const index = results.indexOf(converted);
+    if (index >= 0) return features![index];
+  }
+  return undefined;
+}
+
+/**
+ * Convert local features to longitude and latitude, for a kind of view. Keep the results of a tile
+ * for each kind of view.
+ */
+export function getTileFeaturesInLngLat(
+  features: any[],
+  index: TileIndex,
+  view: GeographicTileView = 'projected'
+): any[] {
+  const key = `${view}/${index.x}/${index.y}/${index.z}`;
   let cache = geographicTiles.get(features);
   if (!cache) {
     cache = new Map();
@@ -280,7 +477,13 @@ export function getTileFeaturesInLngLat(features: any[], index: TileIndex, densi
   let converted = cache.get(key);
   if (!converted) {
     const scale = 2 ** index.z;
-    const budget: VertexBudget = {remaining: MAX_ADDED_VERTICES};
+    const createBudget = (maxStep: number): TileBudget => ({
+      vertices: MAX_ADDED_VERTICES,
+      cells: MAX_ADDED_CELLS,
+      maxStep,
+      cellSize: view === 'globe' ? getCellSize(index.z, maxStep) : 0
+    });
+    let budget = createBudget(view === 'globe' ? getMaxGlobeStep(index.z) : MAX_PROJECTED_STEP);
     const convertCoordinates = (coordinates: any): any => {
       if (typeof coordinates[0] === 'number') {
         const [x, y, ...rest] = coordinates;
@@ -294,25 +497,43 @@ export function getTileFeaturesInLngLat(features: any[], index: TileIndex, densi
       }
       return coordinates.map(convertCoordinates);
     };
-    const worldRange = densify ? getWorldRange(index) : null;
+    const worldRange = view === 'projected' ? getWorldRange(index) : null;
+    const cut = (geometry: any) => {
+      if (view === 'globe') return cutAtTileRange(geometry);
+      return worldRange ? cutGeometry(geometry, worldRange) : geometry;
+    };
     const convertGeometry = (source: any): any => {
       if (source?.type === 'GeometryCollection') {
         const geometries = source.geometries.map(convertGeometry);
         return {...source, geometries: geometries.filter((geometry: any) => geometry !== null)};
       }
-      const geometry = source && worldRange ? cutGeometry(source, worldRange) : source;
-      return (
-        geometry && {
-          ...geometry,
-          coordinates: convertCoordinates(
-            densify
-              ? addGeometryVertices(geometry.type, geometry.coordinates, budget)
-              : geometry.coordinates
-          )
-        }
+      const geometry = source && cut(source);
+      if (!geometry) return geometry;
+      const {type} = geometry;
+      const coordinates = convertCoordinates(
+        view ? addGeometryVertices(type, geometry.coordinates, budget) : geometry.coordinates
       );
+      if (budget.cellSize && type.endsWith('Polygon')) {
+        const polygons: number[][][][] = type === 'Polygon' ? [coordinates] : coordinates;
+        for (const [outerRing] of polygons) countCells(outerRing, budget);
+      }
+      return {...geometry, coordinates};
     };
-    converted = features.map(feature => ({...feature, geometry: convertGeometry(feature.geometry)}));
+    const convertFeatures = () =>
+      features.map(feature => ({...feature, geometry: convertGeometry(feature.geometry)}));
+    converted = convertFeatures();
+    if (view === 'globe') {
+      // A step left whole would draw a chord through the ground. Take longer steps in all features. A step
+      // as wide as the range of coordinates adds no vertices, and leaves at most 4 cells of a polygon.
+      while (budget.isExceeded && budget.maxStep < MAX_COORDINATE - MIN_COORDINATE) {
+        budget = createBudget(2 * budget.maxStep);
+        converted = convertFeatures();
+      }
+      globeTileContents.set(converted, {
+        cellSize: budget.cellSize,
+        unbufferedSourceLayers: getUnbufferedSourceLayers(features)
+      });
+    }
     cache.set(key, converted);
   }
   return converted;

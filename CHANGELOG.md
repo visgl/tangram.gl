@@ -10,16 +10,54 @@ All notable changes to the Tangram layers packages are documented here.
 
 ## Unreleased
 
+- Draw `fill-extrusion-pattern` values from the data on the buildings of
+  `BasemapLayer` with a `fill-extrusion-base` above 0. Before, such a layer
+  stopped with an error.
+- Draw the pixels at the center of a blurred round cap or join with the correct
+  color. Before, they were too dark on some GPUs.
 - Make `TangramLayer` maps with many labels faster while the view moves. The
   label layout reads and places only the labels near the screen.
+- Publish the types of `@tangram.gl/tangram-layers/experimental/webxr` as
+  declarations, and add the types of `@tangram.gl/tangram-renderer/style-schema`.
+  Before, TypeScript applications with these imports had type errors.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
+- Release the old rows of the shared line and outline draws of `BasemapLayer`.
+  Before, the memory grew by some megabytes each time the map moved away from
+  its tiles and back.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.
+- Draw no label at the point features of a `BasemapLayer` symbol layer with
+  `symbol-placement: line` or `line-center`, as in MapLibre. Before, the
+  Americana style showed the names of road junctions at low zooms.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.
+- Draw the labels along lines of a `BasemapLayer` at the same places as MapLibre
+  GL JS when the view zooms in past the last zoom of a vector source.
+- Add the `stableLineLabels` prop to `BasemapLayer`. With `true`, labels along
+  lines keep their places at the zooms past the last zoom of the source, and new
+  labels appear between them. Before, each integer zoom moved them.
+- Start `@tangram.gl/tangram-renderer` and `@tangram.gl/tangram-layers` in
+  webpack applications. Before, the page stopped with
+  "`__filename is not defined`". The workers of `@tangram.gl/basemap-layers`
+  failed for the same reason, and the main thread did their work.
+- Fix fully transparent fills on a globe. `BasemapLayer` drew them as opaque
+  black areas, for example the water of the Carto Positron style.
+- Draw the lines and fills of `BasemapLayer` on a globe only inside the edges of
+  their tiles, as MapLibre GL JS does. Before, all fills were opaque, translucent
+  lines were darker near the edges of tiles, and an outline of a polygon followed
+  the end of each tile's buffer.
+- Report an `image` source that fails to load to the `onError` of `BasemapLayer`,
+  and count it as loaded. Before, only the `onError` of the `Deck` received an
+  error, without the source, and `isLoaded` stayed `false`. The image loads again
+  with another `url`, `loadOptions` or `transformRequest`.
+- Keep the characters of the absolute `url` of an `image` source. Before, `%25`
+  became `%`, which can be the URL of another file.
+- Draw the mountains of a style's `terrain` in front of its `sky` in
+  `BasemapLayer`. Before, the sky covered the parts of a mountain that are above
+  the horizon line.
 - Compile fewer render pipelines for a `BasemapLayer` on a globe on WebGPU. The
   flat layers share one depth bias, as they already do in map views.
 

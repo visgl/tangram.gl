@@ -12,7 +12,13 @@ import {
 import {projectionEngine} from '@math.gl/geospatial/projection';
 import {getBackgroundSquare} from '../src/projected-background-layer';
 import {createMercatorTileMesh, getNormalizedBounds} from '../src/projected-bitmap-layer';
-import {getTileFeaturesInLngLat, MAX_ADDED_VERTICES} from '../src/projected-tile-data';
+import {
+  type GeographicTileView,
+  getGlobeCellSize,
+  getTileFeaturesInLngLat,
+  hasTileBuffer,
+  MAX_ADDED_VERTICES
+} from '../src/projected-tile-data';
 import {
   getMercatorZoom,
   getProjectedPlaneAngle,
@@ -351,8 +357,8 @@ describe('getTileFeaturesInLngLat', () => {
   });
 
   describe('at the antimeridian', () => {
-    const convert = (geometry: object, tile = {x: 0, y: 0, z: 0}, densify?: boolean) =>
-      getTileFeaturesInLngLat([{type: 'Feature', properties: {}, geometry}], tile, densify)[0].geometry;
+    const convert = (geometry: object, tile = {x: 0, y: 0, z: 0}, view?: GeographicTileView) =>
+      getTileFeaturesInLngLat([{type: 'Feature', properties: {}, geometry}], tile, view)[0].geometry;
     const longitudes = (positions: number[][]) => positions.map(position => position[0]);
 
     test('cuts polygons and their holes at the edges of the world', () => {
@@ -426,21 +432,164 @@ describe('getTileFeaturesInLngLat', () => {
 
     test('cuts a tile only at the side that is an edge of the world', () => {
       const line = {type: 'LineString', coordinates: [[-0.1, 0.5], [1.1, 0.5]]};
-      const ends = (tile: {x: number; y: number; z: number}, densify?: boolean) => {
-        const {coordinates} = convert(line, tile, densify);
+      const ends = (tile: {x: number; y: number; z: number}, view?: GeographicTileView) => {
+        const {coordinates} = convert(line, tile, view);
         return [coordinates[0][0], coordinates[coordinates.length - 1][0]].map(value => Math.round(value * 1e6) / 1e6);
       };
       expect(ends({x: 0, y: 1, z: 2})).toEqual([-180, -81]);
       expect(ends({x: 1, y: 1, z: 2})).toEqual([-99, 9]);
       expect(ends({x: 3, y: 1, z: 2})).toEqual([81, 180]);
       // A globe draws across the antimeridian.
-      expect(ends({x: 3, y: 1, z: 2}, false)).toEqual([81, 189]);
+      expect(ends({x: 3, y: 1, z: 2}, 'globe')).toEqual([81, 189]);
+    });
+  });
+
+  describe('on a globe', () => {
+    const line = (coordinates: number[][]) => ({
+      type: 'Feature',
+      properties: {},
+      geometry: {type: 'LineString', coordinates}
+    });
+    const box = (west: number, north: number, east: number, south: number) => ({
+      type: 'Feature',
+      properties: {},
+      geometry: {
+        type: 'Polygon',
+        coordinates: [[[west, north], [east, north], [east, south], [west, south], [west, north]]]
+      }
+    });
+
+    test.each([
+      [0, 64],
+      [2, 32],
+      [4, 16],
+      [8, 4],
+      [12, 1]
+    ])('a line across a tile of level %i has %i steps', (z, steps) => {
+      const tile = {x: 0, y: 0, z};
+      const features = [line([[0, 1], [1, 1]])];
+      expect(getTileFeaturesInLngLat(features, tile, 'globe')[0].geometry.coordinates).toHaveLength(steps + 1);
+      // Without a view, such as for a picked feature, the positions are the ones of the source.
+      expect(getTileFeaturesInLngLat(features, tile, null)[0].geometry.coordinates).toHaveLength(2);
+    });
+
+    test('takes longer steps in all features where the shortest ones need too many vertices', () => {
+      const lines = Array.from({length: 1200}, (_, index) => line([[0, index / 1200], [1, index / 1200]]));
+      // 64 steps add 63 vertices to each line, and 32 steps add 31.
+      expect(1200 * 63).toBeGreaterThan(MAX_ADDED_VERTICES);
+      expect(1200 * 31).toBeLessThan(MAX_ADDED_VERTICES);
+      const converted = getTileFeaturesInLngLat(lines, {x: 0, y: 0, z: 0}, 'globe');
+      const counts = new Set(converted.map(feature => feature.geometry.coordinates.length));
+      expect([...counts]).toEqual([33]);
+    });
+
+    test('takes larger cells in all polygons where the smallest ones are too many', () => {
+      const tile = {x: 0, y: 0, z: 0};
+      const getCellSize = (count: number) =>
+        getGlobeCellSize(
+          getTileFeaturesInLngLat(Array.from({length: count}, () => box(0, 0, 1, 1)), tile, 'globe'),
+          tile.z
+        );
+      // A polygon that covers the tile has 32 x 16 cells: the latitudes end at 85 degrees.
+      expect(getCellSize(128)).toBe(360 / 32);
+      expect(getCellSize(129)).toBe(360 / 16);
+      expect(getCellSize(1024)).toBe(360 / 8);
+      // Small polygons have one cell each, whatever their count is.
+      const convertSmall = (low: number) =>
+        getTileFeaturesInLngLat(
+          Array.from({length: 70000}, () => box(low, low, low + 0.001, low + 0.001)),
+          tile,
+          'globe'
+        );
+      expect(getGlobeCellSize(convertSmall(0.51), tile.z)).toBe(360 / 32);
+      // Where two lines of the grid cross, each has 4 cells of any size: the search ends without a small one.
+      expect(getGlobeCellSize(convertSmall(0.4995), tile.z)).toBeGreaterThan(360);
+    });
+
+    test('cuts lines and polygons far outside the tile, and keeps their direction in the tile', () => {
+      const tile = {x: 100, y: 100, z: 8};
+      const degrees = 360 / 256;
+      const west = 100 * degrees - 180;
+      const far = 500000;
+      const convert = (feature: object) => getTileFeaturesInLngLat([feature], tile, 'globe')[0].geometry;
+      const getRange = (positions: number[][], axis: number) => {
+        const values = positions.map(position => position[axis]);
+        return [Math.min(...values), Math.max(...values)];
+      };
+      const [north, south] = [99, 102].map(y => mercatorWorldToLngLat([0, 512 * (1 - y / 256)])[1]);
+
+      // As a polygon of a corrupt tile: it would have 10^9 cells.
+      const {coordinates} = convert(box(-far, -far, far, far));
+      const [minX, maxX] = getRange(coordinates[0], 0);
+      const [minY, maxY] = getRange(coordinates[0], 1);
+      expect(minX).toBeCloseTo(west - degrees, 9);
+      expect(maxX).toBeCloseTo(west + 2 * degrees, 9);
+      expect(minY).toBeCloseTo(south, 9);
+      expect(maxY).toBeCloseTo(north, 9);
+
+      // A line through the middle of the tile, with 4 steps for each side of a tile.
+      const {type, coordinates: path} = convert(line([[-far, -far], [far + 1, far + 1]]));
+      expect(type).toBe('LineString');
+      expect(path).toHaveLength(3 * 4 + 1);
+      const [x, y] = lngLatToMercatorWorld(path[6] as [number, number]);
+      expect(x / 2).toBeCloseTo(100.5, 6);
+      expect(256 - y / 2).toBeCloseTo(100.5, 6);
+
+      // Nothing is left of a feature that is not near the tile, or that goes on without an end.
+      expect(convert(box(50, 50, 60, 60))).toBeNull();
+      expect(convert(box(0, 0, Infinity, 1))).toBeNull();
+      expect(convert(line([[0, 0], [1, -Infinity]]))).toBeNull();
+      // The largest buffer of a GeoJSON source is one tile wide.
+      expect(convert(box(-1, -1, 2, 2)).type).toBe('Polygon');
+    });
+
+    test('shows which source layers have a buffer', () => {
+      const feature = (layerName: string, type: string, coordinates: unknown) => ({
+        type: 'Feature',
+        properties: {layerName},
+        geometry: {type, coordinates}
+      });
+      const square = (low: number, high: number) => [[low, low], [high, low], [high, high], [low, high], [low, low]];
+      const converted = getTileFeaturesInLngLat(
+        [
+          feature('inside', 'Polygon', [square(0.1, 0.9)]),
+          feature('buffer', 'Polygon', [square(0.1, 0.9)]),
+          feature('buffer', 'Polygon', [square(0, 1 + 1 / 4096)]),
+          feature('cut', 'LineString', [[0.5, 0.5], [0.6, 0.6]]),
+          feature('cut', 'MultiPolygon', [[square(0.2, 0.3)], [square(0.5, 1)]]),
+          // Many tiles have a buffer for labels only.
+          feature('cut', 'Point', [1.1, 0.5]),
+          feature('cut lines', 'LineString', [[0, 0.5], [0.6, 0.6]]),
+          // The end of a line on an edge, at the corner
+          feature('cut on an edge', 'LineString', [[1, 0.5], [1, 1]]),
+          // A road along the edge, and a building that touches it, are complete.
+          feature('on an edge', 'LineString', [[1, 0.2], [1, 0.8]]),
+          feature('on an edge', 'Polygon', [[[0.9, 0.4], [1, 0.5], [0.9, 0.6], [0.9, 0.4]]])
+        ],
+        {x: 1, y: 1, z: 2},
+        'globe'
+      );
+      const names = ['inside', 'buffer', 'on an edge', 'cut', 'cut lines', 'cut on an edge'];
+      expect(names.filter(name => hasTileBuffer(converted, name))).toEqual(names.slice(0, 3));
+      // The features of a GeoJSON source have no source layer.
+      const single = getTileFeaturesInLngLat([line([[0, 0.5], [0.6, 0.6]])], {x: 1, y: 1, z: 2}, 'globe');
+      expect(hasTileBuffer(single)).toBe(false);
+    });
+
+    test('the cells of the polygons are two steps wide', () => {
+      const getCellSize = (z: number) =>
+        getGlobeCellSize(getTileFeaturesInLngLat([box(0, 0, 1, 1)], {x: 0, y: 0, z}, 'globe'), z);
+      expect([0, 2, 4, 8].map(getCellSize)).toEqual([360 / 32, 90 / 16, 22.5 / 8, 1.40625 / 2]);
+      // A tile of level 10 is as wide as a cell.
+      expect(getCellSize(9)).toBeGreaterThan(0);
+      expect(getCellSize(10)).toBe(0);
     });
   });
 
   test('keeps one result per tile', () => {
     const first = getTileFeaturesInLngLat(features, {x: 2, y: 1, z: 2});
     expect(getTileFeaturesInLngLat(features, {x: 2, y: 1, z: 2})).toBe(first);
+    expect(getTileFeaturesInLngLat(features, {x: 2, y: 1, z: 2}, 'globe')).not.toBe(first);
     expect(getTileFeaturesInLngLat(features, {x: 3, y: 1, z: 2})).not.toBe(first);
     expect(getTileFeaturesInLngLat([...features], {x: 2, y: 1, z: 2})).not.toBe(first);
   });

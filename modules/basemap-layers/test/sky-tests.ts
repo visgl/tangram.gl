@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {MapView, _GlobeView as GlobeView, type Viewport} from '@deck.gl/core';
+import {ScatterplotLayer} from '@deck.gl/layers';
 import {describe, expect, test} from 'vitest';
 import {getSkyUniforms} from '../src/atmosphere-layer';
 import {BasemapLayer} from '../src/basemap-layer';
@@ -54,6 +55,61 @@ function skyBasemap(
       ]
     } as any
   });
+}
+
+const CIRCLE_COLOR = [220, 40, 60];
+
+/** The height of the wall of {@link terrainBasemap}, in meters. */
+const WALL_HEIGHT = 5000;
+
+/** A terrarium tile: a wall of {@link WALL_HEIGHT} across its west half, and sea level around it. */
+async function fetchWallTile(): Promise<Response> {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const context = canvas.getContext('2d')!;
+  context.fillStyle = 'rgb(128, 0, 0)';
+  context.fillRect(0, 0, size, size);
+  context.fillStyle = `rgb(${128 + Math.floor(WALL_HEIGHT / 256)}, ${WALL_HEIGHT % 256}, 0)`;
+  context.fillRect(0, size * 0.4, size / 2, size * 0.1);
+  return new Response(await new Promise<Blob | null>(resolve => canvas.toBlob(resolve)));
+}
+
+/**
+ * The basemap of {@link skyBasemap} on a terrain with walls, which rise above the horizon. A circle
+ * in {@link CIRCLE_COLOR} is on the flat ground at longitude and latitude 0.
+ */
+function terrainBasemap(sky: Record<string, unknown> | null, props: Record<string, unknown> = {}) {
+  const {style} = skyBasemap(sky).props as any;
+  return new BasemapLayer({
+    id: 'sky-terrain-basemap',
+    atmosphere: true,
+    loadOptions: {fetch: fetchWallTile},
+    ...props,
+    style: {
+      ...style,
+      sources: {
+        dem: {
+          type: 'raster-dem',
+          tiles: ['https://dem.test/{z}/{x}/{y}.png'],
+          encoding: 'terrarium',
+          tileSize: 256,
+          maxzoom: 10
+        },
+        center: {type: 'geojson', data: {type: 'Point', coordinates: [0, 0]}}
+      },
+      terrain: {source: 'dem'},
+      layers: [
+        ...style.layers,
+        {
+          id: 'circle',
+          type: 'circle',
+          source: 'center',
+          paint: {'circle-color': `rgb(${CIRCLE_COLOR})`, 'circle-radius': 10}
+        }
+      ]
+    }
+  } as any);
 }
 
 /**
@@ -176,6 +232,53 @@ export function defineSkyTests(options: BackendPaintTestOptions): void {
         expectColor(pixel(image, SIZE / 2, row).slice(0, 3), BACKGROUND_COLOR);
       }
     });
+  });
+
+  describe(`${deviceType}: sky behind a terrain`, () => {
+    const PITCH = 80;
+    const viewState = {longitude: 0, latitude: 0, zoom: 10, pitch: PITCH, bearing: 0};
+    // No fog: only the sky is different.
+    const SKY = {'fog-ground-blend': 1, 'atmosphere-blend': 0};
+    const VIEWS: [string, RenderView][] = [
+      ['map', {view: new MapView({id: 'sky-terrain-map'}), viewState}],
+      ['globe', {view: new GlobeView({id: 'sky-terrain-globe'}), viewState}]
+    ];
+    for (const [mode, view] of VIEWS) {
+      test(`on a ${mode}, a mountain hides the sky behind it`, async () => {
+        const plain = await render([terrainBasemap(null, {mode})], view);
+        const image = await render([terrainBasemap(SKY, {mode})], view);
+        let mountain = 0;
+        let covered = 0;
+        for (let row = 0; row < SIZE; row++) {
+          // The rows above the horizon line of a map, which is above the horizon of a globe.
+          if (!referenceSkyColor(row, PITCH)) {
+            break;
+          }
+          for (let column = 0; column < SIZE; column++) {
+            const isGround = (color: number[]) =>
+              color.every((value, channel) => Math.abs(value - BACKGROUND_COLOR[channel]) <= 2);
+            if (isGround(pixel(plain, column, row))) {
+              mountain++;
+              covered += isGround(pixel(image, column, row)) ? 0 : 1;
+            }
+          }
+        }
+        expect(mountain, 'pixels of the mountain above the horizon').toBeGreaterThan(200);
+        expect(covered, 'pixels of the mountain under the sky').toBe(0);
+        // The sky draws beside the mountain.
+        expectColor(pixel(image, 0, 0), SKY_COLOR, 3);
+      });
+
+      test(`on a ${mode}, a circle is in front of flat ground`, async () => {
+        const fromAbove = {...view, viewState: {...viewState, pitch: 0}};
+        for (const sky of [null, SKY]) {
+          for (const layersBefore of [[], [new ScatterplotLayer({id: 'layer-before', data: []})]]) {
+            const image = await render([...layersBefore, terrainBasemap(sky, {mode})], fromAbove);
+            expectColor(pixel(image, SIZE / 2, SIZE / 2), CIRCLE_COLOR);
+          }
+        }
+      });
+    }
   });
 
   describe(`${deviceType}: sky and atmosphere on a globe`, () => {

@@ -11,6 +11,7 @@ import {
 import {projectionEngine} from '@math.gl/geospatial/projection';
 import {Tile2D, Tileset2D, type TileIndex} from '@loaders.gl/tiles/tileset-2d';
 import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
+import {BasemapSkyLayer} from '../src/atmosphere-layer';
 import {BasemapLayer} from '../src/basemap-layer';
 import type {DemTile} from '../src/hillshade-layer';
 import {createTerrainMesh, getStyleTerrain, TerrainTileLayer} from '../src/terrain-layer';
@@ -487,6 +488,22 @@ describe('BasemapLayer terrain', () => {
     } finally {
       surface.finalizeState();
     }
+  });
+
+  test.each([
+    ['map', viewport],
+    ['globe', new GlobeViewport({width: 128, height: 128, zoom: 2})]
+  ])('on a %s, draws the sky behind the surface', (mode, layerViewport) => {
+    const style = {...getStyle({source: 'dem'}), sky: {}};
+    const {layers} = renderBasemap(style, layerViewport, {mode, atmosphere: true});
+    expect(layers[0]).toBeInstanceOf(BasemapSkyLayer);
+    expect(layers[1]).toBeInstanceOf(TerrainTileLayer);
+    const skyLayers = layers.filter(layer => layer instanceof BasemapSkyLayer);
+    expect(skyLayers.map(layer => layer.props.pass)).toEqual(
+      mode === 'globe' ? ['sky', 'atmosphere'] : ['sky']
+    );
+    // The atmosphere is in front of the globe.
+    expect(layers.at(-1) === skyLayers.at(-1)).toBe(mode === 'globe');
   });
 
   test('a basemap with its own TerrainExtension gets no second one', () => {
