@@ -25,6 +25,8 @@ All notable changes to the Tangram layers packages are documented here.
 - Release the old rows of the shared line and outline draws of `BasemapLayer`.
   Before, the memory grew by some megabytes each time the map moved away from
   its tiles and back.
+- Draw each Chinese, Japanese or Korean character of the labels once, not each
+  time that a label layer uses it. The first zoom on a map has less work.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.
