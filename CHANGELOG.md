@@ -10,6 +10,9 @@ All notable changes to the Tangram layers packages are documented here.
 
 ## Unreleased
 
+- Draw `fill-extrusion-pattern` values from the data on the buildings of
+  `BasemapLayer` with a `fill-extrusion-base` above 0. Before, such a layer
+  stopped with an error.
 - Draw the pixels at the center of a blurred round cap or join with the correct
   color. Before, they were too dark on some GPUs.
 - Make `TangramLayer` maps with many labels faster while the view moves. The
@@ -46,6 +49,12 @@ All notable changes to the Tangram layers packages are documented here.
   their tiles, as MapLibre GL JS does. Before, all fills were opaque, translucent
   lines were darker near the edges of tiles, and an outline of a polygon followed
   the end of each tile's buffer.
+- Report an `image` source that fails to load to the `onError` of `BasemapLayer`,
+  and count it as loaded. Before, only the `onError` of the `Deck` received an
+  error, without the source, and `isLoaded` stayed `false`. The image loads again
+  with another `url`, `loadOptions` or `transformRequest`.
+- Keep the characters of the absolute `url` of an `image` source. Before, `%25`
+  became `%`, which can be the URL of another file.
 
 ## 10.0.0-beta.2
 

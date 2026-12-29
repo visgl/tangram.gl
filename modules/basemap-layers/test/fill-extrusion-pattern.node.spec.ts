@@ -131,6 +131,86 @@ describe('fill-extrusion-pattern', () => {
     ).toEqual([]);
   });
 
+  test('a data-driven pattern finds the image of a building above the ground', () => {
+    const [, layer] = renderExtrusions(
+      {'fill-extrusion-pattern': ['get', 'kind'], 'fill-extrusion-base': 5},
+      [building({kind: 'bricks'})]
+    );
+    const [raised] = layer.props.data;
+    expect(layer.props.getFillPattern(raised)).toBe('bricks');
+    expect(layer.props.fillPatternMapping[layer.props.getFillPattern(raised)].pixelRatio).toBe(2);
+  });
+
+  test('a building above the ground takes the images of its feature without a new evaluation', () => {
+    let reads = 0;
+    const properties = {
+      get kind() {
+        reads++;
+        return 'bricks';
+      }
+    };
+    const pattern = ['step', ['zoom'], 'tiles', 15, ['get', 'kind'], 16, 'tiles'];
+    const [depth, layer] = renderExtrusions(
+      {'fill-extrusion-pattern': pattern, 'fill-extrusion-base': 5},
+      [building(properties)]
+    );
+    const readsOfGroups = reads;
+    expect(readsOfGroups).toBeGreaterThan(0);
+    for (const {props} of [depth, layer]) {
+      const [raised] = props.data;
+      expect(raised.geometry.coordinates[0][0]).toEqual([0, 0, 5]);
+      expect(props.getFillPattern(raised)).toBe('bricks');
+      // The images have different pixel ratios, so the scale is an accessor too.
+      expect(props.getFillPatternScale(raised)).toBe(2 ** -15 / 2);
+      for (const name of ['getFillPatternFadeIn', 'getFillPatternFadeOut']) {
+        if (typeof props[name] === 'function') {
+          expect(props[name](raised)).toBe('tiles');
+        }
+      }
+    }
+    expect(reads).toBe(readsOfGroups);
+  });
+
+  test('a new pattern on the same style layer replaces the images of the features', () => {
+    const features = [building({kind: 'bricks', next: 'tiles'})];
+    const styleLayer: any = {
+      id: 'building',
+      type: 'fill-extrusion',
+      source: 'tiles',
+      paint: {'fill-extrusion-height': 20, 'fill-extrusion-pattern': ['get', 'kind']}
+    };
+    const render = () => {
+      const vectorLayer: any = getBasemapLayers({
+        idPrefix: 'test',
+        mode: 'map',
+        zoom: 15,
+        spriteAtlases: SPRITES,
+        styleDefinition: {
+          version: 8,
+          sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+          layers: [styleLayer]
+        } as any
+      }).find(layer => layer.id === 'test-tiles');
+      const sublayers = vectorLayer.props.renderSubLayers({
+        ...vectorLayer.props,
+        id: 'test-tile',
+        data: features,
+        tile: {index: {x: 0, y: 0, z: 15}}
+      });
+      return [sublayers].flat(2).filter(Boolean)[1];
+    };
+    const first = render();
+    expect(first.props.getFillPattern(first.props.data[0])).toBe('bricks');
+    styleLayer.paint = {
+      'fill-extrusion-height': 20,
+      'fill-extrusion-base': 9,
+      'fill-extrusion-pattern': ['get', 'next']
+    };
+    const second = render();
+    expect(second.props.data[0].geometry.coordinates[0][0]).toEqual([0, 0, 9]);
+    expect(second.props.getFillPattern(second.props.data[0])).toBe('tiles');
+  });
+
   test('a data-driven pattern draws one sublayer per sprite', () => {
     const features = [
       building({pattern: 'bricks'}),

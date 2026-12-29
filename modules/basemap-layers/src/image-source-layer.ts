@@ -41,7 +41,7 @@
  */
 
 import {CompositeLayer} from '@deck.gl/core';
-import type {CompositeLayerProps, DefaultProps} from '@deck.gl/core';
+import type {CompositeLayerProps, DefaultProps, UpdateParameters} from '@deck.gl/core';
 import type {BitmapBoundingBox} from '@deck.gl/layers';
 import {BitmapLayer} from '@deck.gl/layers';
 import {
@@ -358,9 +358,41 @@ export class ImageSourceLayer extends CompositeLayer<ImageSourceLayerProps> {
   static layerName = 'ImageSourceLayer';
   static defaultProps = defaultProps;
 
+  declare state: {
+    /** Whether the image failed to load. */
+    isImageFailed: boolean;
+    /** How many times an image of the layer failed to load. */
+    imageFailureCount: number;
+  };
+
+  /** An image that failed counts as loaded, as in MapLibre GL JS. */
+  get isLoaded(): boolean {
+    // deck.gl counts a prop that failed to load as loading.
+    return Boolean(this.state?.isImageFailed) || super.isLoaded;
+  }
+
+  initializeState(): void {
+    this.state = {isImageFailed: false, imageFailureCount: 0};
+  }
+
+  updateState({props, oldProps}: UpdateParameters<this>): void {
+    // An image that failed loads again with another URL, or with the options of another request.
+    if (props.image !== oldProps.image || props.loadOptions !== oldProps.loadOptions) {
+      this.setState({isImageFailed: false});
+    }
+  }
+
   renderLayers() {
     const {image, corners, textureParameters, loadOptions} = this.props;
-    const subLayerProps = this.getSubLayerProps({id: 'image'});
+    const {isImageFailed, imageFailureCount} = this.state;
+    // A bitmap whose image failed would count as loading, and another filter would load it again.
+    if (isImageFailed) {
+      return null;
+    }
+    // A new id after a failure: deck.gl does not load a URL again for the same bitmap, which is still
+    // there while `onError` runs.
+    const imageId = imageFailureCount > 0 ? `image-${imageFailureCount}` : 'image';
+    const subLayerProps = this.getSubLayerProps({id: imageId});
     // Set by `RasterColorExtension` where its shader runs, which outputs premultiplied colors.
     const blendParameters = subLayerProps.rasterColorBlendParameters as object | null | undefined;
     return new ImageQuadLayer({
@@ -372,6 +404,13 @@ export class ImageSourceLayer extends CompositeLayer<ImageSourceLayerProps> {
       corners,
       bounds: getImageSourceBounds(corners),
       textureParameters,
+      // The bitmap loads the image. Its other errors, such as one of a draw, go to the deck.
+      onError: (error: Error) => {
+        if (!error.message.startsWith('loading image')) return false;
+        this.setState({isImageFailed: true, imageFailureCount: this.state.imageFailureCount + 1});
+        this.raiseError(error.cause as Error, '');
+        return true;
+      },
       parameters: blendParameters
         ? {...subLayerProps.parameters, ...blendParameters}
         : subLayerProps.parameters

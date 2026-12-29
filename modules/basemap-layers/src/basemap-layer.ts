@@ -639,8 +639,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
   }
 
   /**
-   * False while the style, its sprites or the tiles of the current viewport load, as deck.gl's
-   * `TileLayer.isLoaded`. A style or tile that failed to load counts as loaded.
+   * False while the style, its sprites, the tiles of the current viewport, or an image of the style
+   * load, as deck.gl's `TileLayer.isLoaded`. One that failed to load counts as loaded.
    */
   get isLoaded(): boolean {
     const state = this.state;
