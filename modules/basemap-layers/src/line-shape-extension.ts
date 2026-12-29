@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {getLineShapeWGSL, hasPathOffset, lineOffsetWGSL} from './line-style-wgsl';
+import {getLineShapeWGSL, hasPathOffset, lineOffsetWGSL, packPathStyleDashWGSL} from './line-style-wgsl';
 import {LayerExtension} from '@deck.gl/core';
 import type {Accessor, CompositeLayer, Layer, LayerContext, UpdateParameters} from '@deck.gl/core';
 import {PathStyleExtension} from '@deck.gl/extensions';
@@ -460,6 +460,22 @@ float lineOffset_getCoverage(
 });
 
 /**
+ * `PathStyleExtension` with fewer inter-stage locations on WebGPU, which leaves room for an
+ * extension of the application (see `packPathStyleDashWGSL`). It draws the same dashes.
+ */
+export class PackedPathStyleExtension extends PathStyleExtension {
+  static extensionName = 'PackedPathStyleExtension';
+
+  /** Pack the dash values of the WGSL shader. */
+  getShaders(this: Layer<PathStyleExtensionProps>, extension: this) {
+    const shaders = super.getShaders.call(this, extension);
+    return this.context.device.type === 'webgpu' && shaders?.plugins
+      ? {...shaders, plugins: (shaders.plugins as ShaderPlugin[]).map(packPathStyleDashWGSL)}
+      : shaders;
+  }
+}
+
+/**
  * Carries `getGapEdge` alongside the lateral offset: per path, the pixels from the gap's center to
  * the outer edge of this line of a `line-gap-width`, signed as `getLineOffset`'s `side`, or 0
  * without a gap. It is as far as a square cap reaches past the path's end. WebGL2 only guarantees
@@ -468,7 +484,7 @@ float lineOffset_getCoverage(
  * `offsetCapRing`, the layer draws only the round cap rings of a gap, and `getGapEdge` gives the
  * radius of the gap.
  */
-export class GapCapOffsetExtension extends PathStyleExtension {
+export class GapCapOffsetExtension extends PackedPathStyleExtension {
   static extensionName = 'GapCapOffsetExtension';
   static defaultProps = {
     ...PathStyleExtension.defaultProps,

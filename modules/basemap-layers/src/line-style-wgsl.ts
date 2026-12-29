@@ -145,8 +145,10 @@ struct LineBlurUniforms { blur: f32, gapOffset: f32, gapSide: f32 };
       uniformTypes: {blur: 'f32', gapOffset: 'f32', gapSide: 'f32'}
     },
     vertexInputs: perFeature ? {instanceLineBlur: 'f32'} : {},
-    interStageVariables: varying ? {lineBlur_values: {type: 'vec3<f32>'}} : {},
+    interStageVariables: varying ? {lineBlur_values: {type: offset ? 'vec4<f32>' : 'vec3<f32>'}} : {},
     injections: {
+      // `lineOffsetWGSL` sets the radius. It shares the location of the blur values.
+      ...(offset && {'wgsl:vs:#decl': 'var<private> lineOffset_radius: f32;'}),
       'wgsl:vs:DECKGL_PATH_STYLE_COORDINATES': /* wgsl */ `
 {
   var center = 0.0;
@@ -158,7 +160,8 @@ struct LineBlurUniforms { blur: f32, gapOffset: f32, gapSide: f32 };
     if (abs(center) * radius > 0.001) { side = lineBlur.gapSide; }
   }
 #endif
-  lineBlur_values = vec3<f32>(${perFeature ? 'instanceLineBlur' : 'lineBlur.blur'} * project.devicePixelRatio, center, side);
+  let blur = ${perFeature ? 'instanceLineBlur' : 'lineBlur.blur'} * project.devicePixelRatio;
+  lineBlur_values = ${offset ? 'vec4<f32>(blur, center, side, lineOffset_radius)' : 'vec3<f32>(blur, center, side)'};
 }
 `,
       // Both stages share one module scope. Without a location, the vertex value is unused.
@@ -291,7 +294,45 @@ export const createLineDashWGSL = (rowLength: number): ShaderPlugin => ({
   }
 });
 
-/** Test the actual offset joins instead of the wider path that encloses the stroke. */
+/**
+ * Puts the four dash values of deck.gl's `PathStyleExtension` in one inter-stage location instead
+ * of three. A dashed path with an offset or a gradient otherwise leaves no location for an
+ * extension of the application, such as `MaskExtension`.
+ */
+export function packPathStyleDashWGSL(plugin: ShaderPlugin): ShaderPlugin {
+  const {pathStyle_dashArray, pathStyle_dashOffset, pathStyle_dashPathLength, ...interStageVariables} =
+    plugin.interStageVariables ?? {};
+  if (!pathStyle_dashArray || !pathStyle_dashOffset || !pathStyle_dashPathLength) {
+    return plugin;
+  }
+  const injections = plugin.injections as Record<string, string>;
+  return {
+    ...plugin,
+    interStageVariables: {...interStageVariables, pathStyle_dash: {type: 'vec4<f32>'}},
+    injections: {
+      ...injections,
+      // LineDashExtension changes the values after PathStyleExtension, in an earlier hook.
+      'wgsl:vs:DECKGL_FILTER_GL_POSITION':
+        'pathStyle_dash = vec4<f32>(pathStyle_dashArray, pathStyle_dashOffset, pathStyle_dashPathLength);',
+      // Both stages share one module scope.
+      'wgsl:fs:#decl': /* wgsl */ `
+var<private> pathStyle_dashArray: vec2<f32>;
+var<private> pathStyle_dashOffset: f32;
+var<private> pathStyle_dashPathLength: f32;
+${injections['wgsl:fs:#decl']}`,
+      'wgsl:fs:#main-start': /* wgsl */ `
+pathStyle_dashArray = pathStyle_dash.xy;
+pathStyle_dashOffset = pathStyle_dash.z;
+pathStyle_dashPathLength = pathStyle_dash.w;
+${injections['wgsl:fs:#main-start']}`
+    }
+  };
+}
+
+/**
+ * Test the actual offset joins instead of the wider path that encloses the stroke.
+ * `getLineBlurWGSL` gives `lineOffset_radius` to the fragments, with its own values.
+ */
 export const lineOffsetWGSL: ShaderPlugin = {
   name: 'lineOffset',
   module: {
@@ -312,8 +353,7 @@ fn lineOffset_corner(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
   },
   interStageVariables: {
     lineOffset_delta: {type: 'vec4<f32>'},
-    lineOffset_limits: {type: 'vec4<f32>'},
-    lineOffset_radii: {type: 'vec2<f32>'}
+    lineOffset_limits: {type: 'vec4<f32>'}
   },
   injections: {
     'wgsl:vs:#decl': 'var<private> instanceOffsets: f32; var<private> lineOffset_input: Attributes;',
@@ -344,8 +384,8 @@ fn lineOffset_corner(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     let edge = project_pixel_size_float(instanceOffsetAndCap.y) / width;
     let gap = select(-sign(edge) * (abs(edge) - 1.0), 0.0, ring);
     let outer = abs(gap) + 1.0;
-    let inner = select(max(abs(gap) - 1.0, 0.0), abs(edge), ring);
-    lineOffset_radii = vec2<f32>(outer, inner);
+    // A cap ring has the outer radius 1, and the ring of a join is two half widths wide.
+    lineOffset_radius = select(outer, abs(edge), ring);
     let q0 = ((geometry.position.xyz-start)*local).xy / width - (center + select(gap,0.0,first))*lineOffset_corner(a,dir);
     let q1 = ((geometry.position.xyz-end)*local).xy / width - (center + select(gap,0.0,last))*lineOffset_corner(dir,b);
     lineOffset_delta = vec4<f32>(q0, q1);
@@ -373,7 +413,8 @@ fn lineOffset_corner(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     length(vec2<f32>(dot(dx.xy, normal.xy), dot(dy.xy, normal.xy))),
     length(vec2<f32>(dot(dx.zw, normal.zw), dot(dy.zw, normal.zw)))
   ), vec2<f32>(1e-6));
-  let radii = lineOffset_radii;
+  let radius = lineBlur_values.w;
+  let radii = select(vec2<f32>(radius, max(radius - 2.0, 0.0)), vec2<f32>(1.0, radius), lineOffset.capRing > 0.5);
   let beyond = lineOffset_limits.xy > vec2<f32>(0.0);
   let bevel = lineOffset_limits.zw;
   let chord = clamp(vec2<f32>(0.5) - bevel / max(fwidth(bevel), vec2<f32>(1e-6)), vec2<f32>(0.0), vec2<f32>(1.0));
@@ -383,11 +424,11 @@ fn lineOffset_corner(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
   let coverage = select(chord, fade, beyond);
   lineOffset_coverage = min(coverage.x, coverage.y);
   if (lineOffset.capRing > 0.5) {
-    let radius = select(r.y, r.x, beyond.x);
+    let ringRadius = select(r.y, r.x, beyond.x);
     let slope = select(gradient.y, gradient.x, beyond.x);
     let blur = lineBlur_values.x;
-    let hole = clamp(((radius - radii.y) / slope + blur + 0.5) / (blur + 1.0), 0.0, 1.0);
-    let outside = clamp(((radii.x - radius) / slope + 0.5) / (blur + 1.0), 0.0, 1.0);
+    let hole = clamp(((ringRadius - radii.y) / slope + blur + 0.5) / (blur + 1.0), 0.0, 1.0);
+    let outside = clamp(((radii.x - ringRadius) / slope + 0.5) / (blur + 1.0), 0.0, 1.0);
     lineOffset_coverage = select(0.0, min(hole / max(outside, 1e-6), 1.0), any(beyond));
   }
 }

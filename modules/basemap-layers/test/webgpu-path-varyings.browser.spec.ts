@@ -3,8 +3,9 @@
 // Copyright (c) vis.gl contributors
 
 import {Deck, MapView} from '@deck.gl/core';
-import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
-import {ScatterplotLayer} from '@deck.gl/layers';
+import {MaskExtension, _TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
+import type {MaskExtensionProps} from '@deck.gl/extensions';
+import {ScatterplotLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {expect, test} from 'vitest';
@@ -104,6 +105,111 @@ test('dashed casing and railway lines draw next to a deck.gl terrain layer', asy
     expect(counts.casing).toBeGreaterThan(400);
     expect(counts.railway).toBeGreaterThan(100);
     expect(counts.railwayDash).toBeGreaterThan(50);
+  } finally {
+    deck?.finalize();
+    parent.remove();
+  }
+}, deviceType === 'webgpu' ? 120_000 : 60_000);
+
+/** Lines whose shaders fill the inter-stage locations of WebGPU: a dash and a blur, off the path. */
+const OFFSET_STYLE = {
+  version: 8,
+  sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+  layers: [
+    {id: 'background', type: 'background', paint: {'background-color': '#ffffff'}},
+    {
+      id: 'offset', type: 'line', source: 'tiles', 'source-layer': 'road',
+      paint: {
+        'line-color': 'rgb(0, 160, 0)', 'line-width': 8, 'line-offset': 10, 'line-blur': 1,
+        'line-dasharray': [2, 1]
+      }
+    },
+    {
+      id: 'gap', type: 'line', source: 'tiles', 'source-layer': 'rail',
+      layout: {'line-cap': 'round', 'line-join': 'round'},
+      paint: {
+        'line-color': 'rgb(0, 0, 200)', 'line-width': 6, 'line-gap-width': 10, 'line-blur': 1,
+        'line-dasharray': [2, 2]
+      }
+    }
+  ]
+};
+
+// A deck.gl MaskExtension adds inter-stage variables to every layer of the basemap.
+test('dashed lines with an offset, a gap and a blur draw inside a deck.gl mask', async () => {
+  const parent = document.createElement('div');
+  document.body.append(parent);
+  const errors: string[] = [];
+  let deck: Deck<MapView> | undefined;
+  let basemapId = 'whole';
+  const wait = createStableFrameWait({
+    getDeck: () => deck ?? null,
+    width: SIZE,
+    // The basemap draws no lines until its style and tiles have loaded.
+    isReady: ({layerManager}: any) =>
+      ['offset', 'gap'].every(line =>
+        layerManager
+          .getLayers()
+          .some(({id}: {id: string}) => id.startsWith(basemapId) && id.includes(`"${line}"`))
+      )
+  });
+  const getLayers = () => [
+    // The left half of the view.
+    new SolidPolygonLayer({
+      id: 'area', operation: 'mask', data: [[[-1, -1], [0, -1], [0, 1], [-1, 1]]],
+      getPolygon: (polygon: number[][]) => polygon
+    }),
+    new BasemapLayer<MaskExtensionProps>({
+      id: basemapId,
+      mode: 'map',
+      // The view shows the quarter of each tile next to the corner that the four tiles share.
+      fetch: async () => [
+        {type: 'Feature', properties: {layerName: 'road'},
+          geometry: {type: 'LineString', coordinates: [[0, 0.05], [0.1, 0.12], [0.9, 0.12], [1, 0.05]]}},
+        {type: 'Feature', properties: {layerName: 'rail'},
+          geometry: {type: 'LineString', coordinates: [[0.04, 0.94], [0.12, 0.86], [0.88, 0.86], [0.96, 0.94]]}}
+      ],
+      style: OFFSET_STYLE as any,
+      extensions: basemapId === 'masked' ? [new MaskExtension()] : [],
+      maskId: 'area'
+    })
+  ];
+  /** The pixels of the two line styles, in the left and the right half of the frame. */
+  const countLines = ({data, width}: {data: ArrayLike<number>; width: number}) => {
+    const counts = {offset: [0, 0], gap: [0, 0]};
+    for (let i = 0; i < data.length; i += 4) {
+      const half = (i / 4) % width < width / 2 ? 0 : 1;
+      const [r, g, b] = [data[i], data[i + 1], data[i + 2]];
+      if (g > 120 && r < 60 && b < 60) counts.offset[half]++;
+      else if (b > 150 && r < 60 && g < 60) counts.gap[half]++;
+    }
+    return counts;
+  };
+  try {
+    deck = new Deck({
+      parent, width: SIZE, height: SIZE, useDevicePixels: false,
+      deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+      onDeviceInitialized: device => {
+        expect(device.type).toBe(deviceType);
+        (device as any).handle?.addEventListener?.('uncapturederror', (event: any) => {
+          errors.push(String(event.error?.message));
+        });
+      },
+      views: new MapView({id: 'map', repeat: false}),
+      initialViewState: {longitude: 0, latitude: 0, zoom: 14},
+      layers: getLayers(), ...wait.deckProps, onError: error => errors.push(String(error))
+    });
+    const whole = countLines(await wait.waitForStableFrame({frames: 4, timeout: 60_000}));
+    basemapId = 'masked';
+    deck.setProps({layers: getLayers()});
+    const masked = countLines(await wait.waitForStableFrame({frames: 4, timeout: 60_000}));
+    expect(errors).toEqual([]);
+    for (const line of ['offset', 'gap'] as const) {
+      expect(whole[line][0]).toBeGreaterThan(200);
+      expect(whole[line][1]).toBeGreaterThan(200);
+      // The mask keeps the left half as it is.
+      expect(masked[line]).toEqual([whole[line][0], 0]);
+    }
   } finally {
     deck?.finalize();
     parent.remove();

@@ -241,8 +241,8 @@ export function mountBasemapMaskedByDataExample(container: HTMLElement): () => v
 
   const deck = new Deck({
     parent: rootElement,
-    // The mask extension has GLSL shaders only.
-    deviceProps: {type: 'webgl'},
+    // WebGPU compiles pipelines during the first zoom and freezes the map. Use `?device=webgpu` to compare.
+    deviceProps: {type: new URLSearchParams(location.search).get('device') === 'webgpu' ? 'webgpu' : 'webgl'},
     views: new MapView({repeat: true}),
     controller: true,
     initialViewState: INITIAL_VIEW_STATE,

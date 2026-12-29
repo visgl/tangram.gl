@@ -30,6 +30,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.
+- Draw every line of a `BasemapLayer` on WebGPU with a deck.gl `MaskExtension`,
+  a `TerrainExtension` or shadows. Before, a dashed line with an offset or a gap
+  used more vertex outputs than WebGPU permits, and the frame was empty.
 - Draw no label at the point features of a `BasemapLayer` symbol layer with
   `symbol-placement: line` or `line-center`, as in MapLibre. Before, the
   Americana style showed the names of road junctions at low zooms.
