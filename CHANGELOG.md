@@ -49,6 +49,14 @@ All notable changes to the Tangram layers packages are documented here.
   their tiles, as MapLibre GL JS does. Before, all fills were opaque, translucent
   lines were darker near the edges of tiles, and an outline of a polygon followed
   the end of each tile's buffer.
+- Draw the circles and heatmaps of a `BasemapLayer` at the vertices of lines and
+  polygons too, as in MapLibre. Before, these layers drew only points. If a layer
+  must draw only points, filter its features by `["geometry-type"]`.
+- Move the heatmaps of a `BasemapLayer` to the height of the style's `terrain`, and
+  read `["feature-state"]` in `heatmap-radius` and `heatmap-weight`.
+- Hide the heatmap points behind the globe. Before, they were visible through it.
+- Pick a circle of a `BasemapLayer` also where it reaches over the edge of its
+  tile.
 - Report an `image` source that fails to load to the `onError` of `BasemapLayer`,
   and count it as loaded. Before, only the `onError` of the `Deck` received an
   error, without the source, and `isLoaded` stayed `false`. The image loads again

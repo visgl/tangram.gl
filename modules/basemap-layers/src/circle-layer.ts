@@ -7,7 +7,7 @@
 // Copyright (c) vis.gl contributors
 
 import {LayerExtension, project} from '@deck.gl/core';
-import type {Accessor, DefaultProps, Layer, UpdateParameters} from '@deck.gl/core';
+import type {Accessor, DefaultProps, Layer, UpdateParameters, Viewport} from '@deck.gl/core';
 import {ScatterplotLayer, type ScatterplotLayerProps} from '@deck.gl/layers';
 import type {ShaderPlugin} from '@luma.gl/shaders';
 import {
@@ -18,6 +18,7 @@ import {
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {sortFeaturesByKey} from './sort-key';
 import type {FeatureStateLookup} from './feature-state';
+import {getVerticesInTile} from './projected-tile-data';
 import {getStyleZoom} from './projected-viewport';
 import {
   type PaintProperty,
@@ -214,11 +215,29 @@ fn vertexMain(input: Attributes) -> Varyings {
   if (scatterplot.billboard != 0)`);
 }
 
-/** The upper zoom endpoints read by the circle paint shader. */
+/**
+ * The upper zoom endpoints read by the circle paint shader. They share one buffer: WebGPU guarantees
+ * 8 vertex buffers, and the row indexes of the circles and the extensions need theirs.
+ */
+const CIRCLE_ZOOM_BUFFER_GROUP = 'circle-zoom-paint';
 const CIRCLE_ZOOM_ATTRIBUTES = {
-  instanceNextCircleSize: {size: 2, accessor: 'getNextCircleSize'},
-  instanceNextCircleFillColors: {size: 4, type: 'unorm8', accessor: 'getNextCircleFillColor'},
-  instanceNextCircleLineColors: {size: 4, type: 'unorm8', accessor: 'getNextCircleLineColor'}
+  instanceNextCircleSize: {
+    size: 2,
+    accessor: 'getNextCircleSize',
+    bufferGroup: CIRCLE_ZOOM_BUFFER_GROUP
+  },
+  instanceNextCircleFillColors: {
+    size: 4,
+    type: 'unorm8',
+    accessor: 'getNextCircleFillColor',
+    bufferGroup: CIRCLE_ZOOM_BUFFER_GROUP
+  },
+  instanceNextCircleLineColors: {
+    size: 4,
+    type: 'unorm8',
+    accessor: 'getNextCircleLineColor',
+    bufferGroup: CIRCLE_ZOOM_BUFFER_GROUP
+  }
 } as const;
 
 /** Draws the installed scatterplot shader with continuous paint when the style needs it. */
@@ -259,6 +278,38 @@ class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleZoomPaintPro
       params = {...params, changeFlags: {...params.changeFlags, extensionsChanged: true}};
     }
     super.updateState(params);
+  }
+
+  /**
+   * The largest distance from the position of a circle to its outer edge, in pixels, or `Infinity` if
+   * it is not known.
+   */
+  getReach(viewport: Viewport): number {
+    const {circleZoomPaint, radiusScale, radiusMinPixels, lineWidthScale, lineWidthMinPixels} = this.props;
+    const {fillTranslate = [0, 0]} = this.props as FillTranslateExtensionProps;
+    if (this.props.radiusUnits !== 'pixels' || this.props.lineWidthUnits !== 'pixels') {
+      return Infinity;
+    }
+    /** The largest absolute value of each component of an attribute. */
+    const getMaximum = (name: string): number[] => {
+      const [lowest, highest] = this.getAttributeManager()?.getAttributes()[name]?.getBounds() ?? [];
+      return highest?.map((value, index) => Math.max(value, -lowest![index])) ?? [Infinity, Infinity];
+    };
+    const sizes = [[getMaximum('instanceRadius')[0], getMaximum('instanceLineWidths')[0]]];
+    if (circleZoomPaint) {
+      sizes.push(getMaximum('instanceNextCircleSize'), circleZoomPaint(getStyleZoom(viewport)).size);
+    }
+    const radius = Math.max(...sizes.map(size => size[0]));
+    const lineWidth = Math.max(...sizes.map(size => size[1]));
+    // As in the shaders: the middle of the stroke is on the radius of the layer. A paint that changes
+    // with the zoom has the radius of the style, so its shader adds half of the stroke.
+    const strokeRadius = circleZoomPaint ? radius + lineWidth / 2 : radius;
+    return (
+      Math.max(strokeRadius * radiusScale, radiusMinPixels) +
+      Math.max(lineWidth * lineWidthScale, lineWidthMinPixels) / 2 +
+      Math.hypot(...fillTranslate) +
+      Math.hypot(...getMaximum('instancePixelOffset'))
+    );
   }
 
   /** Evaluates layer-wide paint and composite factors for the viewport being drawn. */
@@ -589,7 +640,16 @@ const CIRCLE_PITCH_SCALE_VIEWPORT_TRANSLATED_EXTENSION = new CirclePitchScaleVie
 
 const pointFeatureCache = new WeakMap<any[], any[]>();
 
-function getPointFeatures(features: any[]): any[] {
+/** The key of the feature that a row of `getPointFeatures` with a `position` was made from. */
+const SOURCE_FEATURE = Symbol('source feature');
+
+/** The feature of a row of a circle sublayer: a feature with more than one circle has a row for each. */
+export function getCircleFeature(row: any): any {
+  return row[SOURCE_FEATURE] ?? row;
+}
+
+/** The features of the circles: one for each point, and for each vertex of a line or polygon. */
+function getPointFeatures(features: any[], tileFeatures: object): any[] {
   const cached = pointFeatureCache.get(features);
   if (cached) {
     return cached;
@@ -600,13 +660,49 @@ function getPointFeatures(features: any[]): any[] {
         if (feature.geometry?.type === 'Point') {
           return [feature];
         }
-        if (feature.geometry?.type === 'MultiPoint') {
-          return feature.geometry.coordinates.map((position: number[]) => ({...feature, position}));
-        }
-        return [];
+        const positions: number[][] =
+          feature.geometry?.type === 'MultiPoint'
+            ? feature.geometry.coordinates
+            : getVerticesInTile(feature, tileFeatures);
+        return positions.map(position => ({...feature, position, [SOURCE_FEATURE]: feature}));
       });
   pointFeatureCache.set(features, points);
   return points;
+}
+
+/** Whether `layer` draws the circles of one tile (see `createCircleSubLayer`). */
+export function isCircleSubLayer(layer: Layer): layer is ZoomPaintScatterplotLayer {
+  return layer instanceof ZoomPaintScatterplotLayer;
+}
+
+const pickableRowCache = new WeakMap<any[], any[]>();
+
+/**
+ * The rows of the circles with the index that deck.gl picks for each: the first row of its feature.
+ * A feature with more than one circle is then picked once, and highlighted as a whole.
+ */
+function getPickableRows(rows: any[]): any[] {
+  const cached = pickableRowCache.get(rows);
+  if (cached) {
+    return cached;
+  }
+  let pickableRows = rows;
+  if (rows.some(row => row.position)) {
+    const firstRows = new Map<object, number>();
+    const rowIndexes = new Uint32Array(rows.length);
+    rows.forEach((row, index) => {
+      const feature = getCircleFeature(row);
+      if (!firstRows.has(feature)) {
+        firstRows.set(feature, index);
+      }
+      rowIndexes[index] = firstRows.get(feature)!;
+    });
+    if (firstRows.size < rows.length) {
+      pickableRows = Object.assign([...rows], {attributes: {rowIndexes: {value: rowIndexes, size: 1}}});
+    }
+  }
+  pickableRowCache.set(rows, pickableRows);
+  return pickableRows;
 }
 
 type GlobeTileBounds = {west: number; north: number; east: number; south: number};
@@ -647,8 +743,9 @@ function getGlobePoints(points: any[], bounds: GlobeTileBounds, wrapped: boolean
 }
 
 /**
- * Draws a `circle` style layer's points (and each point of a multipoint) with MapLibre's circle
- * paint: the stroke is drawn outside `circle-radius`. Under pitch, circles shrink with distance
+ * Draws the circles of a `circle` style layer, one for each point of its features and for each vertex
+ * of their lines and polygons, as in MapLibre (see `getVerticesInTile`). The paint is MapLibre's
+ * too: the stroke is drawn outside `circle-radius`. Under pitch, circles shrink with distance
  * for the default `circle-pitch-scale` of `map`, and keep their size in screen pixels for
  * `viewport`. `circle-pitch-alignment: map` lays the circles on the map or on the globe.
  * `circle-translate` moves the circles on the ground, as in MapLibre, turned with the map, or with
@@ -659,6 +756,7 @@ export function createCircleSubLayer({
   id,
   styleLayer,
   features,
+  tileFeatures = features,
   globeBounds,
   wrapped = false,
   zoom,
@@ -671,6 +769,8 @@ export function createCircleSubLayer({
   id: string;
   styleLayer: BasemapStyleLayer;
   features: any[];
+  /** The content of the tile that `features` are from (see `getVerticesInTile`). */
+  tileFeatures?: object;
   globeBounds?: GlobeTileBounds;
   wrapped?: boolean;
   zoom: number;
@@ -682,7 +782,7 @@ export function createCircleSubLayer({
   translate?: FillTranslateExtensionProps | null;
   parameters: any;
 }) {
-  const expanded = getPointFeatures(features);
+  const expanded = getPointFeatures(features, tileFeatures);
   const points = globeBounds ? getGlobePoints(expanded, globeBounds, wrapped) : expanded;
   if (points.length === 0) {
     return null;
@@ -721,7 +821,7 @@ export function createCircleSubLayer({
   return new ZoomPaintScatterplotLayer({
     ...baseProps,
     id,
-    data: sortFeaturesByKey(points, styleLayer, 'circle-sort-key', zoom),
+    data: getPickableRows(sortFeaturesByKey(points, styleLayer, 'circle-sort-key', zoom)),
     getPosition: d => d.position ?? d.geometry.coordinates,
     getRadius: radius.value,
     getLineWidth: lineWidth.value,

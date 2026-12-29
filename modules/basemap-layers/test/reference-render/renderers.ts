@@ -17,7 +17,10 @@ import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import {BasemapLayer, BasemapLoadError} from '../../src/index';
 import type {GlyphStore} from '../../src/glyph-store';
 import {MVTLabelLayer} from '../../src/mvt-label-layer';
-import {renderMapLibreScene} from '../../../../dev/basemap-conformance/src/maplibre';
+import {
+  type MapLibreRenderOptions,
+  renderMapLibreScene
+} from '../../../../dev/basemap-conformance/src/maplibre';
 import {createStableFrameWait, type StableFrameOptions} from '../stable-frame';
 import {fromFixtureUrl} from './fixtures';
 import {VIEWPORT, type ReferenceScene} from './scenes';
@@ -95,7 +98,7 @@ export type BasemapLayerRenderOptions = RenderOptions & {
 export function renderMapLibre(
   style: any,
   scene: ReferenceScene,
-  options: RenderOptions = {}
+  options: RenderOptions & Pick<MapLibreRenderOptions, 'elevation'> = {}
 ): Promise<Render> {
   return renderMapLibreScene(
     {maplibregl, styleSpec: {expression: styleExpression, latest}},

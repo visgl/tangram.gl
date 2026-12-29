@@ -114,6 +114,73 @@ function point(coordinates: number[]) {
   return {type: 'Feature', properties: {}, geometry: {type: 'Point', coordinates}};
 }
 
+/** Whether a pixel is outside the globe, where the page is white, or at most two pixels from there. */
+function isAtGlobeEdge(pixels: Uint8ClampedArray, index: number): boolean {
+  const x = (index / 4) % SIZE;
+  const y = Math.floor(index / 4 / SIZE);
+  for (let row = Math.max(0, y - 2); row <= Math.min(SIZE - 1, y + 2); row++) {
+    for (let column = Math.max(0, x - 2); column <= Math.min(SIZE - 1, x + 2); column++) {
+      const start = (row * SIZE + column) * 4;
+      if (pixels[start] + pixels[start + 1] + pixels[start + 2] === 3 * 255) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Renders `features` on MapLibre GL JS's globe and on deck.gl's. Of the pixels that either renderer
+ * colors, returns the number, the share that both color, and the differences in increasing order.
+ * The edge of MapLibre GL JS's globe is left out, because it draws that without antialiasing.
+ */
+async function compareGlobes(
+  features: unknown[],
+  paint: Record<string, unknown>,
+  {latitude, zoom}: {latitude: number; zoom: number}
+) {
+  const style = getStyle(features, paint, true);
+  const scene = {id: 'heatmap-globe', style: 'ofm-positron', center: [0, latitude], zoom};
+  const reference = (await renderMapLibre(structuredClone(style), scene as any)).pixels;
+  const candidate = await render(
+    new BasemapLayer({id: 'basemap', style: structuredClone(style), mode: 'globe'}),
+    new GlobeView({resolution: 10} as any),
+    {longitude: 0, latitude, zoom}
+  );
+  let both = 0;
+  const differences: number[] = [];
+  for (let index = 0; index < reference.length; index += 4) {
+    if (isAtGlobeEdge(reference, index)) {
+      continue;
+    }
+    const inReference = isColored(reference, index);
+    const inCandidate = isColored(candidate, index);
+    if (inReference && inCandidate) {
+      both++;
+    }
+    if (inReference || inCandidate) {
+      differences.push(
+        [0, 1, 2].reduce(
+          (sum, channel) => sum + Math.abs(reference[index + channel] - candidate[index + channel]),
+          0
+        )
+      );
+    }
+  }
+  differences.sort((a, b) => a - b);
+  return {colored: differences.length, bothShare: both / differences.length, differences};
+}
+
+/**
+ * Allows a rounding difference in 99% of the pixels that either renderer colors: at most 2 of 765 on
+ * a GPU, and 4 with a software renderer.
+ */
+function expectSameHeatmap({colored, bothShare, differences}: Awaited<ReturnType<typeof compareGlobes>>) {
+  expect(colored, 'pixels either renderer colors').toBeGreaterThan(10_000);
+  expect(bothShare, 'share of colored pixels both color').toBeGreaterThan(0.999);
+  expect(differences[Math.floor(colored * 0.99)], '99th percentile difference').toBeLessThanOrEqual(6);
+}
+
 describe('heatmap on a globe', () => {
   // MapLibre scales the kernels of a globe by the view center's latitude.
   test.each([0, 50])('draws on the sphere as MapLibre GL JS does, centered at latitude %d', async latitude => {
@@ -127,38 +194,28 @@ describe('heatmap on a globe', () => {
         features.push(point([distance * Math.cos(angle) + 22, distance * Math.sin(angle) - 18 + latitude]));
       }
     }
-    const style = getStyle(features, {'heatmap-radius': 25, 'heatmap-intensity': 0.4}, true);
-    const scene = {id: 'heatmap-globe', style: 'ofm-positron', center: [0, latitude], zoom: 2.5};
-    const reference = (await renderMapLibre(structuredClone(style), scene as any)).pixels;
-    const candidate = await render(
-      new BasemapLayer({id: 'basemap', style: structuredClone(style), mode: 'globe'}),
-      new GlobeView({resolution: 10} as any),
-      {longitude: 0, latitude, zoom: 2.5}
+    const comparison = await compareGlobes(
+      features,
+      {'heatmap-radius': 25, 'heatmap-intensity': 0.4},
+      {latitude, zoom: 2.5}
     );
+    expectSameHeatmap(comparison);
+  }, 120_000);
 
-    let colored = 0;
-    let both = 0;
-    const differences: number[] = [];
-    for (let index = 0; index < reference.length; index += 4) {
-      const inReference = isColored(reference, index);
-      const inCandidate = isColored(candidate, index);
-      if (inReference || inCandidate) {
-        colored++;
-        if (inReference && inCandidate) {
-          both++;
-        }
-        let difference = 0;
-        for (let channel = 0; channel < 3; channel++) {
-          difference += Math.abs(reference[index + channel] - candidate[index + channel]);
-        }
-        differences.push(difference);
-      }
-    }
-    differences.sort((a, b) => a - b);
-    expect(colored, 'pixels either renderer colors').toBeGreaterThan(10_000);
-    expect(both / colored, 'share of colored pixels both color').toBeGreaterThan(0.95);
-    expect(differences[Math.floor(colored / 2)], 'median difference').toBeLessThanOrEqual(3);
-    expect(differences[Math.floor(colored * 0.9)], '90th percentile difference').toBeLessThan(30);
+  test('hides the points behind the globe, as MapLibre GL JS does', async () => {
+    // The whole globe is in the view, with points at the same distance from each other on it.
+    const features = Array.from({length: 150}, (_, index) =>
+      point([
+        ((index * 137.50776) % 360) - 180,
+        (Math.asin((2 * index + 1) / 150 - 1) * 180) / Math.PI
+      ])
+    );
+    const comparison = await compareGlobes(
+      features,
+      {'heatmap-radius': 20, 'heatmap-intensity': 1},
+      {latitude: 0, zoom: 1}
+    );
+    expectSameHeatmap(comparison);
   }, 120_000);
 });
 

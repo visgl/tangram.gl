@@ -9,6 +9,7 @@ import {ScatterplotLayer} from '@deck.gl/layers';
 import {describe, expect, test, vi} from 'vitest';
 import {CircleBlurExtension, CircleTranslateExtension} from '../src/circle-layer.ts';
 import {getBasemapLayers} from '../src/index.ts';
+import {getTileFeaturesInLngLat} from '../src/projected-tile-data.ts';
 
 const SOURCES = {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}};
 
@@ -251,7 +252,7 @@ describe('circle layers', () => {
     expect(p.getBlur(point({blur: 2}))).toBe(1);
   });
 
-  test('expands MultiPoints, preserving parent geometry and properties, and skips other geometry', () => {
+  test('expands MultiPoints, preserving parent geometry and properties', () => {
     const single = point();
     const multi = {
       ...point({size: 9}),
@@ -263,11 +264,7 @@ describe('circle layers', () => {
         ]
       }
     };
-    const other = ['LineString', 'Polygon'].map(type => ({
-      ...point(),
-      geometry: {type, coordinates: []}
-    }));
-    const p = render([circle()], [single, multi, ...other])[0].props;
+    const p = render([circle()], [single, multi])[0].props;
     expect(p.data).toHaveLength(3);
     expect(p.data[0]).toBe(single);
     expect(p.data.slice(1).map(p.getPosition)).toEqual([
@@ -279,7 +276,84 @@ describe('circle layers', () => {
       expect(datum.properties).toBe(multi.properties);
       expect(datum.geometry).toBe(multi.geometry);
     }
-    expect(render([circle()], other)).toEqual([]);
+    // deck.gl picks and highlights the first row of a feature for each of its circles.
+    expect([...p.data.attributes.rowIndexes.value]).toEqual([0, 1, 1]);
+  });
+
+  test('sorts the circles of a feature together, with their picking index', () => {
+    const getLine = (key: number, y: number) => ({
+      ...point({key}),
+      geometry: {type: 'LineString', coordinates: [[0.25, y], [0.75, y]]}
+    });
+    const layer = circle({}, {'circle-sort-key': ['get', 'key']});
+    const {data, getPosition} = render([layer], [getLine(2, 0.5), getLine(1, 0.25)])[0].props;
+    expect(data.map(getPosition)).toEqual([[0.25, 0.25], [0.75, 0.25], [0.25, 0.5], [0.75, 0.5]]);
+    expect([...data.attributes.rowIndexes.value]).toEqual([0, 0, 2, 2]);
+  });
+
+  test('two features with one geometry object have their own picking index', () => {
+    const geometry = {type: 'LineString', coordinates: [[0.25, 0.5], [0.75, 0.5]]};
+    const {data} = render([circle()], [1, 2].map(id => ({...point(), id, geometry})))[0].props;
+    expect(data.map((row: any) => row.id)).toEqual([1, 1, 2, 2]);
+    expect([...data.attributes.rowIndexes.value]).toEqual([0, 0, 2, 2]);
+  });
+
+  describe('at the vertices of lines and polygons', () => {
+    // Tile-local coordinates. The vertices with a coordinate below 0, or of 1 or more, are of other tiles.
+    const RING = [[0, 0], [0.75, 0], [0.75, 0.5], [0, 0]];
+    const HOLE = [[0.5, 0.125], [0.625, 0.25], [0.625, 0.125], [0.5, 0.125]];
+    const LINE = [[-0.125, 0.5], [0.25, 0.5], [0.875, 0.625], [1, 0.625], [1.125, 0.75]];
+    const LINE_IN_TILE = [[0.25, 0.5], [0.875, 0.625]];
+    const CASES = [
+      {type: 'LineString', coordinates: LINE, expected: LINE_IN_TILE},
+      {type: 'MultiLineString', coordinates: [LINE, RING], expected: [...LINE_IN_TILE, ...RING]},
+      // MapLibre GL JS draws two circles where a ring closes.
+      {type: 'Polygon', coordinates: [RING, HOLE], expected: [...RING, ...HOLE]},
+      {type: 'MultiPolygon', coordinates: [[RING], [HOLE]], expected: [...RING, ...HOLE]}
+    ];
+    const createFeature = ({type, coordinates}: {type: string; coordinates: unknown}) => ({
+      ...point({size: 9}),
+      geometry: {type, coordinates}
+    });
+
+    test.each(CASES)('draws the vertices of a $type in its tile', geometry => {
+      const feature = createFeature(geometry);
+      const single = point();
+      const [layer] = render([circle({'circle-radius': ['get', 'size']})], [feature, single]);
+      const {data, getPosition, getRadius} = layer.props;
+      expect(data.map(getPosition)).toEqual([...geometry.expected, single.geometry.coordinates]);
+      // The style reads the properties and the type of the line or polygon.
+      expect(getRadius(data[0])).toBe(9);
+      expect(data[0].geometry).toBe(feature.geometry);
+    });
+
+    const index = {x: 2, y: 1, z: 2};
+    test.each(
+      CASES.flatMap(geometry => [
+        // Both views add vertices along the long steps.
+        {...geometry, mode: 'globe' as const, view: 'globe' as const},
+        {...geometry, mode: 'map' as const, view: 'projected' as const}
+      ])
+    )('draws the same vertices of a $type in longitude and latitude ($view)', ({mode, view, ...geometry}) => {
+      const toLngLat = ([x, y]: number[]) =>
+        worldToLngLat([(512 / 4) * (index.x + x), 512 - (512 / 4) * (index.y + y)]);
+      const [west, north] = toLngLat([0, 0]);
+      const [east, south] = toLngLat([1, 1]);
+      const features = getTileFeaturesInLngLat([createFeature(geometry)], index, view);
+      const [layer] = render([circle()], features, 2, {mode, bbox: {west, north, east, south}});
+      const positions: number[][] = layer.props.data.map(layer.props.getPosition);
+      const expected = geometry.expected.map(toLngLat);
+      expect(positions).toHaveLength(expected.length);
+      positions.forEach((position, i) => {
+        expect(position[0]).toBeCloseTo(expected[i][0], 9);
+        expect(position[1]).toBeCloseTo(expected[i][1], 9);
+      });
+    });
+
+    test('draws nothing for a line outside its tile, or without a geometry', () => {
+      const outside = createFeature({type: 'LineString', coordinates: [[1, 0.5], [1.1, 0.5]]});
+      expect(render([circle()], [outside, {...outside, geometry: null}])).toEqual([]);
+    });
   });
 
   test('a globe tile owns the west and north edges of its point and multipoint data', () => {
@@ -328,7 +402,7 @@ describe('circle layers', () => {
     expect(tile.props.data.map(tile.props.getPosition)).toEqual([[-180, 0]]);
   });
 
-  test.each(['Point', 'MultiPoint'])('reuses %s data across zoom steps', type => {
+  test.each(['Point', 'MultiPoint', 'LineString'])('reuses %s data across zoom steps', type => {
     const features = [
       type === 'Point'
         ? point()
@@ -337,8 +411,8 @@ describe('circle layers', () => {
             geometry: {
               type,
               coordinates: [
-                [1, 2],
-                [3, 4]
+                [0.25, 0.5],
+                [0.75, 0.5]
               ]
             }
           }

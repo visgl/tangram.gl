@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {MaskExtension, _TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {describe, expect, test} from 'vitest';
 import {
   BasemapHeatmapLayer,
@@ -11,6 +12,7 @@ import {
   getTilesWithoutDrawnAncestor
 } from '../src/heatmap-layer';
 import {getBasemapLayers, getStyleLayerRuns} from '../src/globe-layers';
+import {getTileFeaturesInLngLat} from '../src/projected-tile-data';
 
 const SOURCES = {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}};
 
@@ -100,11 +102,27 @@ describe('heatmap points', () => {
     const line = {...point([0, 0]), geometry: {type: 'LineString', coordinates: [[0, 0], [1, 1]]}};
     const points = getHeatmapPoints([inside, multi, buffered, line], {x: 0, y: 0, z: 0}, false);
     // A point on the tile's right or bottom edge belongs to the next tile, as in MapLibre.
-    expect(points.map(({feature}) => feature)).toEqual([inside, multi, multi]);
+    expect(points.map(({feature}) => feature)).toEqual([inside, multi, multi, line]);
     expect(points[0].position[0]).toBeCloseTo(0);
     expect(points[0].position[1]).toBeCloseTo(0);
     expect(points[1].position[0]).toBeCloseTo(-180);
     expect(points[1].position[1]).toBeCloseTo(85.0511, 3);
+  });
+
+  test('takes the vertices of lines and polygons, without those that a view adds', () => {
+    const index = {x: 1, y: 0, z: 1};
+    const ring = [[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.25]];
+    const polygon = {...point([0, 0]), geometry: {type: 'Polygon', coordinates: [ring]}};
+    const local = getHeatmapPoints([polygon], index, false);
+    expect(local.map(({feature}) => feature)).toEqual([polygon, polygon, polygon, polygon]);
+    expect(local[0].position[0]).toBeCloseTo(45);
+    expect(local[1].position[0]).toBeCloseTo(135);
+    for (const view of ['globe', 'projected'] as const) {
+      const features = getTileFeaturesInLngLat([polygon], index, view);
+      const points = getHeatmapPoints(features, index, true);
+      expect(points.map(({position}) => position)).toEqual(local.map(({position}) => position));
+      expect(points[0].feature).toBe(features[0]);
+    }
   });
 
   test('reads tile-local positions at the tile index', () => {
@@ -184,6 +202,47 @@ describe('heatmap layers', () => {
     expect(props.getWeight).toBe(1);
     expect(props.intensity).toBe(1);
     expect(props.opacity).toBe(1);
+  });
+
+  test('evaluates the radius and the weight with the state of each feature', () => {
+    const styleLayer = heatmap({
+      'heatmap-radius': ['coalesce', ['feature-state', 'radius'], 10],
+      'heatmap-weight': ['case', ['boolean', ['feature-state', 'hidden'], false], 0, 1]
+    });
+    const create = (states?: Record<string, unknown>[], token = 0) =>
+      createHeatmapSubLayer({
+        props: {id: 'heat'},
+        styleLayer,
+        points,
+        zoom: 5,
+        featureState: states && {
+          get: feature => states[points.findIndex(point => point.feature === feature)],
+          token
+        }
+      })!.props as any;
+    const stateless = create();
+    expect(points.map(stateless.getRadius)).toEqual([10, 10]);
+    const props = create([{radius: 25}, {hidden: true}], 1);
+    expect(points.map(props.getRadius)).toEqual([25, 10]);
+    expect(points.map(props.getWeight)).toEqual([1, 0]);
+    // New states compute both attributes again, for the same points.
+    const next = create([{}, {}], 2);
+    expect(next.data).toBe(props.data);
+    expect(next.updateTriggers.getRadius).not.toBe(props.updateTriggers.getRadius);
+    expect(next.updateTriggers.getWeight).not.toBe(props.updateTriggers.getWeight);
+  });
+
+  test('takes only the terrain extension, which moves the kernels', () => {
+    const terrain = new TerrainExtension();
+    const {extensions, terrainDrawMode} = createHeatmapSubLayer({
+      // An application can drape the other layers of the basemap on its own terrain.
+      props: {id: 'heat', extensions: [new MaskExtension(), terrain], terrainDrawMode: 'drape'},
+      styleLayer: heatmap(),
+      points,
+      zoom: 5
+    })!.props as any;
+    expect(extensions).toEqual([terrain]);
+    expect(terrainDrawMode).toBe('offset');
   });
 
   test('draws nothing at heatmap-opacity 0 or without points', () => {

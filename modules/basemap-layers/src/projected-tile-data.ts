@@ -332,6 +332,17 @@ type GlobeTileContent = {
 
 const globeTileContents = new WeakMap<object, GlobeTileContent>();
 
+/** The features of a tile that were converted to longitude and latitude. */
+type ConvertedTile = {
+  features: any[];
+  index: TileIndex;
+  /** The feature of the tile that each converted feature was made from, made when first read. */
+  sources?: Map<any, any>;
+};
+
+/** What the results of `getTileFeaturesInLngLat` were made from, by result. */
+const convertedTiles = new WeakMap<object, ConvertedTile>();
+
 /**
  * The greatest distance of nested tile-local coordinates from the center of the tile, along x or y, as
  * a share of half the tile's side: 1 at an edge of the tile, and more in its buffer.
@@ -534,7 +545,48 @@ export function getTileFeaturesInLngLat(
         unbufferedSourceLayers: getUnbufferedSourceLayers(features)
       });
     }
+    convertedTiles.set(converted, {features, index});
     cache.set(key, converted);
   }
   return converted;
+}
+
+/**
+ * The vertices of a line or polygon that are in its tile, in the coordinates of the feature. MapLibre
+ * GL JS draws a circle, and a kernel of a heatmap, at each of them, and a second one where a ring
+ * closes. A vertex in the buffer of the tile belongs to the next tile.
+ *
+ * `tileFeatures` is the content of the tile that `feature` is from. For a result of
+ * `getTileFeaturesInLngLat`, the vertices are those of the tile, without the ones added for the view.
+ */
+export function getVerticesInTile(feature: any, tileFeatures: object): number[][] {
+  const tile = convertedTiles.get(tileFeatures);
+  if (tile) {
+    tile.sources ??= new Map(
+      (tileFeatures as any[]).map((converted, index) => [converted, tile.features[index]])
+    );
+    feature = tile.sources.get(feature);
+  }
+  const vertices: number[][] = [];
+  const addPositions = (coordinates: any): void => {
+    if (typeof coordinates[0] !== 'number') {
+      coordinates.forEach(addPositions);
+      return;
+    }
+    const [x, y] = coordinates;
+    if (x >= 0 && x < 1 && y >= 0 && y < 1) {
+      vertices.push(tile ? convertPosition(coordinates, tile.index) : coordinates);
+    }
+  };
+  addPositions(feature?.geometry?.coordinates ?? []);
+  return vertices;
+}
+
+/** The longitude and latitude of a tile-local position. */
+function convertPosition([x, y]: number[], index: TileIndex): number[] {
+  const scale = 2 ** index.z;
+  return mercatorWorldToLngLat([
+    (MERCATOR_WORLD_SIZE * (index.x + x)) / scale,
+    MERCATOR_WORLD_SIZE * (1 - (index.y + y) / scale)
+  ]);
 }

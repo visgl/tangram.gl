@@ -5,15 +5,21 @@
 import {
   Layer,
   log,
+  picking,
   project32,
   type Accessor,
   type DefaultProps,
+  type LayerExtension,
   type LayerProps,
   type UpdateParameters
 } from '@deck.gl/core';
+import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import type {Framebuffer, Texture} from '@luma.gl/core';
 import {Geometry, Model} from '@luma.gl/engine';
 import type {ShaderModule} from '@luma.gl/shaders';
+import type {FeatureStateLookup} from './feature-state';
+import {isGlobeViewport} from './is-globe-viewport';
+import {getVerticesInTile} from './projected-tile-data';
 import {lngLatToMercatorWorld, mercatorWorldToLngLat, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {getStyleAccessor, type StyleAccessor} from './style-accessor';
 import {
@@ -68,6 +74,10 @@ struct HeatmapKernelUniforms { intensity: f32 };
  * MapLibre GL JS's kernel (`heatmap.vertex.glsl`): a Gaussian of standard deviation
  * `heatmap-radius / 3` pixels on the map plane, drawn on a square that ends where the kernel
  * falls below `ZERO`. Kernels whose peak is below `ZERO` are not drawn.
+ *
+ * On a globe the corners of the square lie on the sphere, and the part of it behind the horizon is
+ * clipped, as in MapLibre GL JS: the depth of a vertex is 1, the end of the clip volume, on the plane
+ * through the horizon, and lower on the side of the camera. Nothing else reads the depth.
  */
 const kernelVs = /* glsl */ `\
 #version 300 es
@@ -85,6 +95,21 @@ out float vWeight;
 const float ZERO = 1.0 / 255.0 / 16.0;
 const float GAUSS_COEF = 0.3989422804014327;
 
+/**
+ * The largest angle from the point of a kernel to the sides of its square on a globe. It is less than
+ * a quarter of a turn, where the tangent has no value. The sides can be behind the horizon, but not the
+ * vertices around the point: a triangle with all its vertices behind the horizon is not drawn.
+ */
+float getMaxAngle() {
+  return 1.5 * min(1.0, acos(GLOBE_RADIUS / length(project.cameraPosition)));
+}
+
+float getHorizonDepth(vec3 commonPosition) {
+  float cameraDistance = length(project.cameraPosition);
+  float height = dot(commonPosition, project.cameraPosition) / cameraDistance;
+  return 1.0 - (height / GLOBE_RADIUS - GLOBE_RADIUS / cameraDistance);
+}
+
 void main(void) {
   geometry.worldPosition = instancePositions;
   vWeight = instanceWeights;
@@ -93,11 +118,26 @@ void main(void) {
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
     return;
   }
+  bool isGlobe = project.projectionMode == PROJECTION_MODE_GLOBE;
+  if (isGlobe) {
+    S = min(S, getMaxAngle() * GLOBE_RADIUS / project_pixel_size(instanceRadius));
+  }
   vExtrude = S * positions.xy;
-  vec3 offset = vec3(project_pixel_size(vExtrude * instanceRadius), 0.0);
+  vec2 offset = project_pixel_size(vExtrude * instanceRadius);
+  if (isGlobe) {
+    offset = tan(offset / GLOBE_RADIUS) * GLOBE_RADIUS;
+  }
   gl_Position = project_position_to_clipspace(
-    instancePositions, instancePositions64Low, offset, geometry.position
+    instancePositions, instancePositions64Low, vec3(offset, 0.0), geometry.position
   );
+  if (isGlobe) {
+    geometry.position.xyz = normalize(geometry.position.xyz) * GLOBE_RADIUS;
+    gl_Position = project_common_position_to_clipspace(geometry.position);
+  }
+  DECKGL_FILTER_GL_POSITION(gl_Position, geometry);
+  if (isGlobe) {
+    gl_Position.z = getHorizonDepth(geometry.position.xyz) * gl_Position.w;
+  }
 }
 `;
 
@@ -139,6 +179,17 @@ struct Varyings {
 const GAUSS_COEF = 0.3989422804014327;
 const ZERO = 1.0 / 255.0 / 16.0;
 
+/** As in the GLSL shader. */
+fn getMaxAngle() -> f32 {
+  return 1.5 * min(1.0, acos(GLOBE_RADIUS / length(project.cameraPosition)));
+}
+
+fn getHorizonDepth(commonPosition: vec3<f32>) -> f32 {
+  let cameraDistance = length(project.cameraPosition);
+  let height = dot(commonPosition, project.cameraPosition) / cameraDistance;
+  return 1.0 - (height / GLOBE_RADIUS - GLOBE_RADIUS / cameraDistance);
+}
+
 @vertex
 fn vertexMain(attributes: Attributes) -> Varyings {
   var result: Varyings;
@@ -148,11 +199,30 @@ fn vertexMain(attributes: Attributes) -> Varyings {
     return result;
   }
   result.weight = attributes.instanceWeights;
-  result.extrude = sqrt(-2.0 * log(ZERO / peak)) / 3.0 * attributes.positions.xy;
-  let offset = vec3<f32>(project_pixel_size_vec2(result.extrude * attributes.instanceRadius), 0.0);
-  result.position = project_position_to_clipspace_and_commonspace(
-    attributes.instancePositions, attributes.instancePositions64Low, offset
-  ).clipPosition;
+  var size = sqrt(-2.0 * log(ZERO / peak)) / 3.0;
+  let isGlobe = project.projectionMode == PROJECTION_MODE_GLOBE;
+  if (isGlobe) {
+    size = min(size, getMaxAngle() * GLOBE_RADIUS / project_pixel_size_float(attributes.instanceRadius));
+  }
+  result.extrude = size * attributes.positions.xy;
+  var offset = project_pixel_size_vec2(result.extrude * attributes.instanceRadius);
+  if (isGlobe) {
+    offset = tan(offset / GLOBE_RADIUS) * GLOBE_RADIUS;
+  }
+  let projection = project_position_to_clipspace_and_commonspace(
+    attributes.instancePositions, attributes.instancePositions64Low, vec3<f32>(offset, 0.0)
+  );
+  geometry.worldPosition = attributes.instancePositions;
+  geometry.position = projection.commonPosition;
+  result.position = projection.clipPosition;
+  if (isGlobe) {
+    geometry.position = vec4<f32>(normalize(projection.commonPosition.xyz) * GLOBE_RADIUS, 1.0);
+    result.position = project_common_position_to_clipspace(geometry.position);
+  }
+  DECKGL_FILTER_GL_POSITION(&result.position, geometry);
+  if (isGlobe) {
+    result.position.z = getHorizonDepth(geometry.position.xyz) * result.position.w;
+  }
   return result;
 }
 
@@ -290,10 +360,34 @@ export type BasemapHeatmapLayerProps<DataT = HeatmapPoint> = {
 type DensityTarget = {framebuffer: Framebuffer; texture: Texture};
 
 /**
+ * The square of a kernel, from -1 to 1. On a globe, where its corners lie on the sphere, it is
+ * divided into three by three parts, as MapLibre GL JS divides it (`CircleBucket.addFeature`): the
+ * middle of a large kernel would be below the sphere otherwise.
+ */
+function createKernelGeometry(isGlobe: boolean): Geometry {
+  const steps = isGlobe ? [-1, -3 / 7, 3 / 7, 1] : [-1, 1];
+  const positions = steps.flatMap(y => steps.flatMap(x => [x, y, 0]));
+  const indices: number[] = [];
+  for (let row = 0; row < steps.length - 1; row++) {
+    for (let column = 0; column < steps.length - 1; column++) {
+      const start = row * steps.length + column;
+      const above = start + steps.length;
+      indices.push(start, start + 1, above, above, start + 1, above + 1);
+    }
+  }
+  return new Geometry({
+    topology: 'triangle-list',
+    attributes: {positions: {size: 3, value: new Float32Array(positions)}},
+    indices: {size: 1, value: new Uint16Array(indices)}
+  });
+}
+
+/**
  * Draws a `heatmap` style layer as MapLibre GL JS does: each point adds a Gaussian kernel to a
  * density texture a quarter of the drawing buffer's size, with additive blending, and the density
  * is then colored by `heatmap-color` over the whole view. Kernels are on the map plane: on a globe
- * they lie on the sphere, and in a projected view on the plane of the view's projection.
+ * they lie on the sphere, and in a projected view on the plane of the view's projection. With
+ * deck.gl's `_TerrainExtension`, each is at the height of the terrain at its point.
  */
 export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
   Required<BasemapHeatmapLayerProps<DataT>> & LayerProps
@@ -309,6 +403,8 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
 
   declare state: {
     model?: Model;
+    /** Whether the kernels of `model` are divided for a globe (see `createKernelGeometry`). */
+    hasGlobeKernels?: boolean;
     compositeModel?: Model;
     colorRampTexture?: Texture;
     /** The density texture of each view, by viewport id. */
@@ -321,7 +417,8 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
       source: kernelWGSL,
       vs: kernelVs,
       fs: kernelFs,
-      modules: [project32, heatmapKernelUniforms]
+      // The WGSL of deck.gl's terrain uses the picking module.
+      modules: [project32, picking, heatmapKernelUniforms]
     });
   }
 
@@ -374,16 +471,12 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
   }
 
   private getKernelModel(): Model {
+    this.state.hasGlobeKernels = isGlobeViewport(this.context.viewport);
     return new Model(this.context.device, {
       ...this.getShaders(),
       id: this.props.id,
       bufferLayout: this.getAttributeManager()!.getBufferLayouts(),
-      geometry: new Geometry({
-        topology: 'triangle-strip',
-        attributes: {
-          positions: {size: 3, value: new Float32Array([-1, -1, 0, 1, -1, 0, -1, 1, 0, 1, 1, 0])}
-        }
-      }),
+      geometry: createKernelGeometry(this.state.hasGlobeKernels),
       isInstanced: true
     });
   }
@@ -463,6 +556,12 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
       return;
     }
     const {viewport, device, renderPass} = this.context;
+    // The view can change between a map and a globe while the layer lives.
+    const isGlobe = isGlobeViewport(viewport);
+    if (isGlobe !== this.state.hasGlobeKernels) {
+      this.state.hasGlobeKernels = isGlobe;
+      model.setGeometry(createKernelGeometry(isGlobe));
+    }
     const pixelRatio = shaderModuleProps?.project?.devicePixelRatio ?? 1;
     const width = Math.max(1, Math.floor((viewport.width * pixelRatio) / DENSITY_TEXTURE_SCALE));
     const height = Math.max(1, Math.floor((viewport.height * pixelRatio) / DENSITY_TEXTURE_SCALE));
@@ -542,12 +641,19 @@ type TileIndex = {x: number; y: number; z: number};
 const tilePointCache = new WeakMap<any[], Map<string, HeatmapPoint[]>>();
 
 /**
- * The points of a tile's features (each point of a multipoint) that lie in the tile, with their
- * longitude/latitude. A tile's features include a buffer around it, which its neighbors also hold;
- * MapLibre GL JS leaves out the points outside a tile, so that each point adds to the density once.
- * `features` are tile-local, from 0 to 1 across the tile, or in longitude/latitude with `lngLat`.
+ * The points of a tile's features (each point of a multipoint, and each vertex of a line or polygon)
+ * that lie in the tile, with their longitude/latitude. A tile's features include a buffer around it,
+ * which its neighbors also hold; MapLibre GL JS leaves out the points outside a tile, so that each
+ * point adds to the density once. `features` are tile-local, from 0 to 1 across the tile, or in
+ * longitude/latitude with `lngLat`. `tileFeatures` is the content of the tile that they are from (see
+ * `getVerticesInTile`).
  */
-export function getHeatmapPoints(features: any[], index: TileIndex, lngLat: boolean): HeatmapPoint[] {
+export function getHeatmapPoints(
+  features: any[],
+  index: TileIndex,
+  lngLat: boolean,
+  tileFeatures: object = features
+): HeatmapPoint[] {
   const key = `${index.x}/${index.y}/${index.z}/${lngLat}`;
   let cache = tilePointCache.get(features);
   if (!cache) {
@@ -586,6 +692,14 @@ export function getHeatmapPoints(features: any[], index: TileIndex, lngLat: bool
         for (const coordinates of geometry.coordinates) {
           add(feature, coordinates);
         }
+      } else {
+        for (const vertex of getVerticesInTile(feature, tileFeatures)) {
+          if (lngLat) {
+            points.push({position: [vertex[0], vertex[1]], feature});
+          } else {
+            add(feature, vertex);
+          }
+        }
       }
     }
     cache.set(key, points);
@@ -622,7 +736,8 @@ function getPointAccessor<T>(accessor: StyleAccessor<T>): StyleAccessor<T> {
 
 /**
  * The layer of a `heatmap` style layer, drawing the points of all of its run's drawn tiles (see
- * `getHeatmapPoints`). `heatmap-radius` and `heatmap-weight` are evaluated per feature;
+ * `getHeatmapPoints`). `heatmap-radius` and `heatmap-weight` are evaluated per feature, with its
+ * state from `featureState`;
  * `heatmap-intensity` and `heatmap-opacity` at the style zoom. Nothing is drawn at
  * `heatmap-opacity: 0`, as in MapLibre GL JS.
  */
@@ -630,23 +745,27 @@ export function createHeatmapSubLayer({
   props,
   styleLayer,
   points,
-  zoom
+  zoom,
+  featureState
 }: {
   props: Record<string, any>;
   styleLayer: BasemapStyleLayer;
   points: HeatmapPoint[];
   zoom: number;
+  featureState?: FeatureStateLookup;
 }): BasemapHeatmapLayer | null {
-  const radius = getPointAccessor(
-    getStyleAccessor(styleLayer, ['heatmap-radius'], zoom, ([value]) =>
-      Math.max(0, Number(value ?? DEFAULT_RADIUS) || 0)
-    )
-  );
-  const weight = getPointAccessor(
-    getStyleAccessor(styleLayer, ['heatmap-weight'], zoom, ([value]) =>
-      Math.max(0, Number(value ?? DEFAULT_WEIGHT) || 0)
-    )
-  );
+  const getAccessor = (name: string, defaultValue: number) =>
+    getPointAccessor(
+      getStyleAccessor(
+        styleLayer,
+        [name],
+        zoom,
+        ([value]) => Math.max(0, Number(value ?? defaultValue) || 0),
+        featureState
+      )
+    );
+  const radius = getAccessor('heatmap-radius', DEFAULT_RADIUS);
+  const weight = getAccessor('heatmap-weight', DEFAULT_WEIGHT);
   const intensity = getStyleAccessor(styleLayer, ['heatmap-intensity'], zoom, ([value]) =>
     Math.max(0, Number(value ?? DEFAULT_INTENSITY) || 0)
   ).value as number;
@@ -663,7 +782,11 @@ export function createHeatmapSubLayer({
     coordinateSystem: 'lnglat',
     coordinateOrigin: [0, 0, 0],
     modelMatrix: null,
-    extensions: [],
+    // The kernel shaders run only the position hook of deck.gl, which the terrain uses.
+    extensions: (props.extensions ?? []).filter(
+      (extension: LayerExtension) => extension instanceof TerrainExtension
+    ),
+    terrainDrawMode: 'offset',
     pickable: false,
     opacity: (props.opacity ?? 1) * opacity,
     getRadius: radius.value,

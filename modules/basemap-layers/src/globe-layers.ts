@@ -55,7 +55,8 @@ import {
   type ImageSourceCorners
 } from './image-source-layer';
 import {BasemapSkyLayer, type BasemapSkyLayerProps} from './atmosphere-layer';
-import {createCircleSubLayer} from './circle-layer';
+import {isCircleTileInCullRect} from './circle-culling';
+import {createCircleSubLayer, getCircleFeature, isCircleSubLayer} from './circle-layer';
 import {
   createHeatmapSubLayer,
   getHeatmapPoints,
@@ -2302,13 +2303,23 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     if (shouldSkipShadowCaster(context)) {
       return false;
     }
-    if (layer.props.tile) {
+    const {tile} = layer.props;
+    if (tile) {
       if (isProjectedViewport(context.viewport)) {
         // A screen corner can lie outside the projection. Use the selection test here.
         const view = this.state.tilesetViews?.get(context.viewport?.id || 'default');
-        return Boolean(view?.isTileVisible(layer.props.tile));
+        return Boolean(view?.isTileVisible(tile));
       }
-      return super.filterSubLayer(getTerrainFilterContext(context));
+      const filterContext = getTerrainFilterContext(context);
+      const {viewport, cullRect} = filterContext;
+      if (cullRect && isCircleSubLayer(layer)) {
+        // For a pick, deck.gl culls a tile by its box alone. A circle reaches over the edge of its tile.
+        return (
+          super.filterSubLayer({...filterContext, cullRect: undefined}) &&
+          isCircleTileInCullRect(viewport, cullRect, tile.bbox, layer.getReach(viewport))
+        );
+      }
+      return super.filterSubLayer(filterContext);
     }
     const viewKey = labelLayerViews.get(layer);
     return viewKey === null || viewKey === undefined || viewKey === getViewKey(context.viewport);
@@ -2423,10 +2434,9 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       // The object has the geometry of the tile, without the vertices and the cuts of a view. The picked
       // sublayer can still belong to the previous view.
       const {index: tileIndex, content} = info.sourceTile;
+      const picked = getCircleFeature(info.object);
       const feature =
-        coordinateSystem === 'cartesian'
-          ? info.object
-          : getSourceFeature(getAllTileFeatures(content), info.object);
+        coordinateSystem === 'cartesian' ? picked : getSourceFeature(getAllTileFeatures(content), picked);
       if (feature) {
         info.object = getTileFeaturesInLngLat([feature], tileIndex, null)[0];
       }
@@ -3251,6 +3261,7 @@ function createStyledVectorSubLayer({
       globeBounds: mode === 'globe' ? props.tile?.bbox : undefined,
       wrapped,
       features,
+      tileFeatures: props.data,
       zoom,
       featureState,
       styleProps,
@@ -3525,7 +3536,8 @@ function createVectorLayerGroup({
                 },
                 styleLayer,
                 points,
-                zoom
+                zoom,
+                featureState: featureStates[styleLayerIndex]
               })
             : null;
         return layer && styleLayer ? [withStyleLayerProps(layer, styleLayerProps?.get(styleLayer))] : [];
@@ -3676,7 +3688,12 @@ function createVectorLayerGroup({
           // in longitude/latitude.
           heatmapPoints?.set(
             styleLayerIndex,
-            getHeatmapPoints(filteredData, props.tile.index, props.coordinateSystem === 'lnglat')
+            getHeatmapPoints(
+              filteredData,
+              props.tile.index,
+              props.coordinateSystem === 'lnglat',
+              props.data as object
+            )
           );
           return;
         }
