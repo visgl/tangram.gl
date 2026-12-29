@@ -1,0 +1,325 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+import {MapView, _GlobeView as GlobeView} from '@deck.gl/core';
+import {describe, expect, test} from 'vitest';
+import {BasemapLayer} from '../src/basemap-layer';
+import {
+  type BackendPaintTestOptions,
+  createBackendRenderer,
+  expectColor,
+  pixel,
+  type RenderView,
+  SIZE
+} from './backend-paint-tests';
+
+/**
+ * The tests of the edges of vector tiles on a globe, for one GPU backend. The browser suite of this
+ * module runs them on WebGL, and the rendering suite on WebGL and WebGPU.
+ *
+ * The features of a tile go on past its edges, in the buffer: 128 pixels in the tiles of a `geojson`
+ * source. Each tile draws only its own part, so a translucent feature has one color.
+ */
+
+/** Red at an opacity of 0.4 on a white page. */
+const TRANSLUCENT_RED = [255, 153, 153];
+const FILL = {type: 'fill', paint: {'fill-color': '#ff0000', 'fill-opacity': 0.4}};
+/** Without its outline, a fill shows the gaps between its triangles. */
+const FILL_ONLY = {type: 'fill', paint: {...FILL.paint, 'fill-antialias': false}};
+const LINE = {type: 'line', paint: {'line-color': '#ff0000', 'line-opacity': 0.4, 'line-width': 16}};
+
+const polygon = (ring: number[][]) => ({
+  type: 'Feature',
+  properties: {},
+  geometry: {type: 'Polygon', coordinates: [ring]}
+});
+const box = (west: number, south: number, east: number, north: number) =>
+  polygon([[west, south], [east, south], [east, north], [west, north], [west, south]]);
+const lines = (...coordinates: number[][][]) => ({
+  type: 'Feature',
+  properties: {},
+  geometry: {type: 'MultiLineString', coordinates}
+});
+/** A polygon that covers the views of these tests at longitudes near 0. */
+const COVER = box(-70, -70, 70, 70);
+
+/** The number of pixels for which `isCounted` is true. */
+function countPixels(
+  image: ImageData,
+  isCounted: (color: number[], x: number, y: number) => boolean
+): number {
+  let count = 0;
+  for (let y = 0; y < image.height; y++) {
+    for (let x = 0; x < image.width; x++) {
+      if (isCounted(pixel(image, x, y), x, y)) {
+        count++;
+      }
+    }
+  }
+  return count;
+}
+
+/** Whether a color is as dark as two layers of the translucent red. */
+const isDouble = ([, green]: number[]) => green < 100;
+const isTranslucentRed = (color: number[]) =>
+  color.every((value, channel) => Math.abs(value - TRANSLUCENT_RED[channel]) <= 2);
+const isWhite = ([, green]: number[]) => green > 252;
+
+/** A PNG image with one color, or with the color that `getColor` returns for each pixel. */
+async function createPng(size: number, getColor: (x: number, y: number) => number[]): Promise<Blob> {
+  const canvas = new OffscreenCanvas(size, size);
+  const context = canvas.getContext('2d')!;
+  const image = context.createImageData(size, size);
+  for (let index = 0; index < size * size; index++) {
+    image.data.set([...getColor(index % size, Math.floor(index / size)), 255], index * 4);
+  }
+  context.putImageData(image, 0, 0);
+  return canvas.convertToBlob({type: 'image/png'});
+}
+
+/** A DEM tile of hills that are 2,000 meters high, encoded as terrarium. */
+const createDemTile = () =>
+  createPng(256, (x, y) => {
+    const turn = (2 * Math.PI) / 256;
+    const elevation = 1000 + 1000 * Math.sin(x * turn) * Math.sin(y * turn);
+    const value = Math.floor(elevation) + 32768;
+    return [value >> 8, value & 255, 0];
+  });
+
+/** Registers the tests of the tile edges on a globe for one GPU backend. */
+export function defineGlobeTileClipTests(options: BackendPaintTestOptions): void {
+  const {deviceType} = options;
+  const render = createBackendRenderer(options);
+
+  type DrawOptions = {
+    /** Changes of the camera. Four tiles of zoom level 3 meet at longitude and latitude 0. */
+    camera?: Record<string, unknown>;
+    /** More properties of the GeoJSON source. */
+    source?: Record<string, unknown>;
+    /** More properties of the style. */
+    style?: Record<string, unknown>;
+    /** More sources of the style. */
+    sources?: Record<string, unknown>;
+    /** The content of the URLs of the style that end with a name. */
+    files?: Record<string, BodyInit>;
+    /** The features of each tile of a vector source, in tile coordinates from 0 to 1. */
+    tile?: unknown[];
+    /** Props of the view, such as its position on the canvas. */
+    view?: Record<string, unknown>;
+    pixelRatio?: RenderView['pixelRatio'];
+  };
+
+  /** Draws one style layer over `data`, on a white page. */
+  const draw = (
+    mode: 'map' | 'globe',
+    layer: Record<string, unknown>,
+    data: unknown,
+    {camera, source, style, sources, files, tile, view, pixelRatio}: DrawOptions = {}
+  ) =>
+    render(
+      [
+        new BasemapLayer({
+          id: 'basemap',
+          mode,
+          style: {
+            version: 8,
+            ...style,
+            sources: {data: {type: 'geojson', data, ...source}, ...sources},
+            layers: [
+              {id: 'background', type: 'background', paint: {'background-color': '#ffffff'}},
+              {id: 'layer', source: 'data', ...layer}
+            ]
+          },
+          ...(tile && {fetch: async () => tile}),
+          ...(files && {
+            loadOptions: {
+              fetch: async (url: string) => {
+                const name = Object.keys(files).find(ending => url.endsWith(ending));
+                return new Response(name ? files[name] : null, {status: name ? 200 : 404});
+              }
+            }
+          })
+        } as any)
+      ],
+      {
+        view:
+          mode === 'map'
+            ? new MapView({id: 'view', ...view})
+            : new GlobeView({id: 'view', resolution: 10, ...view}),
+        viewState: {longitude: 0, latitude: 0, zoom: 3, ...camera},
+        pixelRatio
+      }
+    );
+
+  describe.each(['map', 'globe'] as const)(`${deviceType}: tile edges on a %s`, mode => {
+    test('a translucent fill has one color', async () => {
+      const image = await draw(mode, FILL, COVER);
+      expectColor(pixel(image, SIZE / 2, SIZE / 2), TRANSLUCENT_RED);
+      expect(countPixels(image, color => !isTranslucentRed(color))).toBe(0);
+    });
+
+    test('translucent lines have one color', async () => {
+      // One line on the edge between the tiles, and one across a corner of the tiles.
+      const image = await draw(mode, LINE, lines([[-60, 0], [60, 0]], [[-60, -63], [60, 57]]));
+      expectColor(pixel(image, 10, SIZE / 2 - 3), TRANSLUCENT_RED);
+      expectColor(pixel(image, 10, SIZE / 2 + 3), TRANSLUCENT_RED);
+      const doubles = countPixels(image, isDouble);
+      // The two lines are one feature and overlap where they cross: only there is the color darker.
+      expect(doubles).toBeGreaterThan(200);
+      expect(doubles).toBeLessThan(700);
+    });
+
+    test('the dashes of two tiles do not overlap', async () => {
+      const paint = {...LINE.paint, 'line-width': 8, 'line-dasharray': [2, 1]};
+      const image = await draw(mode, {type: 'line', paint}, lines([[-60, -5], [60, 5]]));
+      expect(countPixels(image, isTranslucentRed)).toBeGreaterThan(400);
+      expect(countPixels(image, isDouble)).toBe(0);
+    });
+
+    test('the caps at the ends of a buffer are not in the gap of a line', async () => {
+      const paint = {...LINE.paint, 'line-width': 8, 'line-gap-width': 40};
+      const layout = {'line-cap': 'round'};
+      // The buffer of the tile west of the prime meridian ends in the middle of the view.
+      const camera = {longitude: 11.25};
+      const image = await draw(mode, {type: 'line', layout, paint}, lines([[-60, 0], [60, 0]]), {camera});
+      const center = SIZE / 2;
+      expectColor(pixel(image, center, center - 24), TRANSLUCENT_RED);
+      expectColor(pixel(image, center, center + 24), TRANSLUCENT_RED);
+      expect(countPixels(image, (color, _x, y) => Math.abs(y - center) < 18 && !isWhite(color))).toBe(0);
+      expect(countPixels(image, isDouble)).toBe(0);
+    });
+
+    test('a translucent pattern has one color', async () => {
+      const paint = {'fill-pattern': 'red', 'fill-opacity': 0.4};
+      const image = await draw(mode, {type: 'fill', paint}, COVER, {
+        style: {sprite: 'https://sprites.test/sprite'},
+        files: {
+          '.json': JSON.stringify({red: {x: 0, y: 0, width: 8, height: 8, pixelRatio: 1}}),
+          '.png': await createPng(8, () => [255, 0, 0])
+        }
+      });
+      expect(countPixels(image, color => !isTranslucentRed(color))).toBe(0);
+    });
+
+    test('a fill has no outline where the buffer of a tile ends', async () => {
+      const paint = {'fill-color': 'transparent', 'fill-outline-color': '#ff0000'};
+      const camera = {longitude: 22.5, zoom: 2.3};
+      const image = await draw(mode, {type: 'fill', paint}, COVER, {camera});
+      expect(countPixels(image, color => !isWhite(color))).toBe(0);
+    });
+
+    test('a polygon that is narrower than a pixel draws a line', async () => {
+      const river = polygon([[-60, -40], [60, 39], [60, 39.01], [-60, -39.99], [-60, -40]]);
+      const image = await draw(mode, {type: 'fill', paint: {'fill-color': '#ff0000'}}, river);
+      const indices = Array.from({length: SIZE}, (_, index) => index);
+      const emptyColumns = indices.filter(x => indices.every(y => pixel(image, x, y)[1] > 128));
+      expect(emptyColumns).toEqual([]);
+    });
+
+    test('a translucent fill on a terrain has one color', async () => {
+      // A tile of the surface, whose source ends at level 5, has the size of 16 tiles of the fill.
+      const image = await draw(mode, FILL, COVER, {
+        camera: {longitude: 22.5, latitude: 41, zoom: 7, pitch: 40, bearing: 30},
+        style: {terrain: {source: 'dem'}},
+        sources: {
+          dem: {
+            type: 'raster-dem',
+            tiles: ['https://dem.test/{z}/{x}/{y}.png'],
+            encoding: 'terrarium',
+            tileSize: 256,
+            maxzoom: 5
+          }
+        },
+        files: {'.png': await createDemTile()}
+      });
+      expect(countPixels(image, color => !isTranslucentRed(color))).toBe(0);
+    });
+  });
+
+  describe(`${deviceType}: a globe`, () => {
+    // The view shows the middle of an edge between two rows of tiles. The straight line between the
+    // corners of a tile is 33 pixels from the parallel there.
+    test.each([
+      ['a view from above', {}],
+      ['a tilted view', {pitch: 40}],
+      ['a turned view', {pitch: 40, bearing: 60}]
+    ])('a fill with a small buffer has no gaps in %s', async (_title, camera) => {
+      const image = await draw('globe', FILL_ONLY, COVER, {
+        camera: {longitude: 22.5, latitude: 41, ...camera},
+        source: {buffer: 4}
+      });
+      expect(countPixels(image, color => !isTranslucentRed(color))).toBe(0);
+    });
+
+    test('a fill without a buffer has no gaps', async () => {
+      const image = await draw('globe', FILL_ONLY, COVER, {
+        camera: {longitude: 22.5, latitude: 41, pitch: 40, bearing: 60},
+        source: {buffer: 0}
+      });
+      expect(countPixels(image, color => !isTranslucentRed(color))).toBe(0);
+    });
+
+    // The features of a vector tile show whether it has a buffer.
+    test.each([
+      ['with', 1 / 64],
+      ['without', 0]
+    ])('a fill of vector tiles %s a buffer has one color', async (_title, buffer) => {
+      const feature = box(-buffer, -buffer, 1 + buffer, 1 + buffer);
+      const image = await draw('globe', {...FILL_ONLY, 'source-layer': 'land'}, null, {
+        camera: {longitude: 22.5, latitude: 41, pitch: 40, bearing: 60},
+        source: {type: 'vector', tiles: ['https://tiles.test/{z}/{x}/{y}.mvt'], data: undefined},
+        tile: [{...feature, properties: {layerName: 'land'}}]
+      });
+      expect(countPixels(image, color => !isTranslucentRed(color))).toBe(0);
+    });
+
+    // The position of a viewport can be between two pixels, and a pixel can be a part of a CSS pixel.
+    test.each([1, 1.5, 2])('a view inside the canvas has no gaps with %d pixels per CSS pixel', async pixelRatio => {
+      const image = await draw('globe', FILL_ONLY, COVER, {
+        view: {x: 20.4, y: 10.7, width: 80.5, height: 90.3},
+        camera: {longitude: 22.5, latitude: 41, bearing: 30},
+        source: {buffer: 4},
+        pixelRatio
+      });
+      expect(image.width).toBe(SIZE * pixelRatio);
+      const isInside = (x: number, y: number) =>
+        x > 22 * pixelRatio && x < 99 * pixelRatio && y > 12 * pixelRatio && y < 99 * pixelRatio;
+      expect(isTranslucentRed(pixel(image, 60 * pixelRatio, 60 * pixelRatio))).toBe(true);
+      expect(countPixels(image, (color, x, y) => isInside(x, y) && !isTranslucentRed(color))).toBe(0);
+    });
+
+    // The one tile of zoom level 0 draws both sides of the antimeridian, and its buffer repeats a part of
+    // each side. The largest buffer repeats the whole world on each side.
+    test.each([128, 512])('a translucent fill has one color across the antimeridian with a buffer of %d', async buffer => {
+      const image = await draw('globe', FILL, box(100, -60, 260, 60), {
+        camera: {longitude: 175, zoom: 0.6},
+        source: {buffer}
+      });
+      // The corners of the canvas show the page behind the globe.
+      const isInside = (x: number, y: number) => Math.hypot(x - SIZE / 2, y - SIZE / 2) < 70;
+      expect(countPixels(image, (color, x, y) => isInside(x, y) && !isTranslucentRed(color))).toBe(0);
+    });
+
+    test('a stroke has no gaps where it goes on past the horizon', async () => {
+      const stroke = {type: 'line', paint: {'line-color': '#ff0000', 'line-width': 6, 'line-offset': -20}};
+      const image = await draw('globe', stroke, lines([[60, 60], [60, -60]]), {
+        camera: {longitude: 0, latitude: 0, zoom: -0.6}
+      });
+      /** The strongest color of the stroke in a row of pixels. */
+      const getRowColor = (y: number) =>
+        Math.min(...Array.from({length: SIZE}, (_, x) => pixel(image, x, y)[1]));
+      const colors = Array.from({length: 64}, (_, index) => getRowColor(32 + index));
+      expect(Math.max(...colors)).toBeLessThan(200);
+    });
+
+    test('nothing of the far side is drawn through a tile', async () => {
+      const image = await draw('globe', FILL, box(-180, -84, 180, 84), {
+        camera: {longitude: 100, latitude: 30, zoom: 2, pitch: 60, bearing: 45}
+      });
+      expect(countPixels(image, isTranslucentRed)).toBeGreaterThan(11000);
+      // Darker than one layer of the color. On WebGL, the horizon has pixels of part of a layer.
+      expect(countPixels(image, ([, green]) => green < TRANSLUCENT_RED[1] - 3)).toBe(0);
+    });
+  });
+}

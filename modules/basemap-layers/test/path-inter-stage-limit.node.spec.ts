@@ -8,6 +8,7 @@ import {ClipExtension, PathStyleExtension, _TerrainExtension as TerrainExtension
 import {PathLayer} from '@deck.gl/layers';
 import {resolveShaderPlugins} from '@luma.gl/shaders';
 import {describe, expect, test} from 'vitest';
+import {GlobeTileClipExtension} from '../src/globe-tile-clip-extension';
 import {LineBlurExtension} from '../src/line-blur-extension';
 import {LineDashExtension} from '../src/line-dash-extension';
 import {LineGradientExtension} from '../src/line-gradient-extension';
@@ -80,10 +81,11 @@ const LINE_STYLES: Record<string, LayerExtension[]> = {
   pattern: ['pattern'] as any,
   'pattern+offset': [OFFSET, 'pattern'] as any
 };
-/** Tile clipping: none on a globe, one tile, or the shared rows of a MapView batch. */
+/** Tile clipping: none, one tile on a map or a globe, or the shared rows of a MapView batch. */
 const CLIPS: Record<string, LayerExtension[]> = {
   none: [],
   clip: [new ClipExtension()],
+  'globe-clip': [new GlobeTileClipExtension()],
   'range-clip': [pathRangeClip]
 };
 /** Zoom paint variants. A MapView batch reads its style part from the tile input. */

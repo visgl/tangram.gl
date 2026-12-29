@@ -38,6 +38,7 @@ import {FillExtrusionPatternExtension} from '../src/fill-extrusion-pattern-exten
 import {FillOutlineLayer} from '../src/fill-outline-layer';
 import {FillPatternExtension, FillTranslateExtension} from '../src/fill-style-extensions';
 import {GlobeHorizonExtension} from '../src/globe-horizon-extension';
+import {GlobeTileClipExtension} from '../src/globe-tile-clip-extension';
 import {LabelCharactersLayer} from '../src/label-text-layer';
 import {LineBlurExtension} from '../src/line-blur-extension';
 import {RasterColorExtension} from '../src/raster-color-extension';
@@ -710,6 +711,49 @@ describe('shader injection targets in the installed deck.gl', () => {
       });
     });
   }
+
+  for (const Layer of [SolidPolygonLayer, PathLayer, FillOutlineLayer] as any[]) {
+    test(`GlobeTileClipExtension: main and DECKGL_FILTER_COLOR of ${Layer.layerName}`, () => {
+      const extension = new GlobeTileClipExtension();
+      const props = {
+        antialiasing: true,
+        getPolygon: (d: any) => d.polygon,
+        getPath: (d: any) => d.path
+      };
+      const shaderSets = getModelShaders(Layer, {...props, extensions: [extension]}, extension);
+      const baseSets = getModelShaders(Layer, props);
+      shaderSets.forEach((shaders, index) => {
+        expectInjectionsApplied({
+          extensionName: 'GlobeTileClipExtension',
+          layerName: Layer.layerName,
+          injections: shaderSets.injections,
+          shaders
+        });
+        expectNames('GlobeTileClipExtension', Layer.layerName, baseSets[index], {
+          vs: ['geometry.worldPosition', 'gl_Position']
+        });
+      });
+    });
+  }
+
+  test('GlobeTileClipExtension: takes the final position of a vertex, and tests a pixel first', () => {
+    const extensions = [
+      new GlobeTileClipExtension(),
+      new PathStyleExtension({offset: true}),
+      new FillTranslateExtension(),
+      new LineBlurExtension()
+    ];
+    const [{vs, fs}] = getModelShaders(PathLayer, {
+      antialiasing: true,
+      getPath: (datum: typeof POINT) => datum.path,
+      extensions
+    });
+    const main = getMainBody(vs)!;
+    const statements = vs.slice(main.start, main.end).trimEnd().split('\n');
+    expect(statements.at(-1)).toContain('globeTileClip_position = vec4(gl_Position.xyw');
+    const [first] = getHookBody(fs, 'DECKGL_FILTER_COLOR').trim().split('\n');
+    expect(first).toContain('globeTileClip_isInTile(');
+  });
 
   test('FillTranslateExtension: moves the vertex before the fill pattern reads it', () => {
     const shaderSets = getModelShaders(SolidPolygonLayer, {

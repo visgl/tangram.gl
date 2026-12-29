@@ -1,0 +1,212 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+import {_GlobeViewport as GlobeViewport, WebMercatorViewport, type Viewport} from '@deck.gl/core';
+import {describe, expect, test} from 'vitest';
+import {type GlobeTile, getGlobeTileClipUniforms} from '../src/globe-tile-clip-extension';
+import {lngLatToMercatorWorld, MERCATOR_WORLD_SIZE} from '../src/projected-viewport';
+
+// The fragment shader keeps a pixel of a tile only if the point that the pixel shows is in the tile.
+// These tests do its calculation with the same uniforms. The browser tests check the shaders.
+
+type Uniforms = ReturnType<typeof getGlobeTileClipUniforms>;
+
+const add = (a: number[], b: number[], scale: number) => a.map((value, axis) => value + b[axis] * scale);
+const dot = (a: number[], b: number[]) => a.reduce((sum, value, axis) => sum + value * b[axis], 0);
+
+/** The ray of the pixel in a column and a row, counted in the direction of the backend. */
+function getRay(uniforms: Uniforms, column: number, row: number) {
+  const {origin, originX, originY, ray, rayX, rayY, viewport} = uniforms;
+  const x = (column + 0.5 - viewport[0]) / viewport[2];
+  const y = (row + 0.5 - viewport[1]) / viewport[3];
+  return {
+    origin: add(add(origin, originX, x), originY, y),
+    ray: add(add(ray, rayX, x), rayY, y)
+  };
+}
+
+/** The point of the globe, or of the flat map, that a pixel shows. */
+function getPoint(uniforms: Uniforms, column: number, row: number) {
+  const {origin, ray} = getRay(uniforms, column, row);
+  const radius = uniforms.limits[3];
+  if (radius === 0) {
+    return {point: origin, isHit: true, near: 0, far: 0, middle: 0};
+  }
+  const a = dot(ray, ray);
+  const b = dot(origin, ray);
+  const c = dot(origin, origin) - radius * radius;
+  const discriminant = b * b - a * c;
+  const middle = -b / a;
+  const half = Math.sqrt(Math.max(discriminant, 0)) / a;
+  const near = discriminant > 0 ? c / (Math.sqrt(discriminant) - b) : middle;
+  return {point: add(origin, ray, near), isHit: discriminant > 0, near, far: middle + half, middle};
+}
+
+/** Whether a pixel is in the tile of the uniforms. */
+function isInTile(uniforms: Uniforms, column: number, row: number): boolean {
+  const {edges, limits} = uniforms;
+  const {point} = getPoint(uniforms, column, row);
+  if (limits[3] === 0) {
+    const middle = 0.5 * (edges[0] + edges[2]);
+    const x = point[0] - MERCATOR_WORLD_SIZE * Math.floor((point[0] - middle) / MERCATOR_WORLD_SIZE + 0.5);
+    return x >= edges[0] && x < edges[2] && point[1] >= edges[1] && point[1] < edges[3];
+  }
+  return (
+    dot(point.slice(0, 2), edges.slice(0, 2)) >= 0 &&
+    dot(point.slice(0, 2), edges.slice(2)) < limits[2] &&
+    point[2] >= limits[0] &&
+    point[2] < limits[1]
+  );
+}
+
+/** All tiles of a zoom level, with the four children in place of each tile in the south. */
+function getTiles(z: number): GlobeTile[] {
+  const count = 2 ** z;
+  const tiles: GlobeTile[] = [];
+  for (let y = 0; y < count; y++) {
+    for (let x = 0; x < count; x++) {
+      if (y < count / 2) {
+        tiles.push([x, y, z]);
+      } else {
+        for (const [i, j] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+          tiles.push([2 * x + i, 2 * y + j, z + 1]);
+        }
+      }
+    }
+  }
+  return tiles;
+}
+
+const createGlobe = (viewState: Record<string, unknown>, size = 128): Viewport =>
+  new (GlobeViewport as any)({width: size, height: size, longitude: 0, latitude: 0, zoom: 3, ...viewState});
+
+const VIEWS: [string, Viewport][] = [
+  // The center of the pixel in the middle shows the corner of four tiles.
+  ['a view with an odd size', createGlobe({}, 101)],
+  ['a view of the antimeridian', createGlobe({longitude: 180, zoom: 1}, 101)],
+  ['a tilted view', createGlobe({longitude: 22.5, latitude: 41, pitch: 50, bearing: 30})],
+  ['a view of the pole', createGlobe({longitude: 100, latitude: 84, zoom: 2})],
+  ['a view of the complete globe', createGlobe({longitude: -30, latitude: 20, zoom: -1})],
+  [
+    'the flat view of a terrain cover',
+    new WebMercatorViewport({width: 128, height: 128, longitude: 179, latitude: 10, zoom: 2})
+  ]
+];
+
+describe('the edges of a tile on a globe', () => {
+  test.each(VIEWS)('each pixel of %s is in one tile', (_title, viewport) => {
+    for (const z of [0, 1, 3]) {
+      const tiles = getTiles(z).map(tile => getGlobeTileClipUniforms({tile, viewport}));
+      const counts = new Set<number>();
+      for (let row = 0; row < viewport.height; row += 5) {
+        for (let column = 0; column < viewport.width; column += 5) {
+          counts.add(tiles.filter(tile => isInTile(tile, column, row)).length);
+        }
+      }
+      expect([...counts], `zoom level ${z}`).toEqual([1]);
+    }
+  });
+
+  test.each(VIEWS.slice(0, 5))('a pixel of %s is in the tile of its longitude and latitude', (_title, viewport) => {
+    const z = 3;
+    let checked = 0;
+    for (let row = 2; row < viewport.height; row += 9) {
+      for (let column = 2; column < viewport.width; column += 9) {
+        const world = getGlobeTileClipUniforms({tile: [0, 0, 0], viewport});
+        if (getPoint(world, column, row).isHit) {
+          // The rows of WebGL start at the bottom.
+          const position = viewport.unproject([column + 0.5, viewport.height - row - 0.5]);
+          const [x, y] = lngLatToMercatorWorld([position[0], position[1]]).map(
+            value => (value / MERCATOR_WORLD_SIZE) * 2 ** z
+          );
+          const tile: GlobeTile = [
+            Math.floor(x) & 7,
+            Math.min(Math.max(2 ** z - 1 - Math.floor(y), 0), 2 ** z - 1),
+            z
+          ];
+          const isAtEdge = [x, y].some(value => Math.abs(value - Math.round(value)) < 1e-6);
+          expect(isAtEdge || isInTile(getGlobeTileClipUniforms({tile, viewport}), column, row)).toBe(true);
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(30);
+  });
+
+  test('two tiles have the same numbers at their common edge', () => {
+    const viewport = createGlobe({});
+    const get = (tile: GlobeTile) => getGlobeTileClipUniforms({tile, viewport});
+    for (const z of [2, 5, 11]) {
+      const count = 2 ** z;
+      for (const x of [0, 1, count / 2 - 1, count - 1]) {
+        const {edges, limits} = get([x, 1, z]);
+        // The tile to the east is also the first one, on the other side of the antimeridian.
+        const east = get([(x + 1) % count, 1, z]);
+        expect(edges.slice(2).every((value, axis) => value === east.edges[axis])).toBe(true);
+        expect(get([x, 2, z]).limits[1]).toBe(limits[0]);
+        // The tiles of the next zoom level
+        const child = get([2 * x + 1, 3, z + 1]);
+        expect(child.edges.slice(2).every((value, axis) => value === edges[2 + axis])).toBe(true);
+        expect(child.limits[0]).toBe(limits[0]);
+      }
+    }
+  });
+
+  test('the near side of the globe is in front of the limit for the depth, and the far side behind it', () => {
+    for (const viewport of [createGlobe({}), createGlobe({latitude: 40, zoom: 1, pitch: 50})]) {
+      // The cells of a tile of level 3 are 4 degrees wide.
+      const uniforms = getGlobeTileClipUniforms({tile: [4, 3, 3], cellSize: 4, viewport});
+      const {depths} = uniforms;
+      const matrix = viewport.viewProjectionMatrix;
+      const getW = (point: number[]) =>
+        matrix[3] * point[0] + matrix[7] * point[1] + matrix[11] * point[2] + matrix[15];
+      let hits = 0;
+      for (let row = 0; row < viewport.height; row += 9) {
+        for (let column = 0; column < viewport.width; column += 9) {
+          const {origin, ray} = getRay(uniforms, column, row);
+          const {isHit, near, far, middle} = getPoint(uniforms, column, row);
+          const limit = depths[0] + depths[1] * middle;
+          if (isHit) {
+            expect(getW(add(origin, ray, near))).toBeLessThan(limit);
+            // Near the limb, the two sides are too near to each other.
+            if (far - middle > 0.1 * uniforms.limits[3]) {
+              expect(getW(add(origin, ray, far))).toBeGreaterThan(limit);
+              hits++;
+            }
+          }
+        }
+      }
+      expect(hits).toBeGreaterThan(20);
+    }
+  });
+
+  test('an orthographic camera, whose depth is not known, rejects nothing by its depth', () => {
+    const {depths} = getGlobeTileClipUniforms({tile: [4, 3, 3], viewport: createGlobe({orthographic: true})});
+    expect(depths[0]).toBeGreaterThan(1.5);
+    expect(depths[1]).toBe(0);
+  });
+
+  test('a tile that is not cut has no edges', () => {
+    const viewport = createGlobe({longitude: 180, zoom: 1});
+    const uniforms = getGlobeTileClipUniforms({tile: [4, 3, 3], isCut: false, viewport});
+    for (let row = 0; row < viewport.height; row += 9) {
+      for (let column = 0; column < viewport.width; column += 9) {
+        expect(isInTile(uniforms, column, row)).toBe(true);
+      }
+    }
+    // Only the buffer of the tile of level 0 repeats the other side of the antimeridian.
+    expect(uniforms.isWorld).toBe(0);
+    expect(getGlobeTileClipUniforms({tile: [0, 0, 0], viewport}).isWorld).toBe(1);
+    expect(getGlobeTileClipUniforms({tile: [0, 0, 0], isCut: false, viewport}).isWorld).toBe(0);
+  });
+
+  test('WebGL drops the fractions of a viewport, and WebGPU keeps them', () => {
+    const viewport = createGlobe({x: 10.25, y: 20.5, width: 100.5, height: 50.25});
+    const get = (isWebGPU: boolean) =>
+      getGlobeTileClipUniforms({tile: [4, 3, 3], viewport, pixelRatio: 2, isWebGPU}).viewport;
+    expect(get(false)).toEqual([100.5, 50, 100.5, 50]);
+    // From the top: the viewport starts half a pixel after the edge of a pixel, and 100.5 high.
+    expect(get(true)).toEqual([101, 50.25, 100.5, -50.25]);
+  });
+});

@@ -45,6 +45,10 @@ All notable changes to the Tangram layers packages are documented here.
   failed for the same reason, and the main thread did their work.
 - Fix fully transparent fills on a globe. `BasemapLayer` drew them as opaque
   black areas, for example the water of the Carto Positron style.
+- Draw the lines and fills of `BasemapLayer` on a globe only inside the edges of
+  their tiles, as MapLibre GL JS does. Before, all fills were opaque, translucent
+  lines were darker near the edges of tiles, and an outline of a polygon followed
+  the end of each tile's buffer.
 - Report an `image` source that fails to load to the `onError` of `BasemapLayer`,
   and count it as loaded. Before, only the `onError` of the `Deck` received an
   error, without the source, and `isLoaded` stayed `false`. The image loads again

@@ -358,14 +358,17 @@ describe('style layers that draw alone', () => {
     expect(idsOf(layers.filter(layer => !layer.id.endsWith('-gap')))).toEqual(['a', 'b']);
   });
 
-  test('every style layer on the globe, where each sublayer gets its own depth offset', () => {
-    const layers = renderTile(
-      [fill('a', '#ff0000'), fill('b', '#0000ff')],
-      [feature('Polygon')],
-      12,
-      'globe'
-    );
-    expect(idsOf(layers)).toEqual(['a', 'b']);
+  test('every style layer on a globe whose tiles have no buffer and are not cut at their edges', () => {
+    const draw = (hasGlobeTileBuffer: boolean) =>
+      idsOf(
+        renderTile([line('a', {}), line('b', {'line-width': 9})], [road], 12, 'globe', {
+          globeTile: [0, 0, 12],
+          hasGlobeTileBuffer
+        })
+      );
+    // The end of a wide line goes on into the next tile, over the lines of that tile.
+    expect(draw(false)).toEqual(['a', 'b']);
+    expect(draw(true)).toEqual([['a', 'b']]);
   });
 
   test('a fill with an outline', () => {

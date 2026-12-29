@@ -8,6 +8,7 @@ Copyright (c) vis.gl contributors
 
 ## December 2026
 
+- On a globe, each tile draws its lines and fills only inside its edges, as MapLibre GL JS does. Fills keep their `fill-opacity`, and their `fill-antialias` outline closes the cracks between polygons and draws polygons narrower than a pixel, as on a map. Before, the buffers of neighbouring tiles overlapped: fills drew opaque, translucent lines drew twice near the edges of the tiles, and `fill-outline-color` drew lines where a buffer ends. On WebGL and WebGPU, also on a style's `terrain`. See [Style specification support](./developer-guide/style-specification-support.md#paint-properties).
 - An `image` source that fails to load raises a `BasemapLoadError` to the `onError` of `BasemapLayer`, and counts as loaded. Before, only the `onError` of the `Deck` received an error, without the source, and `isLoaded` stayed `false`. The image loads again with another `url`, `loadOptions` or `transformRequest`.
 - The absolute `url` of an `image` source keeps its characters. Before, `%25` became `%`, which can be the URL of another file.
 - Contour lines from a `raster-dem` tile set draw with maplibre-contour: pass `registerBasemapProtocol` to its `setupMaplibre`, and style `line` and `symbol` layers draw the lines and their labels. See [Contour lines](./api-reference/basemap-layer.md#contour-lines).
