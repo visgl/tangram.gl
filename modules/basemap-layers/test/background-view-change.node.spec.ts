@@ -83,8 +83,6 @@ async function drawInViews(names: string[], backgrounds: Record<string, unknown>
   const layers = manager
     .getLayers()
     .filter((layer): layer is SolidPolygonLayer => layer instanceof SolidPolygonLayer)
-    // The cap has one shape and one color in each view of a globe.
-    .filter(layer => !layer.id.endsWith('north-pole'))
     .map(layer => {
       // A layer that failed has no attributes.
       const attribute = layer.getAttributeManager()?.getAttributes().vertexPositions;

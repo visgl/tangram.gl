@@ -242,7 +242,7 @@ function isInRing([x, y]: number[], ring: number[][]): boolean {
  * it would have a side in common with the outer ring, and the two sides differ in a projection
  * that curves the edge.
  */
-function cutPolygonAtEdge(
+export function cutPolygonAtEdge(
   rings: number[][][],
   edge: number,
   isInside: (x: number) => boolean
@@ -357,7 +357,7 @@ function getTileReach(coordinates: any[]): number {
 const MAX_TILE_REACH = 2 * MAX_COORDINATE - 1;
 
 /** Nested coordinates with x and y in the place of each other. */
-function swapAxes(coordinates: any): any {
+export function swapAxes(coordinates: any): any {
   if (typeof coordinates[0] === 'number') {
     const [x, y, ...rest] = coordinates;
     return [y, x, ...rest];

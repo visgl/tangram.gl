@@ -36,7 +36,6 @@ function getBackground(
       layers: [{id: 'background', type: 'background', paint}]
     } as any
   });
-  // Not the cap of a globe at the north pole.
   return layers.find((layer: any) => /^test-"?background"?(-globe)?(-pattern)?$/.test(layer.id));
 }
 

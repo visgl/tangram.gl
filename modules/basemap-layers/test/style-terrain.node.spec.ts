@@ -20,6 +20,7 @@ import {MaskExtension, _TerrainExtension as TerrainExtension} from '@deck.gl/ext
 import {BasemapSkyLayer} from '../src/atmosphere-layer';
 import {BasemapLayer} from '../src/basemap-layer';
 import type {DemTile} from '../src/hillshade-layer';
+import {NORTH_POLE_V, SOUTH_POLE_V} from '../src/terrain-globe-extension';
 import {createTerrainMesh, getStyleTerrain, TerrainTileLayer} from '../src/terrain-layer';
 
 const DEM_SOURCE = {
@@ -154,38 +155,25 @@ describe('createTerrainMesh', () => {
     }
   });
 
-  test.each([2000, -4000])('the skirt ends at sea level where the poles of a globe start: %i m', elevation => {
-    const limit = 85.0511287798066;
-    const world = {west: -180, south: -limit, east: 180, north: limit};
-    const mesh = createTerrainMesh(demOf(4, () => elevation), world, 1);
-    const positions = mesh.attributes.POSITION.value;
-    const pointAt = (index: number) => [...positions.slice(index * 3, index * 3 + 3)];
-    // The sides are in the order north, east, south, west.
-    const [north, east, south, west] = [0, 1, 2, 3].map(side =>
-      [0, 1, 2, 3, 4].map(index => pointAt(25 + side * 5 + index))
-    );
-    const longitudes = [-180, -90, 0, 90, 180];
-    const edge = Math.fround(limit);
-    expect(north).toEqual(longitudes.map(longitude => [longitude, edge, 0]));
-    expect(south).toEqual([...longitudes].reverse().map(longitude => [longitude, -edge, 0]));
-    for (const [, , height] of [...east, ...west]) expect(height).toBeLessThan(-1_000_000);
-  });
-
-  test.each([0, 15, 22])('at zoom %i, only the outer rows of tiles have such a skirt', zoom => {
+  test.each([0, 1, 15, 22])('at zoom %i, only the skirts at the edge of the world go to a pole of a globe', zoom => {
     const toLatitude = (row: number) =>
       (Math.atan(Math.sinh(Math.PI * (1 - row / 2 ** (zoom - 1)))) * 180) / Math.PI;
-    const getSkirtHeights = (row: number) => {
-      const tile = {west: 0, south: toLatitude(row + 1), east: 360 / 2 ** zoom, north: toLatitude(row)};
-      const positions = createTerrainMesh(demOf(4, () => -4000), tile, 1).attributes.POSITION.value;
-      // The first points of the skirts in the north and in the south
-      return [25, 35].map(index => positions[index * 3 + 2]);
-    };
     const last = 2 ** zoom - 1;
-    expect(getSkirtHeights(0)[0]).toBe(0);
-    expect(getSkirtHeights(last)[1]).toBe(0);
-    if (last > 0) {
-      const inner = [getSkirtHeights(0)[1], ...getSkirtHeights(1), ...getSkirtHeights(last - 1), getSkirtHeights(last)[0]];
-      for (const height of inner) expect(height).toBeLessThan(-4000);
+    for (const row of new Set([0, 1, last - 1, last].filter(value => value >= 0 && value <= last))) {
+      const tile = {west: 0, south: toLatitude(row + 1), east: 360 / 2 ** zoom, north: toLatitude(row)};
+      const mesh = createTerrainMesh(demOf(4, () => 2000), tile, 1);
+      const texCoords = mesh.attributes.TEXCOORD_0.value;
+      const getRows = (start: number, count: number) =>
+        Array.from({length: count}, (_, index) => texCoords[(start + index) * 2 + 1]);
+      // The vertices of the surface, then the skirts in the north, the east, the south and the west
+      expect(getRows(0, 25).every(v => v >= 0 && v <= 1)).toBe(true);
+      expect(new Set(getRows(25, 5))).toEqual(new Set([row === 0 ? NORTH_POLE_V : 0]));
+      expect(new Set(getRows(35, 5))).toEqual(new Set([row === last ? SOUTH_POLE_V : 1]));
+      for (const start of [30, 40]) expect(getRows(start, 5).every(v => v >= 0 && v <= 1)).toBe(true);
+      // On a map, the skirt hangs below the edge, as at the other edges.
+      const positions = mesh.attributes.POSITION.value;
+      expect(new Set(Array.from({length: 20}, (_, index) => positions[(25 + index) * 3 + 2])).size).toBe(1);
+      expect(positions[25 * 3 + 2]).toBeLessThan(0);
     }
   });
 
@@ -591,64 +579,6 @@ describe('BasemapLayer terrain', () => {
     }
   });
 
-  test('on a globe, the background draws its poles without the surface, whose tiles end before them', () => {
-    const globe = new GlobeViewport({width: 512, height: 512, longitude: 0, latitude: 80, zoom: 1});
-    const isDraped = (layer: any) =>
-      (layer.props.extensions || []).some((extension: any) => extension instanceof TerrainExtension);
-    const getLatitudes = ({props: {data}}: any): number[] => data.flat().map(([, latitude]: number[]) => latitude);
-    const fallback = {...getStyle({source: 'dem'}), layers: []};
-    for (const [style, background] of [[getStyle({source: 'dem'}), 'background'], [fallback, 'background-fallback']]) {
-      style.sky = {};
-      const props = {mode: 'globe', poleColor: [10, 20, 30], atmosphere: true};
-      const {layers} = renderBasemap(style, globe, props);
-      // Before the surface: they hide its skirts, which are inside the globe.
-      expect(layers.slice(0, 5).map(({id}) => id)).toEqual([
-        'test-root-sky',
-        `test:poles:test-${background}`,
-        'test:poles:test-background-north-pole',
-        'test:terrain',
-        `test-${background}`
-      ]);
-      const poles = layers.slice(1, 3);
-      expect(poles.map(isDraped)).toEqual([false, false]);
-      // The outer tiles end at this latitude.
-      const limit = 85.0511287798066;
-      const [backgroundLatitudes, northLatitudes] = poles.map(getLatitudes);
-      expect(new Set(backgroundLatitudes.map(Math.abs))).toEqual(new Set([limit, 90]));
-      expect(Math.min(...backgroundLatitudes)).toBe(-90);
-      expect(new Set(northLatitudes)).toEqual(new Set([limit, 90]));
-      // They draw as the layers that they complete.
-      for (const [pole, id] of [[poles[0], background], [poles[1], 'background-north-pole']]) {
-        const layer = layers.find(candidate => candidate.id === `test-${id}`);
-        expect(isDraped(layer)).toBe(true);
-        expect(pole.props.getFillColor).toEqual(layer.props.getFillColor);
-        expect(pole.props.parameters).toEqual(layer.props.parameters);
-      }
-      rendered?.finalizeState();
-      rendered = null;
-    }
-    // A map has no poles, and without a terrain the background draws them itself.
-    for (const [style, view] of [
-      [getStyle({source: 'dem'}), viewport],
-      [getStyle(undefined), globe]
-    ]) {
-      const {layers} = renderBasemap(style, view);
-      expect(layers.filter(({id}) => id.includes(':poles:')).map(({id}) => id)).toEqual([]);
-      rendered?.finalizeState();
-      rendered = null;
-    }
-  });
-
-  test('the poles of a globe have the extensions of the app, but no TerrainExtension', () => {
-    const globe = new GlobeViewport({width: 512, height: 512, longitude: 0, latitude: 80, zoom: 1});
-    const extensions = [new MaskExtension(), new TerrainExtension()];
-    const {layers} = renderBasemap(getStyle({source: 'dem'}), globe, {mode: 'globe', extensions});
-    const poles = layers.filter(({id}) => id.includes(':poles:'));
-    const getNames = ({props}: any) => props.extensions.map((extension: any) => extension.constructor.extensionName);
-    // With a TerrainExtension, deck.gl would drape them on the surface, which does not reach the poles.
-    expect(poles.map(getNames)).toEqual([['MaskExtension'], ['MaskExtension']]);
-  });
-
   test.each(['failed', 'empty', 'populated'])('terrain surface for a %s DEM request', async result => {
     const style = getStyle({source: 'dem'});
     style.sources.dem = {...DEM_SOURCE, maxzoom: 0};
@@ -726,8 +656,7 @@ describe('BasemapLayer terrain', () => {
     const style = {...getStyle({source: 'dem'}), sky: {}};
     const {layers} = renderBasemap(style, layerViewport, {mode, atmosphere: true});
     expect(layers[0]).toBeInstanceOf(BasemapSkyLayer);
-    const isGround = (layer: Layer) => layer instanceof TerrainTileLayer || layer.id.includes(':poles:');
-    expect(layers.findIndex(isGround)).toBe(1);
+    expect(layers.findIndex(layer => layer instanceof TerrainTileLayer)).toBe(1);
     const skyLayers = layers.filter(layer => layer instanceof BasemapSkyLayer);
     expect(skyLayers.map(layer => layer.props.pass)).toEqual(
       mode === 'globe' ? ['sky', 'atmosphere'] : ['sky']

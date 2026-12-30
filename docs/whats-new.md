@@ -35,7 +35,7 @@ For each `BasemapLayer` change, see [What's new in basemap-layers](./basemap-lay
   image repeats on the roofs and along and up the walls, as in MapLibre GL JS, and
   the style's `light` shades it.
 
-- `BasemapLayer` accepts a `poleColor` prop to override the globe's north-pole cap color.
+- `BasemapLayer` accepts a `poleColor` prop, the color of a cap at the north pole of a globe.
 
 - Website examples lazy-load installed workspace modules through Docusaurus.
   Standalone Deck, WebXR, projected and terrain pages bundle their npm dependencies

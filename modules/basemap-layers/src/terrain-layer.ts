@@ -18,11 +18,11 @@ import {
 import {isGlobeViewport} from './is-globe-viewport';
 import {wrapLongitude} from './projected-tile-selection';
 import {demAdapter} from './projected-tileset';
-import {getHeightScale, isTerrainTileInCullRect} from './terrain-culling';
+import {getHeightScale, isTerrainTileInCullRect, WORLD_EDGE_LATITUDE} from './terrain-culling';
 import {isProjectedViewport, lngLatToMercatorWorld, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {isTileInBounds, type SourceTileBounds, WORLD_TILE_EXTENT} from './source-tiles';
 import type {BasemapSource, ResolvedBasemapStyle} from './style-resolver';
-import {TerrainAntimeridianExtension} from './terrain-antimeridian-extension';
+import {NORTH_POLE_V, SOUTH_POLE_V, TerrainGlobeExtension} from './terrain-globe-extension';
 
 /**
  * The style's root `terrain`, drawn as MapLibre GL JS draws it: the basemap on a 3D surface made
@@ -163,18 +163,13 @@ function getMeshElevation(
 }
 
 /**
- * A tile whose north or south edge is past this latitude has no neighbor there: the Web Mercator tiles
- * end at 85.05112878°. The next rows of tiles end before it, up to zoom 24.
- */
-const WORLD_EDGE_LATITUDE = 85.051128;
-
-/**
  * The mesh of a DEM tile: a grid of at most `MAX_MESH_SEGMENTS` squares on each side, and a skirt
  * along its edges. Each grid point is at a corner of the DEM pixels, with the mean elevation of
  * the four pixels around it, as a texture filter samples it there. The pixels past the edges come
  * from the loaded neighbors (see `getBorderedElevations`), so that adjacent tiles of one zoom
  * share their edge points. The skirt hangs below the edges, and closes the gaps to tiles of
  * another zoom and to tiles without data. Rows are spaced evenly in Web Mercator, as the pixels of the tile are.
+ * On a globe, the skirt along the edge of the world goes to the pole (see `TerrainGlobeExtension`).
  * The positions are relative to `origin`, a longitude and latitude (see `TerrainMesh`).
  */
 export function createTerrainMesh(
@@ -242,26 +237,22 @@ export function createTerrainMesh(
   // skirt of MapLibre GL JS.
   const skirtLength = (EARTH_CIRCUMFERENCE * Math.abs(east - west)) / 360 / 5;
   const skirtBottom = Math.min(minElevation, 0) - skirtLength;
-  // The poles of a globe are flat, at sea level: the skirt beside them ends there, also when the edge of
-  // the tile is lower.
-  const northBottom = north > WORLD_EDGE_LATITUDE ? 0 : skirtBottom;
-  const southBottom = south < -WORLD_EDGE_LATITUDE ? 0 : skirtBottom;
   // The sides in order around the tile: the first grid point of each, and the step to the next one.
   const sides = [
-    {start: 0, step: 1, bottom: northBottom},
-    {start: segments, step: side, bottom: skirtBottom},
-    {start: gridCount - 1, step: -1, bottom: southBottom},
-    {start: gridCount - side, step: -side, bottom: skirtBottom}
+    {start: 0, step: 1, poleV: north > WORLD_EDGE_LATITUDE ? NORTH_POLE_V : undefined},
+    {start: segments, step: side},
+    {start: gridCount - 1, step: -1, poleV: south < -WORLD_EDGE_LATITUDE ? SOUTH_POLE_V : undefined},
+    {start: gridCount - side, step: -side}
   ];
-  sides.forEach(({start, step, bottom}, sideIndex) => {
+  sides.forEach(({start, step, poleV}, sideIndex) => {
     for (let i = 0; i < side; i++) {
       const gridIndex = start + i * step;
       const index = gridCount + sideIndex * side + i;
       positions[index * 3] = positions[gridIndex * 3];
       positions[index * 3 + 1] = positions[gridIndex * 3 + 1];
-      positions[index * 3 + 2] = bottom;
+      positions[index * 3 + 2] = skirtBottom;
       texCoords[index * 2] = texCoords[gridIndex * 2];
-      texCoords[index * 2 + 1] = texCoords[gridIndex * 2 + 1];
+      texCoords[index * 2 + 1] = poleV ?? texCoords[gridIndex * 2 + 1];
       if (i < segments) {
         // The front faces point outward, as those of the grid point up.
         const next = gridIndex + step;
@@ -399,7 +390,7 @@ function isWorldBounds(bounds: SourceTileBounds): boolean {
 }
 
 /** Shared by all meshes, so that deck.gl does not see their extensions change. */
-const SURFACE_EXTENSIONS = [new TerrainAntimeridianExtension()];
+const SURFACE_EXTENSIONS = [new TerrainGlobeExtension()];
 
 /**
  * Only the faces toward the camera, as in MapLibre: the far side of a globe does not show through

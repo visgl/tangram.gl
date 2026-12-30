@@ -30,8 +30,8 @@ All notable changes to the Tangram layers packages are documented here.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.
-- Draw the poles of a globe with a `terrain` in `BasemapLayer`, with the
-  background and the `poleColor`. Before, there was a hole at each pole.
+- Draw the poles of a globe with a `terrain` in `BasemapLayer`. Before, there
+  was a hole at each pole.
 - Draw the layers up to longitude 180° on a globe with a `terrain` in
   `BasemapLayer`. Before, a strip on each side had the colors of the opposite
   edge of its tile.
@@ -97,6 +97,12 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the mountains of a style's `terrain` in front of its `sky` in
   `BasemapLayer`. Before, the sky covered the parts of a mountain that are above
   the horizon line.
+- Draw the tiles of `BasemapLayer` to the poles of a globe, as in MapLibre: the
+  fills and the images at the edge of the Web Mercator tiles go on to the pole.
+  Before, the north pole had a cap in a guessed color, for example a dark ellipse
+  in styles without a water layer, and the south pole had only the background.
+- Draw the images of raster tiles and hillshades at their correct places near
+  the poles of a globe in `BasemapLayer`. Before, their edges had a zigzag shape.
 - Compile fewer render pipelines for a `BasemapLayer` on a globe on WebGPU. The
   flat layers share one depth bias, as they already do in map views.
 

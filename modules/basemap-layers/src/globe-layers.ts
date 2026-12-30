@@ -94,7 +94,8 @@ import {
 } from './fill-style-extensions';
 import {DrapedPathLayer, DrapedPolygonLayer} from './draped-geometry';
 import {FillOutlineLayer} from './fill-outline-layer';
-import {GlobeTileClipExtension} from './globe-tile-clip-extension';
+import {GlobeTileClipExtension, type GlobeTileClipExtensionProps} from './globe-tile-clip-extension';
+import {getFillRowsToPoles} from './globe-poles';
 import {LineBlurExtension, getBlurredLineWidth} from './line-blur-extension';
 import {LineDashExtension, getDashPattern, getDashPatternRow} from './line-dash-extension';
 import {
@@ -207,7 +208,7 @@ type BasemapLayerGroup = {
   idPrefix?: string;
   mode?: BasemapMode;
   globe?: {config?: BasemapGlobeConfig};
-  /** Overrides the north-pole cap color in globe mode (see `BasemapLayerProps.poleColor`). */
+  /** The color of a cap at the north pole in globe mode (see `BasemapLayerProps.poleColor`). */
   poleColor?: Color | null;
   styleDefinition: ResolvedBasemapStyle;
   /** Builds the style at this zoom, also used for WebGL paint outside its viewport zoom step. */
@@ -490,40 +491,6 @@ export function isOpaqueBackground(layer: Layer): boolean {
     // The images of a pattern can be translucent.
     !extensions?.length
   );
-}
-
-/** The globe between a pole, at latitude 90 or -90, and the Web Mercator tiles. */
-function getPolePatches(pole: number): number[][][] {
-  const edge = Math.sign(pole) * 85.0511287798066;
-  const patches: number[][][] = [];
-  for (let west = -180; west < 180; west += 10) {
-    // Steps of a quarter of a degree: the edge is a circle on the globe.
-    const edgePoints = Array.from({length: 41}, (_, index) => [west + index / 4, edge]);
-    patches.push([...edgePoints, [west + 10, pole], [west, pole]]);
-  }
-  return patches;
-}
-
-const NORTH_POLE_PATCHES = getPolePatches(90);
-/** The parts past the Web Mercator tiles of the data that covers a globe. */
-const POLE_DATA = new Map<unknown, number[][][]>([
-  [GLOBE_BACKGROUND_DATA, [...NORTH_POLE_PATCHES, ...getPolePatches(-90)]],
-  [BACKGROUND_NORTH_POLE_DATA, NORTH_POLE_PATCHES]
-]);
-
-/**
- * The poles of a background layer of a globe, as a layer with another `id`, or null for the other layers.
- * The surface of a `terrain` consists of Web Mercator tiles: a background that is draped on it does not
- * draw past them.
- */
-export function getPoleLayer(layer: Layer, id: string): Layer | null {
-  const data = POLE_DATA.get((layer.props as {data?: unknown}).data);
-  if (!data) {
-    return null;
-  }
-  // With a `TerrainExtension` of the app, deck.gl would drape the poles on the surface.
-  const extensions = layer.props.extensions.filter(extension => !hasTerrainExtension([extension]));
-  return layer.clone({id, data, extensions} as any);
 }
 
 const SUPPORTED_TYPES = new Set([
@@ -2735,7 +2702,7 @@ function updatePathPositions(
  * `drawsLineStrings: false` leaves out line strings, which a fill without an outline would draw
  * zero pixels wide. Every sublayer left out would otherwise be updated and drawn at every frame.
  */
-class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
+class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & GlobeTileClipExtensionProps & {
   drawsLineStrings?: boolean;
   /** Whether a fill layer draws, whose outlines are those of the rings that it fills. */
   isFill?: boolean;
@@ -2857,6 +2824,15 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
           outline.data = data;
           // The rows of a partial update no longer match the filtered rows: update all of them.
           delete outline._dataDiff;
+        }
+      }
+      const {globeTile} = this.props;
+      // Also for a fill that draws only its outlines: a new zoom can give it a color, with the same data.
+      if (this.props.isFill && globeTile) {
+        const data = getFillRowsToPoles(layerProps.polygons.data, globeTile);
+        if (data !== layerProps.polygons.data) {
+          layerProps.polygons.data = data;
+          delete layerProps.polygons._dataDiff;
         }
       }
       state.fillRows = layerProps.polygons.data;
@@ -3801,26 +3777,6 @@ function createVectorLayerGroup({
   } as any);
 }
 
-/**
- * Guesses the north-pole cap color from the first fill whose source layer contains "water",
- * or uses a dark blue if there is no such fill. MapLibre GL JS extends edge tiles to the poles.
- */
-function guessPoleColor(
-  styleLayers: BasemapStyleLayer[],
-  zoom: number
-): [number, number, number, number] {
-  const waterLayer = styleLayers.find(
-    layer => layer.type === 'fill' && `${layer['source-layer'] || ''}`.includes('water')
-  );
-
-  if (!waterLayer) {
-    return [20, 40, 68, 255];
-  }
-
-  const paint = getPaint(waterLayer, zoom);
-  return withOpacity(paint['fill-color'], paint['fill-opacity'] ?? 1);
-}
-
 /** All style-layer `minzoom`/`maxzoom` limits in a style. */
 export function getStyleDefinitionZoomLimits(
   styleDefinition: BasemapLayerGroup['styleDefinition']
@@ -3914,7 +3870,7 @@ export function getBasemapLayers({
   }
 
   layers.push(
-    ...getGlobePostLayers({idPrefix, mode, config, styleLayers, zoom, sky}).map(castsNoShadow)
+    ...getGlobePostLayers({idPrefix, mode, config, sky}).map(castsNoShadow)
   );
   layers.push(topLayers);
 
@@ -6518,21 +6474,17 @@ function getGlobePostLayers({
   idPrefix,
   mode,
   config,
-  styleLayers,
-  zoom,
   sky
 }: {
   idPrefix: string;
   mode: BasemapMode;
   config: BasemapLayerConfig;
-  styleLayers: BasemapStyleLayer[];
-  zoom: number;
   sky: Omit<BasemapSkyLayerProps, 'pass'> | null;
 }) {
   const layers = [];
 
-  if (mode === 'globe' && config.basemap) {
-    const {poleColor} = config;
+  const {poleColor} = config;
+  if (mode === 'globe' && config.basemap && poleColor) {
     layers.push(
       new SolidPolygonLayer({
         id: `${idPrefix}-background-north-pole`,
@@ -6540,9 +6492,7 @@ function getGlobePostLayers({
         getPolygon: d => d,
         stroked: false,
         filled: true,
-        getFillColor: poleColor
-          ? [poleColor[0], poleColor[1], poleColor[2], poleColor[3] ?? 255]
-          : guessPoleColor(styleLayers, zoom),
+        getFillColor: [poleColor[0], poleColor[1], poleColor[2], poleColor[3] ?? 255],
         parameters: getBackgroundParameters(mode)
       })
     );
