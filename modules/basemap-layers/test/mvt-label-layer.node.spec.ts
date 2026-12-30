@@ -28,7 +28,8 @@ test('evaluates OpenFreeMap multilingual label expressions per feature', () => {
   ).toBe('Tokyo\n東京');
   expect(layer.getLabel({geometry, properties: {name_en: 'London'}})).toBe('London');
   expect(layer.getLabel({geometry, properties: {name: 'Paris'}})).toBe('Paris');
-  expect(layer.getLabelSize({geometry})).toBe(20);
+  // The data has the size at the next integer zoom.
+  expect(layer.getLabelSize({geometry})).toBe(21);
 });
 
 test('preserves legacy token labels and zoom stops', () => {

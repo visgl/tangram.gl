@@ -345,7 +345,7 @@ describe('text-font of labels and sections', () => {
     } as any);
     const feature = {...FEATURE, properties: {name: 'a\u{f0000}'}};
     expect(layer.getUnwrappedLabelText(feature)).toBe('a\u{f0000}');
-    expect(decodeFontText(null, layer.getLabelText(feature)!)).toBe('a\u{f0000}');
+    expect(decodeFontText(null, layer.getLabel(feature)!)).toBe('a\u{f0000}');
   });
 
   test('does not draw private characters of a tile as those of a font', () => {
@@ -358,7 +358,7 @@ describe('text-font of labels and sections', () => {
       zoom: 8,
       styleLayer: {layout: {'text-field': ['get', 'name'], 'symbol-placement': 'line'}}
     } as any);
-    const [, character] = layer.getLabelText({...FEATURE, properties: {name: `a${code}`}} as any)!;
+    const [, character] = layer.getLabel({...FEATURE, properties: {name: `a${code}`}} as any)!;
     expect(character).not.toBe(code);
     expect(decodeFontCharacter(store, '', character)).toEqual({
       fontStack: layer.getFontStack(),

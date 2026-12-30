@@ -48,6 +48,10 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the symbols of `BasemapLayer` that can overlap in the order of
   `symbol-z-order` and `symbol-sort-key`, as in MapLibre. Before, the first
   symbol of the source was on top.
+- Draw text and icons of `BasemapLayer` at their size at the zoom of each frame,
+  as MapLibre GL JS does. Before, `text-size` and `icon-size` changed in steps
+  of 0.25 zoom levels. Icons now collide at their size at the next integer
+  zoom, as text does.
 - Draw the heatmap points of a `BasemapLayer` that are on the west or north edge
   of a tile without a buffer. Before, on a globe and in a projected view, some of
   these points were not there.

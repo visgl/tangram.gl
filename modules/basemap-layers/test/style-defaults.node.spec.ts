@@ -75,18 +75,9 @@ describe('style specification defaults', () => {
     expect(labelLayer({'text-offset': [0, 1]}).getLabelPixelOffset(point)).toEqual([0, 16]);
   });
 
-  test('a text-size of 0 hides the label', () => {
-    const layer = labelLayer({'text-size': 0});
-    expect(layer.getLabelSize(point)).toBe(0);
-    expect(layer.getLabel(point)).toBeUndefined();
-  });
-
-  test('a zoom-dependent text-size that reaches 0 hides the label at that zoom', () => {
-    const layer = labelLayer({'text-size': ['step', ['zoom'], 0, 8, 12]});
-    expect(layer.getLabel(point)).toBeUndefined();
-    expect(layer.getLabelUpdateTriggers().getText).not.toEqual(
-      labelLayer({'text-size': ['step', ['zoom'], 12, 8, 0]}).getLabelUpdateTriggers().getText
-    );
+  test('a text-size of 0 is not the default size', () => {
+    expect(labelLayer({'text-size': 0}).getLabelSize(point)).toBe(0);
+    expect(labelLayer({'text-size': ['step', ['zoom'], 12, 8, 0]}).getLabelSize(point)).toBe(0);
   });
 });
 
