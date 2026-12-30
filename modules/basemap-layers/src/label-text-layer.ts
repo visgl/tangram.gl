@@ -160,6 +160,36 @@ export function spaceParagraph(
   return {x, y: layout.y, rowWidth, size: [width, layout.size[1]]};
 }
 
+/**
+ * Gives each empty line of a label the height of a line, as MapLibre shapes text. `TextLayer` gives
+ * it no room, so that a label with a line break at its start is half a line too high. `layout` is
+ * returned as is when `text` has no empty line.
+ */
+function addEmptyLines(
+  layout: ParagraphLayout,
+  text: string,
+  lineHeight: number
+): ParagraphLayout {
+  if (!/^\n|\n\n|\n$/.test(text)) {
+    return layout;
+  }
+  const y = layout.y.slice();
+  let height = 0;
+  let i = 0;
+  for (const line of text.split('\n')) {
+    const end = i + Array.from(line).length;
+    if (end === i) {
+      height += lineHeight;
+    }
+    for (; i < end; i++) {
+      y[i] += height;
+    }
+    // The line break.
+    i++;
+  }
+  return {...layout, y, size: [layout.size[0], layout.size[1] + height]};
+}
+
 /** Appended to the font atlas cache keys of label layers (see `initializeState`). */
 const LABEL_ATLAS_KEY = 'label-glyph-overhang';
 
@@ -1185,7 +1215,11 @@ Object.defineProperty(LabelTextLayer.prototype, 'transformParagraph', {
           lineHeight: lineHeight * fontSize,
           anchor: BASELINE_POSITION[baseline as keyof typeof BASELINE_POSITION] ?? 0.5
         })
-      : transformParagraph.call(this, object, objectInfo);
+      : addEmptyLines(
+          transformParagraph.call(this, object, objectInfo),
+          text,
+          lineHeight * fontSize
+        );
     if (letterSpacing || (justify !== 'auto' && layout.x.length)) {
       const anchorPosition = ANCHOR_POSITION[anchor as keyof typeof ANCHOR_POSITION] ?? 0.5;
       layout = spaceParagraph(

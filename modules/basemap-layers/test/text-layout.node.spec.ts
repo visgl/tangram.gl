@@ -17,6 +17,8 @@ import {
   forgetCharacterWidths,
   getCharacterWidthMeasurer,
   getCharacterWidthsRevision,
+  layOutStyledText,
+  orderBidirectionalText,
   transformText,
   wrapText
 } from '../src/text-layout';
@@ -84,6 +86,17 @@ describe('wrapText', () => {
   test('honors newlines, trims surrounding whitespace and preserves empty lines', () => {
     expect(wrapText(' \talpha \n\t beta ', 100, measure)).toBe('alpha\nbeta');
     expect(wrapText('alpha\n\nbeta', 100, measure)).toBe('alpha\n\nbeta');
+  });
+
+  test('keeps empty lines at both ends, but starts no line after a line break at the end', () => {
+    expect(wrapText('\n alpha', 100, measure)).toBe('\nalpha');
+    expect(wrapText('alpha\n', 100, measure)).toBe('alpha');
+    expect(wrapText('alpha\r\n \n', 100, measure)).toBe('alpha\n');
+    // Text that is not wrapped ends its lines at the same places.
+    expect(orderBidirectionalText('\r\n alpha \rbeta\n\n')).toBe('\nalpha\nbeta\n');
+    expect(orderBidirectionalText(' alpha ')).toBe('alpha');
+    const {graphemes} = layOutStyledText('\r\nalpha\rbeta\n', null, measure);
+    expect(graphemes.join('')).toBe('\nalpha\nbeta');
   });
 
   test('breaks after a hyphen and before an opening parenthesis', () => {
@@ -217,6 +230,18 @@ describe('MVTLabelLayer text layout', () => {
     }
   });
 
+  test('keeps the empty lines of a label, which take room', () => {
+    const textField = ['concat', ['get', 'latin'], '\n', ['get', 'name']];
+    const layer = labelLayer({'text-field': textField, 'text-font': ['Bold'], 'text-size': 10});
+    const label = feature({name: 'Tokyo'});
+    expect(layer.getLabel(label)).toBe('\nTokyo');
+    expect(layer.measureLabel(label, () => 0.5, 1.2)).toEqual([25, 24]);
+    // A line break has no glyph to load.
+    expect([...layer.getLabelFontTexts(label)]).toEqual([['Bold', new Set(['Tokyo'])]]);
+    expect(layer.getLabel(feature({name: ' '}))).toBeUndefined();
+    expect(labelLayer({'text-field': '{latin}\n{name}'}).getLabel(label)).toBe('\nTokyo');
+  });
+
   test('resolves fonts only when measurement is needed and keeps empty labels undefined', () => {
     const layer = labelLayer({'text-field': ['get', 'name']});
     const font = vi.spyOn(layer, 'getFont');
@@ -284,7 +309,7 @@ describe('resource bounds on untrusted labels', () => {
     ]) {
       const counted = vi.fn(measure);
       const start = performance.now();
-      expect(wrapText(text, 10, counted)).toBe(text);
+      expect(wrapText(text, 10, counted)).toBe(text.trim());
       expect(performance.now() - start).toBeLessThan(1000);
       expect(counted).not.toHaveBeenCalled();
     }
