@@ -31,6 +31,7 @@ import {
   _MultiIconLayer as MultiIconLayer,
   _TextBackgroundLayer as TextBackgroundLayer
 } from '@deck.gl/layers';
+import {SimpleMeshLayer} from '@deck.gl/mesh-layers';
 import {testLayer} from '@deck.gl/test-utils/vitest';
 import type {ShaderInjection, ShaderPlugin} from '@luma.gl/shaders';
 import {describe, expect, test} from 'vitest';
@@ -45,6 +46,7 @@ import {LabelCharactersLayer} from '../src/label-text-layer';
 import {LineBlurExtension} from '../src/line-blur-extension';
 import {RasterColorExtension} from '../src/raster-color-extension';
 import {SdfIconExtension} from '../src/sdf-icon-extension';
+import {TerrainFogExtension} from '../src/terrain-fog-extension';
 import {TextHaloBlurExtension} from '../src/text-halo-blur-extension';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 
@@ -892,5 +894,33 @@ describe('shader injection targets in the installed deck.gl', () => {
       injections: shaders.injections,
       shaders: shaders[0]
     });
+  });
+
+  test('TerrainFogExtension: the end of main of SimpleMeshLayer', () => {
+    const extension = new TerrainFogExtension();
+    const props = {
+      mesh: {
+        attributes: {
+          POSITION: {value: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), size: 3},
+          TEXCOORD_0: {value: new Float32Array(6), size: 2}
+        }
+      },
+      getPosition: () => [0, 0, 0],
+      material: {unlit: true}
+    };
+    const shaders = getModelShaders(SimpleMeshLayer, {...props, extensions: [extension]}, extension);
+    expectInjectionsApplied({
+      extensionName: 'TerrainFogExtension',
+      layerName: 'SimpleMeshLayer',
+      injections: shaders.injections,
+      shaders: shaders[0]
+    });
+    const [base] = getModelShaders(SimpleMeshLayer, props);
+    expectNames('TerrainFogExtension', 'SimpleMeshLayer', base, {fs: ['fragColor']});
+    // The fog reads a color that is not premultiplied, after the last statement that sets it.
+    const {fs} = shaders[0];
+    const colorAt = fs.lastIndexOf('fragColor = vec4(lightColor, color.a * layer.opacity);');
+    expect(colorAt).toBeGreaterThanOrEqual(0);
+    expect(fs.indexOf('fragColor = terrainFog_apply(')).toBeGreaterThan(colorAt);
   });
 });

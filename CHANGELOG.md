@@ -35,6 +35,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the layers up to longitude 180° on a globe with a `terrain` in
   `BasemapLayer`. Before, a strip on each side had the colors of the opposite
   edge of its tile.
+- Draw the fog of a style's `sky` on its `terrain` in `BasemapLayer`, as
+  MapLibre GL JS does. Set the `atmosphere` prop to `true`, and tilt the map to
+  more than 60 degrees.
 - Draw every line of a `BasemapLayer` on WebGPU with a deck.gl `MaskExtension`,
   a `TerrainExtension` or shadows. Before, a dashed line with an offset or a gap
   used more vertex outputs than WebGPU permits, and the frame was empty.

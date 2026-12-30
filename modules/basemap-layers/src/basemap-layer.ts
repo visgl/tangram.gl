@@ -79,6 +79,7 @@ import {MapStyleLoader, type MapStyleLoaderOptions} from './map-style-loader';
 import {BasemapStyleSchema, ResolvedBasemapStyleSchema} from './map-style-schema';
 import {type DemTileHeader, getDemUnpackVector} from './hillshade-layer';
 import {addTerrainExtension, getStyleTerrain, TerrainTileLayer} from './terrain-layer';
+import {hasTranslucentFog} from './terrain-fog-extension';
 import {getTileLoadOptions} from './pmtiles-source';
 import {getStyleZoomKey} from './style-accessor';
 import {PaintTransitions} from './style-transition';
@@ -1663,6 +1664,9 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       return null;
     }
     const {source, sourceId, exaggeration} = terrain;
+    const sky = this.getStyleConfig().config.atmosphere ? style.sky : null;
+    // An extension of the app, such as `MaskExtension`, can cut the basemap.
+    const hasExtensions = this.props.extensions.length > 0;
     return new TerrainTileLayer({
       // Not `${id}-${layerId}`, as the style layers: a style layer can have the id `terrain`.
       id: `${this.props.id}:terrain`,
@@ -1671,8 +1675,13 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       tileSize: source.tileSize || 512,
       exaggeration,
       sourceBounds: getSourceTileBounds(source),
-      // An extension of the app, such as `MaskExtension`, can cut the basemap.
-      translucent: this.props.extensions.length > 0 || !layers.some(isOpaqueBackground),
+      sky,
+      // The fog has the edge of the basemap that an extension cuts.
+      fogOnEmptyGround: !hasExtensions,
+      translucent:
+        hasExtensions ||
+        !layers.some(isOpaqueBackground) ||
+        hasTranslucentFog(this.context.viewport, sky),
       onTileError: (error: unknown, tile?: DemTileHeader) => {
         reportTileError(error => this.reportError(error), error, tile, {
           source,
