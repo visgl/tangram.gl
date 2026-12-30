@@ -281,6 +281,19 @@ export function defineSymbolPerspectiveTests({
     return [...boxes.values()].sort((a, b) => a[1] - b[1]);
   }
 
+  /**
+   * How far the middle of a capital letter is below the middle of its line, as a part of its height. The
+   * baseline is 10/24 em below the middle of the line, as in MapLibre GL JS, for each font.
+   */
+  function getLetterOffset(): number {
+    const layers: unknown[] = (deck as any).layerManager.getLayers();
+    const layer = layers.find(value => value instanceof MVTLabelLayer) as MVTLabelLayer;
+    const context = new OffscreenCanvas(1, 1).getContext('2d')!;
+    const {fontFamily, fontWeight} = layer.getFont();
+    context.font = `${fontWeight} 100px ${fontFamily}`;
+    return (100 * 10) / 24 / context.measureText('H').actualBoundingBoxAscent - 0.5;
+  }
+
   /** The distances of the symbols to the camera plane, far, middle and near, moved `up` pixels. */
   function getDepths(place: Place, up = 0): number[] {
     const viewport: any = deck!.getViewports()[0];
@@ -333,13 +346,14 @@ export function defineSymbolPerspectiveTests({
         expect(placed).toHaveLength(3);
         const space = (width(placed[1]) - width(middle)) / ratios[1];
         expect(space).toBeGreaterThan(0);
+        const letterOffset = 'text-field' in layout ? getLetterOffset() : 0;
         [far, middle, near].forEach((drawn, k) => {
           const boxes = `${message} ${JSON.stringify(placed)}`;
           const depth = [farDepth, middleDepth, nearDepth][k];
           const expected = width(drawn) + getRatio(depth) * space;
           const [right, down] = getOffset(drawn, placed[k]);
           expect(Math.abs(right), boxes).toBeLessThan(1);
-          expect(Math.abs(down), boxes).toBeLessThan(2);
+          expect(Math.abs(down - letterOffset * height(drawn)), boxes).toBeLessThan(2);
           expect(Math.abs(width(placed[k]) - expected), boxes).toBeLessThan(3);
         });
       }
