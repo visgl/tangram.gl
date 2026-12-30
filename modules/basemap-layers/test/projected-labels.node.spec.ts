@@ -176,4 +176,11 @@ describe('filterRowsOnDrawnTiles', () => {
       'in 1/1/1, a turn east'
     ]);
   });
+
+  test('keeps an anchor on the edge of a drawn tile', () => {
+    // 4/11/8 starts at longitude 67.5. Its first column of vertices is converted to this longitude.
+    const rows = [row('edge', [67.49999999999997, -10])];
+    expect(filterRowsOnDrawnTiles([tile(11, 8, 4)], rows)).toEqual(rows);
+    expect(filterRowsOnDrawnTiles([tile(10, 8, 4)], rows)).toEqual([]);
+  });
 });

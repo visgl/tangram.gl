@@ -64,6 +64,7 @@ import {
   getFirstPersonLabelReferenceDepth
 } from './globe-line-angle-extension';
 import {isGeographicFirstPersonViewport} from './projected-background-layer';
+import {getVerticesInTile} from './projected-tile-data';
 import {DEFAULT_TEXT_FONT, getTextLayerFontWeight, resolveLabelFont} from './text-font';
 import {SdfIconExtension} from './sdf-icon-extension';
 import {getHaloBlurGamma, TextHaloBlurExtension} from './text-halo-blur-extension';
@@ -244,6 +245,8 @@ export type MVTLabelLayerProps = {
   spriteAtlases?: SpriteAtlas[] | null;
   /** Load options for the sprite atlas images, so they use the same fetch as the style. */
   iconLoadOptions?: Record<string, unknown> | null;
+  /** The content of the tile that the features are from (see `getVerticesInTile`). */
+  tileFeatures?: object | null;
   /**
    * The tile's own bounding box, as deck.gl's `TileLayer` reports it. In longitude/latitude (globe
    * tiles), polygon labels outside it are dropped, so a polygon in two tiles' buffers is labelled
@@ -266,10 +269,10 @@ export type MVTLabelLayerProps = {
   stableLineLabels?: boolean;
   /**
    * The label features of several tiles, labelled together in one layer instead of `data`: each
-   * tile's anchors are placed as for a layer of its own, using its `tileBoundingBox`, `tileZoom`,
-   * `tileMaxZoom` and `tileSize`, then drawn in longitude/latitude. Pass the same array while
-   * the tiles stay the same. A tile keeps its anchors while its features and placement inputs
-   * stay the same. See {@link LabelTile}.
+   * tile's anchors are placed as for a layer of its own, using its `tileFeatures`,
+   * `tileBoundingBox`, `tileZoom`, `tileMaxZoom` and `tileSize`, then drawn in longitude/latitude.
+   * Pass the same array while the tiles stay the same. A tile keeps its anchors while its features
+   * and placement inputs stay the same. See {@link LabelTile}.
    */
   tiles?: LabelTile[] | null;
 };
@@ -280,6 +283,8 @@ export type LabelTile = {
   index: {x: number; y: number; z: number};
   /** The tile's features of the style layer. */
   features: FeatureLike[];
+  /** The content of the tile that `features` are from (see `getVerticesInTile`). */
+  tileFeatures?: object | null;
   tileBoundingBox?: {
     west: number;
     south: number;
@@ -355,6 +360,18 @@ function getTileKey(x: number, y: number, z: number): string {
 }
 
 /**
+ * How far before a tile edge a label anchor belongs to the tile after it, in tile widths. An anchor
+ * on the edge can be a rounding error before it, after a conversion to longitude and latitude and
+ * back. The steps of tile coordinates are much larger.
+ */
+const TILE_EDGE_TOLERANCE = 1e-6;
+
+/** The column or the row of the tile at zoom `z` that a world coordinate is in. */
+function getTileNumber(world: number, z: number): number {
+  return Math.floor(world * 2 ** z + TILE_EDGE_TOLERANCE);
+}
+
+/**
  * The rows of every tile of `tiles`, from `tileRows`, without those of a tile whose anchor lies in
  * a deeper tile of the set: while a tile's children load, the tile is drawn in their place, and
  * where a child has loaded, the child's labels replace the parent's. `geographic` says whether the
@@ -368,7 +385,9 @@ export function combineTileRows(tiles: LabelTile[], tileRows: LabelRow[][]): Lab
     const rows = tileRows[tileIndex];
     const {z} = tile.index;
     if (z >= maxZ) {
-      combined.push(...rows);
+      for (const row of rows) {
+        combined.push(row);
+      }
       return;
     }
     for (const row of rows) {
@@ -377,8 +396,7 @@ export function combineTileRows(tiles: LabelTile[], tileRows: LabelRow[][]): Lab
       const [wx, wy] = (row as {world?: number[]}).world ?? lngLatToWorld(row.position);
       let covered = false;
       for (let childZ = z + 1; childZ <= maxZ && !covered; childZ++) {
-        const scale = 2 ** childZ;
-        covered = keys.has(getTileKey(Math.floor(wx * scale), Math.floor(wy * scale), childZ));
+        covered = keys.has(getTileKey(getTileNumber(wx, childZ), getTileNumber(wy, childZ), childZ));
       }
       if (!covered) {
         combined.push(row);
@@ -402,8 +420,8 @@ export function filterRowsOnDrawnTiles(tiles: LabelTile[], rows: LabelRow[]): La
     const [wx, wy] = lngLatToWorld(row.position);
     return zooms.some(z => {
       const scale = 2 ** z;
-      const x = Math.floor(wx * scale);
-      return keys.has(getTileKey(((x % scale) + scale) % scale, Math.floor(wy * scale), z));
+      const x = getTileNumber(wx, z);
+      return keys.has(getTileKey(((x % scale) + scale) % scale, getTileNumber(wy, z), z));
     });
   });
 }
@@ -1102,15 +1120,10 @@ function resolveTokenString(template: unknown, properties?: Record<string, any>)
   });
 }
 
-/**
- * Returns a midpoint for a line geometry.
- */
-function getLineMidpoint(coordinates: number[][]): number[] | null {
-  if (!Array.isArray(coordinates) || coordinates.length === 0) {
-    return null;
-  }
-
-  return coordinates[Math.floor(coordinates.length / 2)] || coordinates[0] || null;
+/** Returns the first vertex of each part of a line, where MapLibre places a point label. */
+function getLineStarts({type, coordinates}: {type: string; coordinates: any}): number[][] {
+  const parts: number[][][] = type === 'LineString' ? [coordinates] : coordinates;
+  return parts.flatMap(part => part.slice(0, 1));
 }
 
 /**
@@ -1384,7 +1397,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   private placingTile: LabelTile | null = null;
 
   /** The tile props that anchors are placed with: the tile being placed, or this layer's. */
-  getTileProps(): Pick<MVTLabelLayerProps, 'tileBoundingBox' | 'tileZoom' | 'tileMaxZoom' | 'tileSize'> {
+  getTileProps(): Pick<
+    MVTLabelLayerProps,
+    'tileFeatures' | 'tileBoundingBox' | 'tileZoom' | 'tileMaxZoom' | 'tileSize'
+  > {
     return this.placingTile ?? this.props;
   }
 
@@ -2250,8 +2266,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const texts = new Map<string, string[]>();
     const linePlacement = isLinePlacement(this.getSymbolPlacement());
     for (const feature of features) {
-      // Line placement does not label points (see `getLabelAnchors`): do not load their glyphs.
-      if (linePlacement && /Point$/.test(feature.geometry.type)) {
+      // Line placement does not label points, and a line or polygon past the edge of the world gets
+      // no label (see `getLabelAnchors`): do not load their glyphs.
+      if (!feature.geometry || (linePlacement && feature.geometry.type.endsWith('Point'))) {
         continue;
       }
       const text = this.getUnwrappedLabelText(feature);
@@ -2786,14 +2803,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /**
    * Extracts candidate label anchor positions from a feature geometry. With
-   * `symbol-placement: point`, points are labelled where they are; as in MapLibre, the other
-   * placements do not label points. Lines are labelled at the middle vertex of their first part here; with
-   * `symbol-placement: line` or `line-center`, `getLabelData` places them along the line instead
-   * (see `getLineLabelPlacements`). With `symbol-placement: point`, each polygon of a feature is
-   * labelled at its pole of inaccessibility, as in MapLibre, if that point lies in this tile;
-   * polygons are not labelled along their outline. `geographic` says whether coordinates are
-   * longitude/latitude (globe tiles) or tile-local. `budget` bounds the polygon searches; pass one
-   * budget for all features of a tile.
+   * `symbol-placement: point`, points are labelled where they are, each part of a line at its first
+   * vertex, and each polygon at its pole of inaccessibility, as in MapLibre. A line or a polygon gets
+   * no label from this tile if that point lies outside it. The other placements do not label points,
+   * and polygons are not labelled along their outline; `getLabelData` places the labels along lines
+   * (see `getLineLabelPlacements`). `geographic` says whether coordinates are longitude/latitude
+   * (globe tiles) or tile-local. `budget` bounds the polygon searches; pass one budget for all
+   * features of a tile.
    */
   getLabelAnchors(
     feature: FeatureLike,
@@ -2801,6 +2817,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     placement: string = this.getSymbolPlacement(),
     budget: PoleSearchBudget = {segmentTests: TILE_POLE_SEARCH_SEGMENT_TESTS}
   ): number[][] {
+    // A line or polygon past the edge of the world has no geometry in a projected view.
+    if (!feature.geometry) {
+      return [];
+    }
     const {type, coordinates} = feature.geometry;
     const zoom = this.props.zoom || 0;
     switch (type) {
@@ -2808,14 +2828,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         return placement === 'point' ? [coordinates] : [];
       case 'MultiPoint':
         return placement === 'point' ? coordinates : [];
-      case 'LineString': {
-        const midpoint = getLineMidpoint(coordinates);
-        return midpoint ? [midpoint] : [];
-      }
-      case 'MultiLineString': {
-        const midpoint = getLineMidpoint(coordinates[0]);
-        return midpoint ? [midpoint] : [];
-      }
+      case 'LineString':
+      case 'MultiLineString':
+        return getVerticesInTile(feature, this.getTileProps().tileFeatures ?? [], getLineStarts);
       case 'Polygon':
         return placement === 'point'
           ? getPolygonAnchors(

@@ -68,6 +68,11 @@ All notable changes to the Tangram layers packages are documented here.
 - Move the heatmaps of a `BasemapLayer` to the height of the style's `terrain`, and
   read `["feature-state"]` in `heatmap-radius` and `heatmap-weight`.
 - Hide the heatmap points behind the globe. Before, they were visible through it.
+- Draw the point symbols of a line at the first vertex of each of its parts, as
+  MapLibre GL JS does. Before, `BasemapLayer` drew one symbol at a vertex in the
+  middle of the first part. Road shields at zooms 8 to 10 had other places.
+- Draw the labels of a tile in a projected view also if a line or a polygon of
+  the tile is past longitude 180. Before, the label layer stopped with an error.
 - Pick a circle of a `BasemapLayer` also where it reaches over the edge of its
   tile.
 - Report an `image` source that fails to load to the `onError` of `BasemapLayer`,

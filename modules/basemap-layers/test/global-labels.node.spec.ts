@@ -34,10 +34,19 @@ describe('labels of several tiles', () => {
     expect(combineTileRows([tile(0, 0, 1), tile(1, 0, 1)], [[a], [b]])).toEqual([a, b]);
   });
 
-  test('an anchor on a child tile edge is covered by the child it lies in', () => {
-    // World y 1/16 is the top edge of child row 1 at zoom 4; through latitude it rounds below.
-    const row = {position: lngLat(0.01, 1 / 16), world: [0.01, 1 / 16]};
-    expect(combineTileRows([tile(0, 0, 3), tile(0, 1, 4)], [[row], []])).toEqual([]);
+  // World y 1/16 is the top edge of child row 1 at zoom 4; through latitude it rounds below. The
+  // rows of a globe or a projected view have no `world`.
+  test.each([{world: [0.01, 1 / 16]}, {}])(
+    'an anchor on a child tile edge is covered by the child it lies in, %o',
+    world => {
+      const row = {position: lngLat(0.01, 1 / 16), ...world};
+      expect(combineTileRows([tile(0, 0, 3), tile(0, 1, 4)], [[row], []])).toEqual([]);
+    }
+  );
+
+  test('a tile can have very many rows', () => {
+    const rows = new Array(200_000).fill({position: lngLat(0.1, 0.1)});
+    expect(combineTileRows([tile(0, 0, 1)], [rows])).toHaveLength(rows.length);
   });
 
   test('a grandchild tile replaces the labels it covers', () => {

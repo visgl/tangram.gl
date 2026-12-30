@@ -2164,6 +2164,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
         entry.tiles.push({
           index: tile.index,
           features,
+          tileFeatures: features.length ? this.getSubLayerData(tile.content, tile.index) : null,
           tileBoundingBox: (tile.bbox as LabelTile['tileBoundingBox']) ?? null,
           tileZoom: tile.index?.z ?? null,
           tileMaxZoom,
@@ -2523,10 +2524,23 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
   }
 
   /**
-   * Tile-local geometry on a map, longitude/latitude positions on a globe. On a map, the content
-   * of a tile that the tile worker decoded (a `TileFeatures`) goes to the sublayers as it is. A
-   * globe draws all features of the tile.
+   * The content of a tile, as its sublayers draw it: tile-local geometry on a map, longitude/latitude
+   * positions on a globe and in a projected view. On a map, the content of a tile that the tile
+   * worker decoded (a `TileFeatures`) stays as it is. The other views draw all features of the tile.
    */
+  private getSubLayerData(content: any, index: Tile2D['index']): any[] {
+    const {viewport} = this.context;
+    const isGlobe = isGlobeViewport(viewport);
+    return isGlobe || isProjectedViewport(viewport)
+      ? getTileFeaturesInLngLat(
+          getAllTileFeatures(content) || [],
+          index,
+          isGlobe ? 'globe' : 'projected'
+        )
+      : content;
+  }
+
+  /** The sublayers of a tile on a map or on a globe. */
   private renderTileSubLayers(props: Parameters<Tile2DLayer<any[]>['renderSubLayers']>[0]) {
     const {x, y, z} = props.tile.index;
     const scale = MERCATOR_WORLD_SIZE / 2 ** z;
@@ -2535,9 +2549,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     return super.renderSubLayers({
       ...props,
       autoHighlight: false,
-      data: globe
-        ? getTileFeaturesInLngLat(getAllTileFeatures(props.data) || [], props.tile.index, 'globe')
-        : props.data,
+      data: this.getSubLayerData(props.data, props.tile.index),
       modelMatrix: globe ? new Matrix4() : new Matrix4().scale([scale, -scale, 1]),
       coordinateOrigin: globe ? [0, 0, 0] : [scale * x, MERCATOR_WORLD_SIZE - scale * y, 0],
       coordinateSystem: globe ? 'lnglat' : 'cartesian',
@@ -2559,7 +2571,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     return super.renderSubLayers({
       ...props,
       autoHighlight: false,
-      data: getTileFeaturesInLngLat(getAllTileFeatures(props.data) || [], props.tile.index),
+      data: this.getSubLayerData(props.data, props.tile.index),
       modelMatrix: new Matrix4(),
       coordinateOrigin: [0, 0, 0],
       coordinateSystem: 'lnglat'
@@ -3997,6 +4009,7 @@ function createSymbolSubLayer({
     glyphs,
     labelPlacement,
     stableLineLabels,
+    tileFeatures: props.data ?? null,
     // Polygon labels outside the tile's own extent are left to the neighbouring tile.
     tileBoundingBox: props.tile?.bbox ?? null,
     // The source limit and tile zoom are both in tile-index zoom.

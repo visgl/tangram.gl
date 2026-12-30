@@ -151,24 +151,25 @@ test('does not place polygon labels along outlines', () => {
   }
 });
 
-test('keeps point and line anchors unchanged', () => {
+test('labels a point at its place, and each part of a line at its first vertex', () => {
   const layer = createLayer();
   expect(
     layer.getLabelAnchors({geometry: {type: 'Point', coordinates: [0.4, 0.6]}}, false)
   ).toEqual([[0.4, 0.6]]);
+  const line = [
+    [0.1, 0.2],
+    [0.5, 0.5],
+    [1, 1]
+  ];
   expect(
-    layer.getLabelAnchors(
-      {
-        geometry: {
-          type: 'LineString',
-          coordinates: [
-            [0, 0],
-            [0.5, 0.5],
-            [1, 1]
-          ]
-        }
-      },
-      false
-    )
-  ).toEqual([[0.5, 0.5]]);
+    layer.getLabelAnchors({geometry: {type: 'LineString', coordinates: line}}, false)
+  ).toEqual([[0.1, 0.2]]);
+  // The second part comes from another tile: it starts in the buffer of this tile.
+  const parts = [line, line.map(([x, y]) => [x - 0.2, y]), line.map(([x, y]) => [x, y + 0.3])];
+  expect(
+    layer.getLabelAnchors({geometry: {type: 'MultiLineString', coordinates: parts}}, false)
+  ).toEqual([
+    [0.1, 0.2],
+    [0.1, 0.5]
+  ]);
 });

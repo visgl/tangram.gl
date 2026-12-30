@@ -776,12 +776,15 @@ describe('MVTLabelLayer line placement', () => {
     expect(load.mock.calls.flatMap(call => call[1])).toEqual(texts);
   });
 
-  test('keeps point placement on lines at the middle vertex', () => {
-    const rows = lineLayer({}, {'symbol-placement': 'point'}).getLabelData(
-      [ACROSS_TILE],
-      false
-    ) as any[];
-    expect(rows.map(row => [row.position, row.angle])).toEqual([[[1.1, 0.5], undefined]]);
+  test('places a point label of a line at its first vertex, in the tile that has it', () => {
+    const layer = lineLayer({}, {'symbol-placement': 'point'});
+    const [[, ...rest]] = [ACROSS_TILE.geometry.coordinates];
+    const line = {
+      ...ACROSS_TILE,
+      geometry: {type: 'LineString', coordinates: [[0.2, 0.5], ...rest]}
+    };
+    const rows = layer.getLabelData([ACROSS_TILE, line] as any, false) as any[];
+    expect(rows.map(row => [row.position, row.angle])).toEqual([[[0.2, 0.5], undefined]]);
   });
 
   test('changes the anchor key with the inputs of the placement', () => {
