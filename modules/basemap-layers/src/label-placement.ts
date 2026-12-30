@@ -13,6 +13,13 @@ import {createDataTable, writeDataTable} from './data-table';
 import type {DataTable} from './data-table';
 import type {ShaderPlugin} from '@luma.gl/shaders';
 import {GridIndex, type OverlapMode} from './grid-index';
+import {
+  getEastEdge,
+  getWorldCopies,
+  getWorldJump,
+  WEST_COPY_OFFSET,
+  worldCopyModule
+} from './world-copies';
 
 /**
  * Pixels around the viewport in which symbols are placed, so that a symbol just outside it still
@@ -34,6 +41,12 @@ export const DEFAULT_PLACEMENT_INTERVAL = 300;
  * enough: on a display that is faster than the input, every second frame of a pan is unchanged.
  */
 const PLACEMENT_REST_DELAY = 100;
+
+/**
+ * A symbol that reaches this many pixels from longitude 180, or less, is drawn with the next copy
+ * of the world: its halo reaches further than its box.
+ */
+const COPY_EDGE_MARGIN = 10;
 
 /**
  * A symbol part's collision shape in grid pixels (screen pixels moved by
@@ -81,6 +94,12 @@ export type PlacementSymbol = {
      */
     groupSize?: number;
   };
+  /**
+   * The rank of the symbol in the order of its layer, equal for the symbols that are placed copy by
+   * copy of the world: those with the same sort key in tiles of the same zoom. It does not fall
+   * from one symbol of the layer to the next.
+   */
+  rank?: number;
 };
 
 /** A symbol style layer's placement rules, from its layout, as MapLibre GL JS reads them. */
@@ -287,19 +306,53 @@ type PlacementLayerState = {
   rootIndex: number;
 };
 
-/** The placement of one viewport (one view of the deck). */
-type ViewPlacement = {
-  /** Four bytes per slot (an RGBA texel): text, then icon visibility (0 or 255). */
+/** What one copy of the world shows in a view (see `getWorldCopies`). */
+type CopyPlacement = {
+  /** The copy, in the view of the placement. */
+  offset: number;
+  /**
+   * Four bytes per slot (an RGBA texel): text, then icon visibility (`VISIBLE`, `PARTLY_VISIBLE`,
+   * or 0 if hidden), and the same for the symbol of the copy to the west, which reaches over
+   * longitude 180 into this copy.
+   */
   values: Uint8Array;
   table: DataTable | null;
   /** The rows of `TABLE_WIDTH` slots that `table` holds. */
   tableHeight: number;
   /** Whether `values` changed since they were written to the table. */
   dirty: boolean;
+  /** The anchor each symbol with variable anchors had its text placed at (see `textAnchors`). */
+  anchors: WeakMap<object, number>;
+};
+
+/** The visibility of the symbols in a view (see `LabelPlacement.getVisibility`). */
+export type PlacementVisibility = {
+  /**
+   * Four bytes per slot: text, then icon (0 hidden). In a view with copies of the world, a part is
+   * visible if a copy shows it. The other two bytes are the index in `viewports` of the first copy
+   * that shows the text in the view, and the icon.
+   */
+  values: Uint8Array;
+  /** The count of placements made, which changes when the values do. */
+  placements: number;
+  /** The viewport of each copy of the world, for a view that repeats the world. */
+  viewports?: Viewport[];
+};
+
+/** The placement of one viewport (one view of the deck). */
+type ViewPlacement = {
+  /** The copies of the world, from west to east. A view that does not repeat the world has one. */
+  copies: CopyPlacement[];
+  /**
+   * The visibility in any copy (see `PlacementVisibility`): the values of the copy, if it is one.
+   */
+  values: Uint8Array;
   viewport: Viewport | null;
   revision: string;
   /** The slots the placement was made for (see `getSlotLayout`). */
   slotLayout: string;
+  /** The offsets of the copies of the world the placement was made for (see `getCopyOffsets`). */
+  copyOffsets: string;
   placedAt: number;
   /** Counts the placements made, so that readers of `values` know when they changed. */
   placements: number;
@@ -311,12 +364,194 @@ type ViewPlacement = {
   movedAt: number;
   /** The timer of the frame that places the view when it rests, while its placement waits. */
   frameTimer?: ReturnType<typeof setTimeout>;
-  /** The anchor each symbol with variable anchors had its text placed at (see `textAnchors`). */
-  anchors: WeakMap<object, number>;
 };
 
 /** The width of the visibility tables, in slots. */
 const TABLE_WIDTH = 1024;
+
+/** The value of a visible part in the tables. */
+const VISIBLE = 255;
+
+/**
+ * The value of a visible part of a symbol that a border of the view cuts, or that is outside of the
+ * view, in a view with copies of the world. The shaders draw it too, but a symbol of the copy to
+ * the west can take its place (see `moveSymbolsOverEdge`).
+ */
+const PARTLY_VISIBLE = 128;
+
+/** A visible part of a symbol: its index in the values of a placement, and its shape. */
+type VisiblePart = {index: number; shape: PlacementShape};
+
+/** The placement of a copy of the world that shows no symbols. */
+function createCopyPlacement(offset: number, capacity: number): CopyPlacement {
+  return {
+    offset,
+    values: new Uint8Array(capacity * 4),
+    table: null,
+    tableHeight: 0,
+    dirty: true,
+    anchors: new WeakMap()
+  };
+}
+
+/** The visibility `values` in an array for `capacity` slots. */
+function growValues(values: Uint8Array, capacity: number): Uint8Array {
+  const grown = new Uint8Array(capacity * 4);
+  grown.set(values);
+  return grown;
+}
+
+/**
+ * Calls `place` with the symbols of a layer in each copy of the world, in the order of MapLibre GL
+ * JS: by rank, and then from the west copy to the east copy (see `PlacementSymbol.rank`).
+ */
+function forEachSymbol(
+  copies: PlacementSymbol[][],
+  place: (symbol: PlacementSymbol, copy: number) => void
+): void {
+  if (copies.length === 1) {
+    for (const symbol of copies[0]) {
+      place(symbol, 0);
+    }
+    return;
+  }
+  const next = copies.map(() => 0);
+  const getNextRank = (copy: number) => {
+    const symbol = copies[copy][next[copy]];
+    return symbol ? (symbol.rank ?? 0) : Infinity;
+  };
+  for (;;) {
+    const rank = Math.min(...copies.map((_, copy) => getNextRank(copy)));
+    if (rank === Infinity) {
+      return;
+    }
+    for (let copy = 0; copy < copies.length; copy++) {
+      while (getNextRank(copy) === rank) {
+        place(copies[copy][next[copy]++], copy);
+      }
+    }
+  }
+}
+
+/** Whether a shape reaches over the east edge of its copy, or nearly (see `getEastEdge`). */
+function isOverEdge([a, b, c]: number[], {box, circles}: PlacementShape): boolean {
+  // The shape is in grid pixels.
+  const start = c - (a + b) * PLACEMENT_VIEWPORT_PADDING + COPY_EDGE_MARGIN;
+  if (box) {
+    return Math.max(a * box[0], a * box[2]) + Math.max(b * box[1], b * box[3]) + start > 0;
+  }
+  for (let i = 0; i < circles.length; i += 3) {
+    if (a * circles[i] + b * circles[i + 1] + circles[i + 2] + start > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Whether a shape is in the view: completely, or at least in part. */
+function isInView(
+  {width, height}: Viewport,
+  {box, circles}: PlacementShape,
+  isComplete: boolean
+): boolean {
+  const start = PLACEMENT_VIEWPORT_PADDING;
+  const [endX, endY] = [start + width, start + height];
+  const isBoxInView = (x1: number, y1: number, x2: number, y2: number) =>
+    isComplete
+      ? x1 >= start && y1 >= start && x2 <= endX && y2 <= endY
+      : x1 < endX && y1 < endY && x2 > start && y2 > start;
+  if (box) {
+    return isBoxInView(box[0], box[1], box[2], box[3]);
+  }
+  let count = 0;
+  for (let i = 0; i < circles.length; i += 3) {
+    const [x, y, r] = [circles[i], circles[i + 1], circles[i + 2]];
+    count += isBoxInView(x - r, y - r, x + r, y + r) ? 3 : 0;
+  }
+  return count > 0 && (!isComplete || count === circles.length);
+}
+
+/** The parts of `symbol` that `bits` shows (see `placeSymbol`). */
+function getVisibleParts(
+  {slot, text, icon, textAnchors}: PlacementSymbol,
+  bits: number
+): VisiblePart[] {
+  const parts: VisiblePart[] = [];
+  if (bits & TEXT_VISIBLE) {
+    // Text with variable anchors is drawn from the slot of the anchor it is placed at; the slots of
+    // its other anchors stay hidden.
+    const anchor = bits >> ANCHOR_SHIFT;
+    parts.push(
+      textAnchors
+        ? {index: textAnchors.slots[anchor] * 4, shape: textAnchors.shapes[anchor]}
+        : {index: slot * 4, shape: text!}
+    );
+  }
+  if (bits & ICON_VISIBLE) {
+    parts.push({index: slot * 4 + 1, shape: icon!});
+  }
+  return parts;
+}
+
+/** Shows the parts of a symbol in a copy of the world of a view that has more than one. */
+function showInCopy(
+  {copies, values}: ViewPlacement,
+  viewport: Viewport,
+  copy: number,
+  parts: VisiblePart[]
+): void {
+  const partsInView = parts.filter(({shape}) => isInView(viewport, shape, false));
+  const isComplete =
+    partsInView.length > 0 && partsInView.every(({shape}) => isInView(viewport, shape, true));
+  for (const part of parts) {
+    const {index} = part;
+    copies[copy].values[index] = isComplete ? VISIBLE : PARTLY_VISIBLE;
+    // `getVisibility` names the first copy that has the part in the view, else the first one.
+    const visibility = partsInView.includes(part) ? VISIBLE : 1;
+    if (values[index] < visibility) {
+      values[index] = visibility;
+      values[index + 2] = copy;
+    }
+  }
+}
+
+/**
+ * Gives the symbols that reach over longitude 180 to the next copy of the world. `symbols` has them
+ * for each copy, with all of their visible parts, so that a text stays over its icon.
+ *
+ * A copy draws one symbol for each slot. A wide view, or a pitched one, can show the same symbol
+ * near longitude 180 and in the next copy. If no border of the view cuts that of the next copy, the
+ * symbol stays with its own copy, and the next copy can cover what reaches into it.
+ */
+function moveSymbolsOverEdge(copies: CopyPlacement[], symbols: VisiblePart[][][]): void {
+  // From east to west: a copy that gave its own symbol away can draw the one from the west.
+  for (let copy = copies.length - 2; copy >= 0; copy--) {
+    const own = copies[copy].values;
+    const next = copies[copy + 1].values;
+    for (const parts of symbols[copy]) {
+      if (parts.some(({index}) => next[index] === VISIBLE)) {
+        continue;
+      }
+      for (const {index} of parts) {
+        own[index] = 0;
+        next[index] = 0;
+        next[index + 2] = VISIBLE;
+      }
+    }
+  }
+}
+
+/**
+ * The offsets of the copies of the world in `viewport`, as they were in the view `previous`. They
+ * change when a copy comes into the view or leaves it, and not when the longitude jumps from 180 to
+ * -180.
+ */
+function getCopyOffsets(viewport: Viewport, previous: Viewport | null): string {
+  const jump = getWorldJump(previous, viewport);
+  return getWorldCopies(viewport)
+    .map(({offset}) => offset - jump)
+    .join();
+}
 
 /**
  * Places the symbols of every registered label layer together, as MapLibre GL JS's `Placement`:
@@ -324,7 +559,13 @@ const TABLE_WIDTH = 1024;
  * over the viewport. Each symbol's text and icon visibility is written to a table that the label
  * sublayers read (`LabelPlacementExtension`), one per viewport id. Placement runs from the label
  * sublayers' draw: at most every `interval` ms while the view keeps moving, and at once when the
- * view is at rest and the labels or the view changed since the last placement.
+ * view is at rest and the labels or the view changed since the last placement, or when the view
+ * shows other copies of the world.
+ *
+ * A map that repeats the world has a table for each copy, and the symbols of all copies are placed
+ * in one grid. deck.gl draws the copies one after the other, from west to east, and the fills of a
+ * copy cover what reaches into it from the west. So a symbol over longitude 180 is drawn with the
+ * copy to the east of it.
  */
 export class LabelPlacement {
   interval = DEFAULT_PLACEMENT_INTERVAL;
@@ -339,7 +580,6 @@ export class LabelPlacement {
   private allocations = 0;
   /** Changes when a layer joins, leaves or moves its slots. */
   private version = 0;
-  private readonly symbols: PlacementSymbol[] = [];
   /** Each layer's state at the frame being placed, in registration order (see `getRevision`). */
   private readonly states: PlacementLayerState[] = [];
   /** The index of each top-level deck layer, by id, in the deck's layers last read. */
@@ -408,10 +648,12 @@ export class LabelPlacement {
     if (capacity !== this.capacity) {
       this.capacity = capacity;
       for (const view of this.views.values()) {
-        const values = new Uint8Array(capacity * 4);
-        values.set(view.values);
-        view.values = values;
-        view.dirty = true;
+        for (const copy of view.copies) {
+          copy.values = growValues(copy.values, capacity);
+          copy.dirty = true;
+        }
+        view.values =
+          view.copies.length === 1 ? view.copies[0].values : growValues(view.values, capacity);
       }
     }
     return base;
@@ -420,21 +662,20 @@ export class LabelPlacement {
   private getView(viewport: Viewport): ViewPlacement {
     let view = this.views.get(viewport.id);
     if (!view) {
+      const copy = createCopyPlacement(0, Math.max(this.capacity, TABLE_WIDTH));
       view = {
-        values: new Uint8Array(Math.max(this.capacity, TABLE_WIDTH) * 4),
-        table: null,
-        tableHeight: 0,
-        dirty: true,
+        copies: [copy],
+        values: copy.values,
         viewport: null,
         revision: '',
         slotLayout: '',
+        copyOffsets: '',
         placedAt: Number.NEGATIVE_INFINITY,
         placements: 0,
         frame: Number.NaN,
         frameViewport: null,
         lastViewport: null,
-        movedAt: Number.NEGATIVE_INFINITY,
-        anchors: new WeakMap()
+        movedAt: Number.NEGATIVE_INFINITY
       };
       this.views.set(viewport.id, view);
     }
@@ -445,14 +686,16 @@ export class LabelPlacement {
    * The visibility table for `viewport`, placing first when a placement is due. `frame` names the
    * frame being drawn (deck.gl's timeline time; each call is a frame of its own without it): the
    * label sublayers of a frame all draw with the placement decided at its first one. Picking passes
-   * read the last placement and never place.
+   * read the last placement and never place. `drawnViewport` is the viewport of the copy of the
+   * world being drawn (see `getWorldCopies`).
    */
   prepare(
     device: Device,
     viewport: Viewport,
     isPicking: boolean,
     now: number,
-    frame: number = now
+    frame: number = now,
+    drawnViewport: Viewport = viewport
   ): DataTable {
     const view = this.getView(viewport);
     if (!isPicking && frame !== view.frame) {
@@ -461,25 +704,51 @@ export class LabelPlacement {
       view.frameViewport = viewport;
       const revision = this.getRevision(viewport);
       const slotLayout = this.getSlotLayout();
+      const hasOtherCopies = getCopyOffsets(viewport, view.viewport) !== view.copyOffsets;
       const changed =
-        revision !== view.revision || !view.viewport || !view.viewport.equals(viewport);
+        revision !== view.revision ||
+        hasOtherCopies ||
+        !view.viewport ||
+        !view.viewport.equals(viewport);
       if (view.lastViewport && !view.lastViewport.equals(viewport)) {
         view.movedAt = now;
       }
       // A view at rest is placed at once; a moving one at most every `interval`, as MapLibre places
       // while the map moves. Symbols in other slots than at the last placement are placed at once,
       // whether the view moves or not: their slots hold the visibility of other symbols, or of none.
+      // So are the symbols of a view that shows other copies of the world: a copy has no visibility
+      // yet, or a copy that is gone drew symbols of the copy to the west.
       const restDelay = view.movedAt + PLACEMENT_REST_DELAY - now;
       clearTimeout(view.frameTimer);
       if (changed) {
-        if (restDelay <= 0 || slotLayout !== view.slotLayout || now - view.placedAt >= this.interval) {
+        if (
+          restDelay <= 0 ||
+          slotLayout !== view.slotLayout ||
+          hasOtherCopies ||
+          now - view.placedAt >= this.interval
+        ) {
           this.place(view, viewport, revision, slotLayout, now);
         } else {
           view.frameTimer = this.requestFrame(restDelay);
         }
       }
     }
-    return this.getTable(device, view);
+    return this.getTable(device, this.getCopy(view, viewport, drawnViewport));
+  }
+
+  /**
+   * The placement of the copy of the world that `drawnViewport` draws. A picking pass can see a
+   * copy that has not been drawn yet: it shows no symbols until it is.
+   */
+  private getCopy(view: ViewPlacement, viewport: Viewport, drawnViewport: Viewport): CopyPlacement {
+    const drawn = getWorldCopies(viewport).find(copy => copy.viewport === drawnViewport);
+    const offset = (drawn?.offset ?? 0) - getWorldJump(view.viewport, viewport);
+    let placed = view.copies.find(copy => copy.offset === offset);
+    if (!placed) {
+      placed = createCopyPlacement(offset, view.values.length / 4);
+      view.copies.push(placed);
+    }
+    return placed;
   }
 
   /**
@@ -544,19 +813,46 @@ export class LabelPlacement {
     return layout;
   }
 
-  private getTable(device: Device, view: ViewPlacement): DataTable {
-    const height = view.values.length / 4 / TABLE_WIDTH;
-    if (view.table?.device !== device || view.tableHeight !== height) {
-      view.table?.destroy();
-      view.table = createDataTable(device, 'rgba8unorm', TABLE_WIDTH, height);
-      view.tableHeight = height;
-      view.dirty = true;
+  private getTable(device: Device, copy: CopyPlacement): DataTable {
+    const height = copy.values.length / 4 / TABLE_WIDTH;
+    if (copy.table?.device !== device || copy.tableHeight !== height) {
+      copy.table?.destroy();
+      copy.table = createDataTable(device, 'rgba8unorm', TABLE_WIDTH, height);
+      copy.tableHeight = height;
+      copy.dirty = true;
     }
-    if (view.dirty) {
-      writeDataTable(view.table, view.values);
-      view.dirty = false;
+    if (copy.dirty) {
+      writeDataTable(copy.table, copy.values);
+      copy.dirty = false;
     }
-    return view.table;
+    return copy.table;
+  }
+
+  /**
+   * Makes the placements of the copies of the world in `viewport`, without symbols. A copy that the
+   * last placement had keeps its table and its anchors. The others are released.
+   */
+  private updateCopies(view: ViewPlacement, viewport: Viewport): void {
+    const previous = view.copies;
+    const slotCount = view.values.length / 4;
+    const jump = getWorldJump(view.viewport, viewport);
+    const copies = getWorldCopies(viewport).map(({offset}) => ({
+      offset,
+      placed: previous.find(copy => copy.offset === offset - jump)
+    }));
+    view.copies = copies.map(({offset, placed}) => {
+      const copy = placed ?? createCopyPlacement(offset, slotCount);
+      copy.offset = offset;
+      copy.values.fill(0);
+      copy.dirty = true;
+      return copy;
+    });
+    for (const copy of previous) {
+      if (!view.copies.includes(copy)) {
+        copy.table?.destroy();
+      }
+    }
+    view.values = view.copies.length === 1 ? view.copies[0].values : new Uint8Array(slotCount * 4);
   }
 
   /** Places every registered layer's symbols for `viewport`. */
@@ -573,49 +869,75 @@ export class LabelPlacement {
       viewport.height + 2 * padding,
       PLACEMENT_CELL_SIZE
     );
-    view.values.fill(0);
-    const symbols = this.symbols;
-    const previousAnchors = view.anchors;
-    const anchors = new WeakMap<object, number>();
+    this.updateCopies(view, viewport);
+    const {copies} = view;
+    const viewports = getWorldCopies(viewport).map(copy => copy.viewport);
+    // The edge that the next copy in the view continues at.
+    const eastEdges = viewports.map((copy, i) => (i + 1 < copies.length ? getEastEdge(copy) : null));
+    const anchors = copies.map(() => new WeakMap<object, number>());
+    /** The symbols of the layer being placed, in each copy of the world. */
+    const symbols = copies.map((): PlacementSymbol[] => []);
+    /** The visible symbols of each copy that reach over its east edge. */
+    const symbolsOverEdge = copies.map((): VisiblePart[][] => []);
     for (const {layer, base} of this.getPlacementOrder()) {
-      symbols.length = 0;
-      const rules = layer.getPlacementSymbols(viewport, base, symbols);
+      let rules: SymbolPlacementRules | null = null;
+      for (let copy = 0; copy < copies.length; copy++) {
+        symbols[copy].length = 0;
+        rules = layer.getPlacementSymbols(viewports[copy], base, symbols[copy]);
+      }
       if (!rules) {
         continue;
       }
-      for (const symbol of symbols) {
+      const layerRules: SymbolPlacementRules = rules;
+      forEachSymbol(symbols, (symbol, copy) => {
         const {textAnchors} = symbol;
-        const previous = textAnchors ? (previousAnchors.get(textAnchors.key) ?? -1) : -1;
-        const bits = placeSymbol(grid, symbol, rules, previous);
-        // Text with variable anchors is drawn from the slot of the anchor it is placed at; the
-        // slots of its other anchors stay hidden.
-        const anchor = bits >> ANCHOR_SHIFT;
-        const textSlot = textAnchors ? textAnchors.slots[anchor] : symbol.slot;
-        view.values[textSlot * 4] = bits & TEXT_VISIBLE ? 255 : 0;
-        view.values[symbol.slot * 4 + 1] = bits & ICON_VISIBLE ? 255 : 0;
+        const previous = textAnchors ? (copies[copy].anchors.get(textAnchors.key) ?? -1) : -1;
+        const bits = placeSymbol(grid, symbol, layerRules, previous);
         if (textAnchors && bits & TEXT_VISIBLE) {
-          anchors.set(textAnchors.key, anchor);
+          anchors[copy].set(textAnchors.key, bits >> ANCHOR_SHIFT);
         }
-      }
+        const parts = getVisibleParts(symbol, bits);
+        if (copies.length === 1) {
+          for (const {index} of parts) {
+            view.values[index] = VISIBLE;
+          }
+          return;
+        }
+        showInCopy(view, viewport, copy, parts);
+        const eastEdge = eastEdges[copy];
+        if (eastEdge && parts.some(({shape}) => isOverEdge(eastEdge, shape))) {
+          symbolsOverEdge[copy].push(parts);
+        }
+      });
     }
-    view.anchors = anchors;
-    symbols.length = 0;
+    moveSymbolsOverEdge(copies, symbolsOverEdge);
+    copies.forEach((copy, i) => {
+      copy.anchors = anchors[i];
+    });
     view.viewport = viewport;
     view.revision = revision;
     view.slotLayout = slotLayout;
+    view.copyOffsets = getCopyOffsets(viewport, viewport);
     view.placedAt = now;
     view.placements++;
-    view.dirty = true;
   }
 
-  /**
-   * The visibility of the last placement of the view `viewport` draws: four bytes per slot, text
-   * then icon (0 hidden), and the count of placements made, which changes when the values do. Null
-   * before the view's first placement.
-   */
-  getVisibility(viewport: Viewport): {values: Uint8Array; placements: number} | null {
+  /** The visibility of the last placement of the view that `viewport` draws, null before it. */
+  getVisibility(viewport: Viewport): PlacementVisibility | null {
     const view = this.views.get(viewport.id);
-    return view?.placements ? {values: view.values, placements: view.placements} : null;
+    if (!view?.placements) {
+      return null;
+    }
+    const {values, placements, copies} = view;
+    if (!viewport.subViewports) {
+      return {values, placements};
+    }
+    const jump = getWorldJump(view.viewport, viewport);
+    const worldCopies = getWorldCopies(viewport);
+    const viewports = copies.map(
+      ({offset}) => worldCopies.find(copy => copy.offset === offset + jump)?.viewport ?? viewport
+    );
+    return {values, placements, viewports};
   }
 
   /**
@@ -635,7 +957,9 @@ export class LabelPlacement {
   destroy(): void {
     for (const view of this.views.values()) {
       clearTimeout(view.frameTimer);
-      view.table?.destroy();
+      for (const copy of view.copies) {
+        copy.table?.destroy();
+      }
     }
     this.views.clear();
     this.states.length = 0;
@@ -685,64 +1009,83 @@ export type LabelPlacementExtensionProps = {
   placementPart?: 0 | 1;
 };
 
-const placementModule = {
+/**
+ * Reads the visibility of a symbol one time, at the start of the vertex shader, and hides the
+ * symbol or moves it to the copy of the world that it belongs to. It reads before the extensions
+ * that use the place of the anchor (see `worldCopyModule`).
+ */
+const placementPlugin: ShaderPlugin = {
   name: 'labelPlacement',
-  vs: /* glsl */ `\
+  module: {
+    name: 'labelPlacement',
+    dependencies: [worldCopyModule],
+    vs: /* glsl */ `\
 uniform highp sampler2D labelPlacementTable;
 layout(std140) uniform labelPlacementUniforms {
   float part;
 } labelPlacement;
-`,
-  uniformTypes: {part: 'f32'}
-} as const;
+bool labelPlacement_isHidden = false;
 
-const PLACEMENT_INJECTION = {
-  'vs:#decl': /* glsl */ `
-in float instancePlacementSlots;
-`,
-  'vs:DECKGL_FILTER_GL_POSITION': /* glsl */ `
-  if (instancePlacementSlots >= 0.0) {
-    int labelPlacement_slot = int(instancePlacementSlots + 0.5);
-    vec2 labelPlacement_value = texelFetch(
+void labelPlacement_read(float slot) {
+  if (slot >= 0.0) {
+    int index = int(slot + 0.5);
+    vec4 value = texelFetch(
       labelPlacementTable,
-      ivec2(labelPlacement_slot % ${TABLE_WIDTH}, labelPlacement_slot / ${TABLE_WIDTH}),
+      ivec2(index % ${TABLE_WIDTH}, index / ${TABLE_WIDTH}),
       0
-    ).rg;
-    float labelPlacement_visible = labelPlacement.part < 0.5
-      ? labelPlacement_value.r
-      : labelPlacement_value.g;
-    if (labelPlacement_visible < 0.5) {
-      // Every vertex of the quad lands beyond the far plane, so it is clipped.
-      position = vec4(0.0, 0.0, 2.0, 1.0);
-    }
+    );
+    // In the copy of the world being drawn, and in the copy to the west.
+    vec2 visible = labelPlacement.part < 0.5 ? value.rb : value.ga;
+    labelPlacement_isHidden = max(visible.x, visible.y) < 0.5;
+    worldCopy_offset = visible.x < visible.y ? ${WEST_COPY_OFFSET} : 0.0;
   }
-`
-};
-
-const placementPluginWGSL: ShaderPlugin = {
-  name: placementModule.name,
-  module: {
-    name: placementModule.name,
+}
+`,
     source: /* wgsl */ `
 struct LabelPlacementUniforms {
   part: f32,
 };
 @group(1) @binding(auto) var<uniform> labelPlacement: LabelPlacementUniforms;
 @group(1) @binding(auto) var<storage, read> labelPlacementTable: array<u32>;
+var<private> labelPlacement_isHidden: bool = false;
+
+fn labelPlacement_read(slot: f32) {
+  if (slot >= 0.0 && labelPlacement.part >= 0.0) {
+    let value = unpack4x8unorm(labelPlacementTable[u32(slot + 0.5)]);
+    // In the copy of the world being drawn, and in the copy to the west.
+    let visible = select(value.rb, value.ga, labelPlacement.part >= 0.5);
+    labelPlacement_isHidden = max(visible.x, visible.y) < 0.5;
+    worldCopy_offset = select(0.0, ${WEST_COPY_OFFSET}, visible.x < visible.y);
+  }
+}
 `,
-    uniformTypes: placementModule.uniformTypes
+    uniformTypes: {part: 'f32'}
   },
   vertexInputs: {instancePlacementSlots: 'f32'},
-  injections: {
-    'wgsl:vs:DECKGL_FILTER_GL_POSITION': /* wgsl */ `
-  if (instancePlacementSlots >= 0.0 && labelPlacement.part >= 0.0) {
-    let parts = unpack4x8unorm(labelPlacementTable[u32(instancePlacementSlots + 0.5)]);
-    if (select(parts.r, parts.g, labelPlacement.part >= 0.5) < 0.5) {
-      *position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
-    }
+  injections: [
+    {
+      stage: 'vertex',
+      target: '#main-start',
+      order: -1,
+      glsl: 'labelPlacement_read(instancePlacementSlots);',
+      wgsl: 'labelPlacement_read(instancePlacementSlots);'
+    },
+    {
+      stage: 'vertex',
+      target: 'DECKGL_FILTER_GL_POSITION',
+      // Every vertex of a hidden quad lands beyond the far plane, so it is clipped.
+      glsl: /* glsl */ `
+  if (labelPlacement_isHidden) {
+    position = vec4(0.0, 0.0, 2.0, 1.0);
+  }
+`,
+      wgsl: /* wgsl */ `
+  if (labelPlacement_isHidden) {
+    *position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
   }
 `
-  }
+    }
+  ]
 };
 
 // A WebGPU bind group requires the table even if placement is off.
@@ -780,13 +1123,7 @@ export class LabelPlacementExtension extends LayerExtension {
   }
 
   getShaders(this: Layer<LabelPlacementExtensionProps>, extension: this): any {
-    if (!extension.isEnabled(this)) {
-      return null;
-    }
-    if (this.context.device.type === 'webgpu') {
-      return {plugins: [placementPluginWGSL]};
-    }
-    return {modules: [placementModule], inject: PLACEMENT_INJECTION};
+    return extension.isEnabled(this) ? {plugins: [placementPlugin]} : null;
   }
 
   initializeState(this: Layer<LabelPlacementExtensionProps>, context: any, extension: this) {
@@ -824,8 +1161,10 @@ export class LabelPlacementExtension extends LayerExtension {
     const now = performance.now();
     // The timeline's time is set once per frame by deck.gl's animation loop.
     const frame = this.context.timeline?.getTime();
+    // The viewport of the copy of the world being drawn: that of the context is the view's.
+    const drawnViewport = params?.shaderModuleProps?.project?.viewport;
     const table = labelPlacement
-      ? labelPlacement.prepare(device, viewport, isPicking, now, frame ?? now)
+      ? labelPlacement.prepare(device, viewport, isPicking, now, frame ?? now, drawnViewport)
       : getUnplacedTable(device, this.state);
     const models = this.getModels();
     if (models.some(model => boundTables.get(model) !== table)) {

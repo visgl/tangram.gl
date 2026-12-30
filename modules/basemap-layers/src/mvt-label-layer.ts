@@ -710,6 +710,8 @@ type PlacementGeometry = {
    * first row, and its other rows follow it (see `LabelRow.textAnchorIndex`).
    */
   order: number[];
+  /** The rank of each row (see `PlacementSymbol.rank`). */
+  ranks: Uint32Array;
   textBoxes: Float64Array;
   /** Each row's `text-offset` in pixels, `x, y`, which its text box includes. */
   textOffsets: Float64Array;
@@ -5588,7 +5590,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     return {
       labelPlacement: this.state.placement || null,
       placementPart: part,
-      getPlacementSlot: this.getPlacementSlotAccessor()
+      getPlacementSlot: this.getPlacementSlotAccessor(),
+      // A copy of the world can draw a symbol to the west of longitude -180 (see
+      // `worldCopyModule`).
+      wrapLongitude: false
     };
   }
 
@@ -5866,10 +5871,18 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           ? screenHeights[b] - screenHeights[a] || features![a] - features![b] || b - a
           : a - b)
     );
+    const ranks = new Uint32Array(count);
+    for (let k = 1; k < order.length; k++) {
+      const [last, i] = [order[k - 1], order[k]];
+      const isSameRank =
+        (!keys || keys[last] === keys[i]) && tiles[last]?.index?.z === tiles[i]?.index?.z;
+      ranks[i] = ranks[last] + (isSameRank ? 0 : 1);
+    }
     const geometry: PlacementGeometry = {
       key,
       rules,
       order,
+      ranks,
       textBoxes,
       textOffsets,
       iconBoxes,
@@ -5890,7 +5903,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return null;
     }
     const labelData = this.state.labelData!;
-    const {rules, order, textBoxes, textOffsets, iconBoxes, textPadding} = geometry;
+    const {rules, order, ranks, textBoxes, textOffsets, iconBoxes, textPadding} = geometry;
     const count = labelData.length;
     // As `getPlacementSlotAccessor`.
     const getSlot = (index: number) => slotBase + count - 1 - index;
@@ -5964,6 +5977,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const getPosition = this.getPositionAccessor();
     const m = viewport.pixelProjectionMatrix as number[];
     const horizon = isGlobe ? this.getHorizonTest(viewport) : null;
+    // `this.project` has no viewport argument, and `viewport` draws one copy of a repeated world.
+    const isRepeated = Boolean(this.context?.viewport?.subViewports);
     // The GPU clips a symbol outside the depth range of the view. A symbol above or below the
     // ground can also be there in a map: behind the camera, too near to it, or too far away.
     const isClipped = ({clipZ, depth}: SymbolAnchor) =>
@@ -6001,7 +6016,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     for (const i of order) {
       const row = labelData[i];
       let anchor: SymbolAnchor;
-      if (commons || firstPerson || hasHeight || isGlobe || referenceDepth > 0) {
+      if (commons || firstPerson || hasHeight || isGlobe || referenceDepth > 0 || isRepeated) {
         anchor = getAnchor(
           commons
             ? [commons[i * 3], commons[i * 3 + 1], commons[i * 3 + 2]]
@@ -6261,6 +6276,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           slot: getSlot(i),
           text,
           icon,
+          rank: ranks[i],
           iconPending,
           ...(textAnchors && {textAnchors})
         });

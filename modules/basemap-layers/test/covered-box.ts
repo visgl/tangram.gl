@@ -34,6 +34,45 @@ export function getCoveredBox(
 }
 
 /**
+ * The boxes around the shapes of a picture (see `getCoveredBox`). The pixels of one shape have
+ * `gap` other pixels between them at most.
+ */
+export function getCoveredBoxes(
+  getCoverage: (x: number, y: number) => number,
+  {width, height}: {width: number; height: number},
+  gap: number
+): number[][] {
+  const isInked = Uint8Array.from({length: width * height}, (_, i) =>
+    getCoverage(i % width, Math.floor(i / width)) >= 0.5 ? 1 : 0
+  );
+  const boxes: number[][] = [];
+  for (let start = isInked.indexOf(1); start >= 0; start = isInked.indexOf(1, start)) {
+    const box = [Infinity, Infinity, -Infinity, -Infinity];
+    const open = [start];
+    isInked[start] = 0;
+    while (open.length) {
+      const index = open.pop()!;
+      const [x, y] = [index % width, Math.floor(index / width)];
+      box[0] = Math.min(box[0], x);
+      box[1] = Math.min(box[1], y);
+      box[2] = Math.max(box[2], x);
+      box[3] = Math.max(box[3], y);
+      const reach = gap + 1;
+      for (let ny = Math.max(0, y - reach); ny <= Math.min(height - 1, y + reach); ny++) {
+        for (let nx = Math.max(0, x - reach); nx <= Math.min(width - 1, x + reach); nx++) {
+          if (isInked[ny * width + nx]) {
+            isInked[ny * width + nx] = 0;
+            open.push(ny * width + nx);
+          }
+        }
+      }
+    }
+    boxes.push(getCoveredBox(getCoverage, box));
+  }
+  return boxes;
+}
+
+/**
  * The box around what a picture shows in red, green or blue, by the index of the channel of a pixel.
  * Black and white do not count. The space around a globe is transparent, and a pixel there has its
  * full color with the smallest alpha.

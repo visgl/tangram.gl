@@ -16,6 +16,7 @@ import {getVertexInputName} from './shader-injection-plugin';
 import {hasFlatAlignment} from './symbol-alignment-extension';
 import {DATA_PAINT_UNIFORMS, type SymbolPaint} from './symbol-paint';
 import type {SymbolSize, SymbolZoomScale} from './symbol-size';
+import {worldCopyModule} from './world-copies';
 
 /** The most that symbols grow with their depth, as in MapLibre GL JS's symbol shaders. */
 const MAX_RATIO = 4;
@@ -192,7 +193,9 @@ const getPerspectiveGLSL = (isTranslated: boolean, isGlyphLayer: boolean): Shade
   vertexInputs: isGlyphLayer ? {} : SIZE_RANGE_INPUT,
   module: {
     name: 'symbolPerspective',
-    dependencies: isTranslated ? [project32, fillTranslateModule.module!] : [project32],
+    dependencies: isTranslated
+      ? [project32, worldCopyModule, fillTranslateModule.module!]
+      : [project32, worldCopyModule],
     vs: /* glsl */ `
 layout(std140) uniform symbolPerspectiveUniforms {
   float referenceDepth;
@@ -286,7 +289,7 @@ vec4 symbolPerspective_getHaloColor(vec4 color) {
       stage: 'vertex',
       target: '#main-start',
       glsl: /* glsl */ `
-  symbolPerspective_setDepth(instancePositions, instancePositions64Low);
+  symbolPerspective_setDepth(worldCopy_getPosition(instancePositions), instancePositions64Low);
   symbolPerspective_setZoomScale(${isGlyphLayer ? `${GLYPH_ATTRIBUTE}.yz` : SIZE_RANGE_ATTRIBUTE});
 `
     },
@@ -334,7 +337,7 @@ const getPerspectiveWGSL = (
   vertexInputs: isGlyphLayer ? {} : SIZE_RANGE_INPUT,
   module: {
     name: 'symbolPerspective',
-    dependencies: isTranslated ? [fillTranslateModuleWGSL] : [],
+    dependencies: isTranslated ? [worldCopyModule, fillTranslateModuleWGSL] : [worldCopyModule],
     source: /* wgsl */ `
 struct SymbolPerspectiveUniforms {
   referenceDepth: f32,
@@ -432,7 +435,7 @@ fn symbolPerspective_getHaloColor(color: vec4<f32>) -> vec4<f32> {
       stage: 'vertex',
       target: '#main-start',
       wgsl: /* wgsl */ `
-  symbolPerspective_setDepth(${input}.instancePositions, ${input}.instancePositions64Low);
+  symbolPerspective_setDepth(worldCopy_getPosition(${input}.instancePositions), ${input}.instancePositions64Low);
   symbolPerspective_setZoomScale(${
     isGlyphLayer ? `${input}.${GLYPH_ATTRIBUTE}.yz` : SIZE_RANGE_ATTRIBUTE
   });

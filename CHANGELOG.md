@@ -36,6 +36,9 @@ All notable changes to the Tangram layers packages are documented here.
   earlier render: most of a hidden basemap stayed in the view, and a basemap that
   started hidden had no labels. After an update, deck.gl now calls the new `onHover`
   and `onClick` of the basemap and of the layers of `insertLayers`.
+- Draw the labels and icons of a `BasemapLayer` on each copy of the world in a
+  `MapView` with `repeat: true`, as MapLibre GL JS does. Before, they were missing
+  on one side of longitude 180, and a label over longitude 180 was cut.
 - Publish the types of `@tangram.gl/tangram-layers/experimental/webxr` as
   declarations, and add the types of `@tangram.gl/tangram-renderer/style-schema`.
   Before, TypeScript applications with these imports had type errors.

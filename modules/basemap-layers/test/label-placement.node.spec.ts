@@ -935,6 +935,23 @@ describe('MVTLabelLayer placement symbols', () => {
     expect(placementOrder(layer)).toEqual(['c', 'b', 'a']);
   });
 
+  test('ranks the symbols by their sort key and the zoom of their tile', () => {
+    const rows = [
+      {properties: {name: 'a', key: 1}, x: 0, tile: {x: 1, y: 0, z: 3}},
+      {properties: {name: 'b', key: 1}, x: 50, tile: {x: 0, y: 1, z: 3}},
+      {properties: {name: 'c', key: 1}, x: 100, tile: {x: 0, y: 0, z: 4}},
+      {properties: {name: 'd', key: 0}, x: 150, tile: {x: 0, y: 0, z: 3}}
+    ];
+    const getRanks = (layout: Record<string, unknown>) => {
+      const layer = labelLayer({'text-field': ['get', 'name'], ...layout}, rows);
+      const symbols = getPlacementSymbols(layer, VIEWPORT);
+      const names = placementOrder(layer);
+      return symbols.map(({rank}, i) => `${names[i]}${rank}`);
+    };
+    expect(getRanks({})).toEqual(['c0', 'd1', 'b1', 'a1']);
+    expect(getRanks({'symbol-sort-key': ['get', 'key']})).toEqual(['d0', 'c1', 'b2', 'a2']);
+  });
+
   test('a symbol takes the slot of its row in the sublayers, which hold the rows reversed', () => {
     const layer = labelLayer({'text-field': ['get', 'name']}, [
       {properties: {name: 'a'}, x: 0},

@@ -17,6 +17,7 @@ import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {isSymbolDrawHidden, withSymbolPaint} from './symbol-perspective-extension';
 import type {SymbolPerspectiveExtensionProps} from './symbol-perspective-extension';
 import {getViewMotion} from './view-motion';
+import {withWorldCopies} from './world-copies';
 
 /**
  * Hides every vertex of an instance whose anchor (`geometry.position`) the globe hides. Runs after
@@ -176,7 +177,7 @@ export class LabelIconLayer<DataT = unknown, ExtraProps extends {} = {}> extends
   static defaultProps: DefaultProps = labelIconDefaultProps;
 
   getShaders() {
-    const shaders = super.getShaders();
+    const shaders = withWorldCopies(super.getShaders());
     const modules = [...shaders.modules.map(withNearestUniform), iconSamplingModule];
     if (this.context.device.type !== 'webgpu') {
       return {
@@ -220,7 +221,7 @@ export class LabelBackgroundLayer extends TextBackgroundLayer {
   static layerName = 'LabelBackgroundLayer';
 
   getShaders() {
-    const shaders = super.getShaders();
+    const shaders = withWorldCopies(super.getShaders());
     return this.context.device.type === 'webgpu' ? withGlobeHorizonWGSL(shaders, this) : shaders;
   }
 }
