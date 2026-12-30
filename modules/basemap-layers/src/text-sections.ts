@@ -89,10 +89,7 @@ export function getFormattedText(
     )
   ) {
     const text = formatted.map(section => transformText(section.text || '', transform)).join('');
-    // `TextLayer` gives an empty line no room. The layout of sections does.
-    if (!/^\s*\n|\n\s*\n/.test(text)) {
-      return {text: text.trim(), sections: null};
-    }
+    return {text: text.trim() ? text : '', sections: null};
   }
   const characters: string[] = [];
   const sections: TextSections = {scales: [], colors: [], fonts: [], alignments: []};

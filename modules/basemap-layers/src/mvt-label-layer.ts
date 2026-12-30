@@ -2240,7 +2240,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const labelStack = this.getFontStack(feature);
     const fonts = this.getFormattedLabel(feature)?.sections?.fonts;
     if (!fonts?.some(Boolean)) {
-      return texts.set(labelStack, new Set([text]));
+      // A line break has no glyph.
+      return texts.set(labelStack, new Set(text.trim().split(/[\n\r]+/)));
     }
     toGraphemes(text).forEach((grapheme, index) => {
       if (/^[\n\r]/.test(grapheme)) {
@@ -2612,12 +2613,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const isExpression = Array.isArray(this.props.styleLayer?.layout?.['text-field']);
     const label =
       isExpression || textField.isFeatureDependent
-        ? text.trim()
-        : resolveTokenString(text, feature.properties)?.trim();
-    if (!label) {
-      return undefined;
-    }
-    return transformText(label, this.evaluateStyleProperty('text-transform', feature));
+        ? text
+        : resolveTokenString(text, feature.properties);
+    // The lines are trimmed when they are laid out: an empty first line takes room.
+    return label?.trim()
+      ? transformText(label, this.evaluateStyleProperty('text-transform', feature))
+      : undefined;
   }
 
   /**
@@ -3792,11 +3793,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * Where each glyph of `row`'s label is drawn along its line at `viewport`'s zoom, as MapLibre GL
    * JS's `placeGlyphsAlongLine`: each advance centre on the line, turned to the segment it lands on,
    * the whole label turned around to read upright at `bearingStep` (from its first and last glyph,
-   * placed unturned). Null for a row drawn straight: not along a line, or multi-line text. The
-   * placements are cached per row for the zoom step and style, both ways round, so that every text
-   * sublayer and the placement share them, and a bearing step only checks which way each reads.
-   * Each view keeps its own, so that views at different zooms, as a main map and a minimap, do not
-   * place the glyphs again in turn.
+   * placed unturned). Null for a row that is not along a line. The placements are cached per row
+   * for the zoom step and style, both ways round, so that every text sublayer and the placement
+   * share them, and a bearing step only checks which way each reads. Each view keeps its own, so
+   * that views at different zooms, as a main map and a minimap, do not place the glyphs again in
+   * turn.
    */
   getLineGlyphs(
     row: LabelRow,
@@ -3833,8 +3834,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       const text = this.getLabel(feature);
       entry = {
         key,
-        placements:
-          text && !text.includes('\n') ? this.placeRowGlyphs(row, line, feature, text, zoom) : null
+        placements: text ? this.placeRowGlyphs(row, line, feature, text, zoom) : null
       };
       cache.set(row, entry);
     }
@@ -3865,7 +3865,6 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     zoom: number
   ): RowGlyphPlacements {
     const characters = Array.from(text);
-    const count = characters.length;
     const size = this.getLabelSize(feature);
     const spacing =
       this.getLetterSpacing(feature, decodeFontText(this.props.glyphs, text)) * size;
@@ -3874,20 +3873,37 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // text, the letter spacing after every character but the last.
     const scales = this.getLabelSections(feature)?.scales;
     const widths = characters.map((character, i) => measure(character) * (scales?.[i] ?? 1) * size);
-    const width = widths.reduce((sum, w) => sum + w, 0) + Math.max(0, count - 1) * spacing;
+    // The indexes of the characters of each line of the text, which is centered in the label.
+    const textLines: number[][] = [[]];
+    characters.forEach((character, i) => {
+      if (character === '\n') {
+        textLines.push([]);
+      } else {
+        textLines[textLines.length - 1].push(i);
+      }
+    });
+    const textLineWidths = textLines.map(textLine =>
+      textLine.reduce((sum, i) => sum + widths[i], Math.max(0, textLine.length - 1) * spacing)
+    );
+    const width = textLineWidths.reduce((widest, lineWidth) => Math.max(widest, lineWidth), 0);
     const [ax] =
       ANCHOR_FRACTIONS[String(this.evaluateStyleProperty('text-anchor', feature))] ||
       ANCHOR_FRACTIONS.center;
-    const offsets = new Float64Array(count);
-    let x = -(ax + 0.5) * width;
-    for (let i = 0; i < count; i++) {
-      offsets[i] = x + widths[i] / 2;
-      x += widths[i] + spacing;
-    }
+    const offsets: number[] = [];
+    textLines.forEach((textLine, k) => {
+      let x = -ax * width - textLineWidths[k] / 2;
+      for (const i of textLine) {
+        offsets.push(x + widths[i] / 2);
+        x += widths[i] + spacing;
+      }
+    });
+    // The character of each offset: a line break has no place along the line.
+    const drawn = textLines.flat();
+    const count = drawn.length;
     const [lineOffsetX, lineOffsetY] = this.getLabelPixelOffset(feature);
     const options = {offsets, lineOffsetX, lineOffsetY, scale: 2 ** (zoom - line.zoom)};
-    const hidden: RowLineGlyphs = {glyphs: new Float32Array(count * 4), path: null};
-    for (let i = 0; i < count; i++) {
+    const hidden: RowLineGlyphs = {glyphs: new Float32Array(characters.length * 4), path: null};
+    for (let i = 0; i < characters.length; i++) {
       hidden.glyphs[i * 4 + 3] = -1;
     }
     const layout = placeLineGlyphs(line, {...options, flip: false});
@@ -3905,13 +3921,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       if (!placed) {
         return {glyphs: hidden.glyphs, path: layout.path};
       }
-      const glyphs = new Float32Array(count * 4);
-      for (let i = 0; i < count; i++) {
-        glyphs[i * 4] = placed.glyphs[i * 3];
-        glyphs[i * 4 + 1] = placed.glyphs[i * 3 + 1];
-        glyphs[i * 4 + 2] = placed.glyphs[i * 3 + 2];
+      const glyphs = hidden.glyphs.slice();
+      drawn.forEach((i, k) => {
+        glyphs[i * 4] = placed.glyphs[k * 3];
+        glyphs[i * 4 + 1] = placed.glyphs[k * 3 + 1];
+        glyphs[i * 4 + 2] = placed.glyphs[k * 3 + 2];
         glyphs[i * 4 + 3] = 1;
-      }
+      });
       return {glyphs, path: layout.path};
     };
     return {

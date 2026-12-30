@@ -27,6 +27,12 @@ All notable changes to the Tangram layers packages are documented here.
   its tiles and back.
 - Draw each Chinese, Japanese or Korean character of the labels once, not each
   time that a label layer uses it. The first zoom on a map has less work.
+- Keep the empty lines of the labels of `BasemapLayer`, as MapLibre does.
+  Before, a label with a line break before its text was half a line too high,
+  for example the places without a Latin name in the OpenFreeMap Liberty style.
+  An icon with `icon-text-fit` did not cover the empty line.
+- Bend text with line breaks along the line that it follows, as MapLibre does.
+  Before, `BasemapLayer` drew such a label straight.
 - Draw the sections of a `format` expression in `text-field` of `BasemapLayer`
   with their `font-scale`, `text-color` and `vertical-align`, as in MapLibre.
   Before, all the text had the size and the color of the label. The Americana

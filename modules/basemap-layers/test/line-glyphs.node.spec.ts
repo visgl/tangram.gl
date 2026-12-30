@@ -357,14 +357,29 @@ describe('MVTLabelLayer glyphs along lines', () => {
     expect(hidden.grid.hitTestCircle(x, y, r)).toBe(true);
   });
 
-  test('draws multi-line text and rows not along a line straight', () => {
-    const layer = lineLayer();
-    const [row] = rowsOf(layer, EAST);
-    expect(layer.getLineGlyphs({position: [0, 0]} as any, {zoom: 14}, 0, 'style')).toBeNull();
-    const multiLine = lineLayer({'text-field': 'Quai\nde Conti'});
-    const [multiRow] = rowsOf(multiLine, EAST);
-    expect(multiRow && multiLine.getLineGlyphs(multiRow, {zoom: 14}, 0, 'style')).toBeFalsy();
-    expect(row).toBeTruthy();
+  test('places each line of a text along the line, in the middle of the label', () => {
+    const layer = lineLayer({'text-field': '\nQuai\nde Conti'});
+    for (const line of [EAST, WEST]) {
+      const [row] = rowsOf(layer, line);
+      const {glyphs} = layer.getLineGlyphs(row, {zoom: 14}, 0, 'style')!;
+      const [first, second] = ['Quai', 'de Conti'].map(text =>
+        expected(row, text, 14, line === WEST)
+      );
+      const placed = [null, ...first, null, ...second];
+      expect(glyphs).toHaveLength(placed.length * 4);
+      placed.forEach((glyph, i) => {
+        // A line break draws nothing.
+        expect(glyphs[i * 4 + 3]).toBe(glyph ? 1 : -1);
+        glyph?.slice(0, 2).forEach((value, k) => {
+          expect(glyphs[i * 4 + k]).toBeCloseTo(value, 3);
+        });
+      });
+    }
+  });
+
+  test('draws rows that are not along a line straight', () => {
+    const row = {position: [0, 0]} as any;
+    expect(lineLayer().getLineGlyphs(row, {zoom: 14}, 0, 'style')).toBeNull();
   });
 
   test('places glyphs once per zoom step and style, whatever the bearing', () => {
