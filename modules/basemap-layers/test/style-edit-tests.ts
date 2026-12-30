@@ -96,7 +96,8 @@ const CIRCLES: Record<string, Paint> = {
   plain: RED,
   zoom: {...RED, 'circle-radius': getZoomValue(5, 14)},
   blur: {...RED, 'circle-blur': 0.5},
-  'feature blur': {...RED, 'circle-blur': ['get', 'blur']}
+  'feature blur': {...RED, 'circle-blur': ['get', 'blur']},
+  translate: {...RED, 'circle-translate': [10, 10]}
 };
 
 /** An extension of an application that draws in black to green, and animates the value. */
@@ -299,8 +300,9 @@ export function defineStyleEditTests(options: BackendPaintTestOptions): void {
       ));
   });
 
-  // deck.gl animates the values of a layer on WebGL only.
-  test.runIf(options.deviceType === 'webgl')('webgl: an edit ends the animation of an application', () => {
+  // deck.gl animates the values of a layer on WebGL only. The edit must add an extension: the layer
+  // then starts all extensions again. An edit that keeps the extensions also keeps the animation.
+  test.runIf(options.deviceType === 'webgl')('webgl: a new extension ends the animation of an application', () => {
     const extensions = [new GreenExtension()];
     const getEdit = (paint: Paint, green: number): StyleEdit => ({
       type: 'circle',
@@ -313,6 +315,6 @@ export function defineStyleEditTests(options: BackendPaintTestOptions): void {
         updateTriggers: {getGreen: green}
       }
     });
-    return expectSameFrame(getEdit(CIRCLES.plain, 0.2), getEdit(CIRCLES.blur, 0.8));
+    return expectSameFrame(getEdit(CIRCLES.plain, 0.2), getEdit(CIRCLES.translate, 0.8));
   });
 }
