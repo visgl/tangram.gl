@@ -81,7 +81,7 @@ const RED = 0;
 const BLUE = 2;
 
 describe('globe draw order in the browser', () => {
-  test('a line after a fill-extrusion layer is hidden behind the buildings', async () => {
+  test('a line after a fill-extrusion layer draws over the buildings', async () => {
     const zoom = 16;
     const layers: any[] = getBasemapLayers({
       idPrefix: 'test',
@@ -134,11 +134,11 @@ describe('globe draw order in the browser', () => {
         data: [
           feature('building', 'Polygon', [
             [
-              [-0.00005, -0.00005],
-              [0.00005, -0.00005],
-              [0.00005, 0.00005],
-              [-0.00005, 0.00005],
-              [-0.00005, -0.00005]
+              [-0.0002, -0.0002],
+              [0.0002, -0.0002],
+              [0.0002, 0.0002],
+              [-0.0002, 0.0002],
+              [-0.0002, -0.0002]
             ]
           ]),
           feature('boundary', 'LineString', [
@@ -152,9 +152,10 @@ describe('globe draw order in the browser', () => {
 
     const image = await render([background, ...subLayers], {longitude: 0, latitude: 0, zoom});
     const middle = SIZE / 2;
-    // The roof hides the line drawn after it.
-    expect(isChannel(image, middle, middle, RED), String(pixel(image, middle, middle))).toBe(true);
-    // Away from the building, the line still draws over the globe.
+    // As in MapLibre GL JS, the line draws over the roof, and the roof shows beside the line.
+    expect(isChannel(image, middle, middle, BLUE), String(pixel(image, middle, middle))).toBe(true);
+    expect(isChannel(image, middle, middle + 13, RED), String(pixel(image, middle, middle + 13))).toBe(true);
+    // Away from the building, the line draws over the globe.
     expect(isChannel(image, 4, middle, BLUE), String(pixel(image, 4, middle))).toBe(true);
   });
 

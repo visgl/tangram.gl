@@ -290,9 +290,9 @@ Approximations:
 feature; heights are in meters. The walls rise from the base, which is clamped to the height, so
 a feature with a base draws as a block raised off the ground. `fill-extrusion-opacity` applies to
 the whole layer, and the alpha of `fill-extrusion-color` is ignored, as in MapLibre. Extrusions are
-depth-tested against each other, and flat layers are depth-tested against them without writing
-depth, so flat layers keep drawing in style order but do not paint over a building from another
-tile. In a flat view, the roofs draw.
+depth-tested against each other. The other layers draw in style order, as in MapLibre: the buildings
+hide the layers before the `fill-extrusion` layer, and the layers after it draw over the buildings.
+On a `terrain`, the buildings hide these too. In a flat view, the roofs draw.
 
 `line-dasharray` dashes lines with deck.gl's `PathStyleExtension`. Lengths are in line widths, as
 in MapLibre, and the pattern runs continuously along each line. Zoom-dependent patterns are
@@ -316,8 +316,6 @@ Approximations:
   MapLibre's bevel on paths without offsets. On WebGPU, square caps draw as butt caps and
   bevel joins are cut flat at 1.05 half widths. The renderer uses deck.gl's round joins at every
   angle for `line-join: round`.
-- A flat layer that comes after a `fill-extrusion` layer in the style is hidden behind the
-  buildings; MapLibre draws it over them.
 - MapLibre cross-fades a zoom-dependent `line-dasharray` between integer zooms; here it switches
   at each integer zoom.
 - The outline is 1 CSS pixel wide; MapLibre's is one device pixel.

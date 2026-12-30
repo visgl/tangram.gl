@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {FilterContext, Layer, LayersList, Viewport} from '@deck.gl/core';
+import type {FilterContext, Layer, LayerExtension, LayersList, Viewport} from '@deck.gl/core';
 import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {_Tile2DLayer as Tile2DLayer} from '@deck.gl/geo-layers';
 import {SimpleMeshLayer} from '@deck.gl/mesh-layers';
@@ -577,13 +577,24 @@ class FlatSurfaceTileLayer extends Tile2DLayer<null> {
 const TERRAIN_EXTENSION = new TerrainExtension();
 
 /**
+ * Whether one of the extensions of a layer lets the layer draw on a terrain. The application can have
+ * another copy of deck.gl's extensions, so the name counts, not the class.
+ */
+export function hasTerrainExtension(extensions: LayerExtension[] = []): boolean {
+  return extensions.some(
+    extension =>
+      (extension.constructor as typeof LayerExtension).extensionName === TerrainExtension.extensionName
+  );
+}
+
+/**
  * A basemap layer on the terrain: `TerrainExtension` drapes it on the surface, or moves it to the
  * height of the surface. The layer keeps its own extensions, and a `TerrainExtension` among them
  * (from the basemap's `extensions` prop): a second one would do the same work again.
  */
 export function addTerrainExtension(layer: Layer): Layer {
   const extensions = layer.props.extensions || [];
-  return extensions.some(extension => extension instanceof TerrainExtension)
+  return hasTerrainExtension(extensions)
     ? layer
     : layer.clone({extensions: [...extensions, TERRAIN_EXTENSION]});
 }

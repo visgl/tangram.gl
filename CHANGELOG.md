@@ -79,6 +79,10 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the background of `BasemapLayer` when a projected view changes to a map or
   a globe. Before, deck.gl reported an error, and the background was missing. A
   `background-pattern` could keep the scale of the view before the change.
+- Draw the fills, lines, circles and rasters after a `fill-extrusion` layer over
+  its buildings in `BasemapLayer`, as MapLibre GL JS does. Before, the buildings
+  hid them, as they still do on a `terrain`. To keep a layer behind the
+  buildings, put it before the `fill-extrusion` layer in the style.
 - Draw the mountains of a style's `terrain` in front of its `sky` in
   `BasemapLayer`. Before, the sky covered the parts of a mountain that are above
   the horizon line.

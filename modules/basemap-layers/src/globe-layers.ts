@@ -121,6 +121,7 @@ import {
 import {ColorReliefTileLayer, createColorRamp, isColorRampVisible} from './color-relief-layer';
 import type {LabelPlacement} from './label-placement';
 import {MVTLabelLayer, type LabelTile} from './mvt-label-layer';
+import {hasTerrainExtension} from './terrain-layer';
 import {isSameList} from './util';
 import {
   type RasterColorAdjustments,
@@ -402,44 +403,50 @@ function getBackgroundParameters(mode: BasemapMode) {
 }
 
 /**
- * Flat map layers draw in style order without writing depth, but are depth-tested so that
- * extrusions hide the ground behind them. On the globe, layers tessellate the sphere differently,
- * so a later layer can lie behind an earlier one and fail a depth test: globe layers draw in style
- * order without depth, and back-face culling hides the far side. The globe background still
- * writes depth, so the globe hides what is drawn behind it.
- *
- * A flat globe layer drawn after an extrusion is `depthTested`, still without writing depth, so
- * that the buildings hide it. It is tested against the extrusions and the globe background only,
- * never against other flat layers, and extrusions draw at high zoom, where tiles lie close enough
- * to the sphere to pass the test against the background.
- *
- * On a map, a layer drawn after a deck.gl layer of `insertLayers` is `depthTested` too: the inserted
- * layer can write depth, with the deck.gl default bias of its layer index. The layer keeps that
- * default bias, which follows the draw order, so that it draws over the inserted layer. On a globe,
- * all `depthTested` layers and the extrusions keep it, for the same reason: the background and the
- * extrusions write depth with the default bias.
+ * How a layer is tested against the depth of the extrusions and deck.gl layers that draw before it:
+ * - `shared`: on a map, what is nearer hides it, and it has the depth bias of all these layers. A flat
+ *   layer on a globe is not tested.
+ * - `ordered`: what is nearer hides it, and it keeps the deck.gl default bias, which follows the draw
+ *   order.
+ * - `none`: it is not tested, and draws over all layers before it.
  */
+type DepthTest = 'shared' | 'ordered' | 'none';
+
 /** The deck.gl depth bias step between two layers (`LAYER_DEPTH_BIAS_STEP` in deck.gl). */
 const MAP_FLAT_DEPTH_BIAS = -100;
 /** On a map, all extrusions share one depth bias (see `getTileParameters`). */
 const MAP_EXTRUSION_DEPTH_BIAS = 0;
 
-function getTileParameters(mode: BasemapMode, depthTested = false) {
-  if (mode === 'globe' && !depthTested) {
+/**
+ * The parameters of a flat layer. Flat layers draw in style order, without writing depth.
+ *
+ * A flat layer after an extrusion has the depth test `none`, so that it draws over the buildings, as in
+ * MapLibre GL JS.
+ *
+ * On a map, the other flat layers are depth-tested, so that a deck.gl layer that the application draws
+ * before the basemap can hide them. A layer drawn after a deck.gl layer of `insertLayers` is `ordered`:
+ * the inserted layer can write depth, with the deck.gl default bias of its layer index. The default
+ * bias of the later layer draws it over the inserted layer.
+ *
+ * On the globe, layers tessellate the sphere differently, so a later layer can lie behind an earlier
+ * one and fail a depth test: globe layers draw without a depth test, and back-face culling hides the
+ * far side. The globe background still writes depth, so the globe hides what is drawn behind it.
+ */
+function getTileParameters(mode: BasemapMode, depthTest: DepthTest) {
+  const cullMode = mode === 'globe' ? 'back' : 'none';
+  if (depthTest === 'none' || (depthTest === 'shared' && mode === 'globe')) {
     // Without a depth test or depth write, the bias changes no pixel. On WebGPU, one bias lets
     // these layers share render pipelines, as the flat layers of a map do (see below).
-    return {depthCompare: 'always', depthWriteEnabled: false, cullMode: 'back', depthBias: 0} as any;
+    return {depthCompare: 'always', depthWriteEnabled: false, cullMode, depthBias: 0} as any;
   }
   return {
     depthWriteEnabled: false,
     depthCompare: 'less-equal',
-    cullMode: mode === 'globe' ? 'back' : 'none',
-    // On a map, only extrusions write depth, and flat layers draw in style order. The deck.gl
-    // default bias changes with the layer index, and on WebGPU the bias is part of the render
-    // pipeline, so each layer compiled its own pipeline. All flat layers share one bias, one step
-    // nearer than the shared extrusion bias, so a flat layer still draws over the roof of an
-    // earlier zero-height extrusion. A layer after an inserted deck.gl layer keeps the default.
-    ...(mode === 'map' && !depthTested && {depthBias: MAP_FLAT_DEPTH_BIAS})
+    cullMode,
+    // The deck.gl default bias changes with the layer index, and on WebGPU the bias is part of the
+    // render pipeline, so each layer compiled its own pipeline. The flat layers of a map share one
+    // bias, one step nearer than the first layer of a deck.
+    ...(depthTest === 'shared' && {depthBias: MAP_FLAT_DEPTH_BIAS})
   } as any;
 }
 
@@ -1032,7 +1039,8 @@ function createBackgroundLayer({
   mode,
   projected,
   firstPerson,
-  spriteAtlases
+  spriteAtlases,
+  depthTest
 }: {
   idPrefix: string;
   layer: BasemapStyleLayer;
@@ -1041,6 +1049,7 @@ function createBackgroundLayer({
   projected?: boolean;
   firstPerson?: boolean;
   spriteAtlases?: SpriteAtlas[] | null;
+  depthTest: DepthTest;
 }) {
   const paint = getPaint(layer, zoom);
   const opacity = paint['background-opacity'] ?? 1;
@@ -1070,7 +1079,8 @@ function createBackgroundLayer({
   const id = suffix.length
     ? [getStyleSubLayerId(idPrefix, layer.id), ...suffix].join('-')
     : `${idPrefix}-${layer.id}`;
-  const parameters = getBackgroundParameters(mode);
+  const parameters =
+    depthTest === 'none' ? getTileParameters(mode, depthTest) : getBackgroundParameters(mode);
 
   if (pattern) {
     // Placed in common space, so the pattern stays anchored to the map, and sized at the integer
@@ -1220,7 +1230,7 @@ function createRasterLayer({
   transformRequest,
   rejectRasterTile,
   onError,
-  depthTested,
+  depthTest,
   projectedMaxStretch,
   hidden = false
 }: {
@@ -1234,8 +1244,7 @@ function createRasterLayer({
   transformRequest?: BasemapTransformRequest | null;
   rejectRasterTile?: RejectRasterTile | null;
   onError?: BasemapLoadErrorHandler | null;
-  /** Drawn after an extrusion, see `getTileParameters`. */
-  depthTested?: boolean;
+  depthTest: DepthTest;
   projectedMaxStretch?: number;
   /** Outside the style layer's zoom range (see `ProjectedTileLayer`'s `hidden`). */
   hidden?: boolean;
@@ -1313,8 +1322,8 @@ function createRasterLayer({
         image: props.data,
         bounds: [west, south, east, north],
         parameters: blendParameters
-          ? {...getTileParameters(mode, depthTested), ...blendParameters}
-          : getTileParameters(mode, depthTested)
+          ? {...getTileParameters(mode, depthTest), ...blendParameters}
+          : getTileParameters(mode, depthTest)
       } as any);
     },
     onTileError: (error, tile) => {
@@ -1325,7 +1334,7 @@ function createRasterLayer({
         details: {layerId: layer.id, sourceId: layer.source}
       });
     },
-    parameters: getTileParameters(mode, depthTested)
+    parameters: getTileParameters(mode, depthTest)
   });
 }
 
@@ -1342,7 +1351,7 @@ function createImageLayer({
   loadOptions,
   fetch,
   transformRequest,
-  depthTested,
+  depthTest,
   onError
 }: {
   idPrefix: string;
@@ -1354,8 +1363,7 @@ function createImageLayer({
   loadOptions?: BasemapLoadOptions;
   fetch?: LayerProps['fetch'];
   transformRequest?: BasemapTransformRequest | null;
-  /** Drawn after an extrusion, see `getTileParameters`. */
-  depthTested?: boolean;
+  depthTest: DepthTest;
 }) {
   const paint = getPaint(layer, zoom);
   const rasterColorAdjustments = getRasterColorAdjustments(paint);
@@ -1395,8 +1403,8 @@ function createImageLayer({
     },
     parameters:
       mode === 'globe' && hasFlippedWinding(corners)
-        ? {...getTileParameters(mode, depthTested), cullMode: 'front'}
-        : getTileParameters(mode, depthTested)
+        ? {...getTileParameters(mode, depthTest), cullMode: 'front'}
+        : getTileParameters(mode, depthTest)
   } as any);
 }
 
@@ -1413,7 +1421,7 @@ function createHillshadeLayer({
   source,
   zoom,
   mode,
-  depthTested,
+  depthTest,
   onError
 }: {
   idPrefix: string;
@@ -1426,8 +1434,7 @@ function createHillshadeLayer({
   source: BasemapSource;
   zoom: number;
   mode: BasemapMode;
-  /** Drawn after an extrusion, see `getTileParameters`. */
-  depthTested?: boolean;
+  depthTest: DepthTest;
 }) {
   const hillshadeParameters = getHillshadeParameters(getPaint(layer, zoom));
   const isNearest = getRasterPaintValue(getPaint(layer, zoom), 'resampling') === 'nearest';
@@ -1444,7 +1451,7 @@ function createHillshadeLayer({
     hillshadeSubLayerProps: {
       // MapLibre samples the slopes without mipmaps.
       textureParameters: {minFilter: filter, magFilter: filter, mipmapFilter: 'none'},
-      parameters: getTileParameters(mode, depthTested)
+      parameters: getTileParameters(mode, depthTest)
     },
     onTileError: (error, tile) => {
       reportTileError(onError, error, tile, {
@@ -1454,7 +1461,7 @@ function createHillshadeLayer({
         details: {layerId: layer.id, sourceId: layer.source}
       });
     },
-    parameters: getTileParameters(mode, depthTested)
+    parameters: getTileParameters(mode, depthTest)
   });
 }
 
@@ -1471,7 +1478,7 @@ function createColorReliefLayer({
   source,
   zoom,
   mode,
-  depthTested,
+  depthTest,
   onError
 }: {
   idPrefix: string;
@@ -1484,8 +1491,7 @@ function createColorReliefLayer({
   onError?: BasemapLoadErrorHandler | null;
   zoom: number;
   mode: BasemapMode;
-  /** Drawn after an extrusion, see `getTileParameters`. */
-  depthTested?: boolean;
+  depthTest: DepthTest;
 }) {
   const paint = getPaint(layer, zoom);
   const opacity = (paint['color-relief-opacity'] as number | undefined) ?? 1;
@@ -1506,7 +1512,7 @@ function createColorReliefLayer({
     colorReliefSubLayerProps: {
       // MapLibre samples the elevations without mipmaps.
       textureParameters: {minFilter: filter, magFilter: filter, mipmapFilter: 'none'},
-      parameters: getTileParameters(mode, depthTested)
+      parameters: getTileParameters(mode, depthTest)
     },
     onTileError: (error, tile) => {
       reportTileError(onError, error, tile, {
@@ -1516,7 +1522,7 @@ function createColorReliefLayer({
         details: {layerId: layer.id, sourceId: layer.source}
       });
     },
-    parameters: getTileParameters(mode, depthTested)
+    parameters: getTileParameters(mode, depthTest)
   });
 }
 
@@ -3187,6 +3193,23 @@ function isTransparent(color: StyleAccessor<number[]>): boolean {
   return typeof color.value !== 'function' && !(color.value[3] > 0);
 }
 
+/**
+ * The depth test of a circle layer. On a globe, the background can hide its circles, so they keep the
+ * deck.gl depth bias, which draws them over the background. On a terrain, the circles are at its
+ * height, so its mountains hide the circles behind them, also after an extrusion. There, the bias
+ * draws them over an inserted layer before them.
+ */
+function getCircleDepthTest(
+  mode: BasemapMode,
+  depthTest: DepthTest,
+  isOnTerrain: boolean
+): DepthTest {
+  if (depthTest === 'none') {
+    return isOnTerrain ? 'ordered' : 'none';
+  }
+  return mode === 'globe' ? 'ordered' : depthTest;
+}
+
 function createStyledVectorSubLayer({
   idPrefix,
   sourceId,
@@ -3196,7 +3219,7 @@ function createStyledVectorSubLayer({
   zoom,
   config,
   mode,
-  depthTested,
+  depthTest,
   collisionPriorityRange,
   spriteAtlases,
   loadOptions,
@@ -3218,8 +3241,7 @@ function createStyledVectorSubLayer({
   zoom: number;
   config: BasemapLayerConfig;
   mode: BasemapMode;
-  /** Drawn after an extrusion, see `getTileParameters`. */
-  depthTested?: boolean;
+  depthTest: DepthTest;
   collisionPriorityRange?: [number, number];
   spriteAtlases?: SpriteAtlas[] | null;
   loadOptions?: BasemapLoadOptions;
@@ -3281,12 +3303,17 @@ function createStyledVectorSubLayer({
         styleLayer.paint?.['circle-translate'] === undefined
           ? null
           : getTranslateProps(styleLayer, zoom, 'circle'),
-      // Always depth-tested against the globe, without writing depth: a circle's quad, blur and
-      // antialiased edge included, would otherwise cut holes in the circles drawn after it. So on
-      // a globe, circles keep the deck.gl depth bias, which draws them over the background.
-      // Back-face culling hides the circles that lie on the globe past its horizon. Billboards face
-      // the viewer, so ScatterplotLayer's shader hides those.
-      parameters: getTileParameters(mode, depthTested || mode === 'globe')
+      // Without writing depth: a circle's quad, blur and antialiased edge included, would otherwise
+      // cut holes in the circles drawn after it. Back-face culling hides the circles that lie on the
+      // globe past its horizon. Billboards face the viewer, so ScatterplotLayer's shader hides those.
+      parameters: getTileParameters(
+        mode,
+        getCircleDepthTest(
+          mode,
+          depthTest,
+          [props.extensions, styleProps?.extensions].some(hasTerrainExtension)
+        )
+      )
     });
   }
 
@@ -3294,7 +3321,7 @@ function createStyledVectorSubLayer({
     return createExtrusionSubLayers({
       props,
       mode,
-      depthTested,
+      depthTest,
       styleLayer,
       features,
       zoom,
@@ -3311,7 +3338,7 @@ function createStyledVectorSubLayer({
       features,
       mode,
       zoom,
-      depthTested,
+      depthTest,
       featureState,
       lineMetrics,
       spriteAtlases
@@ -3329,7 +3356,7 @@ function createStyledVectorSubLayer({
           styleLayer,
           features: run.features,
           zoom,
-          depthTested,
+          depthTest,
           pattern: run.group,
           featureState
         })
@@ -3357,7 +3384,7 @@ function createStyledVectorSubLayer({
         ? // Without a pattern, the style draws no fill, only the outline.
           [
             createSubLayer(
-              getGeometryStyle({styleLayer, features, zoom, depthTested, featureState}),
+              getGeometryStyle({styleLayer, features, zoom, depthTest, featureState}),
               '-outline'
             )
           ]
@@ -3370,7 +3397,7 @@ function createStyledVectorSubLayer({
 
   return createGeometrySubLayer({
     props,
-    styles: [getGeometryStyle({styleLayer, features, zoom, depthTested, featureState})],
+    styles: [getGeometryStyle({styleLayer, features, zoom, depthTest, featureState})],
     mode
   });
 }
@@ -3387,7 +3414,7 @@ function createVectorLayerGroup({
   loadOptions,
   mode,
   sourceTilesetOwner,
-  depthTestedFrom = -1,
+  depthTests,
   labelPriorityRanges,
   styleDefinition,
   spriteAtlases,
@@ -3414,8 +3441,8 @@ function createVectorLayerGroup({
   config: BasemapLayerConfig;
   loadOptions?: BasemapLoadOptions;
   mode: BasemapMode;
-  /** The first of `styleLayers` drawn after an extrusion, if any; see `getTileParameters`. */
-  depthTestedFrom?: number;
+  /** The depth test of each of `styleLayers`. */
+  depthTests: DepthTest[];
   labelPriorityRanges?: Map<BasemapStyleLayer, [number, number]>;
   /** The resolved style, compared by identity to regenerate tiles when the style changes. */
   styleDefinition?: ResolvedBasemapStyle;
@@ -3488,17 +3515,18 @@ function createVectorLayerGroup({
         });
       }
     },
-    // On a map, a run is either all before or all after the first inserted layer.
-    parameters: getTileParameters(mode, mode === 'map' && depthTestedFrom === 0),
+    // Each sublayer has its own parameters. A change of these would make the sublayers of all tiles
+    // again in one frame.
+    parameters: getTileParameters(mode, 'shared'),
     // `renderSubLayers` reads `zoom` and the style: regenerate tile sublayers at each style zoom
     // step (evaluation and filters), at fractional layer limits (visibility), and when the style
     // changes. Two styles can share a source id and so this layer's id; deck.gl compares the
     // style by identity.
     updateTriggers: {
       renderSubLayers: [
-        getStyleZoomKey(zoom, getStyleZoomLimits(styleLayers)),
-        // Changes when an extrusion in another run crosses its zoom limits.
-        depthTestedFrom,
+        // The first layer after an extrusion changes when the extrusion crosses its zoom limits, also
+        // in another run.
+        `${getStyleZoomKey(zoom, getStyleZoomLimits(styleLayers))}:${depthTests.indexOf('none')}`,
         styleDefinition,
         spriteAtlases,
         fontFamily,
@@ -3643,7 +3671,7 @@ function createVectorLayerGroup({
           return;
         }
 
-        const depthTested = depthTestedFrom >= 0 && styleLayerIndex >= depthTestedFrom;
+        const depthTest = depthTests[styleLayerIndex];
         // A sublayer draws its features in order: a line or fill layer's, in the order of their
         // keys. A fill's antialiasing outline takes the same order, as in MapLibre GL JS.
         const layerFeatures =
@@ -3656,7 +3684,7 @@ function createVectorLayerGroup({
           styleLayer,
           layerFeatures,
           zoom,
-          depthTested,
+          depthTest,
           featureStates[styleLayerIndex]
         );
         if (style) {
@@ -3726,7 +3754,7 @@ function createVectorLayerGroup({
           zoom,
           config,
           mode,
-          depthTested,
+          depthTest,
           collisionPriorityRange: labelPriorityRanges?.get(styleLayer),
           spriteAtlases,
           loadOptions,
@@ -4146,7 +4174,7 @@ function createLineSubLayers({
   features,
   mode,
   zoom,
-  depthTested,
+  depthTest,
   featureState,
   lineMetrics,
   spriteAtlases
@@ -4156,7 +4184,7 @@ function createLineSubLayers({
   features: any[];
   mode: BasemapMode;
   zoom: number;
-  depthTested?: boolean;
+  depthTest: DepthTest;
   featureState?: FeatureStateLookup;
   lineMetrics?: boolean;
   spriteAtlases?: SpriteAtlas[] | null;
@@ -4168,7 +4196,7 @@ function createLineSubLayers({
         styleLayer,
         features: styleFeatures,
         zoom,
-        depthTested,
+        depthTest,
         lineShape: shape,
         lineMetrics,
         pattern,
@@ -4223,14 +4251,14 @@ function getBatchableGeometryStyle(
   styleLayer: BasemapStyleLayer,
   features: any[],
   zoom: number,
-  depthTested: boolean,
+  depthTest: DepthTest,
   featureState?: FeatureStateLookup
 ): GeometryStyle | null {
   if (styleLayer.type === 'fill') {
     // A patterned fill draws a sublayer per sprite atlas of its images (see `getFillPatternGroups`).
     return styleLayer.paint?.['fill-pattern'] !== undefined
       ? null
-      : getGeometryStyle({styleLayer, features, zoom, depthTested, featureState});
+      : getGeometryStyle({styleLayer, features, zoom, depthTest, featureState});
   }
   // A gradient takes its source's `lineMetrics`, which `createStyledVectorSubLayer` checks, and a
   // pattern its sprites.
@@ -4248,7 +4276,7 @@ function getBatchableGeometryStyle(
         styleLayer,
         features,
         zoom,
-        depthTested,
+        depthTest,
         lineShape: lineShape.value,
         featureState
       });
@@ -4396,8 +4424,7 @@ type GeometryStyle = {
    * along the line, as in MapLibre GL JS.
    */
   linePatternWidth: StyleAccessor<number> | null;
-  /** Whether the style layer draws after an extrusion (see `getTileParameters`). */
-  depthTested?: boolean;
+  depthTest: DepthTest;
 };
 
 /** The paint of a fill or line style layer that `ZoomPaintExtension` can apply. */
@@ -4540,7 +4567,7 @@ function getGeometryStyle({
   styleLayer,
   features,
   zoom,
-  depthTested,
+  depthTest,
   lineShape,
   pattern,
   featureState,
@@ -4549,7 +4576,7 @@ function getGeometryStyle({
   styleLayer: BasemapStyleLayer;
   features: any[];
   zoom: number;
-  depthTested?: boolean;
+  depthTest: DepthTest;
   lineShape?: LineShape;
   pattern?: FillPatternGroup;
   /** The feature states the style layer's paint reads, if it reads any. */
@@ -4712,7 +4739,7 @@ function getGeometryStyle({
           featureState
         )
       : null,
-    depthTested
+    depthTest
   };
 }
 
@@ -5031,7 +5058,7 @@ function createGeometrySubLayer({
     lineShape,
     lineOffset,
     gapWidth,
-    depthTested,
+    depthTest,
     lineBlur,
     gapOffset,
     isBlurredGap,
@@ -5332,7 +5359,7 @@ function createGeometrySubLayer({
     ...(drawsCapRing ? {lineCapRounded: false} : {}),
     getPointRadius: 0,
     pointRadiusMinPixels: 0,
-    parameters: getTileParameters(mode, depthTested)
+    parameters: getTileParameters(mode, depthTest)
   };
   const layer = getTileGeoJsonLayer(props, layerProps, zoomPaint ? zoom : undefined);
   if (layer.props.mapFill) {
@@ -5502,8 +5529,7 @@ type ExtrusionSubLayerOptions = {
   props: any;
   /** On a map, extrusions share one depth bias. */
   mode?: BasemapMode;
-  /** On a map, drawn after an inserted deck.gl layer: keeps the default bias (see `getTileParameters`). */
-  depthTested?: boolean;
+  depthTest: DepthTest;
   styleLayer: BasemapStyleLayer;
   features: any[];
   zoom: number;
@@ -5554,7 +5580,7 @@ function createExtrusionSubLayer(
   {
     props,
     mode,
-    depthTested,
+    depthTest,
     styleLayer,
     features,
     zoom,
@@ -5610,7 +5636,7 @@ function createExtrusionSubLayer(
         ? MIRRORED_PATTERN_EXTRUSION_PARAMETERS
         : PATTERN_EXTRUSION_PARAMETERS;
   }
-  if (mode === 'map' && !depthTested) {
+  if (mode === 'map' && depthTest !== 'ordered') {
     parameters = {...parameters, depthBias: MAP_EXTRUSION_DEPTH_BIAS};
   }
 
@@ -6204,20 +6230,27 @@ function getStyleLayers({
   );
   const styleLayerIndex = new Map(styleLayers.map((layer, index) => [layer, index]));
 
-  // On a globe, flat layers drawn after an extrusion are depth-tested against the buildings. On a
-  // map, layers drawn after an inserted deck.gl layer are depth-tested against it with the deck.gl
-  // default bias (see `getTileParameters`).
-  const extrusionIndex =
-    mode === 'globe'
-      ? styleLayers.findIndex(
-          layer => layer.type === 'fill-extrusion' && isStyleLayerVisibleAtZoom(layer, zoom)
-        )
-      : -1;
-  const depthTestedFrom =
-    mode === 'globe'
-      ? extrusionIndex >= 0 ? extrusionIndex + 1 : -1
-      : insertions.length > 0 ? insertions[0].index : -1;
-  const depthTested = new Set(depthTestedFrom >= 0 ? styleLayers.slice(depthTestedFrom) : []);
+  // Flat layers after an extrusion draw over the buildings. On a map, the layers after an inserted
+  // deck.gl layer are depth-tested against it (see `getTileParameters`).
+  const extrusionIndex = styleLayers.findIndex(
+    layer =>
+      layer.type === 'fill-extrusion' &&
+      isStyleLayerVisibleAtZoom(layer, zoom) &&
+      styleLayerProps?.get(layer)?.visible !== false
+  );
+  const insertionIndex = mode === 'map' && insertions.length > 0 ? insertions[0].index : Infinity;
+  // The first background writes the depth of the ground of a globe, also after an extrusion.
+  const groundIndex = styleLayers.findIndex(
+    layer => layer.type === 'background' && isStyleLayerVisibleAtZoom(layer, zoom)
+  );
+  const getDepthTest = (layer: BasemapStyleLayer): DepthTest => {
+    const index = styleLayerIndex.get(layer)!;
+    const isAfterExtrusion = extrusionIndex >= 0 && index > extrusionIndex;
+    if (isAfterExtrusion && layer.type !== 'fill-extrusion' && index !== groundIndex) {
+      return 'none';
+    }
+    return index >= insertionIndex ? 'ordered' : 'shared';
+  };
 
   const ownedTilesets = new Map<BasemapSource, SourceTilesetOwner>();
   const ownedDemTilesets = new Map<BasemapSource, DemTilesetOwner>();
@@ -6225,7 +6258,16 @@ function getStyleLayers({
   const createRunLayer = (run: StyleLayerRun) => {
     const [layer] = run.styleLayers;
     if (run.type === 'background') {
-      return createBackgroundLayer({idPrefix, layer, zoom, mode, projected, firstPerson, spriteAtlases});
+      return createBackgroundLayer({
+        idPrefix,
+        layer,
+        zoom,
+        mode,
+        projected,
+        firstPerson,
+        spriteAtlases,
+        depthTest: getDepthTest(layer)
+      });
     }
     if (run.type === 'raster' && run.source?.type === 'image') {
       return createImageLayer({
@@ -6238,7 +6280,7 @@ function getStyleLayers({
         fetch,
         transformRequest,
         onError,
-        depthTested: depthTested.has(layer)
+        depthTest: getDepthTest(layer)
       });
     }
     if (run.type === 'raster') {
@@ -6253,7 +6295,7 @@ function getStyleLayers({
         transformRequest,
         rejectRasterTile,
         onError,
-        depthTested: depthTested.has(layer),
+        depthTest: getDepthTest(layer),
         projectedMaxStretch,
         hidden: !isStyleLayerVisibleAtZoom(layer, zoom)
       });
@@ -6285,7 +6327,7 @@ function getStyleLayers({
         source: run.source!,
         zoom,
         mode,
-        depthTested: depthTested.has(layer),
+        depthTest: getDepthTest(layer),
         onError
       });
     }
@@ -6339,7 +6381,7 @@ function getStyleLayers({
       tileset,
       sourceTilesetOwner: owner,
       styleLayers: run.styleLayers,
-      depthTestedFrom: run.styleLayers.findIndex(styleLayer => depthTested.has(styleLayer)),
+      depthTests: run.styleLayers.map(getDepthTest),
       zoom,
       config,
       loadOptions,
