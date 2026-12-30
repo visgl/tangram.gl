@@ -154,8 +154,8 @@ new BasemapLayer({
 Pass a new object to change a state: the prop is compared by identity, as deck.gl compares `data`.
 Only the style layers whose paint reads a changed state update, and only their paint attributes:
 the tiles are not loaded again, and their polygons and lines are not tessellated again. The states
-are read in the paint of `fill`, `line`, `circle` and `fill-extrusion` layers. In `symbol` layers they
-are empty. A `fill-extrusion-height` or `fill-extrusion-base` that reads a state rebuilds the
+are read in the paint of `fill`, `line`, `circle`, `fill-extrusion` and `heatmap` layers. In `symbol`
+layers they are empty. A `fill-extrusion-height` or `fill-extrusion-base` that reads a state rebuilds the
 extrusions of the style layer when the state changes.
 
 ### `globalState`
@@ -413,6 +413,7 @@ Limits:
 - The props of an extension are the props in its `defaultProps`. Inside a vector tile, the `updateTriggers` of an accessor prop are not passed on.
 - An accessor prop, such as the `getFilterValue` of `DataFilterExtension`, gets the features of the basemap, not the data of the application.
 - `MaskExtension` masks a label by its anchor.
+- Of the extensions in this prop, a `heatmap` layer gets only the `_TerrainExtension`.
 - In deck.gl 10.0.0-alpha.1, `MaskExtension` draws its mask in Web Mercator. It does not mask a basemap in a `_CustomProjectionView`.
 
 ### `labels`
@@ -583,7 +584,7 @@ loaded.
 
 ## Draping on terrain (experimental)
 
-A style with a root [`terrain`](https://maplibre.org/maplibre-style-spec/terrain/) draws on a 3D surface, as in MapLibre GL JS. The surface is made from the tiles of the `raster-dem` source that `terrain.source` names, with the elevations multiplied by `terrain.exaggeration`. `BasemapLayer` adds deck.gl's `_TerrainExtension` to its sublayers: fills, lines, rasters, hillshades and color reliefs are drawn into a texture of the surface, and labels, icons, circles and extrusions move to the height of the surface. No prop is necessary. To draw the style flat, remove its `terrain`.
+A style with a root [`terrain`](https://maplibre.org/maplibre-style-spec/terrain/) draws on a 3D surface, as in MapLibre GL JS. The surface is made from the tiles of the `raster-dem` source that `terrain.source` names, with the elevations multiplied by `terrain.exaggeration`. `BasemapLayer` adds deck.gl's `_TerrainExtension` to its sublayers: fills, lines, rasters, hillshades and color reliefs are drawn into a texture of the surface, and labels, icons, circles, heatmaps and extrusions move to the height of the surface. No prop is necessary. To draw the style flat, remove its `terrain`.
 
 ```ts
 const style = {

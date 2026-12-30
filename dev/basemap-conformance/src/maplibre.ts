@@ -63,6 +63,11 @@ export type MapLibreRenderOptions = {
   pitch?: number;
   /** Camera bearing, in degrees. Default the scene's. */
   bearing?: number;
+  /**
+   * The height of the center of the view, in meters, for a style with a terrain. Default: the height
+   * of the terrain at the center. deck.gl puts the center at the height of its view state, 0 by default.
+   */
+  elevation?: number;
 };
 
 const RENDER_TIMEOUT = 60_000;
@@ -230,7 +235,8 @@ export async function renderMapLibreScene(
     height = VIEWPORT.height,
     pixelRatio = 1,
     pitch = scene.pitch ?? 0,
-    bearing = scene.bearing ?? 0
+    bearing = scene.bearing ?? 0,
+    elevation
   }: MapLibreRenderOptions = {}
 ): Promise<MapLibreRender> {
   const container = document.createElement('div');
@@ -246,6 +252,7 @@ export async function renderMapLibreScene(
     zoom: scene.zoom,
     pitch,
     bearing,
+    ...(elevation === undefined ? {} : {elevation, centerClampedToGround: false}),
     // MapLibre clamps the pitch to 60 by default; the sky shows above about 69.
     maxPitch: 85,
     pixelRatio,

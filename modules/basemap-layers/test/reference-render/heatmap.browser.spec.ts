@@ -7,9 +7,9 @@
  * density a quarter of the canvas's size, colored by the same `heatmap-color` ramp.
  *
  * Most cases draw a GeoJSON source of clustered points that cross the zoom 4 tile edges, over a
- * colored background; one draws the points of interest of four recorded vector tiles. Both renderers
- * draw each case, and every pixel is compared. With `VITE_HEATMAP_OUTPUT=1`, a comparison image of
- * each case and the measured values are written to `__output__/`.
+ * colored background; two draw the points of interest and the buildings of four recorded vector tiles.
+ * Both renderers draw each case, and every pixel is compared. With `VITE_HEATMAP_OUTPUT=1`, a
+ * comparison image of each case and the measured values are written to `__output__/`.
  */
 
 import {afterAll, describe, expect, test} from 'vitest';
@@ -79,6 +79,8 @@ type HeatmapCase = {
   paint?: Record<string, unknown>;
   /** The scene; default `SCENE`. */
   scene?: ReferenceScene;
+  /** The layer of the vector tiles of `NEW_YORK`; default `poi`. */
+  sourceLayer?: string;
   options?: RenderOptions;
 };
 
@@ -138,6 +140,13 @@ const CASES: HeatmapCase[] = [
     id: 'points of interest of vector tiles',
     scene: NEW_YORK,
     paint: {'heatmap-radius': 25, 'heatmap-intensity': 0.5}
+  },
+  // A kernel at each vertex.
+  {
+    id: 'buildings of vector tiles',
+    scene: NEW_YORK,
+    sourceLayer: 'building',
+    paint: {'heatmap-radius': 12, 'heatmap-intensity': 0.05}
   }
 ];
 
@@ -160,7 +169,11 @@ const MEDIAN_PIXEL_TOLERANCE = 2;
  */
 const P99_PIXEL_TOLERANCE = 30;
 
-async function getHeatmapStyle({paint = {}, scene = SCENE}: HeatmapCase): Promise<any> {
+async function getHeatmapStyle({
+  paint = {},
+  scene = SCENE,
+  sourceLayer = 'poi'
+}: HeatmapCase): Promise<any> {
   const heatmap = {id: 'heatmap', type: 'heatmap', paint};
   if (scene === NEW_YORK) {
     const reference = await loadReferenceStyle(scene.style);
@@ -169,7 +182,7 @@ async function getHeatmapStyle({paint = {}, scene = SCENE}: HeatmapCase): Promis
       sources: {openmaptiles: reference.sources.openmaptiles},
       layers: [
         {id: 'background', type: 'background', paint: {'background-color': '#1d2733'}},
-        {...heatmap, source: 'openmaptiles', 'source-layer': 'poi'}
+        {...heatmap, source: 'openmaptiles', 'source-layer': sourceLayer}
       ]
     };
   }
