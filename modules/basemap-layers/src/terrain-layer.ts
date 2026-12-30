@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {FilterContext, Layer, LayersList, UpdateParameters, Viewport} from '@deck.gl/core';
+import type {FilterContext, Layer, LayerExtension, LayersList, UpdateParameters, Viewport} from '@deck.gl/core';
 import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {SimpleMeshLayer} from '@deck.gl/mesh-layers';
 import type {TileIndex} from '@loaders.gl/tiles/tileset-2d';
@@ -22,6 +22,7 @@ import {getHeightScale, isTerrainTileInCullRect} from './terrain-culling';
 import {isProjectedViewport, lngLatToMercatorWorld, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {isTileInBounds, type SourceTileBounds, WORLD_TILE_EXTENT} from './source-tiles';
 import type {BasemapSource, ResolvedBasemapStyle} from './style-resolver';
+import {TerrainAntimeridianExtension} from './terrain-antimeridian-extension';
 
 /**
  * The style's root `terrain`, drawn as MapLibre GL JS draws it: the basemap on a 3D surface made
@@ -162,6 +163,12 @@ function getMeshElevation(
 }
 
 /**
+ * A tile whose north or south edge is past this latitude has no neighbor there: the Web Mercator tiles
+ * end at 85.05112878°. The next rows of tiles end before it, up to zoom 24.
+ */
+const WORLD_EDGE_LATITUDE = 85.051128;
+
+/**
  * The mesh of a DEM tile: a grid of at most `MAX_MESH_SEGMENTS` squares on each side, and a skirt
  * along its edges. Each grid point is at a corner of the DEM pixels, with the mean elevation of
  * the four pixels around it, as a texture filter samples it there. The pixels past the edges come
@@ -235,20 +242,24 @@ export function createTerrainMesh(
   // skirt of MapLibre GL JS.
   const skirtLength = (EARTH_CIRCUMFERENCE * Math.abs(east - west)) / 360 / 5;
   const skirtBottom = Math.min(minElevation, 0) - skirtLength;
+  // The poles of a globe are flat, at sea level: the skirt beside them ends there, also when the edge of
+  // the tile is lower.
+  const northBottom = north > WORLD_EDGE_LATITUDE ? 0 : skirtBottom;
+  const southBottom = south < -WORLD_EDGE_LATITUDE ? 0 : skirtBottom;
   // The sides in order around the tile: the first grid point of each, and the step to the next one.
   const sides = [
-    {start: 0, step: 1},
-    {start: segments, step: side},
-    {start: gridCount - 1, step: -1},
-    {start: gridCount - side, step: -side}
+    {start: 0, step: 1, bottom: northBottom},
+    {start: segments, step: side, bottom: skirtBottom},
+    {start: gridCount - 1, step: -1, bottom: southBottom},
+    {start: gridCount - side, step: -side, bottom: skirtBottom}
   ];
-  sides.forEach(({start, step}, sideIndex) => {
+  sides.forEach(({start, step, bottom}, sideIndex) => {
     for (let i = 0; i < side; i++) {
       const gridIndex = start + i * step;
       const index = gridCount + sideIndex * side + i;
       positions[index * 3] = positions[gridIndex * 3];
       positions[index * 3 + 1] = positions[gridIndex * 3 + 1];
-      positions[index * 3 + 2] = skirtBottom;
+      positions[index * 3 + 2] = bottom;
       texCoords[index * 2] = texCoords[gridIndex * 2];
       texCoords[index * 2 + 1] = texCoords[gridIndex * 2 + 1];
       if (i < segments) {
@@ -387,6 +398,9 @@ function isWorldBounds(bounds: SourceTileBounds): boolean {
   return isTileInBounds({x: 0, y: 0, z}, bounds) && isTileInBounds({x: last, y: last, z}, bounds);
 }
 
+/** Shared by all meshes, so that deck.gl does not see their extensions change. */
+const SURFACE_EXTENSIONS = [new TerrainAntimeridianExtension()];
+
 /**
  * Only the faces toward the camera, as in MapLibre: the far side of a globe does not show through
  * translucent layers.
@@ -417,6 +431,7 @@ function getSurfaceMeshProps(mesh: TerrainMesh) {
     // The draped layers have their own shading, as in MapLibre, and their own opacity.
     material: {unlit: true},
     opacity: 1,
+    extensions: SURFACE_EXTENSIONS,
     // The draped layers receive deck.gl shadows at sea level: the surface above would shade them all.
     shadowEnabled: false,
     // The surface has no features of its own: the draped layers are picked.
@@ -679,13 +694,24 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
 const TERRAIN_EXTENSION = new TerrainExtension();
 
 /**
+ * Whether one of the extensions of a layer lets the layer draw on a terrain. The application can have
+ * another copy of deck.gl's extensions, so the name counts, not the class.
+ */
+export function hasTerrainExtension(extensions: LayerExtension[] = []): boolean {
+  return extensions.some(
+    extension =>
+      (extension.constructor as typeof LayerExtension).extensionName === TerrainExtension.extensionName
+  );
+}
+
+/**
  * A basemap layer on the terrain: `TerrainExtension` drapes it on the surface, or moves it to the
  * height of the surface. The layer keeps its own extensions, and a `TerrainExtension` among them
  * (from the basemap's `extensions` prop): a second one would do the same work again.
  */
 export function addTerrainExtension(layer: Layer): Layer {
   const extensions = layer.props.extensions || [];
-  return extensions.some(extension => extension instanceof TerrainExtension)
+  return hasTerrainExtension(extensions)
     ? layer
     : layer.clone({extensions: [...extensions, TERRAIN_EXTENSION]});
 }
