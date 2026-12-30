@@ -22,6 +22,9 @@ All notable changes to the Tangram layers packages are documented here.
   Before, TypeScript applications with these imports had type errors.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
+- Draw the heatmap points of a `BasemapLayer` that are on the west or north edge
+  of a tile without a buffer. Before, on a globe and in a projected view, some of
+  these points were not there.
 - Release the old rows of the shared line and outline draws of `BasemapLayer`.
   Before, the memory grew by some megabytes each time the map moved away from
   its tiles and back.
