@@ -210,6 +210,36 @@ describe('fill-extrusion heights on a map', () => {
   }
 });
 
+describe('a building that covers the ground of the next tile on a map', () => {
+  const zoom = 15;
+  // Two tiles meet at the equator. This building is in the southern one, 5 pixels from the edge.
+  const latitude = -0.0005;
+  const ring = footprint(latitude, zoom);
+  const height = 150;
+
+  test('shows although its tile has no ground in the view', async () => {
+    const view = new MapView({id: 'map'});
+    // The ground at the lower edge of the view is 1 pixel to the north of the equator.
+    const viewState = viewAt(0.0035, zoom);
+    const actual = await createDeck([basemap(ring, height, 'map', zoom)], view, viewState);
+    const [, south] = deck!.getViewports()[0].unproject([SIZE / 2, SIZE]);
+    expect(south).toBeGreaterThan(0);
+    const expected = await renderReference(view, viewState, ring, height);
+    expectSameExtent(actual, expected);
+  });
+
+  test('is picked there', async () => {
+    const layer = basemap(ring, height, 'map', zoom).clone({pickable: true});
+    await createDeck([layer], new MapView({id: 'map'}), viewAt(0, zoom));
+    const viewport = deck!.getViewports()[0];
+    const [x, y] = viewport.project([LONGITUDE, latitude, height]);
+    const [, groundLatitude] = viewport.unproject([x, y]);
+    expect(groundLatitude).toBeGreaterThan(0);
+    const info = await deck!.pickObjectAsync({x, y});
+    expect(info?.object?.properties.layerName).toBe('building');
+  });
+});
+
 describe('fill-extrusion heights on a globe', () => {
   // Above zoom 12 `GlobeView` draws with a Web Mercator viewport, so this stays below it.
   test('a building at latitude 60 rises as in longitude/latitude', async () => {

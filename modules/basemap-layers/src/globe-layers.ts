@@ -1166,6 +1166,14 @@ export function getTilePyramidProps(source: BasemapSource): {
   };
 }
 
+/**
+ * The heights in meters for which a tile layer with extrusions selects and picks its tiles (deck.gl's
+ * `zRange`). In a pitched view, a building can cover the ground of another tile while the ground of its
+ * own tile is outside the screen. Its height is not known before its tile loads: this is the maximum that
+ * MapLibre GL JS takes.
+ */
+const EXTRUSION_HEIGHT_RANGE: [number, number] = [0, 500];
+
 const transformedOptions = new WeakMap<BasemapTransformRequest, WeakMap<object, NonNullable<BasemapLoadOptions>>>();
 const emptyLoadOptions = {};
 
@@ -3462,6 +3470,7 @@ function createVectorLayerGroup({
     paintStyle: styleDefinition?.layers,
     tileSize: source.tileSize || 512,
     zoomOffset: VECTOR_TILE_ZOOM_OFFSET,
+    zRange: styleLayers.some(({type}) => type === 'fill-extrusion') ? EXTRUSION_HEIGHT_RANGE : null,
     loadOptions: {
       ...(loadOptions || {}),
       mvt: {
