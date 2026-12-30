@@ -31,6 +31,7 @@ import {TerrainAntimeridianExtension} from './terrain-antimeridian-extension';
 import {
   getTileDistance,
   getTilesPerFrame,
+  isTileInTile,
   TerrainCoverExtension,
   TerrainCoverUpdater,
   TerrainSurfaceExtension
@@ -207,7 +208,8 @@ export function createTerrainMesh(
 
 /**
  * The mesh of the part of a DEM tile that a tile of a higher zoom covers. It has the grid lines of
- * `mesh`, the mesh of the DEM tile, and so the same surface, and the same skirt.
+ * `mesh`, the mesh of the DEM tile, and the same skirt. The surface is the same when the number of
+ * squares on a side of the DEM tile is a power of two, as it is for the usual sizes.
  */
 function createPartMesh(mesh: TerrainMesh, dim: number, demIndex: TileIndex, index: TileIndex, bbox: TileBox): TerrainMesh {
   const {stride, segments} = getMeshGrid(dim);
@@ -334,9 +336,6 @@ function createGridMesh(
 /** The mesh of a DEM tile, with the neighbors and the exaggeration it was made with. */
 const terrainMeshes = new WeakMap<DemTile, {key: string; mesh: TerrainMesh}>();
 
-/** The meshes of the parts of a DEM tile, by the mesh of the tile and the index of the part. */
-const partMeshes = new WeakMap<TerrainMesh, Map<string, TerrainMesh>>();
-
 /** Props of a `TerrainTileLayer`. */
 export type TerrainTileLayerProps = DemTileLayerProps & {
   /** The factor of the elevations. */
@@ -371,6 +370,9 @@ type ViewTile = {
   viewIds: Set<string>;
 };
 
+/** The mesh of a part of a DEM tile, and that of the DEM tile. */
+type PartMesh = {mesh: TerrainMesh; demMesh: TerrainMesh};
+
 /**
  * The size in pixels of the parts that a DEM tile is divided into: 512, as the terrain tiles of
  * MapLibre GL JS. deck.gl draws the draped layers into a texture for each tile of the surface. It
@@ -378,12 +380,6 @@ type ViewTile = {
  * a zoom level: with 512, its tiles would get, and keep, textures with half of these pixels.
  */
 const VIEW_TILE_SIZE = 512.001;
-
-/** Whether the tile `index` is in the tile `parent`, or the same. */
-function isTileInTile(index: TileIndex, parent: TileIndex): boolean {
-  const levels = index.z - parent.z;
-  return levels >= 0 && index.x >> levels === parent.x && index.y >> levels === parent.y;
-}
 
 /**
  * The exaggerated elevation of the displayed surface at a longitude and latitude, from the mesh of
@@ -619,6 +615,11 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     viewTiles?: Map<string, ViewTile>;
     /** The surfaces by the id of their view. */
     viewSurfaces?: Map<string, ViewSurface>;
+    /**
+     * The meshes of the parts by their id: those that the current update uses, and those of the last one.
+     * A DEM tile can have thousands of parts.
+     */
+    partMeshes?: [current: Map<string, PartMesh>, last?: Map<string, PartMesh>];
     coverUpdater?: TerrainCoverUpdater;
   };
 
@@ -667,6 +668,7 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     const {viewTiles: previousTiles, viewSurfaces: previousSurfaces} = this.state;
     const viewTiles = new Map<string, ViewTile>();
     const viewSurfaces = new Map<string, ViewSurface>();
+    this.state.partMeshes = [new Map(), this.state.partMeshes?.[0]];
     for (const viewport of layerManager?.getViewports() ?? [currentViewport]) {
       const viewId = viewport.id || 'default';
       const surface = getSurfaceStep(previousSurfaces?.get(viewId), this.getViewSurface(viewport), viewport);
@@ -724,25 +726,21 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     return layer ? (layer.props as unknown as {mesh: TerrainMesh}).mesh : null;
   }
 
-  /** The mesh of a part of a DEM tile. It is kept with the mesh of the DEM tile. */
+  /** The mesh of a part of a DEM tile. It is kept until an update does not use it. */
   private getPartMesh(demTile: DemTileHeader, index: TileIndex, viewport: Viewport): TerrainMesh {
     const demMesh = this.getDrawnMesh(demTile)!;
-    let parts = partMeshes.get(demMesh);
-    if (!parts) {
-      parts = new Map();
-      partMeshes.set(demMesh, parts);
-    }
     if (index.z === demTile.index.z) {
       return demMesh;
     }
-    const key = `${index.z}/${index.x}/${index.y}`;
-    let mesh = parts.get(key);
-    if (!mesh) {
+    const [current, last] = this.state.partMeshes!;
+    const id = getViewTileId(index);
+    let part = current.get(id) ?? last?.get(id);
+    if (part?.demMesh !== demMesh) {
       const {dim} = demTile.content as DemTile;
-      mesh = createPartMesh(demMesh, dim, demTile.index, index, this.getTileBox(index, viewport));
-      parts.set(key, mesh);
+      part = {mesh: createPartMesh(demMesh, dim, demTile.index, index, this.getTileBox(index, viewport)), demMesh};
     }
-    return mesh;
+    current.set(id, part);
+    return part.mesh;
   }
 
   /**

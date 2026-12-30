@@ -3223,7 +3223,7 @@ function getTileGeoJsonLayer(
     ) {
       // The drawing layers share this value, so reusing them still updates their fallback zoom.
       generation.zoom = zoomPaintGenerationZoom;
-      redrawCovers(previous);
+      redrawCovers(previous, tileProps.tile.index);
     }
     keptTileLayers.add(previous);
     return previous;

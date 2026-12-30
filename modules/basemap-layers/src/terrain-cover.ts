@@ -50,7 +50,7 @@ type TerrainCover = {
   /** Whether the layer of the tile is still in the deck. */
   readonly isActive: boolean;
   /** The layer of the tile that the cover belongs to. */
-  targetLayer: Layer;
+  targetLayer: Layer<{tile: {id: string; index: TileIndex}}>;
   /** The ids of the draped layers in the tile. */
   readonly layers: string[];
   renderViewport: Viewport | null;
@@ -226,11 +226,18 @@ function getDrawingLayers(layer: Layer): Layer[] {
     : [layer];
 }
 
+/** Whether the tile `index` is in the tile `parent`, or the same. */
+export function isTileInTile(index: TileIndex, parent: TileIndex): boolean {
+  const levels = index.z - parent.z;
+  return levels >= 0 && index.x >> levels === parent.x && index.y >> levels === parent.y;
+}
+
 /**
- * Draws a layer into its covers again when it has the paint of another zoom step, which deck.gl does
- * not see. The covers take turns (see `TerrainCoverUpdater`): one vector tile can cover the view.
+ * Draws a layer of the vector tile `index` into its covers again when it has the paint of another zoom
+ * step, which deck.gl does not see. The covers take turns (see `TerrainCoverUpdater`): one vector tile
+ * can cover the view. A cover that the view left gets its turn when it shows again.
  */
-export function redrawCovers(layer: Layer): void {
+export function redrawCovers(layer: Layer, index: TileIndex): void {
   const layers = getDrawingLayers(layer).filter(({state}) => state?.terrainDrawMode === 'drape');
   const updaters = coverUpdaters.get(layer.context?.layerManager);
   if (!updaters?.size) {
@@ -239,9 +246,11 @@ export function redrawCovers(layer: Layer): void {
     return;
   }
   const ids = new Set(layers.map(({id}) => id));
-  for (const cover of shownCovers.get(layer.context.layerManager)?.covers ?? []) {
+  for (const cover of shownCovers.get(layer.context.layerManager)?.keptCovers ?? []) {
     const picture = cover.renderViewport && coverPictures.get(cover.renderViewport);
-    if (picture && !picture.isOld) {
+    const {index: coverIndex} = cover.targetLayer.props.tile;
+    // The tiles come first: a cover can have hundreds of layers, and a zoom step calls this for each layer.
+    if (picture && !picture.isOld && (isTileInTile(index, coverIndex) || isTileInTile(coverIndex, index))) {
       picture.isOld = cover.layers.some(id => ids.has(id));
     }
   }
@@ -363,6 +372,8 @@ export function keepLayerViewport(layer: Layer): void {
 /** The covers that a deck showed in its last frame. */
 type ShownCovers = {
   covers: Set<TerrainCover>;
+  /** These covers, and those of earlier frames whose tiles are still in the deck. */
+  keptCovers: Set<TerrainCover>;
   /** Whether the next draw starts another frame. */
   isComplete: boolean;
 };
@@ -383,10 +394,12 @@ export class TerrainSurfaceExtension extends LayerExtension {
     const {layerManager} = this.context;
     let shown = shownCovers.get(layerManager);
     if (!shown || shown.isComplete) {
-      shown = {covers: new Set(), isComplete: false};
+      const keptCovers = [...(shown?.keptCovers ?? [])].filter(({isActive}) => isActive);
+      shown = {covers: new Set(), keptCovers: new Set(keptCovers), isComplete: false};
       shownCovers.set(layerManager, shown);
     }
     shown.covers.add(terrainCover);
+    shown.keptCovers.add(terrainCover);
   }
 }
 
@@ -436,6 +449,7 @@ export class TerrainCoverUpdater {
   private restView: CoverView | undefined;
   private restTimer: ReturnType<typeof setTimeout> | undefined;
   private hasWaitingTiles = false;
+  private isFinalized = false;
 
   constructor(private readonly layer: Layer) {}
 
@@ -497,6 +511,7 @@ export class TerrainCoverUpdater {
 
   finalize(): void {
     const {layerManager} = this.layer.context;
+    this.isFinalized = true;
     clearTimeout(this.restTimer);
     this.restView = undefined;
     const updaters = coverUpdaters.get(layerManager);
@@ -513,7 +528,7 @@ export class TerrainCoverUpdater {
     const view = coverViews.get(layerManager);
     return [...(shownCovers.get(layerManager)?.covers ?? [])].flatMap(cover => {
       const picture = cover.renderViewport && coverPictures.get(cover.renderViewport);
-      const {tile} = cover.targetLayer.props as unknown as {tile: {id: string; index: TileIndex}};
+      const {tile} = cover.targetLayer.props;
       return view && picture && cover.isActive && !cover.isDirty && isOldPicture(picture, view)
         ? [{cover, picture, tile}]
         : [];
@@ -532,7 +547,7 @@ export class TerrainCoverUpdater {
   };
 
   private readonly updateWaitingLayer = (): void => {
-    if (this.hasWaitingTiles || this.getOldCovers().length > 0) {
+    if (!this.isFinalized && (this.hasWaitingTiles || this.getOldCovers().length > 0)) {
       this.layer.getCurrentLayer()?.setNeedsUpdate();
     }
   };
