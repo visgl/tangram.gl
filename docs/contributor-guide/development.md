@@ -200,6 +200,12 @@ WebGPU feature selection remains explicitly unsupported. Pixel properties and
 image differences avoid platform-specific golden images; they do not guarantee
 every historical style's visual parity.
 
+`test/rendering/paint/` runs the shared paint tests of `basemap-layers`
+(`modules/basemap-layers/test/*-tests.ts`) on both backends. Give each module of
+shared tests its own file there: CI divides the lane between two jobs by files.
+The tests of one file draw with one `Deck`, because the software GPU needs
+seconds to compile the shaders of a new one.
+
 CI exposes separate **Rendering (webgl)** and **Rendering (webgpu)** checks.
 Artifacts `rendering-webgl` / `rendering-webgpu` include PNGs, diagnostics and
 JUnit results. Local `screenshots/rendering/` output must not be committed.
