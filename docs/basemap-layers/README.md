@@ -193,11 +193,11 @@ layer.
 Overview of each key:
 
 - `id`: must be unique to each layer
-- `type`: one of: `background`, `fill`, `line`, `symbol`, `raster`, `circle`, `fill-extrusion`, `heatmap`, `hillshade`, `sky` (v2 only).
+- `type`: one of: `background`, `fill`, `line`, `symbol`, `raster`, `circle`, `fill-extrusion`, `heatmap`, `hillshade`, `color-relief`, `sky` (v2 only).
 - `source`: must be one of the keys defined in the initial `sources` object. So here each must be either `satellite-source` or `vector-source`.
 - `source-layer`: For vector sources, each styling layer is rendered on only a single vector tile layer within the source. So when `source-layer` is `landuse`, the vector tiles provided by the `vector-source` source are expected to contain a layer named `landuse`, and this styling layer will apply only to that layer. This is required for vector sources.
 - `minzoom`, `maxzoom`: zoom range in which the layer draws. Without them the layer draws at every zoom, as in MapLibre. The source's `minzoom`/`maxzoom` only limit which tiles are requested: past the source `maxzoom`, the last tiles are overzoomed.
-- `filter`: A filter expression that is tested against every object within the vector tile layer.
+- `filter`: A filter expression that is tested against every object within the vector tile layer. With `false`, the layer draws no objects, and with `true` all of them.
 - `layout`: A layout expression. These are less commonly used, and usually don't have a great equivalent in deck.gl.
 - `paint`: Properties used for styling. Each layer type has a list of available paint properties. All properties except `visibility` are prefixed by the layer's type, hence `fill-color` and `line-width`. The value of each paint property can be either a constant value or color, or a styling expression that changes appearance based on zoom.
 
@@ -205,7 +205,9 @@ Overview of each key:
 
 Each supported style layer type is drawn with a deck.gl layer: `background` with a
 `SolidPolygonLayer`, `fill`, `line` and `fill-extrusion` with a `GeoJsonLayer` per vector tile,
-`symbol` with `TextLayer` and `IconLayer`, and `raster` with a `_Tile2DLayer` of `BitmapLayer`s.
+`circle` with a `ScatterplotLayer`, `symbol` with `TextLayer` and `IconLayer`, and `raster` with a
+`_Tile2DLayer` of `BitmapLayer`s. This package has its own layers for `heatmap`, `hillshade`,
+`color-relief`, and `raster` over an `image` or `video` source.
 See [Style Specification Support](./developer-guide/style-specification-support.md)
 for what is supported in each part of the specification.
 
@@ -228,8 +230,8 @@ the zoom: the shaders take these values from uniforms. The paint of rasters, the
 circles, extrusions and symbols, and the opacity and color of patterns that depend only on the
 zoom come from uniforms too. The same is true for the color and the opacity of backgrounds and
 extrusions, and for the intensity, the opacity and the radius of heatmaps. Other paint, for example
-the height of extrusions, uses the zoom rounded down to the step. Filters and all other layout use the integer zoom, as the style spec specifies, and
-layer visibility uses the exact zoom.
+the height of extrusions, uses the zoom rounded down to the step. Filters and all other layout use
+the integer zoom, as the style spec specifies, and layer visibility uses the exact zoom.
 
 ### Label fonts
 
@@ -312,10 +314,16 @@ Approximations:
   (`never`, `always`, `cooperative`), `*-ignore-placement` and `*-optional` follow MapLibre's
   rules. Placement runs when the view or the labels change: at most every
   `labelPlacementInterval` ms (300) while the view moves, and again when the view stays the same
-  for 100 ms. Labels switch without MapLibre's fade.
+  for 100 ms. It runs at once when the tiles of the labels change or other copies of the world
+  show. Labels switch without MapLibre's fade. The `BasemapLayer`s of a deck place their labels
+  together, as one style whose later layers are drawn on top, unless `separateLabelPlacement` is set.
 - On a pitched map and on a globe, labels and icons far from the camera are drawn smaller, and
   those near it larger, by half of the perspective of the map, as in MapLibre. Their boxes and
-  circles change with them. A symbol very far from the camera is not placed.
+  circles change with them, but the padding of text along lines does not. A symbol drawn smaller
+  than 0.6 of its size is not placed: it draws only if it can overlap.
+- In a `MapView` and a `GlobeView`, text that turns with its line is drawn glyph by glyph, as in
+  MapLibre. In a projected view, it is drawn straight, turned to the line at its anchor. Text with
+  `text-rotation-alignment: viewport` does not turn.
 - `icon-text-fit` stretches icons over their labels, with the sprite's `stretchX`, `stretchY` and
   `content`. With `text-variable-anchor`, a fitted icon stays at the first anchor.
 
@@ -329,11 +337,12 @@ the whole layer, and the alpha of `fill-extrusion-color` is ignored, as in MapLi
 below 1, only the closest surface draws: the walls and buildings behind a building do not show
 through it. `fill-extrusion-pattern` draws a sprite image on the roofs and the walls. The style's
 `light` and `fill-extrusion-vertical-gradient` shade the extrusions, or deck.gl lights with
-`extrusionLighting: 'deck'`.
+`extrusionLighting: 'deck'`. Extrusions with a pattern always keep the style's `light`.
 
 Extrusions are depth-tested against each other. The other layers draw in style order, as in MapLibre:
 the buildings hide the layers before the `fill-extrusion` layer, and the layers after it draw over the
-buildings. On a `terrain`, the buildings hide these too. In a flat view, the roofs draw.
+buildings. On a style's `terrain`, the buildings also hide the fills, lines and rasters after them,
+but not the circles.
 
 `fill-extrusion-rounded-corner-distance` replaces the corners of the buildings by arcs, and the
 light goes smoothly around them, as in MapLibre. The arcs are only drawn: a picked building has the
@@ -341,7 +350,7 @@ corners of its source.
 
 `line-dasharray` dashes lines as MapLibre does. Lengths are in line widths at the integer zoom, so
 the dashes scale with the map between integer zooms, and the pattern runs continuously along each
-line. Zoom-dependent patterns are evaluated at integer zooms, as the style specification says. While
+line in a tile. Zoom-dependent patterns are evaluated at integer zooms, as the style specification says. While
 the zoom of the view changes, the dashes of two integer zooms mix.
 
 `fill-outline-color` draws an outline of 1 device pixel around each polygon, multiplied by

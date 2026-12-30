@@ -111,13 +111,15 @@ describe('querySourceFeaturesInTiles', () => {
         }
       }
     ];
-    const query = (filter: unknown[], z = 3) =>
+    const query = (filter: unknown[] | boolean, z = 3) =>
       querySourceFeaturesInTiles([tile(0, 0, z, content)], 'carto', VECTOR, {
         sourceLayer: 'place',
         filter
       });
     expect(query(['<', ['get', 'rank'], 3])).toHaveLength(2);
     expect(query(['all', ['<', ['get', 'rank'], 3], ['==', ['geometry-type'], 'Point']])).toHaveLength(1);
+    expect(query(true)).toHaveLength(3);
+    expect(query(false)).toEqual([]);
     // The decoder's own `layerName` property is not visible to the filter.
     expect(query(['has', 'layerName'])).toHaveLength(0);
     expect(query(['==', ['zoom'], 3], 3)).toHaveLength(3);

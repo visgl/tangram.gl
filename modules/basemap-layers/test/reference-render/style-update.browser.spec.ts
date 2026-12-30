@@ -12,6 +12,7 @@ import type {Deck} from '@deck.gl/core';
 import {expect, test} from 'vitest';
 import type {StableFrameOptions} from '../stable-frame';
 import {loadReferenceStyle} from './fixtures';
+import {isTileFeatures} from '../../src/tile-features';
 import {toGray} from '../../../../dev/basemap-conformance/src/metrics';
 import {renderBasemapLayer, renderMapLibre} from './renderers';
 import {DEFAULT_SCENES, VIEWPORT} from './scenes';
@@ -96,3 +97,94 @@ test('a new water color draws as MapLibre draws the new style, and loads nothing
   expect(Math.abs(countWater(pixels) - referenceWater)).toBeLessThan(referenceWater * 0.05);
   expect(getMeanDifference(pixels, reference.pixels)).toBeLessThan(MAX_MEAN_DIFFERENCE);
 }, 120_000);
+
+/** The number of pixels of a square of a GeoJSON source, in yellow. */
+function countSquare(pixels: Uint8ClampedArray): number {
+  let count = 0;
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i] > 200 && pixels[i + 1] > 200 && pixels[i + 2] < 60) count++;
+  }
+  return count;
+}
+
+/** The water of a vector source and a square of a GeoJSON source, with the same filter. */
+async function loadFilteredStyle(filter: boolean): Promise<any> {
+  const style = await loadReferenceStyle(SCENE.style);
+  style.layers = style.layers.filter(({id}: {id: string}) => id === 'background' || id === 'water');
+  const water = style.layers.find(({id}: any) => id === 'water');
+  water.filter = filter;
+  water.paint = {'fill-color': WATER};
+  const [lng, lat] = SCENE.center;
+  const [west, south, east, north] = [lng - 2, lat - 2, lng + 2, lat + 2];
+  style.sources.square = {
+    type: 'geojson',
+    data: {
+      type: 'Polygon',
+      coordinates: [[[west, south], [east, south], [east, north], [west, north], [west, south]]]
+    }
+  };
+  style.layers.push({
+    id: 'square',
+    type: 'fill',
+    source: 'square',
+    filter,
+    paint: {'fill-color': '#ffff00'}
+  });
+  return style;
+}
+
+test.each([
+  {filter: true, thread: 'a worker'},
+  {filter: false, thread: 'a worker'},
+  {filter: true, thread: 'the main thread'},
+  {filter: false, thread: 'the main thread'}
+])(
+  'a filter of $filter, new or after the other value, draws as in MapLibre with filters in $thread',
+  async ({filter, thread}) => {
+    const reference = await renderMapLibre(await loadFilteredStyle(filter), SCENE);
+    const counts = [countWater(reference.pixels), countSquare(reference.pixels)];
+    for (const count of counts) {
+      if (filter) expect(count).toBeGreaterThan(2000);
+      else expect(count).toBe(0);
+    }
+    // The tile worker filters the vector tiles, but not those of an application with `onTileLoad`.
+    // The `loadOptions` replace the `mvt.workerUrl` of `renderBasemapLayer`, whose worker only decodes.
+    const isInWorker = thread === 'a worker';
+    const props = isInWorker
+      ? {loadOptions: {}}
+      : {loadOptions: {core: {worker: false}}, onTileLoad: () => {}};
+    const next = await loadFilteredStyle(filter);
+    const other = await loadFilteredStyle(!filter);
+    for (const style of [next, other]) {
+      style.transition = {duration: 0, delay: 0};
+    }
+    let update: Uint8ClampedArray | null = null;
+    const first = await renderBasemapLayer(structuredClone(next), SCENE, props);
+    const before = await renderBasemapLayer(
+      other,
+      SCENE,
+      props,
+      {
+        onRendered: async (deck, waitForStableFrame) => {
+          const [basemap] = (deck as any).layerManager.getLayers();
+          const {tilesets, resolvedStyle} = basemap.state;
+          const {tiles} = tilesets.get(resolvedStyle.sources.openmaptiles);
+          const contents = tiles.filter((tile: any) => tile.content).map(({content}: any) => content);
+          expect(contents.length).toBeGreaterThan(0);
+          expect(contents.every((content: any) => isTileFeatures(content) === isInWorker)).toBe(true);
+          update = (await updateStyle(deck, structuredClone(next), waitForStableFrame)).pixels;
+        }
+      }
+    );
+    expect([...first.problems, ...before.problems]).toEqual([]);
+    expect(countWater(before.pixels) > 0).toBe(!filter);
+    expect(countSquare(before.pixels) > 0).toBe(!filter);
+    for (const pixels of [first.pixels, update!]) {
+      expect(getMeanDifference(pixels, reference.pixels)).toBeLessThan(MAX_MEAN_DIFFERENCE);
+      [countWater(pixels), countSquare(pixels)].forEach((count, index) =>
+        expect(Math.abs(count - counts[index])).toBeLessThanOrEqual(counts[index] * 0.05)
+      );
+    }
+  },
+  120_000
+);

@@ -237,7 +237,9 @@ export class TileFilterPass {
     const tileFeatures = isTileFeatures(content) ? content : null;
     const sourceLayer = styleLayer['source-layer'];
     const {filter} = styleLayer;
-    if (!sourceLayer && !filter) {
+    // `false` is a filter too: it selects no features.
+    const hasFilter = filter !== undefined && filter !== null;
+    if (!sourceLayer && !hasFilter) {
       return tileFeatures ? tileFeatures.getAll() : (content as any[]);
     }
 
@@ -279,7 +281,7 @@ export class TileFilterPass {
         this.bindGeometry(features);
       }
       const sourceFeatures = sourceLayer ? getSourceLayerFeatures(features, sourceLayer) : features;
-      filtered = filter
+      filtered = hasFilter
         ? this.filterSourceFeatures(sourceFeatures, sourceLayer, filter, filterSnapshot, zoom)
         : sourceFeatures;
     }

@@ -5,6 +5,7 @@
 /* eslint-disable import/no-extraneous-dependencies */
 import {describe, expect, test} from 'vitest';
 import {getBasemapLayers} from '../src/index.ts';
+import {TileFilters} from '../src/tile-filter';
 
 const feature = (layerName: string, name: string) => ({
   type: 'Feature',
@@ -77,6 +78,19 @@ describe('tile features by source layer', () => {
   test('a source layer the tile lacks draws nothing', () => {
     expect(tileSubLayers([{id: 'rails', 'source-layer': 'rails'}], features)).toEqual([]);
   });
+
+  test.each(['roads', undefined])(
+    'a filter of true selects all features, and false none, with source layer %s',
+    sourceLayer => {
+      const select = (filter?: boolean) =>
+        new TileFilters()
+          .createTilePass(features)
+          .filter({id: 'a', type: 'line', 'source-layer': sourceLayer, filter}, 12);
+      expect(select()).toHaveLength(sourceLayer ? 3 : 5);
+      expect(select(true)).toEqual(select());
+      expect(select(false)).toEqual([]);
+    }
+  );
 
   test('the same tile content keeps its feature arrays across zoom steps', () => {
     const layers = [{id: 'roads', 'source-layer': 'roads', filter: ['has', 'name']}];

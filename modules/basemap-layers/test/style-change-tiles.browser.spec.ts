@@ -347,6 +347,11 @@ describe('a style update', () => {
     const style = createStyle();
     style.layers[1].filter = ['==', ['get', 'kind'], 'lake'];
     expect((await frameAfterUpdate(style, props)).red).toBe(0);
+    for (const filter of [true, false, true]) {
+      const next = createStyle();
+      next.layers[1].filter = filter;
+      expect((await frameAfterUpdate(next, props)).red > 1000).toBe(filter);
+    }
     expect([requests.resources.length, requests.tiles.length]).toEqual(counts);
   }, 60_000);
 
