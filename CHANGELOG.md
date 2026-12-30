@@ -37,6 +37,8 @@ All notable changes to the Tangram layers packages are documented here.
   with the zoom, and two filters of the application (`DataFilterExtension` and
   `CollisionFilterExtension`). Before, they did not draw where a device has only 16
   vertex attributes.
+- Order the circles of all tiles of a `BasemapLayer` by `circle-sort-key`, as
+  MapLibre does. Before, the key ordered the circles within a tile only.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
 - Turn icons along lines with `icon-rotate` as MapLibre does when they face the

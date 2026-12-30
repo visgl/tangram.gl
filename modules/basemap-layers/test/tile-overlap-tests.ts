@@ -152,6 +152,13 @@ const LAYERS: Record<string, Record<string, any>> = {
     'source-layer': 'places',
     paint: {'circle-color': '#ff0000', 'circle-opacity': 0.4, 'circle-radius': 12}
   },
+  // One layer draws the circles of all tiles.
+  'a circle with a sort key': {
+    type: 'circle',
+    'source-layer': 'places',
+    layout: {'circle-sort-key': ['get', 'zoom']},
+    paint: {'circle-color': '#ff0000', 'circle-opacity': 0.4, 'circle-radius': 12}
+  },
   'an extrusion': {
     type: 'fill-extrusion',
     'source-layer': 'buildings',
@@ -298,10 +305,12 @@ export function defineTileOverlapTests(options: BackendPaintTestOptions): void {
     });
 
     test.skipIf(viewType === 'projected view').each([
-      ['north', '4/8/8'],
-      ['south', '4/8/9']
-    ])('a circle on the edge of two tiles draws once while the tile in the %s loads', async (_side, waiting) => {
-      const {image} = await draw(viewType, {...LAYERS['a circle'], 'source-layer': 'stations'}, {
+      ['a circle', 'north', '4/8/8'],
+      ['a circle', 'south', '4/8/9'],
+      ['a circle with a sort key', 'north', '4/8/8'],
+      ['a circle with a sort key', 'south', '4/8/9']
+    ])('%s on the edge of two tiles draws once while the tile in the %s loads', async (name, _side, waiting) => {
+      const {image} = await draw(viewType, {...LAYERS[name], 'source-layer': 'stations'}, {
         waiting: [waiting],
         drawn: [PARENT, ...FOUR_TILES.filter(name => name !== waiting)]
       });
@@ -316,9 +325,12 @@ export function defineTileOverlapTests(options: BackendPaintTestOptions): void {
       expect(countOtherColors(image, LEVEL_COLORS[5])).toBeLessThan(viewType === 'map' ? 20 : 1);
     });
 
-    test('a fill shows the highest of three zoom levels', async () => {
-      const layer = {...FILL, paint: {...FILL.paint, 'fill-color': ZOOM_COLOR}};
-      const {image} = await draw(viewType, layer, {
+    test.each(
+      ['a fill', 'a circle', 'a circle with a sort key'].filter(name => names.includes(name))
+    )('%s shows the highest of three zoom levels', async name => {
+      const {type, paint, ...layer} = LAYERS[name];
+      const style = {...layer, type, paint: {...paint, [`${type}-color`]: ZOOM_COLOR}};
+      const {image} = await draw(viewType, style, {
         views: [
           getViewState(CENTER, 3),
           // The center of tile 4/8/8

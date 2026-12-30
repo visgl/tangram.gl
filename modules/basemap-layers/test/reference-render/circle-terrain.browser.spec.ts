@@ -46,7 +46,7 @@ function getPoints(): any {
   };
 }
 
-function getCircleStyle(alignment: string, exaggeration: number): any {
+function getCircleStyle(alignment: string, exaggeration: number, layout: Record<string, unknown>): any {
   return {
     version: 8,
     sources: {
@@ -59,7 +59,7 @@ function getCircleStyle(alignment: string, exaggeration: number): any {
         maxzoom: 11,
         bounds: BOUNDS
       },
-      points: {type: 'geojson', data: getPoints()}
+      points: {type: 'geojson', data: {type: 'Feature', properties: {key: 1}, geometry: getPoints()}}
     },
     terrain: {source: 'dem', exaggeration},
     layers: [
@@ -68,6 +68,7 @@ function getCircleStyle(alignment: string, exaggeration: number): any {
         id: 'circles',
         type: 'circle',
         source: 'points',
+        layout,
         paint: {
           'circle-color': '#ffd34d',
           'circle-radius': 12,
@@ -112,17 +113,20 @@ function getMissingPart(circles: boolean[], others: boolean[]): number {
   return missing / count;
 }
 
+/** With a key from the data, one layer draws the circles of all tiles. */
+const SORT_KEY = {'circle-sort-key': ['get', 'key']};
+
 test.each([
   // Measured: no missing pixel. With the depth of the center for all pixels of a circle: 0.31 to 0.40.
-  {alignment: 'viewport', pitch: 50, bearing: 0, exaggeration: 0.3},
-  {alignment: 'map', pitch: 50, bearing: 0, exaggeration: 0.3},
-  {alignment: 'viewport', pitch: 60, bearing: 60, exaggeration: 0.5},
-  {alignment: 'map', pitch: 60, bearing: 60, exaggeration: 0.5},
-  {alignment: 'map', pitch: 0, bearing: 0, exaggeration: 0.3}
+  {alignment: 'viewport', pitch: 50, bearing: 0, exaggeration: 0.3, layout: {}},
+  {alignment: 'map', pitch: 50, bearing: 0, exaggeration: 0.3, layout: {}},
+  {alignment: 'viewport', pitch: 60, bearing: 60, exaggeration: 0.5, layout: {}},
+  {alignment: 'map', pitch: 60, bearing: 60, exaggeration: 0.5, layout: SORT_KEY},
+  {alignment: 'map', pitch: 0, bearing: 0, exaggeration: 0.3, layout: {}}
 ])(
   'the terrain does not hide a part of a visible circle: $alignment, pitch $pitch',
-  async ({alignment, pitch, bearing, exaggeration}) => {
-    const style = getCircleStyle(alignment, exaggeration);
+  async ({alignment, pitch, bearing, exaggeration, layout}) => {
+    const style = getCircleStyle(alignment, exaggeration, layout);
     // The same camera: deck.gl has the center of the view at sea level.
     const reference = await renderMapLibre(structuredClone(style), SCENE, {pitch, bearing, elevation: 0});
     const candidate = await renderBasemapLayer(structuredClone(style), SCENE, {}, {pitch, bearing});

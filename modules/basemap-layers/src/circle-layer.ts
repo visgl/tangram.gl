@@ -7,7 +7,16 @@
 // Copyright (c) vis.gl contributors
 
 import {LayerExtension, project} from '@deck.gl/core';
-import type {Accessor, DefaultProps, Layer, UpdateParameters, Viewport} from '@deck.gl/core';
+import type {
+  Accessor,
+  DefaultProps,
+  GetPickingInfoParams,
+  Layer,
+  PickingInfo,
+  UpdateParameters,
+  Viewport
+} from '@deck.gl/core';
+import {ClipExtension} from '@deck.gl/extensions';
 import {ScatterplotLayer, type ScatterplotLayerProps} from '@deck.gl/layers';
 import type {Model} from '@luma.gl/engine';
 import type {ShaderPlugin} from '@luma.gl/shaders';
@@ -20,10 +29,11 @@ import {
 import {createSquareGeometry} from './heatmap-layer';
 import {isGlobeViewport} from './is-globe-viewport';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
-import {sortFeaturesByKey} from './sort-key';
+import {getFeatureSortKey, sortFeaturesByKey} from './sort-key';
 import type {FeatureStateLookup} from './feature-state';
 import {getVerticesInTile} from './projected-tile-data';
-import {getStyleZoom} from './projected-viewport';
+import {MERCATOR_WORLD_SIZE, getStyleZoom, lngLatToMercatorWorld} from './projected-viewport';
+import type {TileCover} from './tile-covers';
 import {
   type PaintProperty,
   STYLE_ZOOM_STEP,
@@ -628,8 +638,20 @@ const CIRCLE_TERRAIN_PLUGINS = {
   objects: createCircleTerrainPlugin('1.0', '0.004')
 };
 
+/** The order of the circles of all tiles (see `mergeCircleSubLayers`). */
+type CircleSortProps = {
+  /** The `circle-sort-key` of a row, in the layer of a tile. Null when the key is not from the data. */
+  sortKey?: StyleAccessor<number> | null;
+  /** Returns the tile of a row, in a layer that draws the circles of more than one tile. */
+  getRowTile?: ((index: number) => CircleTile) | null;
+};
+
 /** The props that `ZoomPaintScatterplotLayer` adds to those of deck.gl's layer. */
-type CircleProps = CircleZoomPaintProps & CircleBlurProps & CircleGlobeProps & CircleTerrainProps;
+type CircleProps = CircleZoomPaintProps &
+  CircleBlurProps &
+  CircleGlobeProps &
+  CircleTerrainProps &
+  CircleSortProps;
 
 /** Draws circles with the edges of MapLibre GL JS, and with continuous paint when the style needs it. */
 class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleProps> {
@@ -643,7 +665,9 @@ class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleProps> {
     hasBlur: false,
     getBlur: {type: 'accessor', value: 0},
     followsGlobe: false,
-    hiddenOnTerrainBy: 'none'
+    hiddenOnTerrainBy: 'none',
+    sortKey: {type: 'object', value: null, optional: true, ignore: true},
+    getRowTile: {type: 'function', value: null, optional: true}
   };
 
   /** Adds the edge, blur, globe, terrain and paint plugins alongside all of the inherited extension shaders. */
@@ -758,6 +782,16 @@ class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleProps> {
       Math.hypot(...fillTranslate) * translateScale +
       Math.hypot(...getMaximum('instancePixelOffset'))
     );
+  }
+
+  /** Adds the tile of a circle that a layer for all tiles draws. The layer of a tile has it in its props. */
+  getPickingInfo(params: GetPickingInfoParams): PickingInfo {
+    const info: PickingInfo & {tile?: CircleTile} = super.getPickingInfo(params);
+    const {getRowTile} = this.props;
+    if (getRowTile && info.index >= 0) {
+      info.tile = getRowTile(info.index);
+    }
+    return info;
   }
 
   /** Evaluates layer-wide paint and composite factors for the viewport being drawn. */
@@ -1077,6 +1111,11 @@ function getPointFeatures(features: any[], tileFeatures: object): any[] {
   return points;
 }
 
+/** The position of a row of `getPointFeatures`. */
+function getCirclePosition(row: any): number[] {
+  return row.position ?? row.geometry.coordinates;
+}
+
 /** Whether `layer` draws the circles of one tile (see `createCircleSubLayer`). */
 export function isCircleSubLayer(layer: Layer): layer is ZoomPaintScatterplotLayer {
   return layer instanceof ZoomPaintScatterplotLayer;
@@ -1110,6 +1149,220 @@ function getPickableRows(rows: any[]): any[] {
   }
   pickableRowCache.set(rows, pickableRows);
   return pickableRows;
+}
+
+/** The tile of a circle. */
+type CircleTile = {index: {x: number; y: number; z: number}};
+
+/** The layer of the circles of a style layer in one tile (see `createCircleSubLayer`). */
+export type CircleSource = {tile: CircleTile; layer: Layer<any>};
+
+/** The circles of a style layer from more than one tile (see `mergeCircleSubLayers`). */
+export type MergedCircles = {
+  sources: CircleSource[];
+  /** The places of the tiles over those of a lower zoom level, as a text. */
+  coverKey: string;
+  /** The update trigger of the keys. */
+  keyTrigger: unknown;
+  circles: MergedCircle[];
+  layer: Layer<any>;
+};
+
+/** A circle of a merged layer: a row of the layer of a tile. */
+type MergedCircle = {
+  /** The place of the tile in `sources`. */
+  source: number;
+  /** The place of the row in the data of the tile. */
+  index: number;
+  row: any;
+  key: number;
+  position: number[];
+};
+
+/**
+ * The largest distance of a tile from the first tile of a merged layer, in pixels. On a map, the distance of
+ * the first tile from the center of the view has 32 bits: here it is exact to a sixteenth of a pixel.
+ */
+const MAX_TILE_DISTANCE = 2 ** 20;
+
+/**
+ * Whether the circles of `source` can be in a layer with those of `first` at a zoom. On a map where the two
+ * ends of the world meet, the tiles of one end are as far from those of the other as the world is wide.
+ */
+export function canMergeCircles(first: CircleSource, source: CircleSource, zoom: number): boolean {
+  const distance = source.layer.props.coordinateOrigin[0] - first.layer.props.coordinateOrigin[0];
+  return Math.abs(distance) * 2 ** zoom <= MAX_TILE_DISTANCE;
+}
+
+/**
+ * Whether the circles of `layer` draw in the order of a `circle-sort-key` from the data. A tile draws its
+ * circles when an application gives their positions, which can be parts of the tile.
+ */
+export function isSortedCircleLayer(layer: Layer<any>): boolean {
+  return (
+    isCircleSubLayer(layer) &&
+    Boolean(layer.props.sortKey) &&
+    (layer.props.getPosition as unknown) === getCirclePosition
+  );
+}
+
+/** Whether a prop is a column, such as an Arrow vector, with a value for each row. An array is one value. */
+function isColumn(value: unknown): boolean {
+  const isValue = Array.isArray(value) || ArrayBuffer.isView(value);
+  return typeof value === 'object' && value !== null && 'length' in value && !isValue;
+}
+
+/** The values of the accessors for the rows of a tile, by the name of the accessor. */
+const rowValueCache = new WeakMap<any[], Map<string, {trigger: unknown; values: any[]}>>();
+
+/** Evaluates an accessor for the rows of a tile, one time for each value of its update trigger. */
+function getRowValues(rows: any[], name: string, trigger: unknown, accessor: Function): any[] {
+  const cache = rowValueCache.get(rows) ?? new Map<string, {trigger: unknown; values: any[]}>();
+  rowValueCache.set(rows, cache);
+  let entry = cache.get(name);
+  if (!entry || entry.trigger !== trigger) {
+    entry = {
+      trigger,
+      values: rows.map((row, index) => accessor(row, {index, data: rows, target: []}))
+    };
+    cache.set(name, entry);
+  }
+  return entry.values;
+}
+
+/**
+ * The accessors of a merged layer. When a tile comes, deck.gl reads the values of all circles again. The
+ * accessors of `paint` are evaluated for the rows of the new tile only.
+ */
+function getMergedAccessors(
+  paint: Layer<any>,
+  sources: CircleSource[],
+  circles: MergedCircle[]
+): Record<string, unknown> {
+  const accessors: Record<string, unknown> = {};
+  const {updateTriggers} = paint.props;
+  for (const [name, trigger] of Object.entries(updateTriggers)) {
+    const accessor = paint.props[name];
+    // The style has a string for each accessor. An application can have other triggers, and one for `all`.
+    if (typeof accessor === 'function' && typeof trigger === 'string' && updateTriggers.all === undefined) {
+      let values: unknown[][] | null = null;
+      accessors[name] = (_: unknown, info: {index: number}) => {
+        values ??= sources.map(({layer}) => getRowValues(layer.props.data, name, trigger, accessor));
+        const {source, index} = circles[info.index];
+        return values[source][index];
+      };
+    }
+  }
+  return accessors;
+}
+
+/** The place of a circle in the world, as shares of its width from its northwest corner. */
+function getWorldShares(position: number[], {x, y, z}: CircleTile['index'], isLocal: boolean): number[] {
+  if (isLocal) {
+    return [(x + position[0]) / 2 ** z, (y + position[1]) / 2 ** z];
+  }
+  const [east, north] = lngLatToMercatorWorld(position);
+  // The rounding removes the errors of the conversion, so that the edges of the tiles are exact.
+  return [east, MERCATOR_WORLD_SIZE - north].map(
+    value => Math.round((value / MERCATOR_WORLD_SIZE) * 2 ** 40) / 2 ** 40
+  );
+}
+
+/** Whether a place is in a cover. As in a tile, the west and the north edge are a part of it. */
+function isInCover([x, y]: number[], {west, north, east, south}: TileCover): boolean {
+  // The last tiles have the edge of the world too.
+  return x >= west && (x < east || east === 1) && y >= north && (y < south || south === 1);
+}
+
+/**
+ * The circles of the tiles of `sources`, in the order of their keys. A tile can wait for its update at a new
+ * zoom step. So all keys are those of `sortKey`. The circles below a tile of a higher zoom level are left out.
+ */
+function sortCircles(
+  sources: CircleSource[],
+  sortKey: StyleAccessor<number>,
+  covers: readonly TileCover[]
+): MergedCircle[] {
+  // On a map, the positions are parts of a tile: those of all tiles become parts of the first one.
+  const isLocal = sources[0].layer.props.coordinateSystem === 'cartesian';
+  const origin = sources[0].tile.index;
+  const circles = sources.flatMap(({tile, layer}, source) => {
+    const {data} = layer.props;
+    const {x, y, z} = tile.index;
+    const scale = 2 ** (origin.z - z);
+    const tileCovers = covers.filter(({tileSize}) => tileSize < 1 / 2 ** z);
+    const keys = getRowValues(data, 'sortKey', sortKey.updateTrigger, sortKey.value as Function);
+    const tileCircles: MergedCircle[] = [];
+    data.forEach((row: any, index: number) => {
+      let position = getCirclePosition(row);
+      if (tileCovers.length > 0) {
+        const place = getWorldShares(position, tile.index, isLocal);
+        if (tileCovers.some(cover => isInCover(place, cover))) return;
+      }
+      if (isLocal) {
+        const [u, v, height = 0] = position;
+        // A circle in the buffer of a tile is a circle of its neighbor too.
+        if (!(u >= 0 && u < 1 && v >= 0 && v < 1)) return;
+        position = [(x + u) * scale - origin.x, (y + v) * scale - origin.y, height];
+      }
+      tileCircles.push({source, index, row, key: keys[index], position});
+    });
+    return tileCircles;
+  });
+  // `Array.prototype.sort` is stable.
+  return circles.sort((a, b) => a.key - b.key);
+}
+
+/**
+ * Joins the circles of a style layer in more than one tile in one layer, in the order of their
+ * `circle-sort-key`. MapLibre GL JS makes one draw call for each key in each tile, and sorts the draw
+ * calls of all tiles by their key. One sorted layer needs one draw call only. deck.gl builds its
+ * attributes again when a tile comes or goes.
+ *
+ * @param sources - The layers of the tiles, which are not drawn. Circles with the same key draw in the
+ * order of their tiles.
+ * @param paint - The layer that has the paint: that of the current zoom step.
+ * @param covers - The tiles that the view draws over those of a lower zoom level (see `TileCovers`).
+ * @param previous - The last result for this id. It is returned when nothing changed.
+ */
+export function mergeCircleSubLayers(
+  id: string,
+  sources: CircleSource[],
+  paint: Layer<any>,
+  covers: readonly TileCover[],
+  previous?: MergedCircles
+): MergedCircles {
+  const coverKey = covers
+    .map(({west, north, east, south, tileSize}) => [west, north, east, south, tileSize].join(' '))
+    .join();
+  const isSame = (isEqual: (a: CircleSource, b: CircleSource) => boolean) =>
+    previous?.coverKey === coverKey &&
+    previous.sources.length === sources.length &&
+    sources.every((source, index) => isEqual(source, previous.sources[index]));
+  if (previous && isSame((a, b) => a.layer === b.layer)) {
+    return previous;
+  }
+  const {sortKey} = paint.props;
+  // With the same rows and keys, deck.gl keeps the attributes that do not change with the paint.
+  const isSameData =
+    sortKey.updateTrigger === previous?.keyTrigger &&
+    isSame((a, b) => a.tile === b.tile && a.layer.props.data === b.layer.props.data);
+  const circles = previous && isSameData ? previous.circles : sortCircles(sources, sortKey, covers);
+  const {coordinateOrigin, modelMatrix} = sources[0].layer.props;
+  const layer = paint.clone({
+    ...getMergedAccessors(paint, sources, circles),
+    id,
+    data: previous && isSameData ? previous.layer.props.data : getPickableRows(circles.map(({row}) => row)),
+    getPosition: (_: unknown, {index}: {index: number}) => circles[index].position,
+    getRowTile: (index: number) => sources[circles[index].source].tile,
+    sortKey: null,
+    tile: null,
+    coordinateOrigin,
+    modelMatrix,
+    // The layer of a tile on a map does not draw the circles in the buffer of the tile.
+    extensions: paint.props.extensions.filter((extension: unknown) => !(extension instanceof ClipExtension))
+  } as any);
+  return {sources, coverKey, keyTrigger: sortKey.updateTrigger, circles, layer};
 }
 
 type GlobeTileBounds = {west: number; north: number; east: number; south: number};
@@ -1241,7 +1494,11 @@ export function createCircleSubLayer({
     ...baseProps,
     id,
     data: getPickableRows(sortFeaturesByKey(points, styleLayer, 'circle-sort-key', zoom)),
-    getPosition: d => d.position ?? d.geometry.coordinates,
+    // The columns of an application have the order of the rows of a tile.
+    sortKey: Object.values(styleProps ?? {}).some(isColumn)
+      ? null
+      : getFeatureSortKey(styleLayer, 'circle-sort-key', zoom),
+    getPosition: getCirclePosition,
     getRadius: radius.value,
     getLineWidth: lineWidth.value,
     getFillColor: fillColor.value,

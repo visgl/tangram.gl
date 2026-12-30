@@ -6,8 +6,28 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {getStyleAccessor} from './style-accessor';
+import {type StyleAccessor, getStyleAccessor} from './style-accessor';
 import type {ResolvedBasemapStyleLayer as BasemapStyleLayer} from './style-resolver';
+
+type SortKeyName = 'circle-sort-key' | 'fill-sort-key' | 'line-sort-key';
+
+/** The accessor of the sort key of a feature, which is 0 without a number. */
+function getSortKeyAccessor(styleLayer: BasemapStyleLayer, propertyName: SortKeyName, zoom: number) {
+  return getStyleAccessor(styleLayer, [propertyName], zoom, ([key]) => Number(key) || 0);
+}
+
+/** The accessor of the sort key of a feature, or null when the key is not from the data. */
+export function getFeatureSortKey(
+  styleLayer: BasemapStyleLayer,
+  propertyName: SortKeyName,
+  zoom: number
+): StyleAccessor<number> | null {
+  if (styleLayer.layout?.[propertyName] === undefined) {
+    return null;
+  }
+  const accessor = getSortKeyAccessor(styleLayer, propertyName, zoom);
+  return typeof accessor.value === 'function' ? accessor : null;
+}
 
 /** The latest sorted features per tile content and style layer. */
 const sortedFeatureCache = new WeakMap<
@@ -26,14 +46,14 @@ const sortedFeatureCache = new WeakMap<
 export function sortFeaturesByKey(
   features: any[],
   styleLayer: BasemapStyleLayer,
-  propertyName: 'circle-sort-key' | 'fill-sort-key' | 'line-sort-key',
+  propertyName: SortKeyName,
   zoom: number
 ): any[] {
   const sortKey = styleLayer.layout?.[propertyName];
   if (sortKey === undefined) {
     return features;
   }
-  const accessor = getStyleAccessor(styleLayer, [propertyName], zoom, ([key]) => Number(key) || 0);
+  const accessor = getSortKeyAccessor(styleLayer, propertyName, zoom);
   const {value} = accessor;
   const key = [
     propertyName,
