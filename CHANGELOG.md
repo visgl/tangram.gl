@@ -56,6 +56,10 @@ All notable changes to the Tangram layers packages are documented here.
   webpack applications. Before, the page stopped with
   "`__filename is not defined`". The workers of `@tangram.gl/basemap-layers`
   failed for the same reason, and the main thread did their work.
+- Draw translucent buildings of `BasemapLayer` as MapLibre does, on WebGL and
+  WebGPU. With a `fill-extrusion-opacity` below 1, only the closest surface
+  draws. Before, the walls and buildings behind a building showed through it,
+  and the buildings were less transparent than the style says.
 - Fix fully transparent fills on a globe. `BasemapLayer` drew them as opaque
   black areas, for example the water of the Carto Positron style.
 - Draw the lines and fills of `BasemapLayer` on a globe only inside the edges of

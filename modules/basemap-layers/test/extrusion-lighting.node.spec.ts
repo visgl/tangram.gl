@@ -20,6 +20,7 @@ import {BasemapLayer} from '../src/basemap-layer.ts';
 import {MVTLabelLayer} from '../src/mvt-label-layer.ts';
 import {LabelTextLayer} from '../src/label-text-layer.ts';
 import {WebMercatorViewport} from '@deck.gl/core';
+import {SolidPolygonLayer} from '@deck.gl/layers';
 
 const SOURCES = {
   tiles: {
@@ -243,6 +244,16 @@ describe("extrusionLighting: 'deck'", () => {
     expect(filter(fill, 'shadow')).toBe(false);
     expect(filter(fill, 'draw')).toBe(true);
     expect(filter(extrusion, 'shadow')).toBe(true);
+    // Buildings that the style fades out leave no shadow behind.
+    const paint = {'fill-extrusion-opacity': 0};
+    for (const extrusionLighting of ['deck', 'style']) {
+      const transparent = renderExtrusion({paint}, 15.6, {extrusionLighting});
+      expect(filter(transparent, 'shadow'), extrusionLighting).toBe(false);
+    }
+    // The app's own layers keep theirs, as deck.gl draws them.
+    const appLayer = new SolidPolygonLayer({id: 'app', opacity: 0});
+    const basemap = new BasemapLayer({id: 'basemap', style: {version: 8, sources: {}, layers: []}});
+    expect(basemap.filterSubLayer({layer: appLayer, renderPass: 'shadow'} as any)).toBe(true);
   });
 });
 

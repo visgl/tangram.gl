@@ -289,10 +289,15 @@ Approximations:
 `fill-extrusion-color`, `fill-extrusion-height` and `fill-extrusion-base` are evaluated per
 feature; heights are in meters. The walls rise from the base, which is clamped to the height, so
 a feature with a base draws as a block raised off the ground. `fill-extrusion-opacity` applies to
-the whole layer, and the alpha of `fill-extrusion-color` is ignored, as in MapLibre. Extrusions are
-depth-tested against each other, and flat layers are depth-tested against them without writing
-depth, so flat layers keep drawing in style order but do not paint over a building from another
-tile. In a flat view, the roofs draw.
+the whole layer, and the alpha of `fill-extrusion-color` is ignored, as in MapLibre. With an opacity
+below 1, only the closest surface draws: the walls and buildings behind a building do not show
+through it. `fill-extrusion-pattern` draws a sprite image on the roofs and the walls. The style's
+`light` and `fill-extrusion-vertical-gradient` shade the extrusions, or deck.gl lights with
+`extrusionLighting: 'deck'`.
+
+Extrusions are depth-tested against each other, and flat layers are depth-tested against them
+without writing depth, so flat layers keep drawing in style order but do not paint over a building
+from another tile. In a flat view, the roofs draw.
 
 `line-dasharray` dashes lines with deck.gl's `PathStyleExtension`. Lengths are in line widths, as
 in MapLibre, and the pattern runs continuously along each line. Zoom-dependent patterns are
@@ -303,11 +308,6 @@ As in MapLibre, no outline is drawn when `fill-antialias` is `false`.
 
 Approximations:
 
-- Extrusions are lit by deck.gl's default lighting, not the style's `light`, and
-  `fill-extrusion-vertical-gradient` is not applied. `fill-extrusion-pattern` is not supported.
-- `fill-extrusion-opacity` scales each surface's opacity. MapLibre composites the layer as a
-  whole, so with an opacity below 1 MapLibre hides the walls behind a building, which deck.gl can
-  show.
 - On WebGL, dash patterns have up to 32 dashes and share an atlas of 4,096 distinct patterns
   per loaded module. Longer patterns, new patterns beyond the atlas limit and WebGPU patterns
   draw one dash and one gap per period with the same total dash and gap lengths.

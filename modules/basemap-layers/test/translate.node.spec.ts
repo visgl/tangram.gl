@@ -137,6 +137,7 @@ describe('fill-extrusion-translate', () => {
     );
     expect(layer.props.extruded).toBe(true);
     expect(layer.props.extensions.map((ext: object) => ext.constructor.name)).toEqual([
+      'ExtrusionDepthExtension',
       'FillExtrusionLightingExtension',
       'FillTranslateExtension'
     ]);

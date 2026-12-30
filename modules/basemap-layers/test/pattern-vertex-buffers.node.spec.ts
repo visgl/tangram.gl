@@ -128,8 +128,8 @@ describe('the vertex inputs of a pattern leave room for a filter of the applicat
       type: 'fill-extrusion',
       paint: {'fill-extrusion-pattern': 'dots', 'fill-extrusion-height': ['get', 'height']},
       filter: {filterSize: 1, fp64: true},
-      // The roof and two kinds of sides, for the depth and for the color
-      count: 6
+      // The roof and two kinds of sides, which draw the depth and then the color
+      count: 3
     }
   ] as const)('of a $type', ({count, filter, ...styleLayer}) => {
     for (const deviceType of ['webgpu', 'webgl'] as const) {

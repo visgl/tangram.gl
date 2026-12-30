@@ -171,7 +171,8 @@ describe('fill-extrusion', () => {
     );
 
     expect(sublayer.props.getFillColor).toEqual([255, 0, 0, 255]);
-    expect(sublayer.props.opacity).toBeCloseTo(0.3, 6);
+    // deck.gl draws with `opacity ** (1 / 2.2)`: 0.6 of what it draws for an opacity of 0.5.
+    expect(sublayer.props.opacity ** (1 / 2.2)).toBeCloseTo(0.6 * 0.5 ** (1 / 2.2), 6);
   });
 
   test('evaluates a zoom-dependent fill-extrusion-opacity at the zoom step', () => {
@@ -185,7 +186,7 @@ describe('fill-extrusion', () => {
       15.6
     );
     // Evaluated at 15.5.
-    expect(sublayer.props.opacity).toBeCloseTo(0.5, 6);
+    expect(sublayer.props.opacity ** (1 / 2.2)).toBeCloseTo(0.5, 6);
   });
 
   test('raises the walls from fill-extrusion-base to fill-extrusion-height', () => {

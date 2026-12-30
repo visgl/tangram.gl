@@ -4,6 +4,7 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {describe, expect, test} from 'vitest';
+import {ExtrusionDepthExtension, shouldDrawDepthFirst} from '../src/extrusion-depth-extension';
 import {FillExtrusionLightingExtension} from '../src/fill-extrusion-lighting-extension';
 import {
   FILL_EXTRUSION_PATTERN_HEIGHT_SCALE,
@@ -95,13 +96,14 @@ function extensionTypes(layer: any): unknown[] {
 
 describe('fill-extrusion-pattern', () => {
   test('draws the image from the sprite on the roofs and walls, shaded by the light', () => {
-    const [, layer] = renderExtrusions({
+    const [layer] = renderExtrusions({
       'fill-extrusion-pattern': 'bricks',
       'fill-extrusion-color': '#ff0000',
       'fill-extrusion-opacity': 0.5
     });
     // The pattern comes before the light, which shades it in the fragment stage on WebGPU.
     expect(extensionTypes(layer)).toEqual([
+      ExtrusionDepthExtension,
       FillPatternExtension,
       FillExtrusionLightingExtension,
       FillExtrusionPatternExtension
@@ -114,11 +116,11 @@ describe('fill-extrusion-pattern', () => {
     expect(layer.props.getFillPattern).toBe('bricks');
     // The image replaces fill-extrusion-color; the opacity is the layer's, as for solid colors.
     expect(layer.props.getFillColor).toEqual([255, 255, 255, 255]);
-    expect(layer.props.opacity).toBe(0.5);
+    expect(layer.props.opacity ** (1 / 2.2)).toBeCloseTo(0.5, 6);
   });
 
   test('the pattern is one CSS pixel per image pixel at the integer zoom', () => {
-    const [, layer] = renderExtrusions({'fill-extrusion-pattern': 'bricks'}, [building()], {
+    const [layer] = renderExtrusions({'fill-extrusion-pattern': 'bricks'}, [building()], {
       zoom: 15.6
     });
     expect(layer.props.getFillPatternScale).toBe(2 ** -15 / 2);
@@ -132,7 +134,7 @@ describe('fill-extrusion-pattern', () => {
   });
 
   test('a data-driven pattern finds the image of a building above the ground', () => {
-    const [, layer] = renderExtrusions(
+    const [layer] = renderExtrusions(
       {'fill-extrusion-pattern': ['get', 'kind'], 'fill-extrusion-base': 5},
       [building({kind: 'bricks'})]
     );
@@ -150,22 +152,20 @@ describe('fill-extrusion-pattern', () => {
       }
     };
     const pattern = ['step', ['zoom'], 'tiles', 15, ['get', 'kind'], 16, 'tiles'];
-    const [depth, layer] = renderExtrusions(
+    const [{props}] = renderExtrusions(
       {'fill-extrusion-pattern': pattern, 'fill-extrusion-base': 5},
       [building(properties)]
     );
     const readsOfGroups = reads;
     expect(readsOfGroups).toBeGreaterThan(0);
-    for (const {props} of [depth, layer]) {
-      const [raised] = props.data;
-      expect(raised.geometry.coordinates[0][0]).toEqual([0, 0, 5]);
-      expect(props.getFillPattern(raised)).toBe('bricks');
-      // The images have different pixel ratios, so the scale is an accessor too.
-      expect(props.getFillPatternScale(raised)).toBe(2 ** -15 / 2);
-      for (const name of ['getFillPatternFadeIn', 'getFillPatternFadeOut']) {
-        if (typeof props[name] === 'function') {
-          expect(props[name](raised)).toBe('tiles');
-        }
+    const [raised] = props.data;
+    expect(raised.geometry.coordinates[0][0]).toEqual([0, 0, 5]);
+    expect(props.getFillPattern(raised)).toBe('bricks');
+    // The images have different pixel ratios, so the scale is an accessor too.
+    expect(props.getFillPatternScale(raised)).toBe(2 ** -15 / 2);
+    for (const name of ['getFillPatternFadeIn', 'getFillPatternFadeOut']) {
+      if (typeof props[name] === 'function') {
+        expect(props[name](raised)).toBe('tiles');
       }
     }
     expect(reads).toBe(readsOfGroups);
@@ -197,7 +197,7 @@ describe('fill-extrusion-pattern', () => {
         data: features,
         tile: {index: {x: 0, y: 0, z: 15}}
       });
-      return [sublayers].flat(2).filter(Boolean)[1];
+      return [sublayers].flat(2).filter(Boolean)[0];
     };
     const first = render();
     expect(first.props.getFillPattern(first.props.data[0])).toBe('bricks');
@@ -219,29 +219,30 @@ describe('fill-extrusion-pattern', () => {
       building({pattern: 'tiles'})
     ];
     const layers = renderExtrusions({'fill-extrusion-pattern': ['get', 'pattern']}, features);
-    // First the depth of every sprite's buildings, then their colors.
     expect(layers.map(layer => layer.id)).toEqual([
-      'test-tile-"building"-pattern-0-depth',
-      'test-tile-"building"-pattern-1-depth',
       'test-tile-"building"-pattern-0',
       'test-tile-"building"-pattern-1'
     ]);
-    expect(layers[2].props.data).toEqual([features[0], features[3]]);
-    expect(layers[3].props.data).toEqual([features[1]]);
+    expect(layers[0].props.data).toEqual([features[0], features[3]]);
+    expect(layers[1].props.data).toEqual([features[1]]);
+    // One building can hide another one with an image of another sprite.
+    expect(layers.map(layer => layer.props.extrusionGroup)).toEqual(['building', 'building']);
   });
 
-  test('draws the depth of all patterned extrusions before their colors, as MapLibre does', () => {
-    const [depth, drawn] = renderExtrusions({'fill-extrusion-pattern': 'bricks'});
-    expect(depth.id).toBe(`${drawn.id}-depth`);
-    // Only depth, before the drawn sublayers of the style layer in every tile.
-    expect(depth.props.parameters.colorMask).toBe(0);
-    expect(depth.props.pickable).toBe(false);
-    expect(depth.props.styleLayerIndex).toBe((drawn.props.styleLayerIndex ?? 0) - 0.5);
-    expect(drawn.props.parameters.colorMask).toBeUndefined();
-    expect(drawn.props.parameters.depthCompare).toBe('less-equal');
-    // The same vertex shader, so that both passes compute the same depth.
-    expect(depth.props.extensions).toEqual(drawn.props.extensions);
-    expect(depth.props.data).toBe(drawn.props.data);
+  test('a pattern and an opacity below 1 color only the closest surface, as in MapLibre', () => {
+    const draw = (paint: Record<string, unknown>, props = {}) => {
+      const layer = renderExtrusions(paint)[0].clone(props);
+      return {depthFirst: shouldDrawDepthFirst(layer), cullMode: layer.props.parameters.cullMode};
+    };
+    const closestSurface = {depthFirst: true, cullMode: 'back'};
+    expect(draw({'fill-extrusion-pattern': 'bricks'})).toEqual(closestSurface);
+    expect(draw({'fill-extrusion-opacity': 0.9})).toEqual(closestSurface);
+    // The depth test alone gives the closest surface of opaque extrusions.
+    expect(draw({})).toEqual({depthFirst: false, cullMode: 'none'});
+    // An application can set the opacity of the sublayers with `getStyleLayerProps`.
+    expect(draw({}, {opacity: 0.5}).depthFirst).toBe(true);
+    // The id of a style layer can be an empty string.
+    expect(draw({'fill-extrusion-opacity': 0.9}, {extrusionGroup: ''}).depthFirst).toBe(true);
   });
 
   test('a patterned extrusion has an id of its own, also with one sprite', () => {
@@ -258,8 +259,18 @@ describe('fill-extrusion-pattern', () => {
 
   test('an extrusion without a pattern keeps its color and extensions', () => {
     const [layer] = renderExtrusions({'fill-extrusion-color': '#ff0000'});
-    expect(extensionTypes(layer)).toEqual([FillExtrusionLightingExtension]);
+    expect(extensionTypes(layer)).toEqual([
+      ExtrusionDepthExtension,
+      FillExtrusionLightingExtension
+    ]);
     expect(layer.props.getFillColor).toEqual([255, 0, 0, 255]);
+  });
+
+  test('a changed opacity keeps the extensions, so deck.gl keeps the attributes', () => {
+    const [opaque] = renderExtrusions({});
+    const [translucent] = renderExtrusions({'fill-extrusion-opacity': 0.5});
+    expect(translucent.id).toBe(opaque.id);
+    expect(translucent.props.extensions).toEqual(opaque.props.extensions);
   });
 });
 
@@ -338,20 +349,11 @@ describe('FillExtrusionPatternExtension', () => {
 });
 
 describe("fill-extrusion-pattern with extrusionLighting: 'deck'", () => {
-  test('keeps the style light, which shades the pattern, and only the drawn pass casts', () => {
-    const sublayers = renderExtrusions({'fill-extrusion-pattern': 'bricks'}, [building()], {
+  test('keeps the style light, which shades the pattern, and casts shadows', () => {
+    const [layer] = renderExtrusions({'fill-extrusion-pattern': 'bricks'}, [building()], {
       extrusionLighting: 'deck'
     });
-    const depth = sublayers.filter(layer => layer.id.endsWith('-depth'));
-    const drawn = sublayers.filter(layer => !layer.id.endsWith('-depth'));
-    expect(depth.length).toBeGreaterThan(0);
-    expect(drawn.length).toBeGreaterThan(0);
-    for (const layer of drawn) {
-      expect(extensionTypes(layer)).toContain(FillExtrusionLightingExtension);
-      expect(layer.props.shadowEnabled).toBe(true);
-    }
-    for (const layer of depth) {
-      expect(layer.props.shadowEnabled).toBe(false);
-    }
+    expect(extensionTypes(layer)).toContain(FillExtrusionLightingExtension);
+    expect(layer.props.shadowEnabled).toBe(true);
   });
 });
