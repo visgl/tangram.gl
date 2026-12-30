@@ -1201,11 +1201,12 @@ function getRasterColorAdjustments(paint: Record<string, any>): RasterColorAdjus
 export const VECTOR_TILE_ZOOM_OFFSET = -0.5;
 
 /**
- * The tile pyramid range of a source. `TileLayer` draws nothing at a view zoom below its `minZoom`,
- * unless it has an `extent`. On a globe, the view zoom goes below 0 near the poles: `GlobeView`
- * lowers the zoom with the latitude, so that the globe keeps its size on screen (zoom 0 at the
- * equator is zoom -2 at latitude 76). A source whose pyramid starts at zoom 0 draws its zoom 0
- * tiles at any lower zoom, as in MapLibre; the extent, the whole pyramid, selects them.
+ * The tile pyramid range of a source. A view whose tiles would have a zoom below `minZoom` has no
+ * tiles, unless there is an `extent`. (With `minZoom` 0, deck.gl also draws the root tile on a globe
+ * without one.) On a globe, the view zoom goes below 0 near the poles: `GlobeView` lowers the zoom
+ * with the latitude, so that the globe keeps its size on screen (zoom 0 at the equator is zoom -2 at
+ * latitude 76). A source whose pyramid starts at zoom 0 draws its zoom 0 tiles at any lower zoom, as
+ * in MapLibre; the extent, the whole pyramid, selects them.
  */
 export function getTilePyramidProps(source: BasemapSource): {
   minZoom: number;

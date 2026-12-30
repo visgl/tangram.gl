@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {beforeAll, beforeEach, describe, expect, test, vi} from 'vitest';
-import {_CustomProjectionViewport as CustomProjectionViewport} from '@deck.gl/core';
+import {_CustomProjectionViewport as CustomProjectionViewport, WebMercatorViewport} from '@deck.gl/core';
 import {projectionEngine} from '@math.gl/geospatial/projection';
 import {getProjectedTileIndices} from '../src/projected-tile-selection';
 import {basemapTilesetAdapter, ProjectedTileset2D} from '../src/projected-tileset';
@@ -40,6 +40,32 @@ describe('the source minZoom reaches the projected tile selection', () => {
   test('the basemap tileset adapter passes its minZoom to getProjectedTileIndices', () => {
     basemapTilesetAdapter.getTileIndices({tileSize: 512, minZoom: 3, maxZoom: 14, extent: null, viewState: viewport});
     expect(getReceivedMinZooms()).toEqual([3]);
+  });
+});
+
+describe('the minZoom is a zoom of tiles', () => {
+  // The zoom of the tiles is rounded, as in MapLibre GL JS.
+  test.each([
+    {tileSize: 256, firstZoom: 4.5},
+    {tileSize: 512, firstZoom: 5.5},
+    {tileSize: 1024, firstZoom: 6.5}
+  ])('a map has tiles of $tileSize pixels from zoom $firstZoom', ({tileSize, firstZoom}) => {
+    const tileset = new ProjectedTileset2D({getTileData: () => null, tileSize, minZoom: 6, maxZoom: 14});
+    const getTileZooms = (zoom: number) => {
+      tileset.update(new WebMercatorViewport({width: 512, height: 512, longitude: 9, latitude: 47, zoom}));
+      return new Set(tileset.selectedTiles!.map(({index}) => index.z));
+    };
+    expect(getTileZooms(firstZoom - 0.01)).toEqual(new Set());
+    expect(getTileZooms(firstZoom)).toEqual(new Set([6]));
+    expect(getTileZooms(firstZoom + 1)).toEqual(new Set([7]));
+    tileset.finalize();
+  });
+
+  test('a TileLayer gets no limit for the zoom of the view', () => {
+    const tileset = new ProjectedTileset2D({getTileData: () => null, tileSize: 256, minZoom: 6, maxZoom: 14});
+    expect(tileset.minZoom).toBe(6);
+    expect(tileset.unroundedMinZoom).toBeUndefined();
+    tileset.finalize();
   });
 });
 

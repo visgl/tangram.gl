@@ -97,12 +97,26 @@ export const demAdapter = basemapTilesetAdapter;
  * A deck.gl `Tileset2D` that also selects Web Mercator tiles in a projected view, and the tiles that `Tileset2D`
  * leaves out on a globe. Pass it to a `TileLayer` as `TilesetClass`. In other views it selects as `Tileset2D`
  * does. With a `tileBounds` option (see `getSourceTileBounds`), the tiles outside the bounds are not selected.
+ *
+ * Its `minZoom` is a zoom of tiles, as the `minzoom` of a source is in MapLibre GL JS. With
+ * `Tileset2D`, a `TileLayer` also compares it with the zoom of the view: at zoom 5, it draws no
+ * tiles of zoom 6, unless it has an `extent`.
  */
 export class ProjectedTileset2D<DataT = any, ViewStateT = Viewport> extends Tileset2D<
   DataT,
   ViewStateT
 > {
   private selectionViewport: Viewport | null = null;
+
+  /**
+   * The zoom of the view below which a `TileLayer` draws nothing. Here, there is no such zoom,
+   * because `getTileIndices` compares the `minZoom` with the zoom of the tiles. A view at zoom 5
+   * draws the tiles of 256 pixels of zoom 6. In a projected view, the zoom of the view also has
+   * another scale than that of a Web Mercator map.
+   */
+  get unroundedMinZoom(): undefined {
+    return undefined;
+  }
 
   getTileIndices(
     options: Parameters<Tileset2D<DataT, ViewStateT>['getTileIndices']>[0]

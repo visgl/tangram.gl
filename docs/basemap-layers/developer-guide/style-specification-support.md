@@ -100,7 +100,7 @@ These properties of `vector`, `raster` and `raster-dem` sources apply as in MapL
 | --------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `scheme`              | Supported | `"tms"` counts tile rows from the south: `{y}` in a tile URL is `2^z - y - 1`. `"xyz"`, the default, counts them from the north.                                                                                                                 |
 | `bounds`              | Supported | Tiles outside `[west, south, east, north]` are not requested or drawn. The bounds are clamped to the world. As in MapLibre GL JS, bounds across the antimeridian (`west` greater than `east`) are not supported: they keep no tiles past zoom 0. |
-| `minzoom` / `maxzoom` | Supported | No tiles are requested below `minzoom`. Past `maxzoom`, the `maxzoom` tiles are scaled up.                                                                                                                                                       |
+| `minzoom` / `maxzoom` | Supported | Zooms of tiles: a view at zoom 4.5 draws `raster` tiles of 256 pixels from `minzoom: 6`. Past `maxzoom`, the `maxzoom` tiles are scaled up. A globe or a pitch over 60 degrees can request tiles below `minzoom` far from the camera.            |
 
 ## Expressions and filters
 

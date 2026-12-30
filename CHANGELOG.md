@@ -325,6 +325,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the outline of a `BasemapLayer` fill on the same pixels as MapLibre GL JS.
   Before, some pixels of an outline were one pixel away, for example the green dots
   at the edges of parks at low zooms.
+- Draw a `raster` source of a `BasemapLayer` from the zoom at which its tiles have
+  the `minzoom` of the source, as MapLibre does. Before, nothing drew until the
+  view had that zoom: on a map, 1.5 zooms too late for tiles of 256 pixels.
 - Move features on a globe as far as MapLibre GL JS does for the properties
   `fill-translate`, `line-translate`, `fill-extrusion-translate`,
   `text-translate` and `icon-translate` of `BasemapLayer`, and keep them on the
