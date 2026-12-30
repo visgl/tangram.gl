@@ -7,12 +7,14 @@ import type {PathStyleExtensionProps} from '@deck.gl/extensions';
 import type {ShaderPlugin} from '@luma.gl/shaders';
 import {isPathLayer, LinePathStyleExtension} from './line-path-style-extension';
 import type {PackedPathAttribute} from './line-path-style-extension';
-import {BEVEL_LIMIT, MIN_TURN_COSINE, ROUND_LIMIT} from './line-segment-position';
+import {BEVEL_LIMIT, MIN_TURN_COSINE} from './line-segment-position';
 import {projectPointsWGSL} from './line-style-wgsl';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
-/** The value of `lineOffset_turn` at a round end. The other values are at most 1. */
-const ROUND_END = 2;
+/** The value of `lineOffset_turn` at a round join: this and the cosine of half the turn. */
+const ROUND_JOIN = 2;
+/** The value of `lineOffset_turn` at a round end. The other values are at most 3. */
+const ROUND_END = 4;
 /** The cosine of half the sharpest turn that has a bevel or a round join. */
 const MIN_JOIN_COSINE = 1 / BEVEL_LIMIT;
 /** The least cosine of half a turn: a line that turns back divides by it. */
@@ -25,7 +27,7 @@ out vec2 lineOffset_gapAndBlur;
 
 /** The tangent of half the turn between two segments, positive to the left, and lineOffset_turn. */
 vec2 lineOffset_getTurn(
-  vec2 before, vec2 after, bool isCap, bool isRoundCap, bool isRoundJoin, float miterLimit
+  vec2 before, vec2 after, bool isCap, bool isRoundCap, float jointType, float miterLimit
 ) {
   if (isCap) {
     return vec2(0.0, isRoundCap ? ${ROUND_END}.0 : 0.0);
@@ -36,13 +38,16 @@ vec2 lineOffset_getTurn(
   float cosine = max(1.0 + dot(a, b), 0.0);
   float slope = cosine > ${MIN_TURN_COSINE} ? sine / cosine : 0.0;
   float halfTurnCosine = max(sqrt(0.5 * cosine), ${MIN_HALF_TURN_COSINE});
-  if (1.0 / halfTurnCosine <= (isRoundJoin ? ${ROUND_LIMIT} : miterLimit)) {
+  float miter = 1.0 / halfTurnCosine;
+  bool isRound = jointType > 0.5 && miter >= jointType;
+  if (!isRound && miter <= miterLimit) {
     return vec2(slope, 0.0);
   }
-  if (isRoundJoin && halfTurnCosine < ${MIN_JOIN_COSINE}) {
+  if (isRound && halfTurnCosine < ${MIN_JOIN_COSINE}) {
     return vec2(slope, ${ROUND_END}.0);
   }
-  return vec2(slope, sine > 0.0 ? -halfTurnCosine : halfTurnCosine);
+  float turn = isRound ? ${ROUND_JOIN}.0 + halfTurnCosine : halfTurnCosine;
+  return vec2(slope, sine > 0.0 ? -turn : turn);
 }
 `;
 
@@ -74,12 +79,13 @@ const VS_MAIN = /* glsl */ `
       isPoint || instanceTypes == 1.0 || instanceTypes == 3.0 || length(before) == 0.0;
     bool endCap = isPoint || instanceTypes == 2.0 || instanceTypes == 3.0 || length(after) == 0.0;
     bool isRoundCap = path.capType > 0.5;
-    bool isRoundJoin = path.jointType > 0.5;
     float miterLimit = path.miterLimit + 1.0;
     vec2 startTurn = lineOffset_getTurn(
-      before, segment, startCap, isRoundCap, isRoundJoin, miterLimit
+      before, segment, startCap, isRoundCap, path.jointType, miterLimit
     );
-    vec2 endTurn = lineOffset_getTurn(segment, after, endCap, isRoundCap, isRoundJoin, miterLimit);
+    vec2 endTurn = lineOffset_getTurn(
+      segment, after, endCap, isRoundCap, path.jointType, miterLimit
+    );
     lineOffset_beyond = vec2(-vPathPosition.y, vPathPosition.y - vPathLength) -
       2.0 * instanceOffsets * vec2(startTurn.x, endTurn.x);
     lineOffset_turn = vec2(startTurn.y, endTurn.y);
@@ -108,14 +114,15 @@ float lineOffset_fade;
  * position p is from the corner of the line, to the left and past the end of the segment, in half
  * widths. Where both joins of a short segment reach a fragment, the one whose edge is nearer counts.
  */
-vec4 lineOffset_getJoin(vec4 across, vec2 p, float turn, mat2 gradients, bool isRound) {
-  float cosine = abs(turn);
+vec4 lineOffset_getJoin(vec4 across, vec2 p, float turn, mat2 gradients) {
+  bool isRound = abs(turn) > ${ROUND_JOIN}.0;
+  float cosine = isRound ? abs(turn) - ${ROUND_JOIN}.0 : abs(turn);
   if (cosine < ${MIN_JOIN_COSINE} || cosine > 1.0) {
     return across;
   }
   float side = sign(turn);
   // From the inner corner of the join to the outer one.
-  vec2 outward = vec2(turn, sqrt(1.0 - cosine * cosine));
+  vec2 outward = vec2(side * cosine, sqrt(1.0 - cosine * cosine));
   float bevel = 1.0 - 2.0 * (cosine - dot(outward, p)) / (cosine + 1.0 / cosine);
   if (bevel <= max(side * p.x, across.w)) {
     return across;
@@ -146,7 +153,7 @@ float lineOffset_getFlipBevel(vec2 p, float turn, mat2 gradients) {
 }
 
 /** Sets lineOffset_across and lineOffset_fade: x is the position across the straight stroke. */
-void lineOffset_update(float x, bool isRoundJoin) {
+void lineOffset_update(float x) {
   vec2 gradient = vec2(dFdx(x), dFdy(x));
   vec2 startGradient = vec2(dFdx(lineOffset_beyond.x), dFdy(lineOffset_beyond.x));
   vec2 endGradient = vec2(dFdx(lineOffset_beyond.y), dFdy(lineOffset_beyond.y));
@@ -157,15 +164,15 @@ void lineOffset_update(float x, bool isRoundJoin) {
   vec2 fromStart = scale * vec2(x, lineOffset_beyond.x);
   vec2 fromEnd = scale * vec2(x, lineOffset_beyond.y);
   vec4 across = vec4(fromStart.x, gradient, -1e6);
-  across = lineOffset_getJoin(across, fromStart, lineOffset_turn.x, startGradients, isRoundJoin);
-  across = lineOffset_getJoin(across, fromEnd, lineOffset_turn.y, endGradients, isRoundJoin);
+  across = lineOffset_getJoin(across, fromStart, lineOffset_turn.x, startGradients);
+  across = lineOffset_getJoin(across, fromEnd, lineOffset_turn.y, endGradients);
   lineOffset_across = across.x;
   // A round end is a half circle around the corner of the line.
-  if (lineOffset_turn.x > 1.5 && fromStart.y > 0.0) {
+  if (lineOffset_turn.x > ${ROUND_END - 0.5} && fromStart.y > 0.0) {
     float radius = length(fromStart);
     across = vec4(radius, startGradients * (fromStart / radius), 0.0);
   }
-  if (lineOffset_turn.y > 1.5 && fromEnd.y > 0.0) {
+  if (lineOffset_turn.y > ${ROUND_END - 0.5} && fromEnd.y > 0.0) {
     float radius = length(fromEnd);
     across = vec4(radius, endGradients * (fromEnd / radius), 0.0);
   }
@@ -202,9 +209,9 @@ void lineOffset_update(float x, bool isRoundJoin) {
  *   the segment, in half widths. It is linear, and so it interpolates exactly.
  * - `lineOffset_turn`: what the join at the start and at the end does to the stroke. 0 is a miter, a
  *   butt cap or a square cap. `ROUND_END` is a half circle around the corner: a round cap, or a round
- *   join after a turn of more than 120 degrees. Another value is the cosine of half the turn, with
- *   the sign of the outer side of the join in `vPathPosition.x`. It is a bevel or a round join from
- *   `MIN_JOIN_COSINE` on, and a "flip bevel" below it.
+ *   join after a turn of more than 120 degrees. Another value has the sign of the outer side of the
+ *   join in `vPathPosition.x`. It is the cosine of half the turn, for a bevel from `MIN_JOIN_COSINE`
+ *   on, and for a "flip bevel" below it. For a round join, it is that and `ROUND_JOIN`.
  * - `lineOffset_gapAndBlur`: the width of the gap in widths of the stroke, and the blur in device
  *   pixels.
  *
@@ -220,7 +227,7 @@ const LINE_OFFSET_PLUGIN = createShaderInjectionPlugin({
     // After PathStyleExtension maps the coordinates of the wide stroke to the line.
     'vs:#main-end': {order: 1, injection: VS_MAIN},
     // Before any fragment of the quad is discarded.
-    'fs:#main-start': 'lineOffset_update(vPathPosition.x, path.jointType > 0.5);',
+    'fs:#main-start': 'lineOffset_update(vPathPosition.x);',
     'fs:#main-end': /* glsl */ `
   if (lineOffset_fade <= 0.0) {
     discard;
@@ -248,30 +255,33 @@ fn lineOffset_getTurn(before: vec2<f32>, after: vec2<f32>, isCap: bool) -> vec2<
   let cosine = max(1.0 + dot(a, b), 0.0);
   let slope = select(0.0, sine / max(cosine, ${MIN_TURN_COSINE}), cosine > ${MIN_TURN_COSINE});
   let halfTurnCosine = max(sqrt(0.5 * cosine), ${MIN_HALF_TURN_COSINE});
-  let isRoundJoin = path.jointType > 0.5;
-  if (1.0 / halfTurnCosine <= select(path.miterLimit + 1.0, ${ROUND_LIMIT}, isRoundJoin)) {
+  let miter = 1.0 / halfTurnCosine;
+  let isRound = path.jointType > 0.5 && miter >= path.jointType;
+  if (!isRound && miter <= path.miterLimit + 1.0) {
     return vec2<f32>(slope, 0.0);
   }
-  if (isRoundJoin && halfTurnCosine < ${MIN_JOIN_COSINE}) {
+  if (isRound && halfTurnCosine < ${MIN_JOIN_COSINE}) {
     return vec2<f32>(slope, ${ROUND_END}.0);
   }
-  return vec2<f32>(slope, select(halfTurnCosine, -halfTurnCosine, sine > 0.0));
+  let turn = select(halfTurnCosine, ${ROUND_JOIN}.0 + halfTurnCosine, isRound);
+  return vec2<f32>(slope, select(turn, -turn, sine > 0.0));
 }
 
 fn lineOffset_getJoin(
   across: vec4<f32>, p: vec2<f32>, turn: f32, gradients: mat2x2<f32>
 ) -> vec4<f32> {
-  let cosine = abs(turn);
+  let isRound = abs(turn) > ${ROUND_JOIN}.0;
+  let cosine = select(abs(turn), abs(turn) - ${ROUND_JOIN}.0, isRound);
   if (cosine < ${MIN_JOIN_COSINE} || cosine > 1.0) {
     return across;
   }
   let side = sign(turn);
-  let outward = vec2<f32>(turn, sqrt(1.0 - cosine * cosine));
+  let outward = vec2<f32>(side * cosine, sqrt(1.0 - cosine * cosine));
   let bevel = 1.0 - 2.0 * (cosine - dot(outward, p)) / (cosine + 1.0 / cosine);
   if (bevel <= max(side * p.x, across.w)) {
     return across;
   }
-  if (path.jointType <= 0.5) {
+  if (!isRound) {
     return vec4<f32>(side * bevel, gradients * outward, bevel);
   }
   let inner = -outward / cosine;
@@ -307,11 +317,11 @@ fn lineOffset_update(x: f32) {
   across = lineOffset_getJoin(across, fromStart, lineOffset_turn.x, startGradients);
   across = lineOffset_getJoin(across, fromEnd, lineOffset_turn.y, endGradients);
   lineOffset_across = across.x;
-  if (lineOffset_turn.x > 1.5 && fromStart.y > 0.0) {
+  if (lineOffset_turn.x > ${ROUND_END - 0.5} && fromStart.y > 0.0) {
     let radius = length(fromStart);
     across = vec4<f32>(radius, startGradients * (fromStart / radius), 0.0);
   }
-  if (lineOffset_turn.y > 1.5 && fromEnd.y > 0.0) {
+  if (lineOffset_turn.y > ${ROUND_END - 0.5} && fromEnd.y > 0.0) {
     let radius = length(fromEnd);
     across = vec4<f32>(radius, endGradients * (fromEnd / radius), 0.0);
   }
@@ -419,10 +429,13 @@ const OFFSET_WITH_GAP_AND_BLUR: PackedPathAttribute = {
  * `getOffset` gives three values for each path: the offset and the gap in widths of the stroke, and
  * the blur in pixels (see `getLineOffset`). They share one vertex attribute, as a line with an offset,
  * dashes and a gradient has no other one left. The layer must have `antialiasing`, and must not also
- * have `LineBlurExtension`.
+ * have `LineBlurExtension`. A round join of a shorter miter than its round limit is that miter (see
+ * `getPathShapeProps`).
  */
 export class LineOffsetExtension extends LinePathStyleExtension {
   static extensionName = 'LineOffsetExtension';
+  /** deck.gl compares `jointRounded` as a boolean: with the limit, it sees a change of the limit. */
+  static defaultProps = {...LinePathStyleExtension.defaultProps, lineRoundLimit: 0};
 
   /** The offset carries the gap and the blur of its path. */
   getPackedAttributes(): PackedPathAttribute[] {

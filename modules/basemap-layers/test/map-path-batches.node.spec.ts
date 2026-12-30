@@ -8,6 +8,7 @@ import type {Layer} from '@deck.gl/core';
 import {expect, test} from 'vitest';
 import {GeoJsonLayer} from '@deck.gl/layers';
 import {ClipExtension} from '@deck.gl/extensions';
+import {LineRoundLimitExtension} from '../src/line-round-limit-extension';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 import {isSameProps} from '../src/globe-layers';
 import {MAX_FILL_RINGS, getFillRings} from '../src/fill-rings';
@@ -98,6 +99,28 @@ test('Styles stay separate and incompatible paint and excess tiles keep their or
   const tiles = Array.from({length: 9}, (_,i) => makeTile(i));
   expect(batches.collect(tiles, shown, isSameProps)).toEqual(tiles);
   expect(getPathDraw(tiles[0])).toBeUndefined();
+});
+
+test('Lines with a round limit share a draw, which keeps the limit', () => {
+  const batches = new MapPathBatches();
+  const round = {
+    extensions: [...extensions, new LineRoundLimitExtension()],
+    lineJointRounded: 1.05,
+    lineRoundLimit: 1.05
+  };
+  const a = makeTile(1, 'road', false, round), b = makeTile(2, 'road', false, round);
+  // The sublayers of another line shape have another id (see `getLineShapeKey`).
+  const c = makeTile(3, 'road-1.5', false, {...round, lineJointRounded: 1.5, lineRoundLimit: 1.5});
+  const list = batches.collect([a, b, c], () => true, isSameProps);
+  expect(list).toHaveLength(2);
+  expect(getPathDraw(a)).toBe(list[0]);
+  expect(getPathDraw(b)).toBe(list[0]);
+  expect((list[0].props as any).lineJointRounded).toBe(1.05);
+  expect(
+    list[0].props.extensions.some(extension => extension instanceof LineRoundLimitExtension)
+  ).toBe(true);
+  expect(getPathDraw(c)).toBe(list[1]);
+  expect((list[1].props as any).lineJointRounded).toBe(1.5);
 });
 
 test('A replacement changes only the vacant range and leaves the old pick owner available', () => {

@@ -162,6 +162,35 @@ const CASES: LineCase[] = [
     control: {layout: {'line-join': 'miter', 'line-miter-limit': 2}},
     maxDisagreement: 0.015,
     minControlDisagreement: 0.2
+  },
+  {
+    // The miter is 1.77 half widths long: below the round limit, MapLibre draws a miter.
+    name: 'a round join below line-round-limit is a miter',
+    lines: IN_LIMIT,
+    width: 40,
+    style: {layout: {'line-join': 'round', 'line-round-limit': 1.9}},
+    control: {layout: {'line-join': 'round', 'line-round-limit': 1.05}},
+    maxDisagreement: 0.015,
+    minControlDisagreement: 0.03
+  },
+  {
+    name: 'a round join above line-round-limit stays round',
+    lines: IN_LIMIT,
+    width: 40,
+    style: {layout: {'line-join': 'round', 'line-round-limit': 1.5}},
+    control: {layout: {'line-join': 'miter'}},
+    maxDisagreement: 0.015,
+    minControlDisagreement: 0.03
+  },
+  {
+    // The miter is 2.64 half widths long: below the round limit, but above line-miter-limit.
+    name: 'a round join below line-round-limit and above line-miter-limit is a bevel',
+    lines: OVER_LIMIT,
+    width: 30,
+    style: {layout: {'line-join': 'round', 'line-round-limit': 3}},
+    control: {layout: {'line-join': 'round', 'line-round-limit': 1.05}},
+    maxDisagreement: 0.02,
+    minControlDisagreement: 0.03
   }
 ];
 

@@ -18,15 +18,16 @@ export function hasPathOffset(layer: Layer): boolean {
 /** How far a fragment is past the cut of a bevel or a flip bevel (see `JOINT_CUT`). */
 const JOINT_CUT_WGSL = /* wgsl */ `
 fn lineShape_cut(a: vec2<f32>, b: vec2<f32>, delta: vec2<f32>, cap: bool) -> f32 {
-  if (cap || path.jointType > 0.5 || length(a) == 0.0 || length(b) == 0.0) {
+  if (cap || length(a) == 0.0 || length(b) == 0.0) {
     return -1.0;
   }
   let first = normalize(a);
   let second = normalize(b);
   let sine = sqrt(max(0.5 + 0.5 * dot(first, second), 0.0));
   let miter = 1.0 / max(sine, 0.001);
+  let isRound = path.jointType > 0.5 && miter >= path.jointType;
   let outward = first - second;
-  if (miter <= path.miterLimit + 1.0 || length(outward) == 0.0) {
+  if (isRound || miter <= path.miterLimit + 1.0 || length(outward) == 0.0) {
     return -1.0;
   }
   return dot(delta, normalize(outward)) - select(sine, 0.0, miter > 2.0);
@@ -39,7 +40,8 @@ fn lineShape_cut(a: vec2<f32>, b: vec2<f32>, delta: vec2<f32>, cap: bool) -> f32
  *
  * A GPU compiler inlines each projection call, and each copy makes the first visit slower: on Metal
  * a street line pipeline needs 1.4 s with ten copies. A loop needs one copy, but the compiler
- * unrolls a loop with a constant limit. The joint type is 0 or 1, but the compiler cannot know this.
+ * unrolls a loop with a constant limit. The joint type is not negative, but the compiler cannot know
+ * this.
  */
 export function projectPointsWGSL(name: string): string {
   return /* wgsl */ `fn ${name}(p: Attributes, count: u32) -> array<vec3<f32>, 4> {
@@ -68,13 +70,9 @@ export function getLineShapeWGSL(offset: boolean): ShaderPlugin {
     module: {
       name: 'lineShape',
       source: /* wgsl */ `
-struct LineShapeUniforms { squareCap: f32 };
-@group(0) @binding(auto) var<uniform> lineShape: LineShapeUniforms;
-
 ${JOINT_CUT_WGSL}
 ${projectPointsWGSL('lineShape_projectPoints')}
-`,
-      uniformTypes: {squareCap: 'f32'}
+`
     },
     interStageVariables: offset ? {} : {lineShape_distance: {type: 'vec2<f32>'}},
     injections: {
@@ -102,7 +100,7 @@ ${projectPointsWGSL('lineShape_projectPoints')}
     var local = mat3x3<f32>(1,0,0,0,1,0,0,0,1);
     if (rotation.needsRotation) { local = rotation.transform; }
     let segment = ((end - start) * local).xy;
-    if (lineShape.squareCap > 0.5 && length(segment) > 0.0 && select(first, last, atEnd)) {
+    if (path.capType < 0.0 && length(segment) > 0.0 && select(first, last, atEnd)) {
       var reach = width;
 #ifdef PATH_STYLE_OFFSET
       reach /= abs(instanceOffsets * 2.0) + 1.0;

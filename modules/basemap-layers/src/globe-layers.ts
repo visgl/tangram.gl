@@ -106,7 +106,12 @@ import {
 } from './line-gradient-extension';
 import {LineOffsetExtension} from './line-offset-extension';
 import {LinePatternExtension} from './line-pattern-extension';
-import {LineShapeExtension, MAX_LINE_SHAPE_MITER_RATIO} from './line-shape-extension';
+import {LineRoundLimitExtension} from './line-round-limit-extension';
+import {
+  getPathShapeProps,
+  LineShapeExtension,
+  MAX_LINE_SHAPE_MITER_RATIO
+} from './line-shape-extension';
 import {
   HillshadeTileLayer,
   createSharedDemTileset,
@@ -501,6 +506,7 @@ const OFFSET_EXTENSION = new LineOffsetExtension({offset: true});
 const LINE_SHAPE_EXTENSION = new LineShapeExtension();
 /** Cuts a tile at its edges on a globe, shared for the same reason. */
 const GLOBE_TILE_CLIP_EXTENSION = new GlobeTileClipExtension();
+const LINE_ROUND_LIMIT_EXTENSION = new LineRoundLimitExtension();
 /** `line-blur`, shared for the same reason: by layer, and per feature. */
 const LINE_BLUR_EXTENSION = new LineBlurExtension();
 const LINE_BLUR_PER_FEATURE_EXTENSION = new LineBlurExtension({perFeature: true});
@@ -4105,31 +4111,53 @@ export function getLineOffset(
     : [0, 0, blur];
 }
 
-/** deck.gl path props for a line's `line-cap`, `line-join` and `line-miter-limit`. */
+/**
+ * A line's `line-cap`, `line-join`, `line-miter-limit` and `line-round-limit`. `getPathShapeProps`
+ * gives deck.gl's path props for it.
+ */
 export type LineShape = {
   lineCapRounded: boolean;
-  /** Whether WebGL extends the flat cap past each path endpoint. */
+  /** Whether the flat cap extends past each path endpoint. */
   lineCapSquare: boolean;
   lineJointRounded: boolean;
   lineMiterLimit: number;
+  /**
+   * For a round join, `line-round-limit`: a join whose miter is shorter, in half widths, is a
+   * miter. 0 for other joins, and for a limit that no miter is below.
+   */
+  lineRoundLimit: number;
 };
 
 /**
- * Converts `line-cap`, `line-join` and `line-miter-limit` into deck.gl path props.
+ * The largest round limit. The shaders of an offset line measure a miter of at most 100 half widths,
+ * and a line that turns back must stay round.
+ */
+const MAX_LINE_ROUND_LIMIT = 64;
+
+/**
+ * Converts `line-cap`, `line-join`, `line-miter-limit` and `line-round-limit` into the shape of a
+ * line.
  *
  * LineShapeExtension extends square caps and bevels corners that exceed the miter limit.
  * deck.gl expresses that limit as `miterLimit + 1` half widths. MapLibre uses a limit of
- * 1.05 half widths for an explicit bevel, retaining the miter at shallow turns.
+ * 1.05 half widths for an explicit bevel, retaining the miter at shallow turns. A round join
+ * below `line-round-limit` is a miter in MapLibre, with the miter limit of the line.
  */
-export function getLineShape([cap, join, miterLimit]: unknown[]): LineShape {
+export function getLineShape([cap, join, miterLimit, roundLimit]: unknown[]): LineShape {
   const lineJoin = join ?? getStylePropertyDefault('line-join');
   const limit = Number(miterLimit ?? getStylePropertyDefault('line-miter-limit'));
-  const deckMiterLimit = lineJoin === 'miter' && Number.isFinite(limit) ? Math.max(0, limit - 1) : 0;
+  const round = Number(roundLimit ?? getStylePropertyDefault('line-round-limit'));
+  // A miter is one half width or longer.
+  const lineRoundLimit =
+    lineJoin === 'round' && round > 1 ? Math.min(round, MAX_LINE_ROUND_LIMIT) : 0;
+  const hasMiters = lineJoin === 'miter' || lineRoundLimit > 0;
+  const deckMiterLimit = hasMiters && Number.isFinite(limit) ? Math.max(0, limit - 1) : 0;
   return {
     lineCapRounded: (cap ?? getStylePropertyDefault('line-cap')) === 'round',
     lineCapSquare: cap === 'square',
     lineJointRounded: lineJoin === 'round',
-    lineMiterLimit: lineJoin === 'bevel' ? 0.05 : deckMiterLimit
+    lineMiterLimit: lineJoin === 'bevel' ? 0.05 : deckMiterLimit,
+    lineRoundLimit
   };
 }
 
@@ -4203,7 +4231,7 @@ function createLineSubLayers({
 function getLineShapeAccessor(styleLayer: BasemapStyleLayer, zoom: number) {
   return getStyleAccessor(
     styleLayer,
-    ['line-cap', 'line-join', 'line-miter-limit'],
+    ['line-cap', 'line-join', 'line-miter-limit', 'line-round-limit'],
     zoom,
     getLineShape
   );
@@ -4272,6 +4300,7 @@ function getLineShapeGroups(
     styleLayer.layout?.['line-cap'],
     styleLayer.layout?.['line-join'],
     styleLayer.layout?.['line-miter-limit'],
+    styleLayer.layout?.['line-round-limit'],
     lineShape.updateTrigger
   ];
   let byStyleLayer = lineShapeGroupCache.get(features);
@@ -4819,11 +4848,22 @@ function getLineShapeKey({
   lineCapRounded,
   lineCapSquare,
   lineJointRounded,
-  lineMiterLimit
+  lineMiterLimit,
+  lineRoundLimit
 }: LineShape): string {
   // Keep the existing sublayer ID suffixes for butt and round caps.
   const cap = lineCapSquare ? 'square' : lineCapRounded;
-  return `${cap}-${lineJointRounded}-${lineMiterLimit}`;
+  if (!lineJointRounded) {
+    return `${cap}-false-${lineMiterLimit}`;
+  }
+  // The shader reads the round limit as a 32-bit float: limits that are equal there share a key.
+  const roundLimit = Math.fround(lineRoundLimit);
+  // Keep the suffixes of round joins too, which have the default round limit and miter limit.
+  const isDefaultRound =
+    roundLimit === Math.fround(Number(getStylePropertyDefault('line-round-limit'))) &&
+    lineMiterLimit === Number(getStylePropertyDefault('line-miter-limit')) - 1;
+  // Without a round limit, the limit is 0 and so is the miter limit.
+  return isDefaultRound ? `${cap}-true-0` : `${cap}-true-${lineMiterLimit}-${roundLimit}`;
 }
 
 /** Whether features include polygons and lines, per tile content and style layer. */
@@ -5117,10 +5157,14 @@ function createGeometrySubLayer({
   const translatesLine = !isFill && hasLineTranslate;
   // LineOffsetExtension draws the joins of an offset line. The default miter limit is reachable, so
   // sharp turns of other lines still need the shape shader to change the join to a flip bevel.
+  // A round join whose miter is shorter than `line-round-limit` is that miter. The shape shader bevels
+  // it when it is longer than the miter limit, which only a round limit above that limit allows.
+  const hasRoundLimit = Boolean(fadesLines && lineShape?.lineRoundLimit && !lineOffset);
   const needsLineShape =
     fadesLines && lineShape &&
     (lineShape.lineCapSquare ||
-      (!lineOffset && !lineShape.lineJointRounded && lineShape.lineMiterLimit + 1 < MAX_LINE_SHAPE_MITER_RATIO));
+      (!lineOffset && !lineShape.lineJointRounded && lineShape.lineMiterLimit + 1 < MAX_LINE_SHAPE_MITER_RATIO) ||
+      (hasRoundLimit && lineShape.lineRoundLimit > lineShape.lineMiterLimit + 1));
   const geometryExtensions =
     lineDash || lineOffset || fadesLines || zoomPaint || translatesLine
       ? [
@@ -5137,6 +5181,7 @@ function createGeometrySubLayer({
               ]
             : []),
           ...(needsLineShape ? [LINE_SHAPE_EXTENSION] : []),
+          ...(hasRoundLimit ? [LINE_ROUND_LIMIT_EXTENSION] : []),
           ...(lineGradient ? [LINE_GRADIENT_EXTENSION] : []),
           ...(linePattern ? [LINE_PATTERN_EXTENSION] : []),
           ...(translatesLine ? [FILL_TRANSLATE_EXTENSION] : [])
@@ -5276,6 +5321,7 @@ function createGeometrySubLayer({
     lineCapRounded: false,
     lineJointRounded: false,
     ...lineShape,
+    ...(lineShape ? getPathShapeProps(lineShape) : {}),
     getPointRadius: 0,
     pointRadiusMinPixels: 0,
     parameters: getTileParameters(mode, depthTested)
