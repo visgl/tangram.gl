@@ -41,10 +41,13 @@ export type Render = {
   problems: string[];
   /**
    * Milliseconds until the render was complete. For `BasemapLayer`, both its draws and the font
-   * atlases built between them (see `renderBasemapLayer`).
+   * atlases built between them, or its only draw with `hasOneDraw` (see `renderBasemapLayer`).
    */
   duration: number;
-  /** `BasemapLayer` only: milliseconds of its first draw alone, from empty font atlases. */
+  /**
+   * `BasemapLayer` only: milliseconds of its first draw alone, from empty font atlases. Not set for a
+   * render with `hasOneDraw`.
+   */
   firstDrawDuration?: number;
   /** `BasemapLayer` only: primitive layers and model draws of the frame read back. */
   layers?: number;
@@ -79,6 +82,11 @@ export type RenderOptions = {
 
 /** Options of a `BasemapLayer` render. */
 export type BasemapLayerRenderOptions = RenderOptions & {
+  /**
+   * Whether to draw the scene one time, for a style without text: the second draw only gives the
+   * font atlases a fixed order. The render fails if a layer has a font atlas. Default false.
+   */
+  hasOneDraw?: boolean;
   /** Whether the view shows copies of the world, as MapLibre GL JS does. Default false. */
   repeat?: boolean;
   /**
@@ -323,17 +331,25 @@ function resetFontAtlases(atlases: FontAtlas[] = []): Set<object> {
  * Renders a scene with `BasemapLayer` in a deck.gl `MapView` and reads back the drawn labels. The
  * scene is drawn twice: once to learn the characters of each font, and once, read back, from font
  * atlases holding those characters in a fixed order (see `resetFontAtlases`), so that the pixels
- * do not depend on the order the tiles loaded nor on the scenes drawn before.
+ * do not depend on the order the tiles loaded nor on the scenes drawn before. With `hasOneDraw`, a
+ * scene without text is drawn once.
  */
 export async function renderBasemapLayer(
   style: any,
   scene: ReferenceScene,
   layerProps: Record<string, unknown> = {},
-  options: BasemapLayerRenderOptions = {},
+  {hasOneDraw = false, ...options}: BasemapLayerRenderOptions = {},
   draw = drawBasemapLayer
 ): Promise<Render> {
   const start = performance.now();
   resetFontAtlases();
+  if (hasOneDraw) {
+    const {fontAtlases, ...render} = await draw(style, scene, layerProps, options);
+    if (render.labels.length > 0 || fontAtlases.length > 0) {
+      throw new Error('BasemapLayer drew text in a render with `hasOneDraw`: it needs two draws');
+    }
+    return {...render, unsortedFontAtlases: [], duration: performance.now() - start};
+  }
   sharedGlyphStores = new Map();
   let first: BasemapLayerDraw;
   let prebuilt: Set<object>;

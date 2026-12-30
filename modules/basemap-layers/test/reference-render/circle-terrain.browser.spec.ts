@@ -129,7 +129,9 @@ test.each([
     const style = getCircleStyle(alignment, exaggeration, layout);
     // The same camera: deck.gl has the center of the view at sea level.
     const reference = await renderMapLibre(structuredClone(style), SCENE, {pitch, bearing, elevation: 0});
-    const candidate = await renderBasemapLayer(structuredClone(style), SCENE, {}, {pitch, bearing});
+    // The style has no text.
+    const options = {pitch, bearing, hasOneDraw: true};
+    const candidate = await renderBasemapLayer(structuredClone(style), SCENE, {}, options);
     const [expected, actual] = [reference, candidate].map(({pixels}) => getCircles(pixels));
     const measured = {
       pixels: expected.filter(Boolean).length,

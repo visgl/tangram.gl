@@ -139,10 +139,12 @@ describe('fill-extrusion-pattern', () => {
     const style = getBuildingStyle(await loadReferenceStyle(SCENE.style), paint);
     const options = {pitch: PITCH, bearing};
     const reference = await renderMapLibre(structuredClone(style), SCENE, options);
-    const candidate = await renderBasemapLayer(structuredClone(style), SCENE, {}, options);
+    // The style has no text.
+    const basemapOptions = {...options, hasOneDraw: true};
+    const candidate = await renderBasemapLayer(structuredClone(style), SCENE, {}, basemapOptions);
     const plainStyle = structuredClone(style);
     delete plainStyle.layers[1].paint['fill-extrusion-pattern'];
-    const plain = await renderBasemapLayer(plainStyle, SCENE, {}, options);
+    const plain = await renderBasemapLayer(plainStyle, SCENE, {}, basemapOptions);
     // A pitched view reaches past the recorded tiles toward the horizon: both renderers draw
     // without them.
     const problems = candidate.problems.filter(problem => !problem.startsWith('Missing fixture'));

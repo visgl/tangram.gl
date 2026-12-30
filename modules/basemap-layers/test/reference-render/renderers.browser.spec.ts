@@ -59,6 +59,53 @@ describe('renderBasemapLayer', () => {
     ]);
   });
 
+  test('draws a scene without text one time with `hasOneDraw`', async () => {
+    const options: unknown[] = [];
+    const draw = async (...args: unknown[]): Promise<BasemapLayerDraw> => {
+      options.push(args[3]);
+      return {
+        pixels: new Uint8ClampedArray([1, 2, 3, 4]),
+        labels: [],
+        requests: [],
+        problems: ['problem'],
+        duration: 0,
+        fontAtlases: []
+      };
+    };
+    const render = await renderBasemapLayer(
+      {},
+      DEFAULT_SCENES[0],
+      {},
+      {pitch: 45, hasOneDraw: true},
+      draw
+    );
+    expect(options).toEqual([{pitch: 45}]);
+    expect([...render.pixels]).toEqual([1, 2, 3, 4]);
+    expect(render.problems).toEqual(['problem']);
+    expect(render.firstDrawDuration).toBeUndefined();
+  });
+
+  test('fails when a render with `hasOneDraw` draws text', async () => {
+    const draw = async (): Promise<BasemapLayerDraw> => ({
+      pixels: new Uint8ClampedArray(0),
+      labels: [],
+      requests: [],
+      problems: [],
+      duration: 0,
+      fontAtlases: [
+        {
+          key: 'font',
+          manager: {props: {}, setProps: () => {}, atlas: {}},
+          characters: new Set(['P']),
+          atlases: new Set([{}])
+        }
+      ]
+    });
+    await expect(
+      renderBasemapLayer({}, DEFAULT_SCENES[0], {}, {hasOneDraw: true}, draw)
+    ).rejects.toThrow('it needs two draws');
+  });
+
   test.each([
     'first',
     'second'
