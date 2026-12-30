@@ -41,11 +41,11 @@ const LIMIT_ROWS: Row[] = [
   ...SHAPE_ROWS,
   {path: SHORT_SEGMENT, lines: [MITER, LIMITED], paint: {}}
 ];
-/** A dash of 3 pixels ends 1.1 pixels before the corner. The gap after it is 7 pixels long. */
+/** The gap of 14 pixels starts 9 pixels before the corner and ends 5 pixels after it. */
 const DASHED_ROW: Row = {
   path: CORNER,
   lines: [LIMITED],
-  paint: {'line-dasharray': [3 / (2 * RADIUS), 7 / (2 * RADIUS)]}
+  paint: {'line-dasharray': [5 / (2 * RADIUS), 14 / (2 * RADIUS)]}
 };
 /** The width and the height of the part of the frame that a line has. */
 const CELL_SIZE = SIZE / 4;

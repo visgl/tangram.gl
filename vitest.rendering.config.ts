@@ -50,6 +50,7 @@ export default getVitestConfig({
           'modules/basemap-layers/test/zoom-paint.browser.spec.ts',
           'modules/basemap-layers/test/heatmap-views.browser.spec.ts',
           'modules/basemap-layers/test/pattern-crossfade.browser.spec.ts',
+          'modules/basemap-layers/test/line-dash-corners.browser.spec.ts',
           'modules/basemap-layers/test/line-dash-crossfade.browser.spec.ts',
           'modules/basemap-layers/test/label-text-layer.browser.spec.ts',
           'modules/basemap-layers/test/line-label-keep-upright.browser.spec.ts',

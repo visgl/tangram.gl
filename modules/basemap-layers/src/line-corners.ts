@@ -14,8 +14,11 @@ const SHARP_CORNER_PIXELS = 15;
  * makes pixels inside the line transparent.
  */
 const REACH_MARGIN = 4;
-/** MapLibre adds no vertices to a tile that is drawn at more than this times its size. */
-const MAX_OVERSCALING = 16;
+/**
+ * In a tile that is drawn at more than 2 to this power times its size, MapLibre adds the vertices at the corner
+ * itself.
+ */
+const MAX_OVERZOOM = 4;
 const TILE_PIXELS = 512;
 
 /** A row of a path sublayer of `GeoJsonLayer`, with the feature that it draws. */
@@ -31,14 +34,22 @@ export type CornerOptions = {
 };
 
 /**
+ * How far from a sharp corner a line gets its vertices, in pixels at the integer zoom, or 0 where it
+ * gets none.
+ */
+export function getCornerPixels(tileZoom: number, zoom: number): number {
+  return Math.floor(zoom) - tileZoom > MAX_OVERZOOM ? 0 : SHARP_CORNER_PIXELS;
+}
+
+/**
  * The size of a pixel at the integer zoom in the units of a tile's paths: tile widths, or degrees
  * of longitude. It is 0 where a line gets no vertices near its corners.
  */
 export function getPathPixelSize(tileZoom: number, zoom: number, isGeographic: boolean): number {
-  const overscaling = 2 ** Math.max(Math.floor(zoom) - tileZoom, 0);
-  if (overscaling > MAX_OVERSCALING) {
+  if (getCornerPixels(tileZoom, zoom) === 0) {
     return 0;
   }
+  const overscaling = 2 ** Math.max(Math.floor(zoom) - tileZoom, 0);
   return (isGeographic ? 360 / 2 ** tileZoom : 1) / (TILE_PIXELS * overscaling);
 }
 

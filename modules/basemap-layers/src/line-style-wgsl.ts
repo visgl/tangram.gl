@@ -192,12 +192,13 @@ export const createLineDashWGSL = (rowLength: number, maxRows: number): ShaderPl
   name: 'lineDash',
   module: {
     name: 'lineDash',
-    uniformTypes: {scale: 'f32', fromScale: 'f32', share: 'f32'},
+    uniformTypes: {scale: 'f32', fromScale: 'f32', share: 'f32', cornerPixels: 'f32'},
     source: /* wgsl */ `
 struct LineDashUniforms {
   scale: f32,
   fromScale: f32,
   share: f32,
+  cornerPixels: f32,
 };
 @group(0) @binding(auto) var<uniform> lineDash: LineDashUniforms;
 @group(0) @binding(auto) var<storage, read> lineDash_patterns: array<vec4<f32>>;
@@ -253,8 +254,11 @@ fn lineDash_getDepth(pattern: vec3<f32>, period: f32, across: f32, isRound: bool
 }
 
 fn lineDash_update(across: f32) {
-  let along = lineDash_segment.y * clamp(lineDash_along, 0.0, 1.0);
-  let pixelSize = max(length(vec2<f32>(dpdx(along), dpdy(along))), 1e-4);
+  let along =
+    lineDash_segment.y * lineSegment_getAlong(lineDash_point, lineDash_joins, lineDash_corners);
+  let pixelSize = max(
+    lineDash_segment.y * length(vec2<f32>(dpdx(lineDash_point.y), dpdy(lineDash_point.y))), 1e-4
+  );
   let isRound = path.capType > 0.5;
   let capLength = select(0.0, 2.0 * sqrt(max(1.0 - across * across, 0.0)), isRound);
   let row = i32(lineDash_segment.z);
@@ -298,13 +302,18 @@ fn lineDash_update(across: f32) {
   vertexInputs: {instanceLineDashes: 'vec4<f32>'},
   interStageVariables: {
     lineDash_segment: {type: 'vec4<f32>', interpolation: 'flat'},
-    // The position between the start and the end of the segment. At a join, other extensions change
-    // `vPathPosition.y` after this.
-    lineDash_along: {type: 'f32'}
+    // Not from `vPathPosition`: at a join, other extensions change it.
+    lineDash_point: {type: 'vec2<f32>'},
+    lineDash_joins: {type: 'vec4<f32>', interpolation: 'flat'},
+    lineDash_corners: {type: 'vec2<f32>', interpolation: 'flat'}
   },
   injections: {
     'wgsl:vs:DECKGL_PATH_STYLE_COORDINATES': /* wgsl */ `
-  lineDash_along = (*pathPosition).y / max(*pathLength, 1e-6);
+  lineDash_point = lineSegment_point;
+  lineDash_joins = lineSegment_joins *
+    select(vec4<f32>(1.0), vec4<f32>(!lineSegment_isSharp.xxyy), lineDash.cornerPixels == 0.0);
+  lineDash_corners =
+    lineSegment_getCorners(lineDash.cornerPixels / max(instanceLineDashes.y * lineDash.scale, 1e-6));
   if (instanceLineDashes.z > 0.0) {
     lineDash_segment = vec4<f32>(
       instanceLineDashes.xy * lineDash.scale / instanceLineDashes.z, instanceLineDashes.w,

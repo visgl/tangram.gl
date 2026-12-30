@@ -311,8 +311,9 @@ describe('the joins and caps of offset lines', () => {
       );
     };
     expect(getInk(1)).toBeLessThan(0.05);
-    // The last dash, 5 pixels before the vertex: the offset line is 12 pixels longer.
-    expect(getInk(Math.round(17 * Math.SQRT1_2))).toBeGreaterThan(0.9);
+    // As in MapLibre, the last 15 pixels of the segment stretch over the 12 pixels that the offset line is
+    // longer. So the last dash is from 3 to 14 pixels before the corner.
+    expect(getInk(Math.round(9 * Math.SQRT1_2))).toBeGreaterThan(0.9);
   });
 
   test('the center of an offset round cap has the full color', async () => {

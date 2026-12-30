@@ -334,6 +334,7 @@ describe('line-dasharray', () => {
     const [halfWidth, row] = props.getLineDash;
     expect(halfWidth).toBe(1.5);
     expect(props.lineDashZoom).toBe(15);
+    expect(props.lineDashCornerPixels).toBe(15);
     // The lengths of the atlas are in half line widths.
     expect(getDashPattern(row)).toEqual({
       period: 6, intervals: [[0, 4]], dashLength: 4, neighbors: [row, row]

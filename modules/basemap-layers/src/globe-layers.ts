@@ -124,7 +124,7 @@ import {ProjectedTileClipExtension} from './projected-tile-clip-extension';
 import {TileClipExtension} from './tile-clip-extension';
 import {TileCovers} from './tile-covers';
 import {LineBlurExtension} from './line-blur-extension';
-import {addCornerVertices, getPathPixelSize} from './line-corners';
+import {addCornerVertices, getCornerPixels, getPathPixelSize} from './line-corners';
 import {type LineDash, LineDashExtension, getLineDash} from './line-dash-extension';
 import {
   LineGradientExtension,
@@ -5815,7 +5815,11 @@ function createGeometrySubLayer({
       : {}),
     ...(getOffset ? {getOffset: getOffset.value} : {}),
     ...(lineDash
-      ? {getLineDash: lineDash.value as any, lineDashZoom: Math.floor(zoom)}
+      ? {
+          getLineDash: lineDash.value as any,
+          lineDashZoom: Math.floor(zoom),
+          lineDashCornerPixels: getCornerPixels(props.tile.index.z, zoom)
+        }
       : {}),
     updateTriggers: {
       getFillColor: isFill ? fillColor.updateTrigger : undefined,

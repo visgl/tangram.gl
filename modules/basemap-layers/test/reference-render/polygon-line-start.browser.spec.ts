@@ -64,15 +64,14 @@ type StartCase = {
   limit: number;
 };
 
-// Measured on an Apple M5, for the outlines and the control: 8.9 and 26.5 %, 6.6 and 26.8 %, 0 and
-// 53.5 %, 2.2 and 61.4 %, 8.6 and 52.3 %. The rest is at the corners: MapLibre cuts the ends of the
-// dashes there at an angle, and divides the lines of a globe at another place of the join.
+// Measured on an Apple M5, for the outlines: 0.2 %, 0.1 %, 0 %, 2.2 % and 8.6 %. For the control: 26 to
+// 61 %. The rest on a globe is at the corners: MapLibre divides the lines there at another place of the join.
 
 const DASHES = {'line-width': 5, 'line-dasharray': [3, 2]};
 const PATTERN = {'line-width': 12, 'line-pattern': 'us-highway_3'};
 const CASES: StartCase[] = [
-  {title: 'dashes', zoom: 5, paint: DASHES, limit: 0.12},
-  {title: 'dashes between two integer zooms', zoom: 5.4, paint: DASHES, limit: 0.1},
+  {title: 'dashes', zoom: 5, paint: DASHES, limit: 0.03},
+  {title: 'dashes between two integer zooms', zoom: 5.4, paint: DASHES, limit: 0.03},
   {title: 'a pattern', zoom: 5, paint: PATTERN, limit: 0.05},
   {title: 'dashes on a globe', zoom: 4, isGlobe: true, paint: DASHES, limit: 0.06},
   {title: 'a pattern on a globe', zoom: 4, isGlobe: true, paint: PATTERN, limit: 0.15}

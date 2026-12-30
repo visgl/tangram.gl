@@ -6,7 +6,7 @@ import {testLayer} from '@deck.gl/test-utils/vitest';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {describe, expect, test} from 'vitest';
 import {getBasemapLayers} from '../src/index.ts';
-import {addCornerVertices, getPathPixelSize, type CornerOptions} from '../src/line-corners';
+import {addCornerVertices, getCornerPixels, getPathPixelSize, type CornerOptions} from '../src/line-corners';
 
 /** The rows of lines with these paths, in pixels unless the options say otherwise. */
 function createRows(...paths: number[][][]) {
@@ -23,6 +23,12 @@ function addVertices(path: number[][], options: Partial<CornerOptions> = {}): nu
   const [row] = addCornerVertices(createRows(path), {...PIXELS, ...options});
   return row.geometry.coordinates.map(point => point.map(value => Number(value.toFixed(6)) + 0));
 }
+
+describe('getCornerPixels', () => {
+  test('is 15 pixels, and 0 for a tile drawn at more than 16 times its size', () => {
+    expect([4.2, 5, 9.9, 10, 12.3].map(zoom => getCornerPixels(5, zoom))).toEqual([15, 15, 15, 0, 0]);
+  });
+});
 
 describe('getPathPixelSize', () => {
   test('is a pixel of the tile at the integer zoom, in tile widths or degrees', () => {
