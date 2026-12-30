@@ -7,6 +7,7 @@ import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import {createStableFrameWait, readFrame} from './stable-frame';
+import {defineStyleTransitionTests} from './style-transition-tests';
 
 // A paint value that a new style object changes by diff goes to its new value over the style's
 // `transition`, as in MapLibre GL JS. The test sets the time of deck.gl's timeline, the clock of
@@ -249,3 +250,6 @@ describe('paint transitions in the browser', () => {
     expect(countColor(last, RED)).toBe(0);
   }, 120_000);
 });
+
+// The rendering suite runs these tests on WebGL and WebGPU too.
+defineStyleTransitionTests({deviceType: 'webgl', adapters: [webgl2Adapter]});
