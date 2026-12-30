@@ -6,15 +6,16 @@ import {Matrix4} from '@math.gl/core/matrix';
 import type {Feature} from 'geojson';
 import type {Layer} from '@deck.gl/core';
 import {expect, test} from 'vitest';
-import {GeoJsonLayer} from '@deck.gl/layers';
 import {ClipExtension} from '@deck.gl/extensions';
+import {GeoJsonLayer} from '@deck.gl/layers';
+import {TileClipExtension} from '../src/tile-clip-extension';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 import {isSameProps} from '../src/globe-layers';
 import {MAX_FILL_RINGS, getFillRings} from '../src/fill-rings';
 import {MapPathBatches, getPathDraw, getPathOwner} from '../src/map-path-batches';
 
 const paint = {};
-const extensions = [new ClipExtension(),new ZoomPaintExtension()];
+const extensions = [new TileClipExtension(),new ZoomPaintExtension()];
 
 function makeTile(x: number, group = 'road', single = false, extra: object = {}) {
   const id = x + '-1-4';
@@ -445,7 +446,7 @@ test('A changed frame checks the eligibility of each layer instance only once', 
   const counted = new ZoomPaintExtension();
   const opts = counted.opts;
   Object.defineProperty(counted, 'opts', {configurable: true, get: () => (reads++, opts)});
-  const withCount = [new ClipExtension(), counted];
+  const withCount = [new TileClipExtension(), counted];
   const tiles = [1, 2, 3].map(x => makeTile(x).clone({extensions: withCount}));
   let visible = new Set(tiles);
   const shown = (tile: {id: string}) => [...visible].some(layer => layer.props.tile.id === tile.id);

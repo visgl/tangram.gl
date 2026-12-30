@@ -15,6 +15,10 @@ All notable changes to the Tangram layers packages are documented here.
   stopped with an error.
 - Draw the pixels at the center of a blurred round cap or join with the correct
   color. Before, they were too dark on some GPUs.
+- While tiles load, draw each pixel of the fills and lines of `BasemapLayer` from
+  the tile with the highest zoom level, as MapLibre GL JS does. The same applies
+  to circles, and to the extrusions of a map. Before, translucent layers were too
+  dark where a tile of a lower zoom level was below the new tiles.
 - Make `TangramLayer` maps with many labels faster while the view moves. The
   label layout reads and places only the labels near the screen.
 - Publish the types of `@tangram.gl/tangram-layers/experimental/webxr` as
