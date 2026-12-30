@@ -34,7 +34,7 @@ const TILE_LAYERS = [
   'DrapedPathLayer',
   'DrapedPolygonLayer',
   'FillOutlineLayer',
-  'ProjectedBitmapLayer'
+  'RasterTileBitmapLayer'
 ];
 
 /** The responses for a flat DEM, and for a green image, which is a raster tile and a sprite. */
