@@ -442,6 +442,10 @@ All notable changes to the Tangram layers packages are documented here.
   image of the sprite at their edges, and translucent edges are not darker. Faint
   pixels of an image are drawn too. An icon with an `icon-opacity` below 0.1 is not
   drawn.
+- Draw the `raster` sources of a `BasemapLayer` in each view of a deck with the
+  tiles of that view, and fade them in each view by itself. Before, a second view
+  drew only the tiles of the first view, and could be empty. On a globe next to a
+  map, the tiles follow the globe. Before, they were flat there at low zooms.
 - Keep the characters of the absolute `url` of an `image` source. Before, `%25`
   became `%`, which can be the URL of another file.
 - Draw the images of the `raster`, `hillshade` and `color-relief` layers of a

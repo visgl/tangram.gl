@@ -3,14 +3,26 @@
 // Copyright (c) vis.gl contributors
 
 import {LayerExtension} from '@deck.gl/core';
-import type {Layer, LayerProps, UpdateParameters} from '@deck.gl/core';
-import type {_Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
+import type {
+  FilterContext,
+  Layer,
+  LayerProps,
+  LayersList,
+  UpdateParameters,
+  Viewport
+} from '@deck.gl/core';
+import {_Tile2DLayer as Tile2DLayer} from '@deck.gl/geo-layers';
+import type {Tile2D, Tileset2D} from '@loaders.gl/tiles/tileset-2d';
 import type {ShaderPlugin} from '@luma.gl/shaders';
 import {Texture} from '@luma.gl/core';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
-import {isLayerDrawn} from './layer-visibility';
-import {ProjectedTileLayer} from './projected-tileset';
-import {type CoveredCells, type RasterFade, RasterTileRefinement} from './raster-tile-refinement';
+import {isGlobeViewport} from './is-globe-viewport';
+import {isLayerDrawnIn} from './layer-visibility';
+import {RasterTileBitmapLayer} from './projected-bitmap-layer';
+import {basemapTilesetAdapter} from './projected-tileset';
+import {isProjectedViewport} from './projected-viewport';
+import {type RasterFade, RasterTileRefinement} from './raster-tile-refinement';
+import {getTerrainFilterContext} from './terrain-culling';
 
 /** Returns the current time in milliseconds. `raster-fade-duration` is measured on this clock. */
 export type RasterFadeClock = () => number;
@@ -155,31 +167,34 @@ fn rasterFade_isCovered(uv: vec2<f32>, margin: vec2<f32>) -> bool {
   }]
 };
 
+/** How the views of a deck draw the tiles of a raster layer. The sublayers of its tiles share it. */
+export type RasterTileViews = {
+  /** The tiles and the fades of each view, by the id of the view. */
+  readonly refinements: ReadonlyMap<string, RasterTileRefinement>;
+  /** Returns the texture that the layer of a tile made from its image, or null if it has none now. */
+  getTexture: (tile: Tile2D) => Texture | null;
+};
+
 /** The props that `RasterFadeExtension` adds to a `BitmapLayer`. */
 export type RasterFadeExtensionProps = {
   /** The clock of the fade. */
   rasterFadeClock?: RasterFadeClock;
-  /** The fade of the tile; `null` draws the tile without a fade. */
-  rasterFade?: RasterFade | null;
-  /** The parts of the tile that are not drawn, because tiles of higher zoom levels cover them. */
-  rasterCoveredCells?: CoveredCells;
+  /** The views of the tile; `null` draws the tile without a fade. */
+  rasterTileViews?: RasterTileViews | null;
 };
 
-/** The texture that a tile's `BitmapLayer` made from its image, or null if it has none now. */
-function getTileTexture(tile: Tile2DHeader): Texture | null {
-  const image = (tile.layers?.[0]?.props as {image?: unknown} | undefined)?.image;
-  return image instanceof Texture && !image.destroyed ? image : null;
-}
-
-/** The state of the last fade that `RasterFadeExtension` drew on a layer. */
+/** The last fade that `RasterFadeExtension` drew on a layer in a view. */
 type DrawnRasterFade = {fade: RasterFade | null; isFinished: boolean};
+
+/** The state that `RasterFadeExtension` adds to a layer. */
+type RasterFadeState = {drawnRasterFades?: Map<string, DrawnRasterFade>};
 
 /**
  * Draws a raster tile's `BitmapLayer` during a change of its zoom level, as MapLibre GL JS does. The
- * tile mixes with its part of the image of another tile (`rasterFade.parent`), or fades in from
- * transparent. It uses the texture of the other tile. The fade is read from the clock at each draw,
- * and the layer redraws until it ends. Both shaders mix the images before the raster color
- * adjustments.
+ * tile mixes with its part of the image of another tile (`RasterFade.parent`), or fades in from
+ * transparent. It uses the texture of the other tile. The fade is read from the view and the clock at
+ * each draw, and the layer redraws until it ends: the views of a deck share the layer, and a tile can
+ * fade in one view only. Both shaders mix the images before the raster color adjustments.
  *
  * The tile is not drawn where the view draws a tile of a higher zoom level. MapLibre GL JS uses the
  * stencil buffer for this. So each pixel shows one tile, also of a translucent layer or image.
@@ -188,34 +203,43 @@ export class RasterFadeExtension extends LayerExtension {
   static extensionName = 'RasterFadeExtension';
   static defaultProps = {
     rasterFadeClock: {type: 'function', value: defaultRasterFadeClock},
-    rasterFade: {type: 'object', value: null},
-    rasterCoveredCells: {type: 'array', value: [0, 0], compare: true}
+    rasterTileViews: {type: 'object', value: null}
   };
 
   getShaders(this: Layer<RasterFadeExtensionProps>) {
     return {plugins: [this.context.device.type === 'webgpu' ? rasterFadeWGSL : rasterFadePlugin]};
   }
 
-  draw(this: Layer<RasterFadeExtensionProps & {image?: unknown}>) {
-    const {rasterFade: fade = null, rasterCoveredCells, image} = this.props;
+  draw(this: Layer<RasterFadeExtensionProps & {image?: unknown; tile?: Tile2D}>) {
+    const {rasterTileViews, tile, image} = this.props;
+    const viewId = this.context.viewport.id;
+    const refinement = rasterTileViews?.refinements.get(viewId);
+    const fade = (tile && refinement?.getFade(tile)) ?? null;
     const time = (this.props.rasterFadeClock || defaultRasterFadeClock)();
     const values = fade ? getRasterFadeValues(fade, time) : {opacity: 1, mix: 0};
-    const parentTexture = fade?.parent ? getTileTexture(fade.parent.tile) : null;
+    const parentTexture = fade?.parent ? rasterTileViews!.getTexture(fade.parent.tile) : null;
     this.setShaderModuleProps({
       rasterFade: {
         parentTopLeft: fade?.parent?.topLeft ?? [0, 0],
         parentScale: fade?.parent?.scale ?? 1,
         // If the other tile left the cache, the tile shows its own image.
         parentMix: parentTexture ? values.mix : 0,
-        coveredCells: rasterCoveredCells ?? [0, 0],
+        coveredCells: (tile && refinement?.getCoveredCells(tile)) ?? [0, 0],
         opacity: values.opacity,
         // Without a parent, the tile's own texture is bound, and not sampled.
         rasterFadeParentTexture: parentTexture ?? (image as Texture)
       }
     } as any);
     const isFinished = !fade || time - fade.start >= fade.duration;
-    const drawnRasterFade: DrawnRasterFade = {fade, isFinished};
-    this.state.drawnRasterFade = drawnRasterFade;
+    const state = this.state as RasterFadeState;
+    state.drawnRasterFades ??= new Map();
+    state.drawnRasterFades.set(viewId, {fade, isFinished});
+    for (const id of state.drawnRasterFades.keys()) {
+      // The view left the deck.
+      if (id !== viewId && !rasterTileViews?.refinements.has(id)) {
+        state.drawnRasterFades.delete(id);
+      }
+    }
     if (!isFinished) {
       this.setNeedsRedraw();
     } else if (fade?.parent) {
@@ -225,28 +249,36 @@ export class RasterFadeExtension extends LayerExtension {
   }
 }
 
-/** Whether a layer has drawn the end of `fade`, or a layer without a fade has not drawn another one. */
-function hasDrawnFade(layer: Layer, fade: RasterFade | null | undefined): boolean {
-  const drawn = layer.state?.drawnRasterFade as DrawnRasterFade | undefined;
+/** Whether a layer has drawn the end of `fade` in a view, or without a fade, has not drawn another one. */
+function hasDrawnFade(layer: Layer, viewId: string, fade: RasterFade | null): boolean {
+  const drawn = (layer.state as RasterFadeState | undefined)?.drawnRasterFades?.get(viewId);
   return drawn ? drawn.isFinished && (!fade || drawn.fade === fade) : !fade;
 }
 
-/** Whether a raster tile has not drawn the end of its fade. Only a draw continues the fade. */
+/** Whether a raster tile has not drawn the end of its fade in the current view. Only a draw continues the fade. */
 export function isRasterTileFading(layer: Layer): boolean {
-  return !hasDrawnFade(layer, (layer.props as RasterFadeExtensionProps).rasterFade);
+  const {rasterTileViews, tile} = layer.props as RasterFadeExtensionProps & {tile?: Tile2D};
+  const viewId = layer.context.viewport.id;
+  const fade = tile && rasterTileViews?.refinements.get(viewId)?.getFade(tile);
+  return !hasDrawnFade(layer, viewId, fade ?? null);
 }
 
 /** The props of a `RasterFadeTileLayer`. */
 export type RasterFadeTileLayerProps = {
+  /**
+   * A hidden layer selects no tiles, but keeps its tileset, its cache and its tile sublayers. A style
+   * layer outside its `minzoom`/`maxzoom` is hidden, not removed: a removed tile layer loses its
+   * tileset, and loads and builds all its tiles again when the zoom comes back.
+   */
+  hidden?: boolean;
   /** `raster-fade-duration`, in milliseconds. 0 draws tiles at once. */
   rasterFadeDuration?: number;
   /** The clock the fade is measured on. Default: `performance.now`. */
   rasterFadeClock?: RasterFadeClock;
 };
 
-/** The sublayer props of one tile that do not come from `renderSubLayers`. */
-type TileSubLayerProps = Pick<LayerProps, 'opacity'> &
-  Required<Pick<RasterFadeExtensionProps, 'rasterFade' | 'rasterCoveredCells'>>;
+/** The tiles in the cache for each selected tile, as in a deck.gl `TileLayer`. */
+const CACHE_SCALE = 5;
 
 /** The props whose change keeps the tile sublayers (see `RasterFadeTileLayer.updateState`). */
 const TILE_KEEPING_PROPS = new Set(['opacity', 'hidden', 'rasterFadeDuration', 'updateTriggers']);
@@ -299,54 +331,86 @@ export function isOnTerrain(layer: Layer): boolean {
 }
 
 /**
- * A `ProjectedTileLayer` of raster tiles that change into each other when the zoom changes, over
- * `rasterFadeDuration`. `RasterTileRefinement` selects the tiles and their fades, and not the
+ * A deck.gl `_Tile2DLayer` of raster tiles that change into each other when the zoom changes, over
+ * `rasterFadeDuration`. The views of a deck share the tiles, and each view has its own selection and
+ * its own fades: a `RasterTileRefinement` selects the tiles of a view and their fades, and not the
  * `refinementStrategy` prop. `renderSubLayers` adds `RasterFadeExtension` to the tiles' layers. The
  * layer is loaded once its fades have been drawn to their end, as MapLibre GL JS is idle only then. As
  * in MapLibre GL JS, tiles do not fade on a terrain.
  */
-export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> extends ProjectedTileLayer<
+export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> extends Tile2DLayer<
   DataT,
   ExtraPropsT & RasterFadeTileLayerProps
 > {
   static layerName = 'RasterFadeTileLayer';
   static defaultProps = {
-    ...ProjectedTileLayer.defaultProps,
+    ...Tile2DLayer.defaultProps,
+    adapter: {type: 'object', value: basemapTilesetAdapter},
+    hidden: false,
     rasterFadeDuration: 0,
     rasterFadeClock: {type: 'function', value: defaultRasterFadeClock}
   };
 
-  declare state: ProjectedTileLayer<DataT, ExtraPropsT & RasterFadeTileLayerProps>['state'] & {
-    refinement: RasterTileRefinement;
-    /** The last props that each tile's sublayers took (see `getSubLayerPropsByTile`). */
-    tileSubLayerProps: WeakMap<Tile2DHeader, TileSubLayerProps>;
+  declare state: Tile2DLayer<DataT>['state'] & {
+    /** The tiles and the fades of each view, by the id of the view. */
+    refinements: Map<string, RasterTileRefinement>;
+    /** The tileset of the tiles in `refinements`. */
+    refinedTileset: Tileset2D<DataT, any> | null;
+    /** Stands for `refinements` among the consumers of the tileset, which keeps their tiles. */
+    refinementConsumer: symbol;
+    /** `refinements` for the sublayers. The object does not change. */
+    rasterTileViews: RasterTileViews;
+    /** Whether the deck has a map and a globe. The tiles' sublayers were made for this. */
+    isOnMapAndGlobe: boolean;
+    /** The most tiles in the cache, or null before the first selection. */
+    cacheSize: number | null;
   };
 
   initializeState(): void {
     super.initializeState();
-    this.state.refinement = new RasterTileRefinement();
-    this.state.tileSubLayerProps = new WeakMap();
+    const {state} = this;
+    const refinements = new Map<string, RasterTileRefinement>();
+    Object.assign(state, {
+      refinements,
+      refinedTileset: null,
+      refinementConsumer: Symbol('raster-tile-refinement'),
+      rasterTileViews: {
+        refinements,
+        getTexture: (tile: Tile2D) => {
+          const image = (state.tileLayers.get(tile.id)?.[0]?.props as {image?: unknown} | undefined)?.image;
+          return image instanceof Texture && !image.destroyed ? image : null;
+        }
+      },
+      isOnMapAndGlobe: false,
+      cacheSize: null
+    });
   }
 
   _getTilesetOptions() {
-    const {refinement} = this.state;
+    const {hidden, maxCacheSize, visibleMinZoom} = this.props;
+    const cacheSize = maxCacheSize ?? this.state?.cacheSize;
     return {
       ...super._getTilesetOptions(),
-      refinementStrategy: (tiles: Tile2DHeader[]) => refinement.update(tiles)
+      ...(cacheSize ? {maxCacheSize: cacheSize} : {}),
+      // No view has this zoom.
+      visibleMinZoom: hidden ? Infinity : visibleMinZoom
     };
   }
 
   /**
    * A change of `opacity` or `hidden` alone keeps the tiles' sublayers: `getSubLayerPropsByTile`
    * gives them the new opacity, and `hidden` acts on the tile selection only. A zoom-dependent
-   * `raster-opacity` changes at each frame of a zoom, and deck.gl's `TileLayer` makes every
+   * `raster-opacity` changes at each frame of a zoom, and deck.gl's `_Tile2DLayer` makes every
    * tile's sublayers again on any prop change: a `ProjectedBitmapLayer` then builds its mesh
    * again, on the main thread, for each tile at each frame.
    */
   updateState(params: UpdateParameters<this>): void {
     const {props, oldProps, changeFlags} = params;
-    this.state.refinement.clock = props.rasterFadeClock!;
-    this.state.refinement.duration = isOnTerrain(this) ? 0 : props.rasterFadeDuration!;
+    const isOnMapAndGlobe = this.isOnMapAndGlobe();
+    if (isOnMapAndGlobe !== this.state.isOnMapAndGlobe) {
+      this.state.isOnMapAndGlobe = isOnMapAndGlobe;
+      this.state.tileLayers.clear();
+    }
     if (
       changeFlags.propsChanged &&
       !changeFlags.dataChanged &&
@@ -356,58 +420,131 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
       if (props.hidden !== oldProps.hidden) {
         // The tileset takes the new option first, so that this update selects the tiles with it.
         // The tile sublayers are kept.
-        this.state.tileset?.setOptions(this._getTilesetOptions());
+        this.state.tileset?.setOptions(this._getTilesetOptions(), {replace: true});
       }
       super.updateState({
         ...params,
         changeFlags: {...changeFlags, propsChanged: false, propsOrDataChanged: false}
       });
+    } else {
+      super.updateState(params);
+    }
+    this.updateRefinements();
+  }
+
+  /** Finds the tiles and the fades of each view from the tiles that the view selected. */
+  private updateRefinements(): void {
+    const {tileset, tilesetViews, refinements, refinementConsumer} = this.state;
+    if (!tileset) {
       return;
     }
-    super.updateState(params);
+    if (tileset !== this.state.refinedTileset) {
+      refinements.clear();
+      tileset.attachConsumer(refinementConsumer);
+      this.state.refinedTileset = tileset;
+    }
+    for (const viewId of refinements.keys()) {
+      if (!tilesetViews.has(viewId)) {
+        refinements.delete(viewId);
+      }
+    }
+    const duration = isOnTerrain(this) ? 0 : this.props.rasterFadeDuration!;
+    let hasChanged = false;
+    for (const [viewId, view] of tilesetViews) {
+      const refinement = refinements.get(viewId) ?? new RasterTileRefinement();
+      refinements.set(viewId, refinement);
+      refinement.duration = duration;
+      refinement.clock = this.props.rasterFadeClock!;
+      hasChanged = refinement.update(tileset.tiles, view.selectedTiles ?? []) || hasChanged;
+    }
+    this.updateCacheSize(tileset);
+    // deck.gl keeps the tiles that its own refinement draws. A tile that fades out is not one of them.
+    const usedTiles = [...refinements.values()].flatMap(refinement => refinement.getUsedTiles());
+    tileset.updateConsumer(refinementConsumer, [], usedTiles);
+    if (hasChanged) {
+      this.setNeedsRedraw();
+    }
   }
 
-  /**
-   * The tile's fade, its covered parts and the layer's opacity. The tile sublayers keep the opacity
-   * that they were built with, as `updateState` does not build them again for a new opacity. The same
-   * object is returned while nothing changes, so that `TileLayer` does not clone the tile's layers at
-   * every render.
-   */
-  getSubLayerPropsByTile(tile: Tile2DHeader): Partial<LayerProps> | null {
-    if (!tile.content) {
-      return null;
+  /** The limit of the cache depends on the size of the views. A loaders.gl `Tileset2D` has a fixed one. */
+  private updateCacheSize(tileset: Tileset2D<DataT, any>): void {
+    const cacheSize = CACHE_SCALE * tileset.selectedTiles.length;
+    if (cacheSize && cacheSize !== this.state.cacheSize && !this.props.maxCacheSize) {
+      this.state.cacheSize = cacheSize;
+      tileset.setOptions({maxCacheSize: cacheSize});
     }
-    const {refinement, tileSubLayerProps} = this.state;
-    const {opacity} = this.props;
-    const rasterFade = refinement.getFade(tile);
-    const rasterCoveredCells = refinement.getCoveredCells(tile);
-    let props = tileSubLayerProps.get(tile);
-    if (
-      props?.opacity !== opacity ||
-      props.rasterFade !== rasterFade ||
-      props.rasterCoveredCells !== rasterCoveredCells
-    ) {
-      props = {opacity, rasterFade, rasterCoveredCells};
-      tileSubLayerProps.set(tile, props);
-    }
-    return props;
   }
 
-  /**
-   * Whether the selected tiles are loaded and all fades have been drawn to their end. A layer that
-   * deck.gl does not draw is loaded with its tiles.
-   */
-  get isLoaded(): boolean {
+  /** A map and a globe need a mesh for both, and the far side of the globe must not draw. */
+  renderSubLayers(props: Parameters<Tile2DLayer<DataT>['renderSubLayers']>[0]): LayersList | Layer | null {
+    const layer = super.renderSubLayers(props as any);
+    return this.state.isOnMapAndGlobe && layer instanceof RasterTileBitmapLayer
+      ? layer.clone({isOnMapAndGlobe: true, parameters: {...layer.props.parameters, cullMode: 'back'}})
+      : layer;
+  }
+
+  private isOnMapAndGlobe(): boolean {
+    const viewports = this.getViewports();
     return (
-      super.isLoaded &&
-      (!isLayerDrawn(this) ||
-        this.state.tileset!.tiles.every(tile => !tile.isVisible || this.isFadeFinished(tile)))
+      viewports.some(isGlobeViewport) &&
+      !viewports.every(isGlobeViewport) &&
+      // The positions of a mesh in a projected view are correct in that view only.
+      !viewports.some(isProjectedViewport)
     );
   }
 
-  /** Whether the last draw of a tile shows the end of its fade. A tile without layers is not drawn. */
-  private isFadeFinished(tile: Tile2DHeader): boolean {
-    const fade = this.state.refinement.getFade(tile);
-    return (tile.layers || []).every(layer => hasDrawnFade(layer, fade));
+  /** Whether a view draws a tile, by its `RasterTileRefinement`. */
+  filterSubLayer(context: FilterContext): boolean {
+    const {layer, viewport} = context;
+    const {tile} = layer.props as {tile?: Tile2D};
+    if (!tile || !this.state.refinements.get(viewport.id)?.isTileVisible(tile)) {
+      return false;
+    }
+    const {cullRect} = getTerrainFilterContext(context);
+    // A screen corner can lie outside the projection of a projected view.
+    if (!cullRect || isProjectedViewport(viewport)) {
+      return true;
+    }
+    // For a pick, deck.gl culls a tile by its box, but only a tile that its own refinement draws.
+    return (
+      super.filterSubLayer({...context, cullRect}) ||
+      !super.filterSubLayer({...context, cullRect: undefined})
+    );
+  }
+
+  /**
+   * The views of the tile and the layer's opacity. The tile sublayers keep the opacity that they were
+   * built with, as `updateState` does not build them again for a new opacity.
+   */
+  getSubLayerPropsByTile(): Partial<LayerProps> & Pick<RasterFadeExtensionProps, 'rasterTileViews'> {
+    return {opacity: this.props.opacity, rasterTileViews: this.state.rasterTileViews};
+  }
+
+  /**
+   * Whether the selected tiles are loaded and all fades have been drawn to their end. In a view that
+   * does not draw the layer, no fade is drawn.
+   */
+  get isLoaded(): boolean {
+    return super.isLoaded && this.getDrawnViewports().every(({id}) => this.areFadesFinished(id));
+  }
+
+  private getViewports(): Viewport[] {
+    const {deck, viewport} = this.context;
+    return deck?.getViewports() ?? [viewport];
+  }
+
+  /** The views in which deck.gl draws the layer. */
+  private getDrawnViewports(): Viewport[] {
+    return this.getViewports().filter(view => isLayerDrawnIn(this, view));
+  }
+
+  /** Whether the last draw of each tile of a view shows the end of its fade. */
+  private areFadesFinished(viewId: string): boolean {
+    const {refinements, tileLayers} = this.state;
+    const refinement = refinements.get(viewId);
+    return [...(refinement?.getVisibleTiles() ?? [])].every(tile => {
+      const fade = refinement!.getFade(tile);
+      return (tileLayers.get(tile.id) ?? []).every(layer => hasDrawnFade(layer, viewId, fade));
+    });
   }
 }

@@ -5,15 +5,13 @@
 import {describe, expect, test} from 'vitest';
 import {RasterTileRefinement} from '../src/raster-tile-refinement.ts';
 
-/** The fields of a deck.gl tile that the refinement reads and writes. */
+/** The fields of a loaders.gl tile that the refinement reads. */
 type TestTile = {
   id: string;
   index: {x: number; y: number; z: number};
   parent: TestTile | null;
   children: TestTile[];
-  isLoaded: boolean;
-  isSelected: boolean;
-  isVisible: boolean;
+  isSettled: boolean;
   content: string | null;
 };
 
@@ -43,11 +41,14 @@ function getBlockIds(z: number, west: number, north: number, size: number): stri
   );
 }
 
-/** The cached tiles of one layer, as a deck.gl `Tileset2D` keeps them, and a clock. */
+/** The cached tiles of one layer, as a loaders.gl `Tileset2D` keeps them, a view and a clock. */
 class TestTileset {
   readonly refinement = new RasterTileRefinement();
   private readonly cache = new Map<string, TestTile>();
+  private selectedTiles: TestTile[] = [];
   private time = 1000;
+  /** Whether the last update changed what the view draws. */
+  hasChanged = false;
 
   constructor(duration = DURATION) {
     this.refinement.duration = duration;
@@ -62,11 +63,11 @@ class TestTileset {
   select(...ids: string[]): void {
     for (const id of ids.filter(candidate => !this.cache.has(candidate))) {
       const [z, x, y] = id.split('/').map(Number);
-      const state = {isLoaded: false, isSelected: false, isVisible: false, content: null};
-      this.cache.set(id, {id, index: {x, y, z}, parent: null, children: [], ...state});
+      const tile = {id, index: {x, y, z}, parent: null, children: [], isSettled: false, content: null};
+      this.cache.set(id, tile);
     }
+    this.selectedTiles = [...this.cache.values()].filter(({id}) => ids.includes(id));
     for (const tile of this.cache.values()) {
-      tile.isSelected = ids.includes(tile.id);
       tile.children = [];
     }
     for (const tile of this.cache.values()) {
@@ -81,7 +82,7 @@ class TestTileset {
   /** Gives images to tiles that the view selected. */
   load(...ids: string[]): void {
     for (const id of ids) {
-      Object.assign(this.get(id), {isLoaded: true, content: `image ${id}`});
+      Object.assign(this.get(id), {isSettled: true, content: `image ${id}`});
     }
     this.update();
   }
@@ -97,17 +98,17 @@ class TestTileset {
     this.update();
   }
 
-  /** Removes a tile from the cache, and returns it. */
-  remove(id: string): TestTile {
-    const tile = this.get(id);
+  /** Removes a tile from the cache. */
+  remove(id: string): void {
     this.cache.delete(id);
     this.update();
-    return tile;
   }
 
   /** The tiles that the view draws. */
   getVisibleIds(): string[] {
-    return [...this.cache.values()].filter(tile => tile.isVisible && tile.content).map(({id}) => id);
+    return [...this.cache.values()]
+      .filter(tile => tile.content && this.refinement.isTileVisible(tile as any))
+      .map(({id}) => id);
   }
 
   /** The fade of a tile in words, or null. */
@@ -128,7 +129,7 @@ class TestTileset {
   }
 
   private update(): void {
-    this.refinement.update([...this.cache.values()] as any);
+    this.hasChanged = this.refinement.update([...this.cache.values()] as any, this.selectedTiles as any);
   }
 }
 
@@ -174,9 +175,40 @@ describe('the tiles that a raster layer draws', () => {
     const tileset = new TestTileset();
     tileset.show(...CHILDREN);
     tileset.show(PARENT);
-    expect(tileset.get(CHILDREN[0]).isVisible).toBe(true);
-    expect(tileset.remove(CHILDREN[0]).isVisible).toBe(false);
+    const tile = tileset.get(CHILDREN[0]) as any;
+    expect(tileset.refinement.isTileVisible(tile)).toBe(true);
+    tileset.remove(CHILDREN[0]);
+    expect(tileset.refinement.isTileVisible(tile)).toBe(false);
     expect(tileset.getVisibleIds()).toEqual([...CHILDREN.slice(1), PARENT]);
+  });
+
+  test('an update tells whether the view must draw again', () => {
+    const tileset = new TestTileset();
+    tileset.show(PARENT);
+    tileset.wait(DURATION);
+    tileset.wait(1);
+    expect(tileset.hasChanged).toBe(false);
+    // A tile without an image, and then its fade, the end of the fade, and nothing.
+    tileset.select(...CHILDREN);
+    tileset.load(CHILDREN[0]);
+    expect(tileset.hasChanged).toBe(true);
+    tileset.wait(1);
+    expect(tileset.hasChanged).toBe(false);
+    tileset.wait(DURATION);
+    expect(tileset.hasChanged).toBe(true);
+    tileset.wait(1);
+    expect(tileset.hasChanged).toBe(false);
+  });
+
+  test('the cache must keep the tiles that a view draws, and those that they fade from', () => {
+    const tileset = new TestTileset();
+    const getUsedIds = () => tileset.refinement.getUsedTiles().map(tile => (tile as any).id);
+    tileset.show(PARENT);
+    tileset.wait(DURATION);
+    tileset.show(...CHILDREN);
+    expect(new Set(getUsedIds())).toEqual(new Set([PARENT, ...CHILDREN]));
+    tileset.wait(DURATION);
+    expect(getUsedIds()).toEqual(CHILDREN);
   });
 
   test('a layer without selected tiles draws nothing', () => {
@@ -221,7 +253,7 @@ describe('the fades of raster tiles', () => {
     tileset.show(...BLOCK);
     tileset.select(...getBlockIds(4, 6, 5, 3));
     const late = '4/8/6';
-    expect(tileset.get(late).isLoaded).toBe(false);
+    expect(tileset.get(late).isSettled).toBe(false);
     // The view moves on, and the tile is in its middle.
     tileset.select(...getBlockIds(4, 7, 5, 3));
     tileset.load(late);
@@ -244,7 +276,7 @@ describe('the fades of raster tiles', () => {
     tileset.load(CHILDREN[0]);
     tileset.wait(100);
     tileset.load(CHILDREN[3]);
-    expect(CHILDREN.map(id => tileset.get(id).isLoaded && tileset.getFade(id))).toEqual([
+    expect(CHILDREN.map(id => tileset.get(id).isSettled && tileset.getFade(id))).toEqual([
       `from ${PARENT}`,
       false,
       false,

@@ -23,7 +23,10 @@ function countDraws(layer: Layer, passes: (object | undefined)[]): number[] {
 }
 
 const createLayer = (LayerClass: new (props: any) => Layer, terrainDrawMode?: string, props: object = {}) =>
-  Object.assign(new LayerClass({id: 'test', ...props}), {state: {terrainDrawMode} as Record<string, unknown>});
+  Object.assign(new LayerClass({id: 'test', ...props}), {
+    context: {viewport: {id: 'map'}},
+    state: {terrainDrawMode} as Record<string, unknown>
+  });
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -49,10 +52,11 @@ describe('layers on a terrain', () => {
   });
 
   test('a raster tile draws in the view until it has faded in', () => {
-    const rasterFade = {start: 0, parent: null};
-    const layer = createLayer(ProjectedBitmapLayer, 'drape', {rasterFade});
+    const fade = {start: 0, parent: null};
+    const refinements = new Map([['map', {getFade: () => fade}]]);
+    const layer = createLayer(ProjectedBitmapLayer, 'drape', {tile: {}, rasterTileViews: {refinements}});
     expect(countDraws(layer, [COVER, VIEW, VIEW])).toEqual([1, 1, 1]);
-    layer.state.drawnRasterFade = {fade: rasterFade, isFinished: true};
+    layer.state.drawnRasterFades = new Map([['map', {fade, isFinished: true}]]);
     expect(countDraws(layer, [VIEW, COVER, VIEW])).toEqual([0, 1, 0]);
   });
 

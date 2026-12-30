@@ -55,7 +55,7 @@ import {
 import {GeoJsonLayer, PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import {Matrix4} from '@math.gl/core/matrix';
 import {ProjectedBackgroundLayer} from './projected-background-layer';
-import {ProjectedBitmapLayer} from './projected-bitmap-layer';
+import {RasterTileBitmapLayer} from './projected-bitmap-layer';
 import {
   ImageSourceLayer,
   getImageSourceCorners,
@@ -1307,7 +1307,7 @@ function createRasterLayer({
   onError?: BasemapLoadErrorHandler | null;
   depthTest: DepthTest;
   projectedMaxStretch?: number;
-  /** Outside the style layer's zoom range (see `ProjectedTileLayer`'s `hidden`). */
+  /** Outside the style layer's zoom range (see `RasterFadeTileLayer`'s `hidden`). */
   hidden?: boolean;
 }) {
   const paint = getPaint(layer, zoom);
@@ -1327,11 +1327,10 @@ function createRasterLayer({
   return new RasterFadeTileLayer({
     id: `${idPrefix}-${layer.id}`,
     hidden,
-    data: getSourceTileTemplates(source),
-    ...(projectedMaxStretch === undefined ? {} : {maxStretch: projectedMaxStretch}),
-    ...tilePyramidProps,
+    data: getSourceTileTemplates(source) as string[],
     // Tiles outside the source's `bounds` are not requested.
-    tileBounds: getSourceTileBounds(source),
+    adapter: getBasemapTilesetAdapter(projectedMaxStretch, getSourceTileBounds(source)),
+    ...tilePyramidProps,
     // Tiles use the basemap fetch and load options, and registered protocol handlers.
     fetch: getBasemapTileFetch(fetch || DEFAULT_LAYER_FETCH, 'image', transformRequest),
     ...(tileLoadOptions ? {loadOptions: tileLoadOptions} : {}),
@@ -1369,7 +1368,7 @@ function createRasterLayer({
         .rasterColorBlendParameters;
 
       // In a projected view, the image is drawn with a mesh that follows the projection.
-      return new ProjectedBitmapLayer({
+      return new RasterTileBitmapLayer({
         ...props,
         // A texture keeps the filter it was created with, so a filter change needs a new layer.
         id: isNearest ? `${props.id}-nearest` : props.id,
@@ -6684,7 +6683,7 @@ function getStyleLayers({
   const allRuns = getStyleLayerRuns(styleLayers, styleDefinition, config, cutBefore);
   const runs = allRuns.filter(
     run =>
-      // A raster tile layer outside its zoom range stays, hidden (see `ProjectedTileLayer`).
+      // A raster tile layer outside its zoom range stays, hidden (see `RasterFadeTileLayer`).
       (run.type === 'raster' && !isImageSource(run.source) && run.styleLayers[0].layout?.visibility !== 'none') ||
       run.styleLayers.some(layer => isStyleLayerVisibleAtZoom(layer, zoom))
   );

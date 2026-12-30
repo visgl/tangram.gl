@@ -895,7 +895,7 @@ import {ProjectedTileset2D} from '@tangram.gl/basemap-layers';
 new TileLayer({data: 'https://example.com/{z}/{x}/{y}.png', TilesetClass: ProjectedTileset2D});
 ```
 
-A deck.gl `Tileset2D` that selects tiles with `getProjectedTileIndices` in a projected view, and as `Tileset2D` does in other views. In a `GlobeView`, it also selects the tiles that show and that `Tileset2D` leaves out, for example between latitude 85.05° and a pole. `BasemapLayer` uses it for raster sources.
+A deck.gl `Tileset2D` that selects tiles with `getProjectedTileIndices` in a projected view, and as `Tileset2D` does in other views. In a `GlobeView`, it also selects the tiles that show and that `Tileset2D` leaves out, for example between latitude 85.05° and a pole. Use it in your own `TileLayer`: `BasemapLayer` draws its raster sources with a `_Tile2DLayer`.
 
 Its `minZoom` is a zoom of tiles, as the `minzoom` of a source is in MapLibre GL JS. A view at zoom 5 draws the tiles of 256 pixels of zoom 6. With `Tileset2D`, a `TileLayer` also compares `minZoom` with the zoom of the view, and draws no tiles there, unless it has an `extent`. To hide a layer by the zoom of the view, use the `visibleMinZoom` of the `TileLayer`.
 
