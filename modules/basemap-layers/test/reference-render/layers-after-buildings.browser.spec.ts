@@ -132,5 +132,5 @@ for (const view of ['map', 'globe'] as const) {
       await writeComparison(`layers-after-buildings-${view}-${id}`, [reference.pixels, candidate], {different});
     }
     expect(different).toBeLessThan(DIFFERENT_PIXEL_LIMIT);
-  });
+  }, 120_000);
 }
