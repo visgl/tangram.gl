@@ -50,8 +50,10 @@ import {ProjectedBitmapLayer} from './projected-bitmap-layer';
 import {
   ImageSourceLayer,
   getImageSourceCorners,
+  getImageSourceUrls,
   hasFlippedWinding,
   isDrawableImageSource,
+  isImageSource,
   type ImageSourceCorners
 } from './image-source-layer';
 import {BasemapSkyLayer, type BasemapSkyLayerProps} from './atmosphere-layer';
@@ -1330,8 +1332,9 @@ function createRasterLayer({
 }
 
 /**
- * A `raster` style layer over an `image` source: the source's image at its four corners, with the
- * raster paint properties of a raster tile layer. As in MapLibre, the image draws at every zoom.
+ * A `raster` style layer over an `image` or `video` source: the source's image or video at its four
+ * corners, with the raster paint properties of a raster tile layer. As in MapLibre, it draws at
+ * every zoom.
  */
 function createImageLayer({
   idPrefix,
@@ -1364,14 +1367,19 @@ function createImageLayer({
     getRasterPaintValue(paint, 'raster-resampling') === 'nearest' ||
     getRasterPaintValue(paint, 'resampling') === 'nearest';
   const corners = getImageSourceCorners(source) as ImageSourceCorners;
+  const urls = getImageSourceUrls(source);
+  const isVideo = source.type === 'video';
   const imageLoadOptions = withTransformRequest(loadOptions, transformRequest);
   // MapLibre requests the image of an image source with the resource type 'Image'.
   const loadImage = getBasemapTileFetch(fetch || DEFAULT_LAYER_FETCH, 'image', transformRequest, 'Image');
   // Async, so that an error that `fetch` or `transformRequest` throws is a failed request.
   const fetchImage: typeof loadImage = async (url, context) => loadImage(url, context);
   return new ImageSourceLayer({
-    id: `${idPrefix}-${layer.id}`,
-    image: source.url as string,
+    // Quoted: `${idPrefix}-${layer.id}` is the id of raster tiles, and with the name of a sublayer it
+    // can be the id of another style layer. deck.gl gives a layer the state of the layer with its id,
+    // and would then not end a video.
+    id: `${idPrefix}-${JSON.stringify(layer.id)}`,
+    ...(isVideo ? {videoUrls: urls, transformRequest} : {image: urls[0]}),
     corners,
     fetch: fetchImage,
     ...(imageLoadOptions ? {loadOptions: imageLoadOptions} : {}),
@@ -1381,11 +1389,10 @@ function createImageLayer({
     textureParameters: isNearest ? NEAREST_TEXTURE_PARAMETERS : null,
     onError: (error: Error) => {
       if (onError) {
-        onError(
-          getBasemapLoadError('image', error, {sourceId: layer.source, url: source.url as string})
-        );
+        const details = {sourceId: layer.source, url: urls[0]};
+        onError(getBasemapLoadError(isVideo ? 'video' : 'image', error, details));
       } else {
-        logBasemapRuntimeError('Image failed to load', error, {
+        logBasemapRuntimeError(`${isVideo ? 'Video' : 'Image'} failed to load`, error, {
           layerId: layer.id,
           sourceId: layer.source
         });
@@ -6062,10 +6069,11 @@ export function getStyleLayerRuns(
     } else if (layer.type === 'raster') {
       if (source?.tiles || isDrawableImageSource(source)) {
         runs.push({type: 'raster', id: layer.id, sourceId, source, styleLayers: [layer]});
-      } else if (source?.type === 'image') {
+      } else if (isImageSource(source)) {
+        const urlName = source.type === 'video' ? 'urls' : 'a url';
         // Logged once per message: the runs are built again on each update.
         log.warn(
-          `[BasemapLayer] Skipping raster layer "${layer.id}": image source "${sourceId}" needs a url and four [longitude, latitude] coordinates within the Web Mercator world`
+          `[BasemapLayer] Skipping raster layer "${layer.id}": ${source.type} source "${sourceId}" needs ${urlName} and four [longitude, latitude] coordinates within the Web Mercator world`
         )();
       } else {
         logBasemapRuntimeEvent('Skipping style layer without resolved tiles', {
@@ -6199,7 +6207,7 @@ function getStyleLayers({
   const runs = allRuns.filter(
     run =>
       // A raster tile layer outside its zoom range stays, hidden (see `ProjectedTileLayer`).
-      (run.type === 'raster' && run.source?.type !== 'image' && run.styleLayers[0].layout?.visibility !== 'none') ||
+      (run.type === 'raster' && !isImageSource(run.source) && run.styleLayers[0].layout?.visibility !== 'none') ||
       run.styleLayers.some(layer => isStyleLayerVisibleAtZoom(layer, zoom))
   );
   const styleLayerIndex = new Map(styleLayers.map((layer, index) => [layer, index]));
@@ -6227,7 +6235,7 @@ function getStyleLayers({
     if (run.type === 'background') {
       return createBackgroundLayer({idPrefix, layer, zoom, mode, projected, firstPerson, spriteAtlases});
     }
-    if (run.type === 'raster' && run.source?.type === 'image') {
+    if (run.type === 'raster' && isImageSource(run.source)) {
       return createImageLayer({
         idPrefix,
         layer,

@@ -162,8 +162,8 @@ function normalizeUrl(url: string | undefined, baseUrl?: string) {
 }
 
 /**
- * Resolves the URL of an image against the provided base URL. An absolute URL keeps its characters, as
- * in MapLibre GL JS: it has no `{z}` for which `normalizeUrl` decodes a URL.
+ * Resolves the URL of an image or a video against the provided base URL. An absolute URL keeps its
+ * characters, as in MapLibre GL JS: it has no `{z}` for which `normalizeUrl` decodes a URL.
  */
 function resolveMediaUrl(url: string, baseUrl?: string): string {
   if (!url || /^[a-z][a-z\d+.-]*:/i.test(url)) {
@@ -228,10 +228,7 @@ export async function fetchJson(
   return await response.json();
 }
 
-/**
- * Source types whose `url` is fetched as TileJSON. Only the types this module renders are fetched:
- * for `image` and `video` the `url` is the media itself.
- */
+/** Source types whose `url` is fetched as TileJSON. The `url` of an `image` is the image itself. */
 const TILEJSON_SOURCE_TYPES = new Set(['vector', 'raster', 'raster-dem']);
 
 /**
@@ -317,6 +314,10 @@ async function resolveSource(
 
   if (source.type === 'image' && typeof source.url === 'string') {
     return {...source, url: resolveMediaUrl(source.url, baseUrl)};
+  }
+  if (source.type === 'video' && Array.isArray(source.urls)) {
+    const urls = source.urls.map(url => (typeof url === 'string' ? resolveMediaUrl(url, baseUrl) : url));
+    return {...source, urls};
   }
 
   if (!source.url || !TILEJSON_SOURCE_TYPES.has(String(source.type))) {

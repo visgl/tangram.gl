@@ -74,6 +74,8 @@ All notable changes to the Tangram layers packages are documented here.
   and count it as loaded. Before, only the `onError` of the `Deck` received an
   error, without the source, and `isLoaded` stayed `false`. The image loads again
   with another `url`, `loadOptions` or `transformRequest`.
+- Draw the `video` sources of a style in `BasemapLayer`, as MapLibre GL JS draws
+  them.
 - Keep the characters of the absolute `url` of an `image` source. Before, `%25`
   became `%`, which can be the URL of another file.
 - Draw the background of `BasemapLayer` when a projected view changes to a map or

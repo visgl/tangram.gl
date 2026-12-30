@@ -198,10 +198,11 @@ export type BasemapLayerProps = {
   loadOptions?: BasemapLayerLoadOptions | null;
   /**
    * Changes each request the layer makes before it is sent, as MapLibre GL JS's `transformRequest`
-   * map option: the style, TileJSON, GeoJSON data, vector, raster and raster-dem tiles, sprites and
-   * glyphs. It receives the absolute URL and the resource type (see `BasemapResourceType`), and
-   * returns the URL to request, with `headers`, `credentials`, `method`, `body` or `cache`, or
-   * nothing to send the request as it is. The request is then sent with `loadOptions.fetch`.
+   * map option: the style, TileJSON, GeoJSON data, vector, raster and raster-dem tiles, images,
+   * videos, sprites and glyphs. It receives the absolute URL and the resource type (see
+   * `BasemapResourceType`), and returns the URL to request, with `headers`, `credentials`, `method`,
+   * `body` or `cache`, or nothing to send the request as it is. The request is then sent with
+   * `loadOptions.fetch`. The browser requests a video itself, with the returned URL only.
    * Fields it returns replace those of `loadOptions.fetchOptions`; headers merge by name. Pass a
    * stable function: the style and its tiles load again when it changes.
    */
@@ -640,8 +641,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
   }
 
   /**
-   * False while the style, its sprites, the tiles of the current viewport, or an image of the style
-   * load, as deck.gl's `TileLayer.isLoaded`. One that failed to load counts as loaded.
+   * False while the style, its sprites, the tiles of the current viewport, or an image or a video of
+   * the style load, as deck.gl's `TileLayer.isLoaded`. One that failed to load counts as loaded.
    */
   get isLoaded(): boolean {
     const state = this.state;

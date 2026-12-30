@@ -288,12 +288,12 @@ export type LayerNode = {id: string; parent: LayerNode | null};
 
 /**
  * The ids of the style layers that a `BasemapLayer` sublayer draws. The id of a sublayer of a
- * vector source ends with the id of its style layer as a JSON string, or the ids of several as a
- * JSON array, and a suffix. An id of a style layer earlier in it names the group of style layers
- * that draw together.
+ * vector, image or video source ends with the id of its style layer as a JSON string, or the ids of
+ * several as a JSON array, and a suffix. An id of a style layer earlier in it names the group of
+ * style layers that draw together.
  *
- * A background, raster or hillshade style layer has no JSON id: `BasemapLayer` gives the sublayer
- * that it renders for the style layer the id `<BasemapLayer id>-<style layer id>`. The
+ * A background layer and a layer of raster or DEM tiles have no JSON id: `BasemapLayer` gives the
+ * sublayer that it renders for the style layer the id `<BasemapLayer id>-<style layer id>`. The
  * `BasemapLayer` must be a top-level layer.
  */
 export function getStyleLayerIds(layer: LayerNode): string[] {

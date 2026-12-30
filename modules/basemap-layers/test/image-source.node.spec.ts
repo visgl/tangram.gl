@@ -12,6 +12,7 @@ import {
   getImageGridCells,
   getImageSourceBounds,
   getImageSourceCorners,
+  getImageSourceUrls,
   getImageWarp,
   hasFlippedWinding,
   MAX_IMAGE_GRID_CELLS,
@@ -23,6 +24,10 @@ import {RASTER_COLOR_BLEND_PARAMETERS} from '../src/raster-color-extension.ts';
 import {resolveBasemapStyle} from '../src/style-resolver.ts';
 
 const IMAGE_URL = 'https://images.example.com/quadrants.png';
+const VIDEO_URLS = ['https://videos.example.com/drone.mp4', 'https://videos.example.com/drone.webm'];
+
+/** The fields of a source that make a `video` of the `image` source of `getImageStyle`. */
+const VIDEO = {type: 'video', url: undefined, urls: VIDEO_URLS};
 
 /** Top left, top right, bottom right and bottom left, as the style specification lists them. */
 const SKEWED: ImageSourceCorners = [
@@ -51,7 +56,7 @@ function getImageLayer(
     zoom: 5,
     styleDefinition: getImageStyle(source, paint)
   });
-  return layers.find((layer: any) => layer.id === 'test-overlay') as any;
+  return layers.find((layer: any) => layer.id === 'test-"overlay"') as any;
 }
 
 /** The bitmap layer an image layer draws, on a device of `deviceType`. */
@@ -244,6 +249,23 @@ describe('image source layers', () => {
     expect(bitmap.props.bounds).toEqual(getImageSourceBounds(SKEWED));
   });
 
+  // deck.gl gives a layer the state of the last layer that had its id.
+  test('has ids that no other layer of a style can have', () => {
+    const style = getImageStyle({});
+    style.sources.tiles = {type: 'raster', tiles: ['https://tiles.example.com/{z}/{x}/{y}.png']};
+    const [overlay] = style.layers;
+    style.layers = ['overlay', 'overlay-image'].map(id => ({...overlay, id}));
+    const getLayers = (source: string): any[] =>
+      getBasemapLayers({
+        idPrefix: 'test',
+        zoom: 5,
+        styleDefinition: {...style, layers: style.layers.map((layer: any) => ({...layer, source}))}
+      });
+    const images = getLayers('overlay');
+    const layers = [...images, ...images.map(layer => renderImage(layer)), ...getLayers('tiles')];
+    expect(new Set(layers.map(({id}) => id)).size).toBe(6);
+  });
+
   test('takes raster-opacity, as raster tiles do', () => {
     expect(getImageLayer({}, {'raster-opacity': 0.4}).props.opacity ** (1 / 2.2)).toBeCloseTo(
       0.4,
@@ -288,6 +310,54 @@ describe('image source layers', () => {
   });
 });
 
+describe('video source layers', () => {
+  test('lists the urls of a video, and the url of an image', () => {
+    expect(getImageSourceUrls({type: 'video', urls: VIDEO_URLS})).toEqual(VIDEO_URLS);
+    expect(getImageSourceUrls({type: 'video', urls: ['', 1, VIDEO_URLS[1]]})).toEqual([VIDEO_URLS[1]]);
+    expect(getImageSourceUrls({type: 'video', url: IMAGE_URL})).toEqual([]);
+    expect(getImageSourceUrls({type: 'image', url: IMAGE_URL, urls: VIDEO_URLS})).toEqual([IMAGE_URL]);
+  });
+
+  test('draws a video as an image, with the raster paint properties', () => {
+    const paint = {'raster-opacity': 0.4, 'raster-contrast': 0.5, 'raster-resampling': 'nearest'};
+    const image = getImageLayer({}, paint);
+    const video = getImageLayer(VIDEO, paint);
+    expect(video.props.videoUrls).toEqual(VIDEO_URLS);
+    expect(video.props.image).toBe('');
+    expect(image.props.videoUrls).toEqual([]);
+    for (const name of [
+      'corners',
+      'opacity',
+      'extensions',
+      'rasterColorAdjustments',
+      'textureParameters',
+      'parameters'
+    ]) {
+      expect(video.props[name], name).toEqual(image.props[name]);
+    }
+  });
+
+  test.each([
+    ['no urls', {urls: undefined}],
+    ['an empty list of urls', {urls: []}],
+    ['urls that are not strings', {urls: [1, null]}],
+    ['one string for its urls', {urls: VIDEO_URLS[0]}],
+    ['three corners', {coordinates: SKEWED.slice(0, 3)}]
+  ])('a video source with %s is skipped with a warning', (_, source) => {
+    const warn = vi.spyOn(log, 'warn');
+    expect(getImageLayer({...VIDEO, ...source})).toBeUndefined();
+    expect(warn.mock.calls.flat().join(' ')).toContain('video source "overlay" needs urls and four');
+  });
+
+  test('a video ends outside the zoom range of its style layer', () => {
+    const style = getImageStyle(VIDEO);
+    style.layers[0].minzoom = 6;
+    const countLayers = (zoom: number) =>
+      getBasemapLayers({idPrefix: 'test', mode: 'map', zoom, styleDefinition: style}).length;
+    expect([5, 6].map(countLayers)).toEqual([0, 1]);
+  });
+});
+
 describe('image source winding', () => {
   const [topLeft, topRight, bottomRight, bottomLeft] = SKEWED;
   const MIRRORED = [topRight, topLeft, bottomLeft, bottomRight];
@@ -319,12 +389,34 @@ describe('image source loading', () => {
     expect(style.sources.overlay.coordinates).toEqual(SKEWED);
   });
 
-  test('an absolute or empty url keeps its characters', async () => {
+  test('the urls of a video resolve against the style url, and are not fetched', async () => {
+    const urls = ['drone.mp4', '/drone.webm', VIDEO_URLS[0]];
+    const fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => getImageStyle({...VIDEO, urls})
+    }));
+    const style = await resolveBasemapStyle('https://styles.example.com/v1/style.json', {
+      fetch: fetch as unknown as typeof globalThis.fetch
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(style.sources.overlay.urls).toEqual([
+      'https://styles.example.com/v1/drone.mp4',
+      'https://styles.example.com/drone.webm',
+      VIDEO_URLS[0]
+    ]);
+  });
+
+  test.each([
+    ['an image', ({url}: any) => [url]],
+    ['a video', ({urls}: any) => urls]
+  ])('an absolute or empty URL of %s keeps its characters', async (name, getUrls) => {
     const urls = ['https://media.example.com/a%252Fb c.png', 'data:image/png;base64,AAAA', ''];
     const baseUrl = 'https://styles.example.com/v1/style.json';
     for (const url of urls) {
-      const style = await resolveBasemapStyle(getImageStyle({url}), {baseUrl});
-      expect(style.sources.overlay.url).toBe(url);
+      const source = name === 'a video' ? {...VIDEO, urls: [url]} : {url};
+      const style = await resolveBasemapStyle(getImageStyle(source), {baseUrl});
+      expect(getUrls(style.sources.overlay)).toEqual([url]);
     }
   });
 });
