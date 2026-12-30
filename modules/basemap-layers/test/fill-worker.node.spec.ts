@@ -847,3 +847,133 @@ describe('getVectorTileLoader with the tile worker', () => {
     expect(getTerminated()).toBe(0);
   });
 });
+
+describe('VectorTileLoader', () => {
+  /** Loads the bytes of a tile through loaders.gl, as a `StyledMVTLayer` does without a tile task. */
+  async function loadTile({bytes, mvt, core, signal}: {
+    bytes?: ArrayBuffer;
+    mvt?: Record<string, unknown>;
+    core?: Record<string, unknown>;
+    signal?: AbortSignal;
+  } = {}): Promise<any> {
+    const {parse} = await import('@loaders.gl/core');
+    const {VectorTileLoader} = await import('../src/tile-task-loader');
+    return parse(bytes ?? (await getTileBytes()), VectorTileLoader as any, getLoadOptions(mvt, core, signal));
+  }
+
+  /** The same tile from the loader of loaders.gl, on the main thread. */
+  async function loadExpectedTile(bytes?: ArrayBuffer): Promise<any> {
+    const {parse} = await import('@loaders.gl/core');
+    const {MVTLoader} = await import('@loaders.gl/tiles/mvt');
+    return parse(bytes ?? (await getTileBytes()), MVTLoader, getLoadOptions(undefined, {worker: false}));
+  }
+
+  async function getTileBytes(): Promise<ArrayBuffer> {
+    const {encodeBoxTile} = await import('./fixtures/mvt-test-tile');
+    return encodeBoxTile([-40, -20, 40, 20]).slice().buffer;
+  }
+
+  function getLoadOptions(mvt?: Record<string, unknown>, core?: Record<string, unknown>, signal?: AbortSignal) {
+    const tileIndex = {x: 0, y: 0, z: 0};
+    return {mvt: {shape: 'geojson-table', coordinates: 'local', tileIndex, ...mvt}, core, signal} as any;
+  }
+
+  test('decodes a tile in the tile worker, with the result of MVTLoader', async () => {
+    const {workers} = await loadWithFakeWorker('run');
+    const table = await loadTile();
+    expect(table).toStrictEqual(await loadExpectedTile());
+    expect(table.features).toHaveLength(1);
+    expect(workers.map(worker => worker.url.split('/').pop())).toEqual(Array(2).fill('tile-task-worker.js'));
+    expect(workers.flatMap(worker => worker.inputs)).toHaveLength(1);
+  });
+
+  test('decodes a tile on the main thread with core.worker false', async () => {
+    const {workers} = await loadWithFakeWorker('run');
+    expect(await loadTile({core: {worker: false}})).toStrictEqual(await loadExpectedTile());
+    expect(workers).toHaveLength(0);
+  });
+
+  test.each(['fail', 'fail-start'] as const)('decodes tiles on the main thread when the workers %s', async mode => {
+    const {workers, getTerminated} = await loadWithFakeWorker(mode);
+    const expected = await loadExpectedTile();
+    expect(await loadTile()).toStrictEqual(expected);
+    expect(getTerminated()).toBe(1);
+    // The failed pool is not used again.
+    const count = workers.length;
+    expect(await loadTile()).toStrictEqual(expected);
+    expect(workers).toHaveLength(count);
+  });
+
+  test('decodes tiles on the main thread where no worker can start', async () => {
+    vi.resetModules();
+    expect(typeof Worker).toBe('undefined');
+    expect(await loadTile()).toStrictEqual(await loadExpectedTile());
+  });
+
+  test('decodes a tile whose options cannot go to a worker on the main thread', async () => {
+    const {workers, getTerminated} = await loadWithFakeWorker('run');
+    const {log} = await import('@deck.gl/core');
+    const warn = vi.spyOn(log, 'warn').mockReturnValue(() => {});
+    expect(await loadTile({mvt: {onFeature: () => {}}})).toStrictEqual(await loadExpectedTile());
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+    expect(workers).toHaveLength(0);
+    // The next tile still goes to a worker.
+    await loadTile();
+    expect(workers.flatMap(worker => worker.inputs)).toHaveLength(1);
+    expect(getTerminated()).toBe(0);
+  });
+
+  test('gives no features for a tile without bytes, and starts no worker for it', async () => {
+    const {workers} = await loadWithFakeWorker('run');
+    const table = await loadTile({bytes: new ArrayBuffer(0)});
+    expect(table).toStrictEqual(await loadExpectedTile(new ArrayBuffer(0)));
+    expect(table.features).toEqual([]);
+    expect(workers).toHaveLength(0);
+  });
+
+  test('rejects for a tile that the decoder cannot read, as MVTLoader does', async () => {
+    const {getTerminated} = await loadWithFakeWorker('run');
+    const getBytes = () => new Uint8Array([0x1a, 0xff, 0xff, 0xff]).buffer;
+    const error = await loadExpectedTile(getBytes()).catch(reason => reason);
+    expect(error).toBeInstanceOf(Error);
+    await expect(loadTile({bytes: getBytes()})).rejects.toThrow(error.message);
+    // The worker stays valid for the next tile.
+    expect(getTerminated()).toBe(0);
+    expect(await loadTile()).toStrictEqual(await loadExpectedTile());
+  });
+
+  test('rejects for a cancelled tile, and does not decode it on the main thread', async () => {
+    let release!: () => void;
+    const result = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const waitForResult = vi.fn(() => result);
+    // 2 tile workers.
+    const {workers, getTerminated} = await loadWithFakeWorker('run', 4, undefined, waitForResult);
+    const expected = await loadExpectedTile();
+    const {MVTGeoJSONLoaderWithParser} = await import('@loaders.gl/tiles/mvt-geojson-loader');
+    const decode = vi.spyOn(MVTGeoJSONLoaderWithParser, 'parseSync');
+    const active = new AbortController();
+    const queued = new AbortController();
+    const requests = [active.signal, undefined, queued.signal, undefined].map(signal => loadTile({signal}));
+    const settled = Promise.allSettled(requests);
+    try {
+      await vi.waitFor(() => expect(waitForResult).toHaveBeenCalledTimes(2));
+      queued.abort();
+      // A tile still in the queue leaves it at once.
+      await expect(requests[2]).rejects.toThrow(/abort/i);
+      active.abort();
+    } finally {
+      release();
+    }
+    const tiles = await settled;
+    expect(tiles.map(({status}) => status)).toEqual(['rejected', 'fulfilled', 'rejected', 'fulfilled']);
+    expect((tiles[3] as PromiseFulfilledResult<unknown>).value).toStrictEqual(expected);
+    expect(workers.flatMap(worker => worker.inputs)).toHaveLength(3);
+    // The worker reads the tile with its own reader: each call here is of the main thread.
+    expect(decode).not.toHaveBeenCalled();
+    decode.mockRestore();
+    expect(getTerminated()).toBe(0);
+  });
+});

@@ -3,13 +3,12 @@
 // Copyright (c) vis.gl contributors
 
 import {log} from '@deck.gl/core';
-import {parse} from '@loaders.gl/core';
 import {MVTLoader} from '@loaders.gl/tiles/mvt';
 import {getTileTaskPool} from './fill-worker';
 import {getFilterZoom} from './style-accessor';
 import type {ResolvedBasemapStyleLayer as BasemapStyleLayer} from './style-resolver';
 import {getBoundGlobalState} from './style-expression';
-import type {TileDecodeOptions} from './tile-decode';
+import {decodeTileFeatures, type TileDecodeOptions} from './tile-decode';
 import {TileFeatures, type TileZoomLoader} from './tile-features';
 import {getTileFilterKey, TileFilters} from './tile-filter';
 import type {TileTaskFilterGroup} from './tile-task';
@@ -53,6 +52,36 @@ export const TileBytesLoader = {
 export function isTileBytes(data: unknown): data is TileBytes {
   return Boolean(data) && (data as TileBytes).shape === TILE_BYTES_SHAPE;
 }
+
+/**
+ * A loader that is selected for a tile as `MVTLoader` is, with its options, and that decodes the tile
+ * as a table of GeoJSON features. `MVTLoader` decodes in a worker that loaders.gl loads from
+ * unpkg.com: an app without access to that host, or with a content security policy, then has no
+ * tiles. This loader decodes in the tile worker of this package, or on the main thread with
+ * `core: {worker: false}` and where the worker cannot decode the tile. loaders.gl uses the worker of
+ * the `mvt.workerUrl` option in place of this `parse`, as for `MVTLoader`.
+ */
+export const VectorTileLoader = {
+  ...mvtLoaderMetadata,
+  worker: false,
+  parse: async (arrayBuffer: ArrayBuffer, options?: VectorTileLoaderOptions) => {
+    const mvt = options?.mvt || {};
+    return {
+      shape: 'geojson-table',
+      type: 'FeatureCollection',
+      features:
+        options?.core?.worker === false
+          ? decodeTileFeatures(arrayBuffer, mvt)
+          : await loadTileFeatures(arrayBuffer, mvt, options?.signal)
+    };
+  }
+};
+
+type VectorTileLoaderOptions = {
+  mvt?: TileDecodeOptions;
+  core?: {worker?: boolean | 'auto'};
+  signal?: AbortSignal;
+};
 
 /**
  * The filter groups of the style layers of a source (see `TileTaskFilterGroup`): one for each
@@ -156,6 +185,34 @@ function canSendToWorker(mvt: TileDecodeOptions): boolean {
   }
 }
 
+/** The filter group that selects all features of a tile. */
+const ALL_FEATURES: TileTaskFilterGroup = {key: '', fill: false};
+
+/**
+ * All features of a vector tile from its bytes, as `decodeTileFeatures` gives them. The tile worker
+ * decodes the tile (see `TileTask`), and the main thread makes the features from its columns. Where
+ * the worker cannot decode the tile (see `loadTileWithTask`), the tile is decoded here. Rejects
+ * when `signal` cancels the tile.
+ */
+async function loadTileFeatures(
+  bytes: ArrayBuffer,
+  mvt: TileDecodeOptions,
+  signal?: AbortSignal
+): Promise<any[]> {
+  const pool = bytes.byteLength > 0 && canSendToWorker(mvt) ? getTileTaskPool() : null;
+  // The main thread keeps the bytes; the worker gets a copy.
+  const result = await pool?.run(
+    () => ({bytes: bytes.slice(0), mvt, groups: [ALL_FEATURES], zooms: []}),
+    signal
+  );
+  signal?.throwIfAborted();
+  const features =
+    result && !('error' in result)
+      ? new TileFeatures(bytes, mvt, result).getSelection(ALL_FEATURES.key, 0)
+      : null;
+  return features ?? decodeTileFeatures(bytes, mvt);
+}
+
 /**
  * The content of a vector tile from its bytes: the tile worker decodes and filters it (see
  * `TileTask`), and the main thread keeps a `TileFeatures`. Where no worker can start, after a
@@ -208,7 +265,6 @@ export async function loadTileWithTask(
       });
     }
   }
-  // Decoded as before. A tile that the decoder cannot read fails here, as before.
-  const table = (await parse(data.bytes, MVTLoader, data.options as any)) as any;
-  return table?.shape === 'geojson-table' ? table.features : table;
+  // A tile that the decoder cannot read fails here.
+  return decodeTileFeatures(data.bytes, mvt);
 }
