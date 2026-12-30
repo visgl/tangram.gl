@@ -2107,10 +2107,29 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
         waiting.delete(id);
       } else {
         tileLayers.set(id, kept.get(id)!);
+        this.updateZoomPaintGeneration(shown.get(id)!);
       }
     }
     if (waiting.size) {
       this.requestZoomStepFrame();
+    }
+  }
+
+  /**
+   * Gives the kept fill and line sublayers of a waiting tile the zoom of this step, as
+   * `getTileGeoJsonLayer` does for a sublayer that it keeps. Else, they draw their paint at the zoom at
+   * which they were made, and their lines change their width again when the tile does not wait any more.
+   */
+  private updateZoomPaintGeneration({id, index}: VectorTile): void {
+    const zoom = (this.props as unknown as {getStepZoom: () => number}).getStepZoom();
+    const fills = this.state.tileMapFills?.get(id);
+    const layers = [this.state.keptTileLayers!.get(id)!, fills?.active ?? [], fills?.hidden ?? []];
+    for (const layer of layers.flat()) {
+      const {zoomPaintGeneration} = layer.props as {zoomPaintGeneration?: {zoom: number} | null};
+      if (zoomPaintGeneration && zoomPaintGeneration.zoom !== zoom) {
+        zoomPaintGeneration.zoom = zoom;
+        redrawCovers(layer, index);
+      }
     }
   }
 
@@ -2972,6 +2991,8 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
 
   static layerName = 'StyledMVTLayer';
   static defaultProps = {
+    /** The zoom that `renderSubLayers` reads. deck.gl does not compare this function. */
+    getStepZoom: {type: 'function', value: null, optional: true},
     ...GeoJsonLayer.defaultProps,
     ...Tile2DLayer.defaultProps,
     loaders: [VectorTileLoader],
@@ -3929,6 +3950,7 @@ function createVectorLayerGroup({
     ...getTilePyramidProps(source),
     // The style layers whose paint `ZoomPaintExtension` draws (see `ZoomPaintContext.setStyle`).
     paintStyle: styleDefinition?.layers,
+    getStepZoom: () => zoom,
     layerOpacities,
     tileSize: source.tileSize || 512,
     zoomOffset: VECTOR_TILE_ZOOM_OFFSET,

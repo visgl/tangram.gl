@@ -85,6 +85,8 @@ type SymbolCase = {
   /** The number of draws of the glyphs or of the icons in a frame. */
   draws: number;
   places: ('map' | 'globe')[];
+  /** Whether the symbols are along lines, from west to east, and not at points. */
+  isAlongLine?: boolean;
 };
 const TEXT = {'text-field': 'HB', 'text-size': 32, 'text-allow-overlap': true};
 const SYMBOLS: Record<string, SymbolCase> = {
@@ -98,6 +100,13 @@ const SYMBOLS: Record<string, SymbolCase> = {
     draws: 2,
     places: ['map']
   },
+  'text along a line': {
+    layout: {...TEXT, 'symbol-placement': 'line'},
+    part: 'text',
+    draws: 2,
+    places: ['map'],
+    isAlongLine: true
+  },
   'an icon': {
     layout: {'icon-image': 'disc', 'icon-allow-overlap': true},
     part: 'icon',
@@ -106,7 +115,7 @@ const SYMBOLS: Record<string, SymbolCase> = {
   }
 };
 
-function getStyle({layout, part, otherPaint}: SymbolCase, kind: PaintKind): any {
+function getStyle({layout, part, otherPaint, isAlongLine}: SymbolCase, kind: PaintKind): any {
   const [x, y] = CENTER;
   const paint = Object.entries(PAINT).map(([name, range]) => [
     `${part}-${name}`,
@@ -120,11 +129,17 @@ function getStyle({layout, part, otherPaint}: SymbolCase, kind: PaintKind): any 
         type: 'geojson',
         data: {
           type: 'FeatureCollection',
-          features: ['#ff00ff', '#ffff00'].map((color, i) => ({
-            type: 'Feature',
-            properties: {color},
-            geometry: {type: 'Point', coordinates: [x, y + 1.5 - 3 * i]}
-          }))
+          features: ['#ff00ff', '#ffff00'].map((color, i) => {
+            const latitude = y + 1.5 - 3 * i;
+            const line = [x - 8, x + 8].map(longitude => [longitude, latitude]);
+            return {
+              type: 'Feature',
+              properties: {color},
+              geometry: isAlongLine
+                ? {type: 'LineString', coordinates: line}
+                : {type: 'Point', coordinates: [x, latitude]}
+            };
+          })
         }
       }
     },
@@ -205,7 +220,13 @@ export function defineSymbolPaintZoomTests({
     place: 'map' | 'globe'
   ): Promise<ImageData> {
     const style = getStyle(symbols, kind);
-    const props: any = {id: 'basemap', mode: place, fontFamily: 'sans-serif', labelPlacementInterval: 0};
+    const props: any = {
+      id: 'basemap',
+      mode: place,
+      fontFamily: 'sans-serif',
+      labelPlacementInterval: 0,
+      pickable: true
+    };
     const layers: Layer[] = [];
     if (symbols.hasExtensions) {
       const extensions = [new MaskExtension(), new DarkColorExtension()];
@@ -276,6 +297,13 @@ export function defineSymbolPaintZoomTests({
         layersInitialized: 0,
         attributeUpdates: 0
       });
+      if (SYMBOLS[name].part === 'text') {
+        // As in MapLibre GL JS, text with an opacity of 0 is found.
+        const y = deck.getViewports()[0].project([CENTER[0], CENTER[1] + 1.5])[1];
+        const picked = await deck.pickObjectsAsync({x: 0, y: y - 4, width: SIZE, height: 8});
+        const colors = picked.map(({object}) => object?.properties?.color).filter(Boolean);
+        expect.soft(colors).toEqual(['#ff00ff']);
+      }
     });
   });
 }

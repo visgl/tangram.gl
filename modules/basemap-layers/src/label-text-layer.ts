@@ -459,6 +459,8 @@ if (sdf.enabled) {
 
 // The WGSL shader has one source for both stages. Replace only the SDF branch.
 const SDF_EDGES_WGSL = /if \(sdf.enabled != 0\) \{[\s\S]*?\}(?= else if \(inp.vColorMode)/;
+/** The WGSL that discards transparent fragments, before the code for picking. */
+const ALPHA_CUTOFF_WGSL = 'if (a < icon.alphaCutoff) {';
 const LABEL_SDF_EDGES_WGSL = /* wgsl */ `
 if (sdf.enabled != 0) {
     let distance = alpha;
@@ -545,6 +547,9 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
       if (!SDF_EDGES_WGSL.test(iconShaders.source)) {
         throw new Error(`${this.id}: MultiIconLayer WGSL distance field edges not found`);
       }
+      if (!iconShaders.source.includes(ALPHA_CUTOFF_WGSL)) {
+        throw new Error(`${this.id}: MultiIconLayer WGSL alpha cutoff not found`);
+      }
       const labelShaders = withGlobeHorizonWGSL(iconShaders, this);
       return {
         ...labelShaders,
@@ -593,6 +598,8 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
               'dpdy(atlasPixel)'
             )
           )
+          // As in deck.gl's GLSL, a picking pass draws the whole glyph, with each opacity.
+          .replace(ALPHA_CUTOFF_WGSL, 'if (a < icon.alphaCutoff && picking.isActive < 0.5) {')
       };
     }
     if (!SDF_EDGES.test(iconShaders.fs) || !iconShaders.fs.includes(CHARACTER_INPUT)) {

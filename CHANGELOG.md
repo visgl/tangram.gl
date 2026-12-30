@@ -101,6 +101,10 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the heatmap points of a `BasemapLayer` that are on the west or north edge
   of a tile without a buffer. Before, on a globe and in a projected view, some of
   these points were not there.
+- Do not draw the fills and lines of `BasemapLayer` in the paint of an earlier zoom
+  while tiles wait for a zoom step. Before, for example, the width of a line went
+  back for some frames.
+- Pick text along a line with an opacity of 0 on WebGPU, as on WebGL.
 - Release the old rows of the shared line and outline draws of `BasemapLayer`.
   Before, the memory grew by some megabytes each time the map moved away from
   its tiles and back.
