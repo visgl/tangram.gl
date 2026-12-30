@@ -257,6 +257,21 @@ export function isTranslated(props: FillTranslateExtensionProps, zoom: number): 
   );
 }
 
+/**
+ * The offset by which `FillTranslateExtension` moves a layer in a draw, in pixels, x east and y south.
+ * It is 0 for a layer without the extension.
+ */
+export function getDrawTranslateOffset(
+  layer: Layer<FillTranslateExtensionProps & ZoomPaintExtensionProps>,
+  options: Parameters<typeof getDrawView>[1]
+): [number, number] {
+  const {fillTranslateAnchor = 'map'} = layer.props;
+  const translate = getFillTranslateAtZoom(layer.props, getLayerPaintZoom(layer, options)[0]);
+  // Only this anchor needs the bearing: a cover of a terrain draws again when the bearing changes.
+  const bearing = fillTranslateAnchor === 'viewport' ? getDrawBearing(layer, options) : 0;
+  return getFillTranslateOffset(translate, fillTranslateAnchor, bearing);
+}
+
 /** The part of a tile that deck.gl reads to find the covers of a terrain that a layer shows in. */
 type TileBounds = {boundingBox: [number[], number[]]};
 
@@ -362,11 +377,7 @@ export class FillTranslateExtension extends LayerExtension {
   }
 
   draw(this: Layer<FillTranslateExtensionProps & ZoomPaintExtensionProps>, options: any) {
-    const {fillTranslateAnchor = 'map'} = this.props;
-    const fillTranslate = getFillTranslateAtZoom(this.props, getLayerPaintZoom(this, options)[0]);
-    // Only this anchor needs the bearing: a cover of a terrain draws again when the bearing changes.
-    const bearing = fillTranslateAnchor === 'viewport' ? getDrawBearing(this, options) : 0;
-    const offset = getFillTranslateOffset(fillTranslate, fillTranslateAnchor, bearing);
+    const offset = getDrawTranslateOffset(this, options);
     // The view of the pass: the cover of a terrain has a flat one.
     const {viewport} = getDrawView(this, options);
     const globe = isGlobeViewport(viewport) ? getGlobeTranslate(offset, viewport.zoom) : [0, 0, 0];

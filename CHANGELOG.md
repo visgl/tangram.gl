@@ -50,6 +50,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the extrusions of a `BasemapLayer` in front of the ground of the next copy of
   the world, on a pitched map with `repeat: true`. Before, the background of that
   copy covered them.
+- Draw a `fill-translate`, `line-translate` or `fill-extrusion-translate` of a
+  `BasemapLayer` over longitude 180 on WebGL, in a `MapView` with `repeat: true`.
+  Before, an offset to the east left a strip without shapes there.
 - Draw the labels and icons of a `BasemapLayer` on each copy of the world in a
   `MapView` with `repeat: true`, as MapLibre GL JS does. Before, they were missing
   on one side of longitude 180, and a label over longitude 180 was cut.

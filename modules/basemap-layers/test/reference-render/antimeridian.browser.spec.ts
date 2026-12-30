@@ -29,6 +29,8 @@ type EdgeCase = {
   zoom?: number;
   pitch?: number;
   bearing?: number;
+  /** Moves the shapes, in pixels to the east. */
+  translate?: number;
 };
 
 const CASES: EdgeCase[] = [
@@ -40,7 +42,9 @@ const CASES: EdgeCase[] = [
   {id: 'shapes that end there, on a pitched map', isCut: true, x: 0.6, pitch: 50, bearing: 30},
   {id: 'shapes that continue, on a pitched map', isCut: false, x: 0.6, pitch: 50, bearing: 30},
   {id: 'shapes that end there, on a map of the world', isCut: true, x: 0.6, zoom: 0.6},
-  {id: 'shapes that continue, on a map of the world', isCut: false, x: 0.6, zoom: 0.6}
+  {id: 'shapes that continue, on a map of the world', isCut: false, x: 0.6, zoom: 0.6},
+  {id: 'shapes that end there, moved to the east', isCut: true, x: 0.3, translate: 10},
+  {id: 'shapes that end there, moved to the west', isCut: true, x: 0.3, translate: -10}
 ];
 
 const RED = '#ff0000';
@@ -68,7 +72,7 @@ const LAYERS: {y: number; slope?: number; layer: any}[] = [
 const HALF_LENGTH = 150;
 const HALF_HEIGHT = 20;
 
-function getStyle({isCut, zoom = 5}: EdgeCase): any {
+function getStyle({isCut, zoom = 5, translate}: EdgeCase): any {
   const worldSize = 512 * 2 ** zoom;
   /** A position from pixels to the east of longitude 180 and to the south of the equator. */
   const toLngLat = (x: number, y: number, longitude = 180) => [
@@ -107,7 +111,11 @@ function getStyle({isCut, zoom = 5}: EdgeCase): any {
     });
     const id = `shape-${index}`;
     sources[id] = {type: 'geojson', data: {type: 'FeatureCollection', features}};
-    layers.push({id, source: id, ...layer});
+    const paint = {
+      ...layer.paint,
+      ...(translate && {[`${layer.type}-translate`]: [translate, 0]})
+    };
+    layers.push({id, source: id, ...layer, paint});
   });
   return {version: 8, sources, layers};
 }
