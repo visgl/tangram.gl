@@ -113,7 +113,7 @@ describe('update triggers', () => {
     'text-size': ['interpolate', ['linear'], ['zoom'], 5, 10, 10, 20],
     'symbol-sort-key': ['get', 'rank']
   };
-  const paint = {'text-color': ['step', ['zoom'], '#000000', 8, '#ffffff']};
+  const paint = {'text-color': ['step', ['zoom'], ['get', 'color'], 8, '#ffffff']};
 
   test('re-evaluates only zoom-dependent label accessors when the zoom step changes', () => {
     const getTriggers = (zoom: number) => labelLayer(layout, paint, zoom).getLabelUpdateTriggers();
@@ -126,6 +126,13 @@ describe('update triggers', () => {
     // The shaders draw the size at each zoom up to the next integer zoom.
     expect(getChanged(7.75)).toEqual(['getColor']);
     expect(getChanged(7.7)).toEqual([]);
+  });
+
+  test('does not re-evaluate paint that depends on the zoom only', () => {
+    const byZoom = {'text-color': ['step', ['zoom'], '#000000', 8, '#ffffff']};
+    const getTrigger = (zoom: number) =>
+      labelLayer(layout, byZoom, zoom).getLabelUpdateTriggers().getColor;
+    expect(getTrigger(8.6)).toBe(getTrigger(7.6));
   });
 
   test('re-evaluates label placement when text-offset or text-anchor is edited', () => {

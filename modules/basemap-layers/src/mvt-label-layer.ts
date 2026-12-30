@@ -66,6 +66,12 @@ import {
 import type {FillTranslateExtensionProps} from './fill-style-extensions';
 import {GlobeLineAngleExtension, isPointingLeft} from './globe-line-angle-extension';
 import {
+  getSymbolOpacity,
+  getSymbolPaintDataValue,
+  SYMBOL_PAINT_NAMES,
+  SymbolPaint
+} from './symbol-paint';
+import {
   getPlanePerspective,
   getScreenPerspective,
   getSymbolReferenceDepth,
@@ -122,6 +128,7 @@ import {
   getFormattedText,
   getSectionsHeight,
   hasFormatExpression,
+  hasSectionColor,
   reorderTextSections,
   type FormattedText,
   type TextSections
@@ -398,6 +405,9 @@ const pointWraps = new WeakMap<FeatureLike, PointWrap>();
 
 /** Whether each compiled `text-field` has a `format` expression (see `hasFormattedText`). */
 const formattedProperties = new WeakMap<CompiledStyleProperty, boolean>();
+
+/** Whether a section of each compiled `text-field` may have its own color (see `hasSectionColors`). */
+const coloredProperties = new WeakMap<CompiledStyleProperty, boolean>();
 
 /** Adds a value to the set of a key. */
 function addToSet(sets: Map<string, Set<string>>, key: string, value: string): void {
@@ -682,7 +692,7 @@ const [GLOBE_LINE_ANGLE_EXTENSIONS, MAP_LINE_ANGLE_EXTENSIONS] = [{}, {mercator:
   })
 );
 
-/** Size symbols by the zoom and by the depth of their anchor (see `getSymbolSizeProps`). */
+/** Draw symbols by the zoom and by the depth of their anchor (see `getSymbolSizeProps`). */
 const SYMBOL_PERSPECTIVE_EXTENSIONS = {
   damped: new SymbolPerspectiveExtension(),
   constant: new SymbolPerspectiveExtension({isConstant: true}),
@@ -884,6 +894,8 @@ type MVTLabelLayerState = {
   >;
   /** See `getSymbolSize`. */
   symbolSizes?: {text?: SymbolSize; icon?: SymbolSize};
+  /** See `getSymbolPaint`. */
+  symbolPaints?: {text?: SymbolPaint; icon?: SymbolPaint};
   /** In a `tiles` layer: each tile's anchors, by tile index, and the tiles they were combined for. */
   tileRows?: Map<string, TileRows>;
   rowTiles?: LabelTile[];
@@ -1627,7 +1639,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * their own colors), with `icon-opacity` as alpha.
    */
   getIconColor(feature: FeatureLike): number[] {
-    const opacity = Number(this.evaluateStyleProperty('icon-opacity', feature) ?? 1);
+    const opacity = getSymbolOpacity(this.evaluateStyleProperty('icon-opacity', feature));
     const icon = this.getIcon(feature);
     const color = icon?.entry.mask
       ? (this.evaluateStyleProperty('icon-color', feature) as number[] | undefined) || [0, 0, 0, 1]
@@ -1659,7 +1671,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return [0, 0, 0, 0];
     }
     const color = this.evaluateStyleProperty('icon-halo-color', feature) as number[] | undefined;
-    const opacity = Number(this.evaluateStyleProperty('icon-opacity', feature) ?? 1);
+    const opacity = getSymbolOpacity(this.evaluateStyleProperty('icon-opacity', feature));
     return withOpacity(color, opacity);
   }
 
@@ -1803,9 +1815,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The zoom at which a style property is evaluated: the integer zoom for layout, and the stepped
-   * zoom for paint (see `getZoomBucket`). The shaders draw `text-size` and `icon-size` at the zooms
-   * between two integers (see `getSymbolSize`).
+   * The zoom at which a style property is evaluated for the data: the integer zoom for layout, and
+   * the stepped zoom for paint (see `getZoomBucket`). The shaders draw `text-size` and `icon-size`,
+   * and paint that depends on the zoom only, at the zoom of the view (see `getSymbolSize` and
+   * `getSymbolPaint`).
    */
   getPropertyZoom(property: CompiledStyleProperty): number {
     const zoom = this.props.zoom || 0;
@@ -1817,7 +1830,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * zoom of those that depend on zoom (see `getPropertyZoom`), and the global state bound to the
    * style layer when any of them reads `["global-state", ...]` (see `bindStyleGlobalState`). A value
    * edited in place, a new zoom for a zoom-dependent value, or a new global state for a value that
-   * reads it, re-evaluates the accessor; other zoom changes do not.
+   * reads it, re-evaluates the accessor; other zoom changes do not. The data of paint that the
+   * shaders take at the zoom of the view does not depend on the zoom (see `getSymbolPaint`).
    */
   getStyleUpdateTrigger(...propertyNames: string[]): string {
     const {styleLayer} = this.props;
@@ -1829,7 +1843,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     let globalState = '';
     for (const name of propertyNames) {
       const property = this.getStyleProperty(name);
-      if (property?.isZoomDependent) {
+      if (property?.isZoomDependent && this.getPaintDataValue(name, property) === undefined) {
         zooms.add(this.getPropertyZoom(property));
       }
       if (property?.isGlobalStateDependent) {
@@ -2427,15 +2441,33 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
+   * The constant that the data has for paint that the shaders take at the zoom of the view (see
+   * `getSymbolPaintDataValue`), or undefined for a property whose value is in the data. The shaders
+   * have one color for all characters. So `text-color` is in the data when a section of the text may
+   * have a color of its own.
+   */
+  private getPaintDataValue(propertyName: string, property: CompiledStyleProperty): unknown {
+    const value = getSymbolPaintDataValue(propertyName, property);
+    return value !== undefined && propertyName === 'text-color' && this.hasSectionColors()
+      ? undefined
+      : value;
+  }
+
+  /**
    * Evaluates a style property at its zoom (see `getPropertyZoom`), for a feature if it depends on
    * one. The value is kept for the feature until that zoom or the property changes: a `tiles` layer
    * makes its rows again whenever a tile is shown or hidden, and the rows of the other tiles keep
-   * their features, so their values are not evaluated again.
+   * their features, so their values are not evaluated again. Paint that the shaders take at the zoom
+   * of the view has a constant instead (see `getPaintDataValue`).
    */
   private evaluateStyleProperty(propertyName: string, feature?: FeatureLike): unknown {
     const property = this.getStyleProperty(propertyName);
     if (!property) {
       return undefined;
+    }
+    const paintValue = this.getPaintDataValue(propertyName, property);
+    if (paintValue !== undefined) {
+      return paintValue;
     }
     const zoom = this.getPropertyZoom(property);
     if (!this.state || !feature || typeof feature !== 'object') {
@@ -2817,6 +2849,20 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     return hasFormat;
   }
 
+  /** Whether a section of `text-field` may have a `text-color` of its own. */
+  private hasSectionColors(): boolean {
+    const textField = this.getStyleProperty('text-field');
+    if (!textField) {
+      return false;
+    }
+    let hasColors = coloredProperties.get(textField);
+    if (hasColors === undefined) {
+      hasColors = hasSectionColor(this.props.styleLayer?.layout?.['text-field']);
+      coloredProperties.set(textField, hasColors);
+    }
+    return hasColors;
+  }
+
   /**
    * The label text of a feature whose `text-field` is a `format` expression, before wrapping and
    * in logical order, and the style of its characters, if any has one of its own.
@@ -2951,14 +2997,14 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    */
   getLabelColor(feature: FeatureLike): number[] {
     const textColor = this.evaluateStyleProperty('text-color', feature) as number[] | undefined;
-    const opacity = this.evaluateStyleProperty('text-opacity', feature) as number | undefined;
+    const opacity = getSymbolOpacity(this.evaluateStyleProperty('text-opacity', feature));
     if (textColor) {
-      return withOpacity(textColor, opacity ?? 1);
+      return withOpacity(textColor, opacity);
     }
 
     // The style spec's default `text-color` is black.
     const fallbackColor = this.props.textColor || [0, 0, 0, 255];
-    return opacity === undefined ? fallbackColor : withOpacity(fallbackColor, opacity);
+    return opacity === 1 ? fallbackColor : withOpacity(fallbackColor, opacity);
   }
 
   /**
@@ -2971,7 +3017,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (!colors?.some(Boolean) || !this.getLabel(feature)) {
       return color;
     }
-    const opacity = Number(this.evaluateStyleProperty('text-opacity', feature) ?? 1);
+    const opacity = getSymbolOpacity(this.evaluateStyleProperty('text-opacity', feature));
     return colors.map(sectionColor => (sectionColor ? withOpacity(sectionColor, opacity) : color));
   }
 
@@ -2988,8 +3034,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return null;
     }
     const color = this.evaluateStyleProperty('text-halo-color', feature) as number[] | undefined;
-    const opacity = this.evaluateStyleProperty('text-opacity', feature) as number | undefined;
-    const outlineColor = withOpacity(color, opacity ?? 1).map(Math.round);
+    const opacity = getSymbolOpacity(this.evaluateStyleProperty('text-opacity', feature));
+    const outlineColor = withOpacity(color, opacity).map(Math.round);
     if (!(outlineColor[3] > 0)) {
       return null;
     }
@@ -4196,9 +4242,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The extension and props that draw the text or the icons at their size at the zoom of the view
-   * (see `getSymbolSize`) and, for symbols sized in pixels, at the depth of their anchor. MapLibre
-   * GL JS draws the symbols of a style layer that sets `icon-offset` at their own size at every depth.
+   * The extension and props that draw the text or the icons at their size and in their paint at the
+   * zoom of the view (see `getSymbolSize` and `getSymbolPaint`) and, for symbols sized in pixels, at
+   * the depth of their anchor. MapLibre GL JS draws the symbols of a style layer that sets
+   * `icon-offset` at their own size at every depth.
    */
   getSymbolSizeProps(part: 'text' | 'icon'): {
     extensions: SymbolPerspectiveExtension[];
@@ -4218,9 +4265,35 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         symbolSize,
         getSizeRange: symbolSize.hasFeatureRanges
           ? (this.getSubLayerAccessor((feature: FeatureLike) => symbolSize.getRange(feature)) as any)
-          : [1, 1]
+          : [1, 1],
+        symbolPaint: this.getSymbolPaint(part)
       }
     };
+  }
+
+  /**
+   * The paint of the text or of the icons that depends on the zoom only, which the shaders take at
+   * the zoom of the view. Null when no paint does. The object stays the same at each zoom, so that a
+   * new zoom does not update the sublayers.
+   */
+  getSymbolPaint(part: 'text' | 'icon'): SymbolPaint | null {
+    const properties = SYMBOL_PAINT_NAMES.map(name => {
+      const property = this.getStyleProperty(`${part}-${name}`);
+      const isInData =
+        !property || this.getPaintDataValue(`${part}-${name}`, property) === undefined;
+      return isInData ? null : property;
+    });
+    if (!properties.some(Boolean)) {
+      return null;
+    }
+    let symbolPaint = this.state?.symbolPaints?.[part];
+    if (!symbolPaint || !isSameList(symbolPaint.properties, properties)) {
+      symbolPaint = new SymbolPaint(properties);
+      if (this.state) {
+        this.state.symbolPaints = {...this.state.symbolPaints, [part]: symbolPaint};
+      }
+    }
+    return symbolPaint;
   }
 
   /**

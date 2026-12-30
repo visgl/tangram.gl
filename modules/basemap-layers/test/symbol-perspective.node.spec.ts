@@ -14,6 +14,7 @@ import {ICON_VISIBLE, placeSymbol, TEXT_VISIBLE, type PlacementSymbol} from '../
 import {LabelTextLayer} from '../src/label-text-layer.ts';
 import {MVTLabelLayer} from '../src/mvt-label-layer.ts';
 import {getSpriteIconMapping} from '../src/sprite.ts';
+import {DATA_PAINT_UNIFORMS} from '../src/symbol-paint.ts';
 import {
   getPlanePerspective,
   getScreenPerspective,
@@ -64,7 +65,7 @@ test("the sizes are MapLibre GL JS's perspective ratios", () => {
   expect((getPlanePerspective(2, 5) * 2) / 5).toBeCloseTo(getScreenPerspective(2, 5));
 });
 
-test('the extension sizes symbols in a map view and in a first-person view', () => {
+test('the extension draws symbols in a map view and in a first-person view', () => {
   const camera = {width: 400, height: 200, longitude: 0, latitude: 0};
   const getUniforms = (viewport: any, billboard: boolean, isConstant = false, props = {}) => {
     const layer = new LabelTextLayer({id: 'text', billboard, ...props});
@@ -75,7 +76,7 @@ test('the extension sizes symbols in a map view and in a first-person view', () 
     return (setUniforms.mock.lastCall![0] as any).symbolPerspective;
   };
   const firstPerson = new FirstPersonViewport({...camera, position: [0, 0, 100], pitch: 30});
-  const size = {zoomScale: 1, zoomFactor: 0};
+  const size = {zoomScale: 1, zoomFactor: 0, ...DATA_PAINT_UNIFORMS};
   const uniforms = {referenceDepth: expect.closeTo(200), isFlat: 0, isConstant: 0, ...size};
   expect(getUniforms(firstPerson, true)).toEqual(uniforms);
   expect(getUniforms(firstPerson, true, true)).toEqual(uniforms);
@@ -94,14 +95,19 @@ test('the extension sizes symbols in a map view and in a first-person view', () 
     isConstant: 1,
     ...size
   });
-  // The size at the zoom of the view.
+  // The size and the paint at the zoom of the view.
   const symbolSize = {getZoomScale: (zoom: number) => ({scale: zoom / 20, factor: 0.25})};
-  expect(getUniforms(map, true, false, {symbolSize})).toEqual({
+  const symbolPaint = {
+    getUniforms: (zoom: number) => ({...DATA_PAINT_UNIFORMS, opacity: zoom / 28})
+  };
+  expect(getUniforms(map, true, false, {symbolSize, symbolPaint})).toEqual({
     referenceDepth: 1.5,
     isFlat: 0,
     isConstant: 0,
+    ...size,
     zoomScale: 0.7,
-    zoomFactor: 0.25
+    zoomFactor: 0.25,
+    opacity: 0.5
   });
 });
 

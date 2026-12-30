@@ -174,10 +174,10 @@ describe('a layout property with a zoom expression', () => {
   });
 });
 
-test('paint properties change at each zoom step', () => {
+test('paint properties of a feature change at each zoom step', () => {
   const styleLayer = getStyleLayer(
     {},
-    {'text-color': ['step', ['zoom'], '#000000', 4.5, '#ff0000']}
+    {'text-color': ['step', ['zoom'], '#000000', 4.5, ['rgb', ['*', 255, ['get', 'rank']], 0, 0]]}
   );
   const read = (zoom: number) => {
     const layer = updateLayer(styleLayer, zoom);

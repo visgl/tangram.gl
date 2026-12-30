@@ -161,8 +161,11 @@ describe('label halo wiring', () => {
     expect(text.props.getColor).toBeTypeOf('function');
   });
 
-  test('a zoom-dependent halo is re-evaluated at a new zoom step', () => {
-    const paint = {'text-halo-color': '#ffffff', 'text-halo-width': ['step', ['zoom'], 0, 10, 2]};
+  test('a zoom-dependent halo of the feature is re-evaluated at a new zoom step', () => {
+    const paint = {
+      'text-halo-color': '#ffffff',
+      'text-halo-width': ['step', ['zoom'], 0, 10, ['get', 'rank']]
+    };
     const layer = haloLayer(paint, 8, [feature]);
     expect(renderTextLayers(layer)[0].props.outlineWidth).toBe(0);
     const rows = layer.state.labelData;

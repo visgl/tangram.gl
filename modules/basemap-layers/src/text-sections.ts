@@ -69,6 +69,11 @@ export function hasFormatExpression(textField: unknown): boolean {
   );
 }
 
+/** Whether a section of a `text-field` value may have a `text-color` of its own. */
+export function hasSectionColor(textField: unknown): boolean {
+  return hasFormatExpression(textField) && JSON.stringify(textField).includes('"text-color":');
+}
+
 /**
  * The text of an evaluated `text-field`, with `text-transform` applied to each section as MapLibre
  * does, and the style of its characters: null sections when none has a style of its own. Null when
