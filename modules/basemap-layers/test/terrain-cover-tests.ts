@@ -204,12 +204,12 @@ export function defineTerrainCoverTests(options: BackendPaintTestOptions): void 
   }
 
   /** Waits until a deck draws no frame in half a second. */
-  async function expectRest(deck: Deck<any>): Promise<void> {
+  async function expectRest(deck: Deck<any>, scene: string): Promise<void> {
     const drawLayers = vi.spyOn(deck as any, '_drawLayers');
     const checkFrames = async () => {
       drawLayers.mockClear();
       await wait(500);
-      expect(drawLayers).not.toHaveBeenCalled();
+      expect(drawLayers, scene).not.toHaveBeenCalled();
     };
     await vi.waitFor(checkFrames, {timeout: 20000});
     drawLayers.mockRestore();
@@ -217,18 +217,27 @@ export function defineTerrainCoverTests(options: BackendPaintTestOptions): void 
 
   describe(`${deviceType}: layers draped on a terrain`, () => {
     test.each([
-      ['map', 7.3],
-      ['map', 12.5],
-      ['globe', 10.5]
-    ] as const)('a line has its width in pixels, and sharp edges: %s, zoom %d', async (mode, zoom) => {
+      ['map', 7.3, 'no pick'],
+      // One deck for the picture and the picks: the software renderer needs 6 seconds for the first pick on WebGPU.
+      ['map', 12.5, 'a pick'],
+      ['globe', 10.5, 'a pick']
+    ] as const)('a line has its width in pixels, and sharp edges: %s, zoom %d, %s', async (mode, zoom, pick) => {
+      const isLine: boolean[] = [];
       const image = await render([createLine({'line-width': 6})], {
         view: VIEWS[mode](),
-        viewState: getViewState(zoom)
+        viewState: getViewState(zoom),
+        inspect: async deck => {
+          for (const x of pick === 'a pick' ? [1, 5] : []) {
+            const info = await deck.pickObjectAsync({x: SIZE / 2 + x, y: SIZE / 2});
+            isLine.push(Boolean(info?.sourceLayer?.id.includes('shape')));
+          }
+        }
       });
       expect(getLineWidth(image)).toBeGreaterThan(5.6);
       expect(getLineWidth(image)).toBeLessThan(6.4);
       const edges = getMiddleRow(image).filter(darkness => darkness > 0.05 && darkness < 0.95);
       expect(edges.length).toBeLessThanOrEqual(4);
+      expect(isLine).toEqual(pick === 'a pick' ? [true, false] : []);
     });
 
     test('a line takes the paint and the pixels of the zoom at which the map stops', async () => {
@@ -265,38 +274,34 @@ export function defineTerrainCoverTests(options: BackendPaintTestOptions): void 
       expect([...colors]).toEqual(expect.arrayContaining(['0,0,0', '255,255,255', '255,0,0']));
     });
 
-    test.each([
-      ['map', 9.5, ['pattern', 'line']],
-      // deck.gl calculates the dashes of a line for each cover from zoom 11, and has a flat globe from zoom 12.
-      ['globe', 11.5, ['background', 'line']],
-      ['globe', 12.5, ['background', 'line']]
-    ] as const)('a still %s draws no more frames: zoom %d, %j', async (mode, zoom, ids) => {
-      const view = {view: VIEWS[mode](), viewState: getViewState(zoom)};
-      await render([createDrapedLayers(ids)], {...view, inspect: expectRest});
+    test('a still map and a still globe draw no more frames', async () => {
+      const scenes = [
+        ['map', 9.5, ['pattern', 'line']],
+        // deck.gl calculates the dashes of a line for each cover from zoom 11, and has a flat globe from zoom 12.
+        ['globe', 11.5, ['background', 'line']],
+        ['globe', 12.5, ['background', 'line']]
+      ] as const;
+      // One deck for all scenes: on WebGPU, each new deck compiles its shaders again.
+      let deck: Deck<any> | undefined;
+      for (const [mode, zoom, ids] of scenes) {
+        const [view, viewState] = [VIEWS[mode](), getViewState(zoom)];
+        deck?.setProps({views: view, initialViewState: viewState});
+        await render([createDrapedLayers(ids)], {
+          view,
+          viewState,
+          update: true,
+          inspect: current => {
+            deck = current;
+            return expectRest(current, `${mode}, zoom ${zoom}`);
+          }
+        });
+      }
     });
 
     // The software renderer needs 25 seconds for these layers on WebGPU.
     test.runIf(deviceType === 'webgl')('a still map with a layer of each type draws no more frames', async () => {
       const view = {view: VIEWS.map(), viewState: getViewState(9.5)};
-      await render([createDrapedLayers()], {...view, inspect: expectRest});
-    });
-
-    test.each([
-      ['map', 12.5],
-      ['globe', 10.5]
-    ] as const)('a pick finds a line where it shows: %s, zoom %d', async (mode, zoom) => {
-      const isLine: boolean[] = [];
-      await render([createLine({'line-width': 6})], {
-        view: VIEWS[mode](),
-        viewState: getViewState(zoom),
-        inspect: async deck => {
-          for (const x of [1, 5]) {
-            const info = await deck.pickObjectAsync({x: SIZE / 2 + x, y: SIZE / 2});
-            isLine.push(Boolean(info?.sourceLayer?.id.includes('shape')));
-          }
-        }
-      });
-      expect(isLine).toEqual([true, false]);
+      await render([createDrapedLayers()], {...view, inspect: deck => expectRest(deck, 'all layers')});
     });
 
     test.each(['fill', 'line'] as const)(
