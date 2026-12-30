@@ -6,7 +6,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, OrthographicView} from '@deck.gl/core';
+import {Deck, MapView, OrthographicView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test, vi} from 'vitest';
@@ -124,6 +124,25 @@ function renderLine(
     styleSublayers({layout, paint: {'line-color': '#000000', 'line-width': width, ...paint}}, [
       feature('LineString', coordinates)
     ])
+  );
+}
+
+const ZOOM = 15;
+
+/** Renders a dashed line on a map as `renderLine` does: the dashes have the scale of the map. */
+function renderDashedLine(
+  coordinates: number[][],
+  layout: Record<string, unknown>,
+  width: number,
+  dasharray: number[]
+) {
+  const degreesPerPixel = 360 / (512 * 2 ** ZOOM);
+  const paint = {'line-color': '#000000', 'line-width': width, 'line-dasharray': dasharray};
+  const path = coordinates.map(([x, y]) => [x * degreesPerPixel, -y * degreesPerPixel]);
+  return render(
+    styleSublayers({layout, paint}, [feature('LineString', path)], ZOOM),
+    new MapView({id: 'map'}),
+    {longitude: 0, latitude: 0, zoom: ZOOM}
   );
 }
 
@@ -270,25 +289,25 @@ describe('line-join in the browser', () => {
 });
 
 test('line-dasharray draws both dash lengths and both gaps in one period', async () => {
-  const image = await renderLine([[-56, 0], [56, 0]], {}, 4, {'line-dasharray': [4, 1, 1, 1]});
+  const image = await renderDashedLine([[-56, 0], [56, 0]], {}, 4, [4, 1, 1, 1]);
   const row = Array.from({length: 56}, (_, x) => (isInked(image, CENTER - 56 + x, CENTER) ? '#' : '.'));
   expect(row.join('')).toBe('################....####....'.repeat(2));
 });
 
-test('a round dash shoulder intersects the stroke fade', async () => {
-  const image = await renderLine(
-    [[-40.5, 0.5], [40, 0.5]],
-    {'line-cap': 'round'},
-    8,
-    {'line-dasharray': [2, 2]}
+test('the fade at the end of a round dash multiplies the fade of the stroke', async () => {
+  const image = await renderDashedLine(
+    [[-40.3, 0.5], [40, 0.5]], {'line-cap': 'round'}, 8, [2, 2]
   );
-  // The stroke edge crosses a pixel center on each side of the line. At 2px past the
-  // first dash, the round cap's own coverage is also about half at that edge.
+  // The stroke edge crosses a pixel center on each side of the line. At 1.8px past the
+  // first dash, the round cap's own coverage is also about half at that edge: as in MapLibre, the
+  // cap is an ellipse, half a pixel wider than the line and not longer.
   const [edge] = [CENTER - 5, CENTER - 4, CENTER + 4, CENTER + 5].filter(y => {
     const red = redAt(image, CENTER - 32, y);
     return red > 110 && red < 145;
   });
   expect(edge).toBeDefined();
-  const stroke = redAt(image, CENTER - 32, edge);
-  expect(redAt(image, CENTER - 23, edge)).toBeLessThanOrEqual(stroke + 18);
+  // As in MapLibre: a half of a half.
+  const stroke = 255 - redAt(image, CENTER - 32, edge);
+  expect(255 - redAt(image, CENTER - 23, edge)).toBeGreaterThan(0.35 * stroke);
+  expect(255 - redAt(image, CENTER - 23, edge)).toBeLessThan(0.65 * stroke);
 });

@@ -37,10 +37,9 @@ layout(std140) uniform lineBlurUniforms {
  * linearly from the edge, which its antialiasing moves out by half a device pixel, to `blur` plus
  * one device pixel inside it. On deck.gl's antialiased stroke alone, that fade leaves a line
  * narrower than a pixel too faint, so lines without an offset (which is measured in widths) are
- * drawn half a device pixel wider on each side, with their dashes scaled back to the line's width,
- * and faded from their own edge. The fade follows round caps and joins, as in MapLibre. Other
- * sublayers, and layers drawn without `antialiasing`, are left unchanged. `LineOffsetExtension` fades
- * the lines with a `line-offset` or a `line-gap-width`.
+ * drawn half a device pixel wider on each side, and faded from their own edge. The fade follows round
+ * caps and joins, as in MapLibre. Other sublayers, and layers drawn without `antialiasing`, are left
+ * unchanged. `LineOffsetExtension` fades the lines with a `line-offset` or a `line-gap-width`.
  */
 export class LineBlurExtension extends LayerExtension<LineBlurExtensionOptions> {
   static extensionName = 'LineBlurExtension';
@@ -96,40 +95,24 @@ in float instanceLineBlur;
 #endif
 out float lineBlur_blur;
 out float lineBlur_padPixels;
-// The line's width over the drawn stroke's (see DECKGL_FILTER_SIZE).
-float lineBlur_widthRatio = 1.0;
 `,
         // MapLibre's fade reaches half a device pixel past the line. The stroke is drawn that much
         // wider on each side, and the fade measured from the line's own edge, so that a line
         // narrower than a pixel draws as in MapLibre: with multisampling, the fade would otherwise
-        // be cut at the stroke's edge. Dashes, measured in the drawn width, are scaled back in
-        // #main-end. Offsets are measured in it too, so offset lines keep their width.
+        // be cut at the stroke's edge. Offsets are measured in the drawn width, so offset lines keep
+        // their width.
         'vs:DECKGL_FILTER_SIZE': `
   lineBlur_padPixels = 0.0;
 #ifndef PATH_STYLE_OFFSET
   if (size.x > 0.0) {
     // \`size\` is half the stroke's width.
     vec2 lineBlur_pad = vec2(0.5 / project.devicePixelRatio);
-    lineBlur_pad = path.billboard ? lineBlur_pad : project_pixel_size(lineBlur_pad);
-    lineBlur_widthRatio = size.x / (size.x + lineBlur_pad.x);
-    size.xy += lineBlur_pad;
+    size.xy += path.billboard ? lineBlur_pad : project_pixel_size(lineBlur_pad);
     lineBlur_padPixels = 0.5;
   }
 #endif
 `,
         'vs:#main-end': `
-#if defined(DASH_ENABLED) && !defined(PATH_STYLE_OFFSET)
-  // PathStyleExtension measured the dashes in the drawn stroke's widths, MapLibre in the line's.
-  // Offset lines are not widened, and keep the dash phase that the offset shader corrects.
-  pathStyle_dashArray *= lineBlur_widthRatio;
-#ifdef DASH_MODE_PATH
-  float lineBlur_dashUnit = pathStyle_dashArray.x + pathStyle_dashArray.y;
-  float lineBlur_dashPeriod = pathStyle.dashAlignMode == 0.0
-    ? lineBlur_dashUnit
-    : pathStyle_dashPathLength / max(round(pathStyle_dashPathLength / max(lineBlur_dashUnit, 0.0001)), 1.0);
-  pathStyle_dashOffset = lineBlur_dashPeriod > 0.0 ? mod(dashOffsetAndLength.x, lineBlur_dashPeriod) : 0.0;
-#endif
-#endif
 #ifdef LINE_BLUR_PER_FEATURE
   lineBlur_blur = instanceLineBlur;
 #else

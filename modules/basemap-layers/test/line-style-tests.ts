@@ -387,6 +387,24 @@ export function defineLineStyleTests(options: BackendPaintTestOptions): void {
       }
     });
 
+    test.each<PaintCase>([
+      ['a width by zoom', {'line-width': ['interpolate', ['linear'], ['zoom'], 9, 10, 11, 14]}],
+      ['an offset', OFFSET]
+    ])('draw dashes and %s with a filter of the application', async (_name, properties) => {
+      const [above, below] = [28, -28].map(up => ({path: PATH.map(([x, y]) => [x, y + up]), blur: up}));
+      const props = {
+        extensions: [new DataFilterExtension({filterSize: 1})],
+        getFilterValue: (feature: any) => feature.properties.blur,
+        filterRange: [-30, 0]
+      };
+      const paint = {...DASHES, ...properties};
+      const all = await drawLines([above, below], paint);
+      const expected = await drawLines([below], paint);
+      const image = await drawLines([above, below], paint, {}, props);
+      expect(countDifferences(all, expected.data)).toBeGreaterThan(1000);
+      expect(countDifferences(image, expected.data)).toBe(0);
+    });
+
     test.each(['bevel', 'round', 'miter'])('draw a gap the same in both directions of a %s join', async join => {
       // Both corners reach the pixels of the short segment.
       const path = [[-2, 40], [-2, -10], [2, -10], [2, 40]];
@@ -497,5 +515,23 @@ export function defineLineStyleTests(options: BackendPaintTestOptions): void {
       getColor(image, distance < 60 ? [distance - 60, -20] : [0, distance - 80])
     );
     expect(colors).toEqual(['red', 'blue', 'blue', 'red']);
+  });
+
+  test(`${deviceType}: draws dashes of one length in all latitudes of a projected view`, async () => {
+    // The line goes along the middle meridian of the projection. At the north edge of the picture, a
+    // unit of the view's plane is 1.3 times as many units of the map as at the south edge.
+    const sources = createSources(2, [9, 48], {path: [[0, -80], [0, 80]]});
+    const paint = {'line-color': '#ff0000', 'line-dasharray': [1, 1], 'line-width': 8};
+    const image = await render([createLine(paint, 'map', sources)], {
+      view: new CustomProjectionView({id: 'lines-projected', crs: 'EPSG:32632'}),
+      viewState: {center: [9, 48, 0], zoom: 2.7}
+    });
+    const isDash = (y: number) => getColor(image, [0, y]) === 'red';
+    const starts = Array.from({length: SIZE - 8}, (_, index) => index + 4 - SIZE / 2).filter(
+      y => isDash(y) && !isDash(y - 1)
+    );
+    const periods = starts.slice(1).map((y, index) => y - starts[index]);
+    expect(periods.length).toBeGreaterThan(4);
+    expect(Math.max(...periods) - Math.min(...periods)).toBeLessThanOrEqual(1);
   });
 }

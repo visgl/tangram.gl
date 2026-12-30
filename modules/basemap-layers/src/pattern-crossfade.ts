@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import type {LayerContext} from '@deck.gl/core';
+import {getStyleZoom} from './projected-viewport';
+
 /**
  * The cross-fade of `*-pattern` images between integer zooms, as the style specification defines
  * for cross-faded properties and MapLibre GL JS draws them. A pattern is evaluated at integer
@@ -148,4 +151,24 @@ export function getPatternZoomHistory(owner: object, viewId: string): PatternZoo
     byView.set(viewId, history);
   }
   return history;
+}
+
+/**
+ * The cross-fade of the view that a layer draws in, at time `now`, and the zoom of this view. It
+ * records the zoom in the history of the view.
+ *
+ * deck.gl draws the texture of a terrain in a viewport with the id of the view, and another zoom. This
+ * is not a zoom of the view: two zooms in each frame would start the fade again and again.
+ */
+export function getViewCrossfade(
+  context: Pick<LayerContext, 'layerManager' | 'viewport'>,
+  now: number,
+  duration?: number
+): PatternCrossfade & {zoom: number} {
+  const {layerManager, viewport} = context;
+  const view = layerManager.getViewports().find(({id}) => id === viewport.id) ?? viewport;
+  const zoom = getStyleZoom(view);
+  const history = getPatternZoomHistory(context, view.id);
+  history.update(zoom, now);
+  return {zoom, ...getPatternCrossfade(zoom, history, now, duration)};
 }

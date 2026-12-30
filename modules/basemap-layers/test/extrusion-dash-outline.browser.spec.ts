@@ -145,23 +145,26 @@ describe('line-dasharray in the browser', () => {
     return starts;
   }
 
-  const LINE = feature('LineString', [
-    [-60, 0],
-    [0, 0],
-    [60, 0]
-  ]);
+  const getLine = (unitsPerPixel = 1) =>
+    feature('LineString', [
+      [-60 * unitsPerPixel, 0],
+      [0, 0],
+      [60 * unitsPerPixel, 0]
+    ]);
 
   test('draws dashes with gaps, one period every (dash + gap) line widths', async () => {
-    const image = await renderFlat([
-      styleSublayer(
-        {
-          id: 'path',
-          type: 'line',
-          paint: {'line-color': '#000000', 'line-width': 4, 'line-dasharray': [2, 2]}
-        },
-        [LINE]
-      )
-    ]);
+    // On a map: the dashes have its scale.
+    const zoom = 15;
+    const sublayer = styleSublayer(
+      {
+        id: 'path',
+        type: 'line',
+        paint: {'line-color': '#000000', 'line-width': 4, 'line-dasharray': [2, 2]}
+      },
+      [getLine(360 / (512 * 2 ** zoom))],
+      zoom
+    );
+    const image = await render([sublayer], new MapView({id: 'map'}), {longitude: 0, latitude: 0, zoom});
 
     const starts = dashStarts(image);
     expect(starts.length).toBeGreaterThan(4);
@@ -176,7 +179,7 @@ describe('line-dasharray in the browser', () => {
   test('draws an undashed line solid', async () => {
     const image = await renderFlat([
       styleSublayer({id: 'path', type: 'line', paint: {'line-color': '#000000', 'line-width': 4}}, [
-        LINE
+        getLine()
       ])
     ]);
     expect(dashStarts(image).length).toBe(1);

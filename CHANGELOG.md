@@ -131,6 +131,12 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw a line of `BasemapLayer` with `line-gap-width` as one stroke with a hole,
   as MapLibre does. Before, the outer line had a break at `round` and `bevel`
   joins, and each of the two lines had its own `line-pattern` image.
+- Cross-fade the dashes of a `BasemapLayer` line between integer zooms, and scale
+  them with the map between integer zooms, as MapLibre does. Before, the dashes
+  kept their size on the screen and changed at once at an integer zoom. The ends
+  of the dashes are now as soft as in MapLibre. Dashed lines without a
+  `line-gradient` also draw with an extension of the application that adds one
+  vertex attribute, such as `DataFilterExtension({filterSize: 1})`.
 - Fix changes of a style that give a line, a fill or a circle other paint
   properties, for example a `line-gradient`, a `fill-pattern` or a `circle-blur`.
   Before, some of them raised an error or left the old values on the map.

@@ -552,7 +552,7 @@ describe('shader injection targets in the installed deck.gl', () => {
       extensions: [new ZoomPaintExtension(), new LineBlurExtension()]
     });
     const width = shaders.vs.indexOf('size *= zoomPaint_get(');
-    const padding = shaders.vs.indexOf('size.xy += lineBlur_pad;');
+    const padding = shaders.vs.indexOf('size.xy += path.billboard ? lineBlur_pad');
     expect(width).toBeGreaterThanOrEqual(0);
     expect(padding).toBeGreaterThan(width);
   });

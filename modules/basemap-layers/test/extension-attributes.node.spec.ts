@@ -15,7 +15,6 @@ import {LineBlurExtension} from '../src/line-blur-extension';
 import {LineDashExtension} from '../src/line-dash-extension';
 import {LineGradientExtension} from '../src/line-gradient-extension';
 import {LineOffsetExtension} from '../src/line-offset-extension';
-import {LinePathStyleExtension} from '../src/line-path-style-extension';
 import {LinePatternExtension} from '../src/line-pattern-extension';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 
@@ -29,7 +28,7 @@ const DATA = [
 
 type Variant = {extensions: LayerExtension[]; props?: Record<string, unknown>};
 
-const DASHES = {getDashArray: [3, 1]};
+const DASHES = {getLineDash: [3, 1]};
 /** The offset, half the gap, and the blur. */
 const OFFSET = {getOffset: [0.5, 0.25, 2]};
 const PATTERN_IMAGE = {x: 1, y: 2, width: 16, height: 8};
@@ -52,25 +51,19 @@ const VARIANTS: Record<string, Variant> = {
     extensions: [new LineBlurExtension({perFeature: true})],
     props: {getBlur: (row: (typeof DATA)[0]) => row.blur}
   },
-  dashes: {
-    extensions: [new LinePathStyleExtension({dash: true, dashMode: 'path'}), new LineDashExtension()],
-    props: DASHES
-  },
+  dashes: {extensions: [new LineDashExtension()], props: DASHES},
   'a gradient': {extensions: [new LineGradientExtension()]},
   'dashes and a gradient': {
-    extensions: [
-      new LinePathStyleExtension({dash: true, dashMode: 'path', lineProgress: true}),
-      new LineDashExtension(),
-      new LineGradientExtension()
-    ],
+    extensions: [new LineDashExtension(), new LineGradientExtension()],
     props: DASHES
   },
   'an offset': {extensions: [new LineOffsetExtension({offset: true})], props: OFFSET},
   'an offset with dashes': {
-    extensions: [
-      new LineOffsetExtension({dash: true, dashMode: 'path', offset: true}),
-      new LineDashExtension()
-    ],
+    extensions: [new LineOffsetExtension({offset: true}), new LineDashExtension()],
+    props: {...DASHES, ...OFFSET}
+  },
+  'an offset with dashes and a gradient': {
+    extensions: [new LineOffsetExtension({offset: true}), new LineDashExtension(), new LineGradientExtension()],
     props: {...DASHES, ...OFFSET}
   },
   'a pattern': {extensions: [new LinePatternExtension()], props: PATTERN},
@@ -138,8 +131,8 @@ describe('the attributes of the extensions of a path layer', () => {
   });
 
   test.each<[string, string, unknown]>([
-    ['dashes', 'getDashArray', [5, 2]],
-    ['dashes and a gradient', 'getDashArray', [5, 2]],
+    ['dashes', 'getLineDash', [5, 2]],
+    ['dashes and a gradient', 'getLineDash', [5, 2]],
     ['dashes and a gradient', 'getLineClip', [0.25, 0.5]],
     ['a gradient', 'getLineClip', [0.25, 0.5]],
     ['a pattern', 'getLinePatternWidth', 9],
@@ -227,7 +220,7 @@ describe('the vertex attributes of a path layer', () => {
     extensions: [new LineOffsetExtension({offset: true}), new LinePatternExtension()],
     props: {...PATTERN, ...OFFSET}
   };
-  const DASHES_WITH_OFFSET = VARIANTS['an offset with dashes'];
+  const DASHES_WITH_OFFSET_AND_GRADIENT = VARIANTS['an offset with dashes and a gradient'];
   /** The warnings for a layer with these extensions on a device with 16 vertex attributes. */
   const getWarnings = ({extensions, props}: Variant, ...others: LayerExtension[]) => {
     expect(device.limits.maxVertexAttributes).toBe(16);
@@ -242,9 +235,10 @@ describe('the vertex attributes of a path layer', () => {
     expect(getWarnings(VARIANTS[name])).toEqual([]);
   });
 
-  test('leave one for a filter of the application, except with dashes and an offset', () => {
+  test('leave one for a filter of the application, except with dashes, an offset and a gradient', () => {
     expect(getWarnings(PATTERN_WITH_OFFSET, FILTER)).toEqual([]);
-    expect(getWarnings(DASHES_WITH_OFFSET, FILTER)).toEqual([
+    expect(getWarnings(VARIANTS['an offset with dashes'], FILTER)).toEqual([]);
+    expect(getWarnings(DASHES_WITH_OFFSET_AND_GRADIENT, FILTER)).toEqual([
       expect.stringContaining('The lines of "line" need 17 vertex attributes. This device has 16')
     ]);
   });
@@ -259,7 +253,7 @@ describe('the vertex attributes of a path layer', () => {
         this.getAttributeManager()!.add({pathLength: {size: 1, accessor: 'getPath', update: () => {}}});
       }
     }
-    expect(getWarnings(DASHES_WITH_OFFSET, new CountExtension())).toEqual([]);
+    expect(getWarnings(DASHES_WITH_OFFSET_AND_GRADIENT, new CountExtension())).toEqual([]);
   });
 
   test('include one with two inputs two times', () => {

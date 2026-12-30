@@ -9,13 +9,8 @@
 /* eslint-disable import/no-extraneous-dependencies */
 import {PathStyleExtension} from '@deck.gl/extensions';
 import {describe, expect, test} from 'vitest';
-import {
-  getBasemapLayers,
-  getDashArray,
-  getGapDashArray,
-  getLineOffset,
-  getStrokeWidth
-} from '../src/globe-layers';
+import {getBasemapLayers, getLineOffset, getStrokeWidth} from '../src/globe-layers';
+import {getLineDash, LineDashExtension} from '../src/line-dash-extension';
 import {LineOffsetExtension} from '../src/line-offset-extension';
 
 function line(properties: Record<string, unknown> = {}) {
@@ -230,16 +225,15 @@ describe('line-offset and line-gap-width', () => {
     expect(high.props.updateTriggers.getOffset).toMatch(/^14\|/);
   });
 
-  test('combines dashes and offsets in one stable extension', () => {
+  test('gives the dashes the offset of their line', () => {
     const paint = {'line-dasharray': [2, 1], 'line-offset': 6};
-    const extensions = getExtensions(renderLine(paint));
-    expect(extensions).toHaveLength(1);
-    expect(extensions[0].opts).toMatchObject({
-      dash: true,
-      offset: true,
-      dashMode: 'path'
-    });
-    expect(extensions[0]).toBe(getExtensions(renderLine(paint))[0]);
+    const {extensions} = renderLine(paint).props;
+    // The dashes read the position across the line that the offset sets.
+    expect(extensions).toEqual([expect.any(LineOffsetExtension), expect.any(LineDashExtension)]);
+    // Shared, so that deck.gl does not see the extensions change.
+    renderLine(paint).props.extensions.forEach((extension: unknown, index: number) =>
+      expect(extension).toBe(extensions[index])
+    );
   });
 
   test.each([0, -2])('draws nothing for width %s', width => {
@@ -281,29 +275,12 @@ describe('line-offset and line-gap-width', () => {
   });
 
   test('keeps the dash lengths of a gap in line-widths', () => {
-    // The stroke is 16 pixels wide and the line 4, so the 6-half-width period is 6 * 4 / 16.
-    const paint = {'line-width': 4, 'line-gap-width': 8, 'line-dasharray': [2, 1]};
-    const encoded = getDashArray([2, 1]);
-    const rowMarker = encoded[1];
-    expect(renderLines(paint).map(layer => layer.props.getDashArray)).toEqual([[1.5, rowMarker]]);
-    // Without a gap the stroke is the line.
-    const [plain] = renderLines({'line-width': 4, 'line-offset': 2, 'line-dasharray': [2, 1]});
-    expect(plain.props.getDashArray).toEqual(encoded);
-
-    // Per feature, with the triggers of both parts.
-    const features = [line({gap: 8}), line({gap: 0})];
-    const perFeature = {
-      ...paint,
-      'line-gap-width': ['get', 'gap'],
-      'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2, 14, 4]
-    };
-    const [low] = renderLines(perFeature, features, 10);
-    const [high] = renderLines(perFeature, features, 14);
-    expect(features.map(low.props.getDashArray)).toEqual([[1, rowMarker], encoded]);
-    expect(features.map(high.props.getDashArray)).toEqual([[1.5, rowMarker], encoded]);
-    expect(high.props.updateTriggers.getDashArray).not.toEqual(
-      low.props.updateTriggers.getDashArray
-    );
+    const paint = {'line-width': 4, 'line-dasharray': [2, 1]};
+    const expected = getLineDash(4, [2, 1]);
+    // The stroke of the gap is 16 pixels wide, and each of its lines 4.
+    for (const other of [{}, {'line-gap-width': 8}, {'line-offset': 2}]) {
+      expect(renderLines({...paint, ...other}).map(layer => layer.props.getLineDash)).toEqual([expected]);
+    }
   });
 
   test('clamps negative gaps to zero', () => {
@@ -341,24 +318,3 @@ describe('getLineOffset', () => {
   });
 });
 
-describe('getGapDashArray', () => {
-  // The two lines are each a quarter of the stroke.
-  const offset = {value: [0, 0.5, 0] as [number, number, number]};
-
-  test('scales constants', () => {
-    expect(getGapDashArray({value: [4, 2]}, offset)).toEqual({value: [1, 0.5]});
-    const value = getDashArray([2, 1]);
-    expect(getGapDashArray({value}, offset)).toEqual({value: [1.5, value[1]]});
-    expect(getGapDashArray({value}, {value: [1, 0, 0]})).toEqual({value});
-  });
-
-  test('keeps the triggers of both parts', () => {
-    const {value, updateTrigger} = getGapDashArray(
-      {value: [4, 2]},
-      {value: feature => [0, Number(feature.properties?.gap), 0], updateTrigger: 12}
-    );
-    expect(typeof value === 'function' && value(line({gap: 0.5}))).toEqual([1, 0.5]);
-    expect(typeof value === 'function' && value(line({gap: 0}))).toEqual([4, 2]);
-    expect(updateTrigger).toEqual([4, 2, 12]);
-  });
-});

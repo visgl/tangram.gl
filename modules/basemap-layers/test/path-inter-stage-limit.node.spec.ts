@@ -19,7 +19,6 @@ import {LineBlurExtension} from '../src/line-blur-extension';
 import {LineDashExtension} from '../src/line-dash-extension';
 import {LineGradientExtension} from '../src/line-gradient-extension';
 import {LineOffsetExtension} from '../src/line-offset-extension';
-import {LinePathStyleExtension} from '../src/line-path-style-extension';
 import {LinePatternExtension} from '../src/line-pattern-extension';
 import {LineShapeExtension} from '../src/line-shape-extension';
 import {pathRangeClip} from '../src/path-range-clip';
@@ -96,25 +95,19 @@ function getVertexInputs(source: string): ShaderVariable[] {
   ];
 }
 
-const DASH = new LinePathStyleExtension({dash: true, dashMode: 'path'});
 const OFFSET = new LineOffsetExtension({offset: true});
-const DASH_OFFSET = new LineOffsetExtension({dash: true, dashMode: 'path', offset: true});
-const GRADIENT_DASH = new LinePathStyleExtension({dash: true, dashMode: 'path', lineProgress: true});
-const GRADIENT_DASH_OFFSET = new LineOffsetExtension({
-  dash: true, dashMode: 'path', offset: true, lineProgress: true
-});
-const LINE_DASH = new LineDashExtension();
+const DASH = new LineDashExtension();
 
 /** The line paint combinations that `getBasemapLayers` can give one PathLayer. */
 const LINE_STYLES: Record<string, LayerExtension[]> = {
   plain: [],
-  dash: [DASH, LINE_DASH],
+  dash: [DASH],
   offset: [OFFSET],
-  'dash+offset': [DASH_OFFSET, LINE_DASH],
+  'dash+offset': [OFFSET, DASH],
   gradient: ['gradient'] as any,
-  'gradient+dash': [GRADIENT_DASH, LINE_DASH, 'gradient'] as any,
+  'gradient+dash': [DASH, 'gradient'] as any,
   'gradient+offset': [OFFSET, 'gradient'] as any,
-  'gradient+dash+offset': [GRADIENT_DASH_OFFSET, LINE_DASH, 'gradient'] as any,
+  'gradient+dash+offset': [OFFSET, DASH, 'gradient'] as any,
   pattern: ['pattern'] as any,
   'pattern+offset': [OFFSET, 'pattern'] as any
 };
@@ -248,6 +241,20 @@ describe('basemap path WGSL locations', () => {
   test('a line with a pattern leaves a vertex attribute for the filter of an application', () => {
     const {pattern, 'pattern+offset': offsetPattern} = LINE_STYLES;
     const cases = getCases({pattern, 'pattern+offset': offsetPattern}, BLURS, {none: ZOOM_PAINTS.none});
+    for (const line of cases) line.extensions.push(FILTER);
+    expect(getOverflows(cases, getVertexInputs, MAX_VERTEX_ATTRIBUTES)).toEqual([]);
+  });
+
+  test('dashed lines leave a vertex attribute for a filter of the application', () => {
+    // A gradient takes it if the line also has an offset, a gap or the blur of each feature.
+    const {dash, 'dash+offset': offset, 'gradient+dash': gradient} = LINE_STYLES;
+    const {none, packed, tile} = ZOOM_PAINTS;
+    const {blur} = BLURS;
+    const cases = [
+      ...getCases({dash, 'dash+offset': offset}, BLURS, {none}),
+      ...getCases({'gradient+dash': gradient}, {blur}, {none}),
+      ...getCases({dash}, {blur}, {packed, tile})
+    ];
     for (const line of cases) line.extensions.push(FILTER);
     expect(getOverflows(cases, getVertexInputs, MAX_VERTEX_ATTRIBUTES)).toEqual([]);
   });

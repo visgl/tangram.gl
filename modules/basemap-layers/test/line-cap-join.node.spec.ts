@@ -73,34 +73,12 @@ function shapeOf(sublayer: any) {
 
 const webglPath = {context: {device: {type: 'webgl'}}, state: {pathTesselator: {}}};
 
-test('dash shaders use the current deck.gl path-mode guard', () => {
-  const extension = new LineDashExtension();
-  const {plugins} = Reflect.apply(extension.getShaders, webglPath, [extension]);
-  const shader = [plugins[0].module.vs, plugins[0].module.fs,
-    ...plugins[0].injections.map(({glsl}: {glsl: string}) => glsl)].join('\n');
-  expect(shader).toContain('#ifdef DASH_MODE_PATH');
-  expect(shader).not.toContain('HIGH_PRECISION_DASH');
-  expect(shader).toContain('clamp(vDashSegment.x, 0.0, vDashSegment.y)');
-  expect(shader).not.toContain('vPathBounds');
-});
-
 test('square cap shifts are gated by the path endpoint flags', () => {
   const extension = new LineShapeExtension();
   const {plugins} = Reflect.apply(extension.getShaders, webglPath, []);
   const vertex = plugins[0].injections.find(({target}: {target: string}) => target === '#main-end').glsl;
   expect(vertex).toContain('if (!endVertex && isPathStart)');
   expect(vertex).toContain('else if (endVertex && isPathEnd)');
-});
-
-test('round dash shaders intersect the resolved cap with the stroke fade', () => {
-  const extension = new LineDashExtension();
-  const {plugins} = Reflect.apply(extension.getShaders, webglPath, [extension]);
-  const fragment = plugins[0].injections.find(
-    ({stage, target}: {stage: string; target: string}) => stage === 'fragment' && target === '#main-end'
-  ).glsl;
-  expect(fragment).toContain('strokeCoverage = lineBlur_fade;');
-  expect(fragment).toContain('strokeCoverage = lineOffset_fade;');
-  expect(fragment).toContain('min(strokeCoverage, lineDash_coverage)');
 });
 
 describe('line-cap and line-join', () => {

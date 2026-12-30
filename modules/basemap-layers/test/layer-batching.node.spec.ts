@@ -5,7 +5,8 @@
 /* eslint-disable import/no-extraneous-dependencies */
 import {describe, expect, test} from 'vitest';
 import {getBasemapLayers} from '../src/index.ts';
-import {getDashArray, mergeStyleAccessors, sortTileSubLayers} from '../src/globe-layers';
+import {mergeStyleAccessors, sortTileSubLayers} from '../src/globe-layers';
+import {getLineDash} from '../src/line-dash-extension';
 
 const SOURCES = {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}};
 
@@ -183,16 +184,11 @@ describe('consecutive style layers share a sublayer', () => {
     expect(idsOf(layers)).toEqual([['rail', 'hatching', 'next']]);
     // The dashes, and the fade of every line (see LineBlurExtension).
     expect(layers[0].props.extensions.map((extension: any) => extension.constructor.name)).toEqual([
-      'LinePathStyleExtension',
       'LineDashExtension',
       'LineBlurExtension',
       'LineShapeExtension'
     ]);
-    expect(valuesOf(layers[0], 'getDashArray')).toEqual([
-      [0, 0],
-      getDashArray([0.5, 4]),
-      [0, 0]
-    ]);
+    expect(valuesOf(layers[0], 'getLineDash')).toEqual([[0, 0], getLineDash(1, [0.5, 4]), [0, 0]]);
   });
 
   test('fills with their antialiasing outline draw alone, each fill before its outline', () => {

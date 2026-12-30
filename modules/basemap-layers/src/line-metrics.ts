@@ -72,8 +72,9 @@ export function getSegmentProgress(
  * Read the props from the path, not from the layer that adds the attribute: deck.gl makes a new
  * layer object for each change of the props, and keeps the attribute.
  *
- * WebGL2 guarantees 16 vertex attributes, and a `PathLayer` with dashes and offsets uses all of
- * them: each value of a segment that a layer can compute on the CPU goes in one such attribute.
+ * WebGL2 guarantees 16 vertex attributes, and a `PathLayer` with an offset, dashes and a gradient
+ * uses all of them: the values of a segment that an extension can compute on the CPU go in one such
+ * attribute.
  */
 export function createSegmentAttributeUpdate(
   getValues: (distances: SegmentDistances, row: PathRow) => number[],

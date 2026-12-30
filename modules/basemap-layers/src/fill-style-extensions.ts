@@ -21,12 +21,11 @@ import {
   DEFAULT_PATTERN_FADE_DURATION,
   type PatternFadeClock,
   defaultPatternFadeClock,
-  getPatternCrossfade,
-  getPatternZoomHistory
+  getViewCrossfade
 } from './pattern-crossfade';
 import {createOutlineCoordinatesPlugin} from './fill-outline-layer';
 import {getGlobePatternUniforms, globePatternCoordinatesPlugin} from './globe-pattern-coordinates';
-import {getPatternUnitScale, getStyleZoom} from './projected-viewport';
+import {getPatternUnitScale} from './projected-viewport';
 import {SDF_ICON_EDGE} from './sdf-image';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {VERTEX_STAGE} from './shader-stages';
@@ -1044,12 +1043,8 @@ export class FillPatternExtension extends FillStyleExtension {
       const frame = this.state.commonFrame as [number, number] | null;
       this.setShaderModuleProps({globePattern: getGlobePatternUniforms(viewport, frame)});
     }
-    const {viewport} = this.context;
-    const zoom = getStyleZoom(viewport);
     const now = (this.props.fillPatternFadeClock || defaultPatternFadeClock)();
-    const history = getPatternZoomHistory(this.context, viewport.id);
-    history.update(zoom, now);
-    const fade = getPatternCrossfade(zoom, history, now, this.props.fillPatternFadeDuration);
+    const fade = getViewCrossfade(this.context, now, this.props.fillPatternFadeDuration);
     const enabled = Boolean(this.props.getFillPatternFadeIn);
     this.setShaderModuleProps({
       fillFade: {
