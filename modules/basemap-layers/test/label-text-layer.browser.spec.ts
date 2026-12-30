@@ -16,6 +16,9 @@ import {
   LabelTextLayer,
   LINE_GLYPH_ATTRIBUTE_STATS
 } from '../src/label-text-layer';
+import {encodeFontCharacter} from '../src/font-characters';
+import {GLYPH_FONT_SETTINGS, getGlyphFontRenderer} from '../src/glyph-font-renderer';
+import {GlyphStore} from '../src/glyph-store';
 import {getLabelFontRenderer} from '../src/label-font-renderer';
 import {LabelPlacement, LabelPlacementExtension} from '../src/label-placement';
 
@@ -526,4 +529,75 @@ test('packs the same glyphs at the same positions after opposite tile orders', a
   expect(left.mapping).toEqual(right.mapping);
   expect(left.pixels.some(value => value > 0)).toBe(true);
   expect(left.pixels).toEqual(right.pixels);
+});
+
+test('keeps each glyph of a glyph range in its own cell, whatever its bearing', async () => {
+  /** Solid glyphs of 8 pixels, with their values and bearings. */
+  const glyphs: Record<string, [value: number, left: number]> = {
+    A: [200, 0],
+    B: [100, -12],
+    C: [200, 12],
+    D: [100, 0]
+  };
+  const store = new GlyphStore({url: 'https://glyphs.example/{fontstack}/{range}.pbf'});
+  store.getGlyph = (_, id) => {
+    const [value, left] = glyphs[String.fromCodePoint(id)];
+    const bitmap = new Uint8Array(14 * 14).fill(value);
+    return {id, bitmap, width: 8, height: 8, left, top: -8, advance: 10};
+  };
+  const layer = new LabelTextLayer({
+    ...PROPS,
+    id: 'cells',
+    fontFamily: 'cells',
+    fontSettings: GLYPH_FONT_SETTINGS,
+    _getFontRenderer: () => getGlyphFontRenderer(store, 'Regular'),
+    data: [{position: [0, 0], text: 'ABCD'}]
+  } as any);
+  await renderPixels(layer);
+  const {atlas} = layer.state.fontAtlasManager as any;
+  const context = atlas.data.getContext('2d');
+  for (const [character, [value, left]] of Object.entries(glyphs)) {
+    const {x, y, width, height, anchorX} = atlas.mapping[character];
+    const {data} = context.getImageData(x, y, width, height);
+    expect(new Set(data.filter((_: number, i: number) => i % 4 === 3))).toEqual(new Set([value]));
+    // The border of 3 pixels starts left of the bearing.
+    expect(anchorX - width / 2).toBe(left - 3);
+  }
+});
+
+test('keeps the distance field of each cluster in its own cell, in a CSS font', async () => {
+  const [fontFamily, {fontSize, buffer}] = ['css-cells, sans-serif', PROPS.fontSettings];
+  // Wide spaces that join the text after them, which is wider than the largest cell of a cluster.
+  // In the atlas, a cluster that starts at its origin follows each of them.
+  const texts = ['H', 'E', 'W'].map(letter => `\u2003\u2003\u200d${letter.repeat(6)}`);
+  const clusters = texts.flatMap((text, i) =>
+    [text, `${'HEW'[i]}\u0301`].map(cluster => encodeFontCharacter(null, '', cluster))
+  );
+  let renderer: ReturnType<typeof getLabelFontRenderer>;
+  const layer = new LabelTextLayer({
+    ...PROPS,
+    id: 'css-cells',
+    fontFamily,
+    _getFontRenderer: (settings: any) => (renderer = getLabelFontRenderer(settings)),
+    data: [{position: [0, 0], text: ['H', 'E', 'W', ...clusters].join('')}]
+  } as any);
+  await renderPixels(layer);
+  const {atlas} = layer.state.fontAtlasManager as any;
+  const context = atlas.data.getContext('2d');
+  const getSum = ({data}: ImageData) =>
+    data.reduce((sum, value, i) => (i % 4 === 3 ? sum + value : sum), 0);
+  for (const character of ['H', 'E', 'W', ...clusters]) {
+    const {x, y, width, height} = atlas.mapping[character];
+    const cell = context.getImageData(x, y, width, height);
+    expect(getSum(cell)).toBe(getSum(renderer!.draw!(character).data as ImageData));
+  }
+  // The layer draws the cells at the bearings.
+  const canvas = document.createElement('canvas').getContext('2d')!;
+  canvas.font = `400 ${fontSize}px ${fontFamily}`;
+  texts.forEach((text, i) => {
+    const {anchorX, width} = atlas.mapping[clusters[2 * i]];
+    const bearing = -canvas.measureText(text).actualBoundingBoxLeft;
+    expect(bearing).toBeGreaterThan(fontSize / 2);
+    expect(Math.abs(anchorX - width / 2 + buffer - bearing)).toBeLessThan(3);
+  });
 });

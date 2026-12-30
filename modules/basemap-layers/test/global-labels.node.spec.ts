@@ -34,6 +34,11 @@ describe('labels of several tiles', () => {
     expect(combineTileRows([tile(0, 0, 1), tile(1, 0, 1)], [[a], [b]])).toEqual([a, b]);
   });
 
+  test('a tile can have more labels than a call can have arguments', () => {
+    const rows = new Array(200_000).fill({position: lngLat(0.1, 0.1)});
+    expect(combineTileRows([tile(0, 0, 1)], [rows])).toHaveLength(rows.length);
+  });
+
   test('an anchor on a child tile edge is covered by the child it lies in', () => {
     // World y 1/16 is the top edge of child row 1 at zoom 4; through latitude it rounds below.
     const row = {position: lngLat(0.01, 1 / 16), world: [0.01, 1 / 16]};

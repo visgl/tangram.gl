@@ -6,104 +6,113 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-// A `TextLayer` draws its labels from one font atlas, by character. To draw the glyphs of other font
-// stacks of the same glyph store too, a character of another font stack is given a code point of its
-// own, in the private planes of Unicode, which stands for the pair in the atlas and in measurements.
+// A `TextLayer` draws its labels from one font atlas, by code point. Other glyphs are given a code
+// point of their own, in the private planes of Unicode, which stands for them in the atlas and in
+// measurements: a character of another font stack of the same glyph store, and a grapheme cluster,
+// whose code points the browser draws as one shape. A character of a text that lies in these planes
+// itself, such as that of an icon font, is given another one, so that each code has one meaning.
 import type {GlyphStore} from './glyph-store';
+import {canContainClusters, isCluster} from './graphemes';
 
-/** The private planes 15 and 16. A glyph store has no glyphs there. */
+/** The private planes 15 and 16. */
 const FIRST_FONT_CHARACTER = 0xf0000;
 const LAST_FONT_CHARACTER = 0x10fffd;
 
 /** The high surrogates of the private planes. */
 const FONT_CHARACTERS = /[\udb80-\udbff]/;
 
-/** A character without a glyph in any font. */
-const MISSING_CHARACTER = '\uffff';
-
+/** The font stack and the grapheme that a character stands for. */
 type FontCharacter = {fontStack: string; character: string};
 
-type FontCharacters = {
-  codes: Map<string, Map<string, string>>;
-  sources: Map<string, FontCharacter>;
-};
-
-const storeCharacters = new WeakMap<GlyphStore, FontCharacters>();
-
-/** Whether a character lies in the planes the characters of other font stacks are given. */
-function isFontCharacter(character: string): boolean {
-  return character.codePointAt(0)! >= FIRST_FONT_CHARACTER;
+/** The codes given so far, by font stack and grapheme, and what they stand for. */
+class FontCharacters {
+  readonly codes = new Map<string, Map<string, string>>();
+  readonly sources = new Map<string, FontCharacter>();
 }
 
-/**
- * The character that stands for `character` of `fontStack` in the font atlases of `store`. A line
- * break stays one. Once every private code point is taken, a character stays as it is, and is drawn
- * in the font stack of its layer.
- */
-export function encodeFontCharacter(
-  store: GlyphStore,
-  fontStack: string,
-  character: string
-): string {
-  if (character === '\n') {
-    return character;
-  }
-  if (isFontCharacter(character)) {
-    return MISSING_CHARACTER;
+const storeCharacters = new WeakMap<GlyphStore, FontCharacters>();
+/** The codes of labels in CSS fonts, whose atlases all these labels share. Their font stack is ''. */
+const cssCharacters = new FontCharacters();
+
+/** The codes of a glyph store, or those of the labels in CSS fonts without one. */
+function getFontCharacters(store: GlyphStore | null | undefined): FontCharacters {
+  if (!store) {
+    return cssCharacters;
   }
   let characters = storeCharacters.get(store);
   if (!characters) {
-    characters = {codes: new Map(), sources: new Map()};
+    characters = new FontCharacters();
     storeCharacters.set(store, characters);
   }
-  const code = characters.codes.get(fontStack)?.get(character);
+  return characters;
+}
+
+/** Whether a character lies in the planes of the codes. */
+export function isFontCharacter(character: string): boolean {
+  return character.codePointAt(0)! >= FIRST_FONT_CHARACTER;
+}
+
+/** Whether a grapheme needs a code of its own also in the font stack of its layer. */
+export function needsFontCharacter(grapheme: string): boolean {
+  return isCluster(grapheme) || isFontCharacter(grapheme);
+}
+
+/** Whether `text` may have a grapheme that needs a code of its own (see `needsFontCharacter`). */
+export function canNeedFontCharacters(text: string): boolean {
+  return canContainClusters(text) || FONT_CHARACTERS.test(text);
+}
+
+/**
+ * The character that stands for a grapheme of `fontStack` in the font atlases of `store`, or in
+ * those of CSS fonts without a store. A line break stays one. Once every code is taken, only the
+ * first code point of a grapheme is drawn, in the font stack of its layer.
+ */
+export function encodeFontCharacter(
+  store: GlyphStore | null | undefined,
+  fontStack: string,
+  grapheme: string
+): string {
+  if (grapheme === '\n' || grapheme === '\r\n') {
+    return '\n';
+  }
+  const {codes, sources} = getFontCharacters(store);
+  const code = codes.get(fontStack)?.get(grapheme);
   if (code !== undefined) {
     return code;
   }
-  // Font stacks come from untrusted tiles: past the last code point, nothing more is stored.
-  const codePoint = FIRST_FONT_CHARACTER + characters.sources.size;
+  // Font stacks and texts come from untrusted tiles: past the last code, nothing more is stored.
+  const codePoint = FIRST_FONT_CHARACTER + sources.size;
   if (codePoint > LAST_FONT_CHARACTER) {
-    return character;
+    return isFontCharacter(grapheme) ? '\uffff' : String.fromCodePoint(grapheme.codePointAt(0)!);
   }
-  let codes = characters.codes.get(fontStack);
-  if (!codes) {
-    codes = new Map();
-    characters.codes.set(fontStack, codes);
+  let stackCodes = codes.get(fontStack);
+  if (!stackCodes) {
+    stackCodes = new Map();
+    codes.set(fontStack, stackCodes);
   }
   const added = String.fromCodePoint(codePoint);
-  codes.set(character, added);
-  characters.sources.set(added, {fontStack, character});
+  stackCodes.set(grapheme, added);
+  sources.set(added, {fontStack, character: grapheme});
   return added;
 }
 
-/** The font stack and the character that a character of a label in `fontStack` stands for. */
+/** The font stack and the grapheme that a character of a label in `fontStack` stands for. */
 export function decodeFontCharacter(
-  store: GlyphStore,
+  store: GlyphStore | null | undefined,
   fontStack: string,
   character: string
 ): FontCharacter {
   return (
-    (isFontCharacter(character) && storeCharacters.get(store)?.sources.get(character)) || {
+    (isFontCharacter(character) && getFontCharacters(store).sources.get(character)) || {
       fontStack,
       character
     }
   );
 }
 
-/**
- * `text` of a tile without characters of the private planes, which would stand for characters of
- * a font. No glyph range has them, so they are not drawn, as before.
- */
-export function removeFontCharacters(text: string): string {
-  return FONT_CHARACTERS.test(text)
-    ? Array.from(text, character => (isFontCharacter(character) ? MISSING_CHARACTER : character)).join('')
-    : text;
-}
-
 /** The text that a label stands for, without the fonts of its characters. */
 export function decodeFontText(store: GlyphStore | null | undefined, text: string): string {
-  if (!store || !FONT_CHARACTERS.test(text)) {
-    return text;
-  }
-  return Array.from(text, character => decodeFontCharacter(store, '', character).character).join('');
+  return FONT_CHARACTERS.test(text)
+    ? Array.from(text, character => decodeFontCharacter(store, '', character).character).join('')
+    : text;
 }

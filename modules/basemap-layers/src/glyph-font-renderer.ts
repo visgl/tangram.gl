@@ -6,13 +6,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {decodeFontCharacter} from './font-characters';
-import TinySDF from '@mapbox/tiny-sdf';
 import type {TextLayerProps} from '@deck.gl/layers';
-import {GLYPH_BORDER, GLYPH_EM} from './glyph-pbf';
+import {decodeFontCharacter} from './font-characters';
+import {GLYPH_BORDER, GLYPH_CUTOFF, GLYPH_EM, GLYPH_RADIUS} from './glyph-pbf';
 import type {Glyph} from './glyph-pbf';
-import {isLocalGlyph} from './glyph-store';
 import type {GlyphStore} from './glyph-store';
+import {isCluster} from './graphemes';
+import {getLocalGlyph, isLocalGlyph} from './local-glyphs';
 
 type GetFontRenderer = NonNullable<TextLayerProps['_getFontRenderer']>;
 type FontRenderer = ReturnType<GetFontRenderer>;
@@ -26,8 +26,8 @@ export const GLYPH_FONT_SETTINGS = {
   sdf: true,
   fontSize: GLYPH_EM,
   buffer: GLYPH_BORDER,
-  radius: 8,
-  cutoff: 0.25,
+  radius: GLYPH_RADIUS,
+  cutoff: GLYPH_CUTOFF,
   smoothing: 0.1
 };
 
@@ -38,102 +38,29 @@ export const GLYPH_FONT_SETTINGS = {
 const LINE_GLYPH_OFFSET = 17;
 
 /**
- * MapLibre GL JS's alignment of a glyph drawn with the browser's fonts (see `isLocalGlyph`) with
- * the glyphs of glyph ranges, whose `top` is measured from above the em box.
- */
-const LOCAL_GLYPH_TOP = 27.5;
-const LOCAL_GLYPH_LEFT = 0.5;
-
-/** The font-weight MapLibre GL JS draws local glyphs in, from the font stack's names. */
-function getLocalGlyphWeight(fontStack: string): string {
-  if (/bold/i.test(fontStack)) return '900';
-  if (/medium/i.test(fontStack)) return '500';
-  if (/light/i.test(fontStack)) return '200';
-  return '400';
-}
-
-const LOCAL_GLYPH_SDFS = new Map<string, TinySDF>();
-
-/** The most local glyphs kept, of about 1 kB each. */
-const LOCAL_GLYPH_LIMIT = 4096;
-
-/**
- * The local glyphs drawn before, by font weight and code point, the least recently used first.
- * Each label layer measures and draws the same characters again.
- */
-const LOCAL_GLYPHS = new Map<string, Glyph>();
-
-/**
- * A glyph that MapLibre GL JS draws with the browser's fonts, as a glyph of a glyph range. MapLibre
- * draws these at twice the resolution; here they share the one-em atlas of the other glyphs.
- */
-function getLocalGlyph(fontStack: string, codePoint: number): Glyph | null {
-  if (typeof document === 'undefined' && typeof OffscreenCanvas === 'undefined') {
-    return null;
-  }
-  const fontWeight = getLocalGlyphWeight(fontStack);
-  const key = `${fontWeight} ${codePoint}`;
-  let glyph = LOCAL_GLYPHS.get(key);
-  if (glyph) {
-    LOCAL_GLYPHS.delete(key);
-  } else {
-    glyph = drawLocalGlyph(fontWeight, codePoint);
-    if (LOCAL_GLYPHS.size >= LOCAL_GLYPH_LIMIT) {
-      LOCAL_GLYPHS.delete(LOCAL_GLYPHS.keys().next().value!);
-    }
-  }
-  LOCAL_GLYPHS.set(key, glyph);
-  return glyph;
-}
-
-function drawLocalGlyph(fontWeight: string, codePoint: number): Glyph {
-  let sdf = LOCAL_GLYPH_SDFS.get(fontWeight);
-  if (!sdf) {
-    sdf = new TinySDF({
-      fontSize: GLYPH_EM,
-      buffer: GLYPH_BORDER,
-      radius: GLYPH_FONT_SETTINGS.radius,
-      cutoff: GLYPH_FONT_SETTINGS.cutoff,
-      fontFamily: 'sans-serif',
-      fontWeight
-    });
-    LOCAL_GLYPH_SDFS.set(fontWeight, sdf);
-  }
-  const drawn = sdf.draw(String.fromCodePoint(codePoint));
-  const width = drawn.glyphWidth;
-  const height = drawn.glyphHeight;
-  return {
-    id: codePoint,
-    // TinySDF draws `glyphWidth + 2 * buffer` by `glyphHeight + 2 * buffer`, as a glyph range does.
-    bitmap: width && height ? drawn.data : new Uint8Array(0),
-    width: width && height ? width : 0,
-    height: width && height ? height : 0,
-    left: drawn.glyphLeft + LOCAL_GLYPH_LEFT,
-    top: drawn.glyphTop - LOCAL_GLYPH_TOP,
-    advance: drawn.glyphAdvance
-  };
-}
-
-/**
- * The glyph a character of `fontStack` is drawn with: from the store's ranges, or with the browser's
- * fonts for the characters MapLibre GL JS draws so. Null while its range loads, and when the range
- * has none: the character is then not drawn, as in MapLibre.
+ * The glyph a character of `fontStack` is drawn with, as in MapLibre GL JS: from the store's ranges,
+ * or with the browser's fonts for the characters of `isLocalGlyph`, those whose range failed to
+ * load and grapheme clusters, which the ranges do not have. Null while its range loads, and when the
+ * range has none: the character is then not drawn.
  */
 export function getStyleGlyph(
   store: GlyphStore,
   fontStack: string,
   character: string
 ): Glyph | null {
-  // A character may stand for one of another font stack.
+  // A character may stand for one of another font stack, or for a cluster.
   const source = decodeFontCharacter(store, fontStack, character);
   const codePoint = source.character.codePointAt(0);
   if (codePoint === undefined) {
     return null;
   }
-  if (isLocalGlyph(codePoint)) {
-    return getLocalGlyph(source.fontStack, codePoint);
+  if (!isCluster(source.character) && !isLocalGlyph(codePoint)) {
+    const glyph = store.getGlyph(source.fontStack, codePoint);
+    if (glyph !== undefined || !store.hasGlyphs(source.fontStack, source.character)) {
+      return glyph ?? null;
+    }
   }
-  return store.getGlyph(source.fontStack, codePoint) ?? null;
+  return getLocalGlyph(source.fontStack, source.character);
 }
 
 /**
@@ -174,9 +101,9 @@ export function getGlyphFontRenderer(store: GlyphStore, fontStack: string): Glyp
     hasCharacter(character: string) {
       const source = decodeFontCharacter(store, fontStack, character);
       return (
-        store.hasGlyphs(source.fontStack, source.character) &&
         // Local glyphs are always there: those of other font stacks count while a layer uses them.
-        (source.fontStack === fontStack || store.isRetained(source.fontStack))
+        (source.fontStack === fontStack || store.isRetained(source.fontStack)) &&
+        store.hasGlyphs(source.fontStack, source.character)
       );
     },
     measure(character?: string) {
@@ -206,7 +133,15 @@ export function getGlyphFontRenderer(store: GlyphStore, fontStack: string): Glyp
       for (let i = 0; i < glyph.bitmap.length; i++) {
         data.data[4 * i + 3] = glyph.bitmap[i];
       }
-      return {data, left: GLYPH_BORDER - glyph.left, top: GLYPH_BORDER};
+      // The bitmap fills the cell of the glyph in the atlas, whatever its bearing: a glyph that starts
+      // far left or right of the pen would else be drawn over another cell. `LabelTextLayer` draws
+      // the cell at the bearing.
+      return {
+        data,
+        left: GLYPH_BORDER,
+        top: GLYPH_BORDER,
+        layoutOffsetX: glyph.left - GLYPH_BORDER
+      };
     }
   };
 }

@@ -8,6 +8,9 @@
 
 import TinySDF from '@mapbox/tiny-sdf';
 import type {TextLayerProps} from '@deck.gl/layers';
+import {decodeFontText} from './font-characters';
+import {isCluster} from './graphemes';
+import {createClusterSDF, getMaxGlyphSize} from './local-glyphs';
 
 type GetFontRenderer = NonNullable<TextLayerProps['_getFontRenderer']>;
 type FontRenderer = ReturnType<GetFontRenderer>;
@@ -76,21 +79,26 @@ function getShiftingContext(context: CanvasRenderingContext2D, shift: {pixels: n
  * field left of a glyph is cut by the length of its overhang: a glyph keeps all its ink, and a halo
  * reaches `buffer` minus the overhang atlas pixels left of it (9 of 18 for Noto Sans Italic `j` in
  * a 64 px atlas, 1.7 px on 12 px text).
+ *
+ * A character that stands for a grapheme cluster (see `encodeFontCharacter`) is drawn as the cluster.
+ * It keeps its complete distance field: the ink of a cluster can start far from its origin, on both
+ * sides. The field fills its cell, and `layoutOffsetX` tells where it lies (see `LabelTextLayer`).
  */
 export function getLabelFontRenderer(settings: FontSettings): FontRenderer {
   const {fontSize, buffer, radius, cutoff, fontFamily} = settings;
   const {fontStyle, fontWeight} = getFontStyle(settings.fontWeight);
-  const tinySDF: any = new TinySDF({
-    fontSize,
-    buffer,
-    radius,
-    cutoff,
-    fontFamily,
-    fontWeight,
-    fontStyle
-  });
+  const options = {fontSize, buffer, radius, cutoff, fontFamily, fontWeight, fontStyle};
   const shift = {pixels: 0};
-  tinySDF.ctx = getShiftingContext(tinySDF.ctx, shift);
+  const shiftInk = (sdf: any) => {
+    sdf.ctx = getShiftingContext(sdf.ctx, shift);
+    return sdf;
+  };
+  const tinySDF = shiftInk(new TinySDF(options));
+  let clusterSDF: any = null;
+  const getClusterSDF = () => {
+    clusterSDF ??= shiftInk(createClusterSDF(options));
+    return clusterSDF;
+  };
   const context = document.createElement('canvas').getContext('2d')!;
   context.font = `${fontStyle} ${fontWeight} ${fontSize}px ${fontFamily}`;
 
@@ -113,11 +121,15 @@ export function getLabelFontRenderer(settings: FontSettings): FontRenderer {
               descent: fontSize * DEFAULT_DESCENT
             };
       }
-      const metrics = context.measureText(char);
+      const grapheme = decodeFontText(null, char);
+      const metrics = context.measureText(grapheme);
+      // A cluster of a tile can have many marks, above one another in some fonts. Its cell in the
+      // atlas is no larger than its canvas can draw.
+      const maxSize = isCluster(grapheme) ? getMaxGlyphSize(getClusterSDF()) : Infinity;
       if (!metrics.actualBoundingBoxAscent) {
         return {
           advance: metrics.width,
-          width: metrics.width,
+          width: Math.min(metrics.width, maxSize),
           ascent: fontSize * DEFAULT_ASCENT,
           descent: fontSize * DEFAULT_DESCENT
         };
@@ -133,18 +145,21 @@ export function getLabelFontRenderer(settings: FontSettings): FontRenderer {
               Math.ceil(inkRight - inkLeft + Math.ceil(inkLeft))
             )
           : Math.ceil(inkRight - inkLeft);
+      const ascent = Math.min(Math.ceil(metrics.actualBoundingBoxAscent), maxSize);
       return {
         advance: metrics.width,
-        width,
-        ascent: Math.ceil(metrics.actualBoundingBoxAscent),
-        descent: Math.ceil(metrics.actualBoundingBoxDescent)
+        width: Math.min(width, maxSize),
+        ascent,
+        descent: Math.min(Math.ceil(metrics.actualBoundingBoxDescent), maxSize - ascent)
       };
     },
     draw(char: string) {
-      const glyph = tinySDF.draw(char);
+      const grapheme = decodeFontText(null, char);
+      const isDrawnAsCluster = isCluster(grapheme);
+      const glyph = (isDrawnAsCluster ? getClusterSDF() : tinySDF).draw(grapheme);
       // The glyph's origin is `shift.pixels` right of the buffer (and `glyphLeft` left of it, from
       // TinySDF 2.2); that many columns of distance field are cut from the left.
-      const cut = Math.min(shift.pixels, Math.max(0, glyph.width - 1));
+      const cut = isDrawnAsCluster ? 0 : Math.min(shift.pixels, Math.max(0, glyph.width - 1));
       const width = Math.max(1, glyph.width - cut);
       const height = Math.max(1, glyph.height);
       const data = new ImageData(width, height);
@@ -153,7 +168,10 @@ export function getLabelFontRenderer(settings: FontSettings): FontRenderer {
           data.data[4 * (y * width + x) + 3] = glyph.data[y * glyph.width + x + cut];
         }
       }
-      return {data, left: buffer + shift.pixels - (glyph.glyphLeft || 0) - cut, top: buffer};
+      const left = buffer + shift.pixels - (glyph.glyphLeft || 0) - cut;
+      return isDrawnAsCluster
+        ? {data, left: buffer, top: buffer, layoutOffsetX: -left}
+        : {data, left, top: buffer};
     }
   };
 }

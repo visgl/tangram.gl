@@ -51,24 +51,35 @@ describe('layOutStyledText', () => {
     'שלום (עולם) street 12',
     'a\nb  \n c',
     '東京都千代田区',
+    'नई दिल्ली शָׁלוֹם 👨‍👩‍👧',
     ''
   ])('lays out %j as text without styles', text => {
     for (const maxWidth of [3, 10]) {
       const layout = layOutStyledText(text, maxWidth, measure);
-      expect(layout.text).toBe(wrapText(text, maxWidth, measure));
-      expect(layout.sources).toHaveLength(Array.from(layout.text).length);
+      expect(layout.graphemes.join('')).toBe(wrapText(text, maxWidth, measure));
+      expect(layout.sources).toHaveLength(layout.graphemes.length);
     }
     if (!text.includes('\n')) {
-      expect(layOutStyledText(text, null, measure).text).toBe(orderBidirectionalText(text));
+      const {graphemes} = layOutStyledText(text, null, measure);
+      expect(graphemes.join('')).toBe(orderBidirectionalText(text));
     }
   });
 
-  test('tells the source of each character, also of reordered text and past the first plane', () => {
+  test('tells the source of each grapheme, also of reordered text and past the first plane', () => {
     expect(layOutStyledText('ab cd', 1, measure)).toEqual({
-      text: 'ab\ncd',
+      graphemes: ['a', 'b', '\n', 'c', 'd'],
       sources: [0, 1, -1, 3, 4]
     });
     expect(layOutStyledText('😀 אב', null, measure).sources).toEqual([0, 1, 3, 2]);
+    expect(layOutStyledText('दि שָׁל', null, measure)).toEqual({
+      graphemes: ['दि', ' ', 'ל', 'שָׁ'],
+      sources: [0, 1, 3, 2]
+    });
+    // Two letters that a joiner makes one cluster keep their order, as in MapLibre.
+    expect(layOutStyledText('אב\u200dג', null, measure)).toEqual({
+      graphemes: ['ב\u200dג', 'א'],
+      sources: [1, 0]
+    });
   });
 });
 
@@ -131,7 +142,7 @@ describe('format expressions in text-field', () => {
   test('give joined letters without marks one style', () => {
     const textField = ['format', '\u1100', {}, '\u1161', {'font-scale': 2}];
     expect(createLabelLayer({'text-field': textField}).getLabelSections(FEATURE)!.scales).toEqual([
-      1, 1
+      1
     ]);
   });
 
@@ -139,7 +150,7 @@ describe('format expressions in text-field', () => {
     const accent = ['format', 'a', {}, '\u0301', {'font-scale': 2}, 'b', {'text-color': '#ff0000'}];
     expect(
       createLabelLayer({'text-field': accent}).getLabelSections(FEATURE)!.scales
-    ).toEqual([1, 1, 1]);
+    ).toEqual([1, 1]);
     const empty = ['format', ['get', 'missing'], {}, '\n', {}, 'B', {'text-color': '#ff0000'}];
     expect(createLabelLayer({'text-field': empty}).getLabel(FEATURE)).toBe('\nB');
     const blank = ['format', ' \n', {'text-color': '#ff0000'}];
@@ -234,18 +245,28 @@ describe('text-font of labels and sections', () => {
     expect(encodeFontCharacter(store, 'Bold', '\n')).toBe('\n');
     expect(decodeFontCharacter(store, 'Regular', code)).toEqual({fontStack: 'Bold', character: 'A'});
     expect(decodeFontText(store, `B${code}`)).toBe('BA');
-    // A private character of the tile must not stand for a character of a font.
-    expect(decodeFontText(store, encodeFontCharacter(store, 'Bold', code))).toBe('\uffff');
+    // A cluster has one code. So has a private character of a tile, which does not stand for `A`.
+    for (const grapheme of ['a\u0301', '👨‍👩‍👧', code]) {
+      const other = encodeFontCharacter(store, 'Bold', grapheme);
+      expect(Array.from(other)).toHaveLength(1);
+      expect(other).not.toBe(code);
+      expect(decodeFontText(store, other)).toBe(grapheme);
+    }
+    // The labels in CSS fonts have codes too.
+    const css = encodeFontCharacter(null, '', 'a\u0301');
+    expect(decodeFontText(null, `${css}b`)).toBe('a\u0301b');
   });
 
-  test('keeps characters as they are once every code is taken', () => {
+  test('keeps one character for each grapheme once every code is taken', () => {
     const store = createStore();
     const count = 0x10fffd - 0xf0000 + 1;
     for (let i = 0; i < count; i++) {
       encodeFontCharacter(store, `Stack ${i >> 12}`, String.fromCodePoint(0x10000 + (i & 0xfff)));
     }
     expect(encodeFontCharacter(store, 'New stack', 'A')).toBe('A');
+    expect(encodeFontCharacter(store, 'New stack', 'a\u0301')).toBe('a');
     const first = encodeFontCharacter(store, 'Stack 0', '\u{10000}');
+    expect(encodeFontCharacter(store, 'New stack', first)).toBe('\uffff');
     expect(decodeFontCharacter(store, '', first).fontStack).toBe('Stack 0');
   });
 
@@ -291,8 +312,8 @@ describe('text-font of labels and sections', () => {
     expect(renderer.hasCharacter('A')).toBe(false);
   });
 
-  test('makes the text again for another glyph store', () => {
-    const getTrigger = (glyphs: GlyphStore, font: unknown) =>
+  test('makes the text again for another glyph store, whose codes are others', () => {
+    const getTrigger = (glyphs: GlyphStore, font: unknown = ['Regular']) =>
       new MVTLabelLayer({
         id: 'labels',
         config: {labels: true},
@@ -302,7 +323,9 @@ describe('text-font of labels and sections', () => {
       } as any).getLabelUpdateTriggers().getText;
     const [first, second] = [createStore(), createStore()];
     expect(getTrigger(first, ['get', 'font'])).not.toBe(getTrigger(second, ['get', 'font']));
-    expect(getTrigger(first, ['Regular'])).toBe(getTrigger(second, ['Regular']));
+    // The clusters of a label have codes too.
+    expect(getTrigger(first)).not.toBe(getTrigger(second));
+    expect(getTrigger(first)).toBe(getTrigger(first));
   });
 
   test('keeps private characters for a CSS font', () => {
@@ -314,6 +337,7 @@ describe('text-font of labels and sections', () => {
     } as any);
     const feature = {...FEATURE, properties: {name: 'a\u{f0000}'}};
     expect(layer.getUnwrappedLabelText(feature)).toBe('a\u{f0000}');
+    expect(decodeFontText(null, layer.getLabelText(feature)!)).toBe('a\u{f0000}');
   });
 
   test('does not draw private characters of a tile as those of a font', () => {
@@ -326,7 +350,12 @@ describe('text-font of labels and sections', () => {
       zoom: 8,
       styleLayer: {layout: {'text-field': ['get', 'name'], 'symbol-placement': 'line'}}
     } as any);
-    expect(layer.getLabelText({...FEATURE, properties: {name: `a${code}`}})).toBe('a\uffff');
+    const [, character] = layer.getLabelText({...FEATURE, properties: {name: `a${code}`}} as any)!;
+    expect(character).not.toBe(code);
+    expect(decodeFontCharacter(store, '', character)).toEqual({
+      fontStack: layer.getFontStack(),
+      character: code
+    });
   });
 
   test('loads and draws each label and section in its own font stack', () => {
@@ -355,13 +384,48 @@ describe('text-font of labels and sections', () => {
     expect(layer.getFontStack()).toBe('');
     expect(layer.getLabel(second)).toBe(text);
     expect([...layer.getLabelFontTexts(second)]).toEqual([
-      ['Bold', 'A'],
-      ['Italic', 'B']
+      ['Bold', new Set(['A'])],
+      ['Italic', new Set(['B'])]
     ]);
     const getFonts = (feature: any) =>
       Array.from(layer.getLabel(feature)!, c => decodeFontCharacter(store, 'Regular', c).fontStack);
     expect(getFonts(first)).toEqual(['Regular', 'Italic']);
     expect(getFonts(second)).toEqual(['Bold', 'Italic']);
+  });
+
+  test('loads the characters of sections that are a cluster only without the text between', () => {
+    const bold = {'text-font': ['literal', ['Bold']]};
+    const layer = createLabelLayer({
+      'text-font': ['Regular'],
+      'text-field': ['format', '🇫', bold, 'X', {}, '🇷', bold]
+    });
+    expect([...layer.getLabelFontTexts(FEATURE)]).toEqual([
+      ['Bold', new Set(['🇫', '🇷'])],
+      ['Regular', new Set(['X'])]
+    ]);
+  });
+
+  test('loads the characters of labels with a very long text', () => {
+    // More different characters than a call can have arguments.
+    const text = Array.from({length: 200_000}, (_, i) => String.fromCodePoint(0x10000 + i)).join('');
+    const layer = createLabelLayer({
+      'text-font': ['Regular'],
+      'text-field': ['format', 'A', {}, ['get', 'name'], {'text-font': ['literal', ['Bold']]}]
+    });
+    const loads = new Map<string, Iterable<string>>();
+    const load = (fontStack: string, texts: Iterable<string>) => {
+      loads.set(fontStack, texts);
+      return null;
+    };
+    const glyphs: any = {retain: () => true, hasGlyphs: () => false, load};
+    layer.props = {...layer.props, glyphs};
+    const long = {...FEATURE, properties: {name: text}};
+    // The texts of the second label are added to those of the first, each one time.
+    expect(layer.hasLabelGlyphs([long, {...long}], new Set())).toBe(false);
+    expect([...loads.keys()]).toEqual(['Regular', 'Bold']);
+    expect([...loads.get('Regular')!]).toEqual(['A']);
+    expect([...loads.get('Bold')!].length).toBeGreaterThan(190_000);
+    expect([...loads.get('Bold')!].length).toBeLessThan(200_001);
   });
 });
 
