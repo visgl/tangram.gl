@@ -57,6 +57,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the labels of `BasemapLayer` with the font files of `font-faces` in the
   style, as MapLibre does. Each file loads when a label first needs one of its
   characters. The `onError` prop receives a file that fails.
+- Draw the characters of labels that the fonts of the browser draw, such as
+  Chinese or Japanese ones, at the places of MapLibre. Before, they were 2% of
+  the text size too low and too far to the right.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.
