@@ -61,7 +61,7 @@ describe('getAlignedProjection', () => {
     expect(Number.isFinite(far[1])).toBe(true);
   });
 
-  test('a symbol on a globe lies on the ground of its anchor, also off the surface', () => {
+  test('a symbol on a globe lies on the ground of its anchor, also at a height', () => {
     const viewport = new GlobeViewport({
       width: 400, height: 400, longitude: 0, latitude: 0, zoom: 1
     });
@@ -78,8 +78,9 @@ describe('getAlignedProjection', () => {
       const [x, y, z] = viewport.projectPosition([30, 20, 0]).map(value => value * height);
       const project = getAlignedProjection(viewport, [x, y, z], FLAT, true);
       const [sx, sy] = toScreen([x, y, z]);
-      // A pixel to the east, on the circle of latitude, and one to the south, on the meridian.
-      const pixel = 1 / viewport.scale;
+      // A pixel to the east, on the circle of latitude, and one to the south, on the meridian. At a
+      // height, the map is larger.
+      const pixel = height / viewport.scale;
       const across = Math.hypot(x, y);
       const east = [x - (y / across) * pixel, y + (x / across) * pixel, z];
       const inward = (z / Math.hypot(x, y, z)) * pixel;
@@ -144,6 +145,8 @@ test.each([
   ['a text', 'map', 'shadows', {}],
   ['a text that turns with the map', 'map', 'shadows', TURNED],
   ['a text that turns with the map', 'map', 'a mask', TURNED],
+  ['a flat text at a height', 'map', 'shadows', {...FLAT_TEXT, 'symbol-height-offset': 30}],
+  ['a flat text at a height', 'map', 'a mask', {...FLAT_TEXT, 'symbol-height-offset': 30}],
   ['a flat text', 'globe', 'shadows', FLAT_TEXT],
   ['a flat text', 'globe', 'a mask', FLAT_TEXT],
   ['a text along a line', 'globe', 'shadows', LINE_TEXT],

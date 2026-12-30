@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {
+  FirstPersonView,
   _CustomProjectionView as CustomProjectionView,
   DirectionalLight,
   type Effect,
@@ -148,8 +149,12 @@ function createLine(
 }
 
 /** The channels of two frames that differ by more than the rounding of a color. */
-function countDifferences({data}: {data: Uint8ClampedArray}, expected: ArrayLike<number>): number {
-  return data.filter((value, index) => Math.abs(value - expected[index]) > 3).length;
+function countDifferences(
+  {data}: {data: Uint8ClampedArray},
+  expected: ArrayLike<number>,
+  tolerance = 3
+): number {
+  return data.filter((value, index) => Math.abs(value - expected[index]) > tolerance).length;
 }
 
 /** The part of a frame between two columns of pixels. */
@@ -419,17 +424,20 @@ export function defineLineStyleTests(options: BackendPaintTestOptions): void {
       expect(countDifferences(reversed, image.data)).toBe(0);
     });
 
-    test.each<PaintCase>([
-      ['a gradient and a blur of each feature', {...GRADIENT, ...FEATURE_BLUR}],
-      ['a pattern', PATTERN]
-    ])('draw an offset of the application with %s', async (_name, paint) => {
+    test.each<[...PaintCase, tolerance: number]>([
+      ['a gradient and a blur of each feature', {...GRADIENT, ...FEATURE_BLUR}, 3],
+      ['a pattern', PATTERN, 16]
+    ])('draw an offset of the application with %s', async (_name, paint, tolerance) => {
       // `getOffset` is in line widths, 12 pixels here. The path has no turns: PathStyleExtension
-      // gives an offset line other joins.
-      const line = {path: [[-50, -10], [50, 14]]};
+      // gives an offset line other joins. Its ends are outside of the picture: the two strokes have
+      // different widths, so the corners at an end can round to different samples of a pixel.
+      const line = {path: [[-75, -16], [75, 20]]};
       const extensions = [new PathStyleExtension({offset: true})];
       const expected = await drawLines([line], {...paint, 'line-offset': 12});
       const image = await drawLines([line], paint, {}, {extensions, getOffset: 1});
-      expect(countDifferences(image, expected.data)).toBeLessThan(30);
+      // The stroke of the application is not half a pixel wider: an edge without a blur can have
+      // less color.
+      expect(countDifferences(image, expected.data, tolerance)).toBe(0);
     });
 
     test.each<PaintCase>([['no offset', {}], ['an offset', OFFSET]])(
@@ -585,6 +593,85 @@ export function defineLineStyleTests(options: BackendPaintTestOptions): void {
       expect(countDifferences(image, expected.data)).toBe(0);
     });
   });
+
+  describe.each(VIEWS)(`${deviceType}: a distant line in a tilted view of $name`, ({mode, view}) => {
+    // At a lower zoom, the horizon of the globe is in the frame.
+    const zoom = 9;
+    const viewState = {longitude: 0, latitude: 0, zoom, pitch: 60};
+    const degreesPerPixel = 360 / (512 * 2 ** zoom);
+    /** How far the line is north of the center of the view, in pixels on the ground. */
+    const DISTANCE = 160;
+
+    /**
+     * The mean number of pixels that MapLibre GL JS covers in each column of the frame, for a line
+     * from west to east (`line.vertex.glsl` and `line.fragment.glsl`). On the ground, each edge is
+     * half a pixel wider. The fade is `line-blur` and one pixel of the screen. MapLibre takes its
+     * length on the ground from the clip positions of the center and of the edge, both divided by
+     * the depth of the edge.
+     */
+    function getCoverage({width, gap = 0, offset = 0, blur = 0}: Record<string, number>): number {
+      const viewport: any = view().makeViewport({width: SIZE, height: SIZE, viewState: viewState as any});
+      const outset = (gap ? gap / 2 + width : width / 2) + 0.5;
+      const inset = gap ? gap / 2 + 0.5 : 0;
+      const [near, center, edge] = [-outset, 0, outset].map(side => {
+        const north = DISTANCE - offset + side;
+        const position = [...viewport.projectPosition([0, north * degreesPerPixel]), 1];
+        const [y, w] = [1, 3].map(row =>
+          position.reduce((sum, value, column) => sum + value * viewport.viewProjectionMatrix[4 * column + row], 0)
+        );
+        return {y: (y * SIZE) / 2, w};
+      });
+      const fade = ((blur + 1) * outset) / ((edge.y - center.y) / edge.w);
+      const STEPS = 1000;
+      let sum = 0;
+      for (let step = 0.5; step < STEPS; step++) {
+        const distance = (step / STEPS) * outset;
+        const inside = Math.min(distance - inset + fade, outset - distance) / fade;
+        sum += Math.min(Math.max(inside, 0), 1) / STEPS;
+      }
+      return sum * (edge.y / edge.w - near.y / near.w);
+    }
+
+    const cases: [name: string, paint: Record<string, unknown>, line: Record<string, number>, share?: number][] = [
+      ['a line', {}, {width: 8}],
+      ['a blurred line', {'line-blur': 2}, {width: 8, blur: 2}],
+      ['a dashed line', {'line-dasharray': [1, 1]}, {width: 8}, 0.5],
+      ['a pattern', PATTERN, {width: 8}],
+      ['an offset', {'line-offset': 9}, {width: 8, offset: 9}],
+      ['a gap', {'line-width': 4, 'line-gap-width': 8}, {width: 4, gap: 8}]
+    ];
+    // The shaders are the same on a globe, where the software GPU draws a frame in seconds.
+    test.each(mode === 'globe' ? cases.slice(0, 1) : cases)('has the edges of MapLibre with %s', async (_name, paint, line, share = 1) => {
+      // The line moves by two pixels of the screen between the sides of the frame, so that its edges
+      // are at each part of a pixel. Its colors have no green.
+      const path = [[-200, DISTANCE - 11], [200, DISTANCE + 11]];
+      const sources = createSources(zoom, [0, 0], {path});
+      const image = await render([createLine({'line-width': 8, ...paint}, mode, sources)], {view: view(), viewState});
+      const covered = image.data.reduce((sum, value, index) => (index % 4 === 1 ? sum + 255 - value : sum), 0);
+      expect(Math.abs(covered / 255 / SIZE / (share * getCoverage(line)) - 1)).toBeLessThan(0.06);
+    });
+  });
+
+  test.each<PaintCase>([['a line', {}], ['an offset', {'line-offset': 1}]])(
+    `${deviceType}: draws %s across a view along the ground`,
+    async (_name, paint) => {
+      // The road is 30 meters to the north of the camera, which is 10 meters high. Across the road, only
+      // the depth changes in clip space.
+      const north = 30 / 111_195;
+      const path = [[-0.002, north], [0.002, north]];
+      const line = {type: 'Feature', properties: {}, geometry: {type: 'LineString', coordinates: path}};
+      const sources = {line: {type: 'geojson', data: line}};
+      const image = await render([createLine({'line-width': 8, ...paint}, 'map', sources)], {
+        view: new FirstPersonView({id: 'walk', near: 0.1, far: 1000}),
+        viewState: {longitude: 0, latitude: 0, position: [0, 0, 10], bearing: 0, pitch: 0}
+      });
+      // Below the horizon.
+      const darkest = Array.from({length: SIZE}, (_, x) =>
+        Math.min(...Array.from({length: SIZE / 2 - 2}, (_, y) => pixel(image, x, SIZE / 2 + 2 + y)[1]))
+      );
+      expect(Math.max(...darkest)).toBeLessThan(20);
+    }
+  );
 
   test(`${deviceType}: draws a pattern straight up to a sharp corner on a globe at a low zoom`, async () => {
     // Two segments of 79 pixels, with a right angle. The color changes 7 pixels before the corner.

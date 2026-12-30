@@ -324,9 +324,10 @@ const SYMBOL_TRANSLATE_DEFINES = {SYMBOL_TRANSLATE: true};
 
 /**
  * After `fillTranslateModule` (both `order: -1`, in that order, before the label placement and
- * globe horizon tests hide a quad): on a globe, applies deck.gl's billboard depth adjustment at the
- * translated anchor of a billboarded symbol. The injections after it get the translated anchor: on a
- * terrain, deck.gl calculates the clip-space position again, from `geometry.position`.
+ * globe horizon tests hide a quad): gives the translated anchor to the injections after it. On a
+ * terrain, deck.gl calculates the clip-space position again, from `geometry.position`. Labels have no
+ * depth test, so they do not get deck.gl's depth adjustment of billboards on a globe (see
+ * `GlobeHorizonExtension`).
  */
 const symbolTranslateGlobeModule = createShaderInjectionPlugin({
   name: 'symbolTranslateGlobe',
@@ -338,9 +339,6 @@ const symbolTranslateGlobeModule = createShaderInjectionPlugin({
       injection: /* glsl */ `
   if (fillTranslate.offset != vec2(0.0)) {
     geometry.position = fillTranslate_getPosition(geometry.position);
-    if (fillTranslate.isBillboard > 0.5) {
-      position = project_globe_billboard_clipspace(position, geometry.position.xyz);
-    }
   }
 `
     }
@@ -365,12 +363,8 @@ const symbolTranslatePluginWGSL: ShaderPlugin = {
   if (any(fillTranslate.offset != vec2<f32>(0.0)) && !symbolTranslate_isHidden) {
     let anchor = geometry.position;
     let moved = fillTranslate_getPosition(anchor);
-    var oldClip = project_common_position_to_clipspace(anchor);
-    var newClip = project_common_position_to_clipspace(moved);
-    if (fillTranslate.isBillboard > 0.5) {
-      oldClip = project_globe_billboard_clipspace(oldClip, anchor.xyz);
-      newClip = project_globe_billboard_clipspace(newClip, moved.xyz);
-    }
+    let oldClip = project_common_position_to_clipspace(anchor);
+    let newClip = project_common_position_to_clipspace(moved);
     // Keep the offset of each corner.
     *position += newClip - oldClip;
   }

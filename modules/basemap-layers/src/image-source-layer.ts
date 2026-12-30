@@ -56,6 +56,13 @@ import {
   mercatorWorldToLngLat
 } from './projected-viewport';
 import type {BasemapTransformRequest} from './basemap-request';
+import {isLayerDrawn} from './layer-visibility';
+import {
+  defaultRasterFadeClock,
+  getRasterFadeValues,
+  isOnTerrain,
+  type RasterFadeClock
+} from './raster-fade';
 import type {BasemapLoadOptions, BasemapSource} from './style-resolver';
 import {VideoTexture} from './video-texture';
 
@@ -337,6 +344,26 @@ class ImageQuadLayer extends ProjectedBitmapLayer<{corners: ImageSourceCorners}>
       BitmapLayer['_createMesh']
     >;
   }
+
+  /** Whether the image is loaded, and its fade has been drawn to its end (see `RasterFadeTileLayer`). */
+  get isLoaded(): boolean {
+    // An empty response gives no image, so nothing fades.
+    const isFading = Boolean(this.props.image) && (this.parent as ImageSourceLayer).isFading();
+    return super.isLoaded && !isFading;
+  }
+
+  draw(options: any): void {
+    // deck.gl also draws the layer before its image loads.
+    if (this.props.image) {
+      const fadeOpacity = (this.parent as ImageSourceLayer).updateFade();
+      // The shader draws with `opacity ** (1 / 2.2)`.
+      this.setShaderModuleProps({layer: {opacity: this.props.opacity * fadeOpacity ** 2.2}});
+      if (fadeOpacity < 1) {
+        this.setNeedsRedraw();
+      }
+    }
+    super.draw(options);
+  }
 }
 
 /** Props of {@link ImageSourceLayer}. */
@@ -353,6 +380,10 @@ export type ImageSourceLayerProps = CompositeLayerProps & {
   textureParameters?: Record<string, unknown> | null;
   /** The load options of the basemap, for the image. */
   loadOptions?: BasemapLoadOptions | null;
+  /** `raster-fade-duration`, in milliseconds. 0 draws the image at once. */
+  rasterFadeDuration?: number;
+  /** The clock of the fade. Default: `performance.now`. */
+  rasterFadeClock?: RasterFadeClock;
 };
 
 const defaultProps: DefaultProps<ImageSourceLayerProps> = {
@@ -370,6 +401,8 @@ const defaultProps: DefaultProps<ImageSourceLayerProps> = {
     // The corners are arrays.
     compare: 2
   },
+  rasterFadeDuration: 0,
+  rasterFadeClock: {type: 'function', value: defaultRasterFadeClock},
   textureParameters: {type: 'object', value: null, compare: true},
   // Another object loads an image that failed again.
   loadOptions: {type: 'object', value: null, compare: false}
@@ -394,6 +427,10 @@ export class ImageSourceLayer extends CompositeLayer<Required<ImageSourceLayerPr
     isImageFailed: boolean;
     /** How many times an image of the layer failed to load. */
     imageFailureCount: number;
+    /** The time of the first draw of an image. */
+    fadeStart?: number;
+    /** Whether a draw of an image showed the end of the fade. */
+    isFadeFinished?: boolean;
   };
 
   /** An image or a video that failed counts as loaded, as in MapLibre GL JS. */
@@ -492,5 +529,36 @@ export class ImageSourceLayer extends CompositeLayer<Required<ImageSourceLayerPr
         ? {...subLayerProps.parameters, ...blendParameters}
         : subLayerProps.parameters
     } as any);
+  }
+
+  /**
+   * Returns the opacity of the fade for a draw of the image. The fade starts at the first draw. As in
+   * MapLibre GL JS, a new image or a new duration does not start it again. New corners do not start it
+   * again either: MapLibre GL JS does this if they are in another tile.
+   */
+  updateFade(): number {
+    if (this.state.isFadeFinished) {
+      return 1;
+    }
+    const time = this.props.rasterFadeClock();
+    this.state.fadeStart ??= time;
+    const fade = {
+      start: this.state.fadeStart,
+      duration: this.getFadeDuration(),
+      parent: null,
+      isDeparting: false
+    };
+    const {opacity} = getRasterFadeValues(fade, time);
+    this.state.isFadeFinished = opacity === 1;
+    return opacity;
+  }
+
+  /** Whether deck.gl draws the layer, and has not drawn the end of its fade yet. */
+  isFading(): boolean {
+    return this.getFadeDuration() > 0 && !this.state.isFadeFinished && isLayerDrawn(this);
+  }
+
+  private getFadeDuration(): number {
+    return isOnTerrain(this) ? 0 : this.props.rasterFadeDuration;
   }
 }

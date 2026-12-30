@@ -68,6 +68,7 @@ const LINE_ROUND_PLUGIN: ShaderPlugin = {
       target: 'DECKGL_PATH_STYLE_COORDINATES',
       order: 1,
       wgsl: /* wgsl */ `
+lineRound_along = (*pathPosition).y;
 if (lineRound_isMiter) {
   (*pathPosition).y = clamp((*pathPosition).y, 0.0, *pathLength);
 }
@@ -77,11 +78,21 @@ if (lineRound_isMiter) {
 };
 
 /**
+ * On WebGPU, `LineBlurExtension` takes the direction of the line from the position along the segment
+ * before the shader moves it.
+ */
+const LINE_ROUND_PLUGIN_WGSL: ShaderPlugin = {
+  ...LINE_ROUND_PLUGIN,
+  defines: {LINE_ROUND_ENABLED: true},
+  interStageVariables: {lineRound_along: {type: 'f32'}}
+};
+
+/**
  * Draws a round join of a `PathLayer` as a miter when its miter is shorter than the round limit of the
  * line (see `getPathShapeProps`), as MapLibre GL JS draws `line-round-limit`. For paths without an
  * offset: `LineOffsetExtension` draws the joins of the others. `LineShapeExtension` bevels such a miter
  * beyond `line-miter-limit`, which only a round limit above the miter limit needs. Adds no vertex
- * attribute, no varying and no uniform buffer. The shader applies to non-billboard paths. On WebGL and
+ * attribute and no uniform buffer. The shader applies to non-billboard paths. On WebGL and
  * WebGPU.
  */
 export class LineRoundLimitExtension extends LayerExtension {
@@ -91,6 +102,10 @@ export class LineRoundLimitExtension extends LayerExtension {
 
   /** Install the shader on supported PathLayers. */
   getShaders(this: Layer) {
-    return isPathLayer(this) ? {plugins: [LINE_ROUND_PLUGIN]} : {};
+    if (!isPathLayer(this)) {
+      return {};
+    }
+    const isWebGPU = this.context.device.type === 'webgpu';
+    return {plugins: [isWebGPU ? LINE_ROUND_PLUGIN_WGSL : LINE_ROUND_PLUGIN]};
   }
 }

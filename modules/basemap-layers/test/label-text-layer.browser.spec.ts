@@ -369,6 +369,74 @@ describe('LabelTextLayer in the browser', () => {
     expect(placed).toEqual([]);
   });
 
+  test('places the glyphs of a label at the depth of the copy of the world that shows it', async () => {
+    // The first label shows in the view's own copy, the second in the copy to the east.
+    const placed: string[] = [];
+    const visibility = {
+      values: new Uint8Array([255, 0, 0, 0, 255, 0, 1, 0]),
+      placements: 1,
+      viewports: [{copy: 'west'}, {copy: 'east'}]
+    };
+    let isPitched = false;
+    const getCopy = (viewport: any) => viewport.copy ?? 'west';
+    const layer = new LabelTextLayer({
+      id: 'text',
+      ...PROPS,
+      data: [
+        {position: [0, 0], text: 'First', slot: 0},
+        {position: [0, 20], text: 'Second', slot: 1}
+      ],
+      getPlacementSlot: (d: any) => d.slot,
+      getLineGlyphs: (d: any, viewport: any) => {
+        placed.push(`${d.text} ${getCopy(viewport)}`);
+        return new Float32Array(Array.from(d.text as string).length * 4);
+      },
+      getLineGlyphKey: (viewport: any) => (isPitched ? getCopy(viewport) : 'flat'),
+      _subLayerProps: {characters: {labelPlacement: {getVisibility: () => visibility}}}
+    } as any);
+    parent = document.createElement('div');
+    document.body.append(parent);
+    await new Promise<void>((resolve, reject) => {
+      deck = new Deck({
+        parent: parent!,
+        width: WIDTH,
+        height: HEIGHT,
+        useDevicePixels: false,
+        deviceProps,
+        onDeviceInitialized: device => expect(device.type).toBe(deviceType),
+        views: new OrthographicView({id: 'text-test'}),
+        viewState: {target: [0, 0, 0], zoom: 0},
+        layers: [layer],
+        onAfterRender: () => {
+          const layers = (deck as any)?.layerManager?.getLayers() || [];
+          if (layers.length && layers.every((l: any) => l.isLoaded)) {
+            resolve();
+          }
+        },
+        onError: reject
+      });
+    });
+    const draw = () => {
+      placed.length = 0;
+      return new Promise<string[]>(resolve => {
+        deck!.setProps({onAfterRender: () => resolve([...placed])});
+        deck!.redraw('line glyphs');
+      });
+    };
+    // The copies have the same depths on a map without pitch, so the glyphs are the same.
+    expect(await draw()).toEqual([]);
+
+    isPitched = true;
+    expect(await draw()).toEqual(['First west', 'Second east']);
+    expect(await draw()).toEqual([]);
+
+    // The next placement shows the first label in the other copy.
+    visibility.values[2] = 1;
+    visibility.placements = 2;
+    expect(await draw()).toEqual(['First east', 'Second east']);
+    expect(await draw()).toEqual([]);
+  });
+
   test('with a real placement, places the glyphs of a newly shown label in the frame that shows it', async () => {
     // A placement layer with two symbols. The second one's box overlaps the first one's, so it is
     // hidden, until it moves clear of it. The log records, in order, each placement and each row

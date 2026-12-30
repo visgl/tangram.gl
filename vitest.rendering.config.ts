@@ -33,7 +33,9 @@ export default getVitestConfig({
         '@deck.gl/geo-layers', '@deck.gl/mesh-layers', '@loaders.gl/raster/terrain', '@loaders.gl/images', '@loaders.gl/images/image', 'mjolnir.js',
         // The optional CPU query index is imported after other test pages load.
         // Prebundle its CommonJS helper before that import can invalidate URLs.
-        'quickselect', 'maplibre-gl'],
+        'quickselect', 'maplibre-gl',
+        // The worker task of projected fills imports this package during the tests.
+        '@math.gl/geospatial/projection'],
       exclude: ['@tangram.gl/tangram-renderer', '@tangram.gl/tangram-layers']
     }
   },
@@ -50,12 +52,14 @@ export default getVitestConfig({
           'modules/basemap-layers/test/zoom-paint.browser.spec.ts',
           'modules/basemap-layers/test/heatmap-views.browser.spec.ts',
           'modules/basemap-layers/test/pattern-crossfade.browser.spec.ts',
+          'modules/basemap-layers/test/line-dash-corners.browser.spec.ts',
           'modules/basemap-layers/test/line-dash-crossfade.browser.spec.ts',
           'modules/basemap-layers/test/label-text-layer.browser.spec.ts',
           'modules/basemap-layers/test/line-label-keep-upright.browser.spec.ts',
           'modules/basemap-layers/test/line-cap-join.browser.spec.ts',
           'modules/basemap-layers/test/line-offset.browser.spec.ts',
           'modules/basemap-layers/test/line-blur.browser.spec.ts',
+          'modules/basemap-layers/test/line-blur-corners.browser.spec.ts',
           'modules/basemap-layers/test/globe-labels.browser.spec.ts',
           'modules/basemap-layers/test/globe-pipelines.browser.spec.ts',
           'modules/basemap-layers/test/persistent-fill.browser.spec.ts',

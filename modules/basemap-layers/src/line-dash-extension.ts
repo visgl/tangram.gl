@@ -13,6 +13,7 @@ import {
   updateSharedConstants
 } from './line-metrics';
 import {isPathLayer} from './line-path-style-extension';
+import {lineSegmentPositionPlugin} from './line-segment-position';
 import {createLineDashWGSL} from './line-style-wgsl';
 import {
   DEFAULT_PATTERN_FADE_DURATION,
@@ -196,6 +197,7 @@ layout(std140) uniform lineDashUniforms {
   float scale;
   float fromScale;
   float share;
+  float cornerPixels;
 } lineDash;
 `;
 
@@ -205,12 +207,19 @@ in vec4 instanceLineDashes;
 // The start and the length of the segment in half line widths, the row of its pattern, and one device
 // pixel of the integer zoom in half line widths.
 flat out vec4 lineDash_segment;
+// The place of the fragment in the segment (see lineSegment_getAlong).
+out vec2 lineDash_point;
+flat out vec4 lineDash_joins;
+flat out vec2 lineDash_corners;
 `;
 
 const FS = /* glsl */ `
 ${UNIFORMS}
 uniform highp sampler2D lineDash_patterns;
 flat in vec4 lineDash_segment;
+in vec2 lineDash_point;
+flat in vec4 lineDash_joins;
+flat in vec2 lineDash_corners;
 // The coverage of the dashes, the part of a period that they cover, and the weight of that part:
 // it replaces the coverage where a period is smaller than a pixel.
 float lineDash_coverage;
@@ -277,14 +286,16 @@ float lineDash_getDepth(vec3 pattern, float period, float across, bool isRound) 
 }
 
 /**
- * Sets the coverage at a position of PathLayer, across the stroke (-1 to 1) and along the segment.
- * Beyond the ends of the segment, in caps and joins, the pattern stays that of the end.
+ * Sets the coverage at a position across the stroke (-1 to 1). Along the segment, the dashes end on the
+ * line of the join near a corner. Beyond a cap, the pattern stays that of the end.
  */
-void lineDash_update(
-  float across, float along, float segmentLength, bool isRound, bool isPicking
-) {
-  along = lineDash_segment.y * clamp(along / max(segmentLength, 1e-6), 0.0, 1.0);
-  float pixelSize = max(length(vec2(dFdx(along), dFdy(along))), 1e-4);
+void lineDash_update(float across, bool isRound, bool isPicking) {
+  float along =
+    lineDash_segment.y * lineSegment_getAlong(lineDash_point, lineDash_joins, lineDash_corners);
+  // As in MapLibre, the slant of an end does not make it softer.
+  float pixelSize = max(
+    lineDash_segment.y * length(vec2(dFdx(lineDash_point.y), dFdy(lineDash_point.y))), 1e-4
+  );
   // The caps of a dash at this place across the line.
   float capLength = isRound ? 2.0 * sqrt(max(1.0 - across * across, 0.0)) : 0.0;
   int row = int(lineDash_segment.z);
@@ -337,9 +348,17 @@ const LINE_DASH_PLUGIN = createShaderInjectionPlugin({
   name: 'lineDash',
   vs: VS,
   fs: FS,
-  uniformTypes: {scale: 'f32', fromScale: 'f32', share: 'f32'},
+  uniformTypes: {scale: 'f32', fromScale: 'f32', share: 'f32', cornerPixels: 'f32'},
   inject: {
     'vs:#main-end': /* glsl */ `
+  lineDash_point = lineSegment_point;
+  lineDash_joins = lineSegment_joins;
+  if (lineDash.cornerPixels == 0.0) {
+    // MapLibre then adds its vertices at the sharp corner itself, so the dashes stay straight.
+    lineDash_joins *= vec4(not(lineSegment_isSharp.xxyy));
+  }
+  lineDash_corners =
+    lineSegment_getCorners(lineDash.cornerPixels / max(instanceLineDashes.y * lineDash.scale, 1e-6));
   // Without a width there is no unit for the dashes: as in MapLibre, the line does not draw.
   lineDash_segment = instanceLineDashes.z > 0.0
     ? vec4(
@@ -357,9 +376,7 @@ const LINE_DASH_PLUGIN = createShaderInjectionPlugin({
 #else
   float lineDash_across = vPathPosition.x;
 #endif
-  lineDash_update(
-    lineDash_across, vPathPosition.y, vPathLength, path.capType > 0.5, bool(picking.isActive)
-  );
+  lineDash_update(lineDash_across, path.capType > 0.5, bool(picking.isActive));
 `
     },
     'fs:#main-end': {
@@ -403,6 +420,8 @@ type LineDashExtensionProps = LayerProps & {
   getLineDash?: LineDash | ((object: any, info: {index: number}) => LineDash);
   /** The integer zoom of the dashes. */
   lineDashZoom?: number;
+  /** How far from a sharp corner the ends of the dashes are slanted, in pixels at that zoom. */
+  lineDashCornerPixels?: number;
   /** How long the dashes fade after the view crosses an integer zoom, in milliseconds. */
   lineDashFadeDuration?: number;
   /** The clock of the fade. */
@@ -421,8 +440,9 @@ type LineDashExtensionProps = LayerProps & {
  * (see `getPatternCrossfade`). As MapLibre does, the shader mixes the distances to the edges of the
  * dashes, not the colors.
  *
- * The ends of the dashes are as soft as in MapLibre. With round caps they are semicircles, so a
- * zero-length dash draws a dot. The patterns come from a data table that the device's layers share.
+ * The ends of the dashes are as soft as in MapLibre, and near a corner they are slanted toward the line
+ * of the join (see `lineSegmentPositionPlugin`). With round caps they are semicircles, so a zero-length
+ * dash draws a dot. The patterns come from a data table that the device's layers share.
  * The extension takes one vertex attribute, and deck.gl's own dashes (`PathStyleExtension`) stay off.
  */
 export class LineDashExtension extends LayerExtension {
@@ -430,6 +450,7 @@ export class LineDashExtension extends LayerExtension {
   static defaultProps = {
     getLineDash: {type: 'accessor', value: [0, 0]},
     lineDashZoom: 0,
+    lineDashCornerPixels: 0,
     lineDashFadeDuration: DEFAULT_PATTERN_FADE_DURATION,
     lineDashFadeClock: {type: 'function', value: defaultPatternFadeClock}
   };
@@ -477,6 +498,7 @@ export class LineDashExtension extends LayerExtension {
         lineDash_patterns: getPatternTable(this.context.device),
         // From common units to pixels at the integer zoom.
         scale: 2 ** dashZoom / getCommonUnitScale(this.context.viewport),
+        cornerPixels: this.props.lineDashCornerPixels,
         ...getDashFade(zoom, dashZoom, fade)
       }
     });
@@ -489,6 +511,7 @@ export class LineDashExtension extends LayerExtension {
     if (!extension.isEnabled(this)) {
       return {};
     }
-    return {plugins: [this.context.device.type === 'webgpu' ? LINE_DASH_PLUGIN_WGSL : LINE_DASH_PLUGIN]};
+    const plugin = this.context.device.type === 'webgpu' ? LINE_DASH_PLUGIN_WGSL : LINE_DASH_PLUGIN;
+    return {plugins: [lineSegmentPositionPlugin, plugin]};
   }
 }

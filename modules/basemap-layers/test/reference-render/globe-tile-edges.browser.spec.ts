@@ -3,10 +3,11 @@
 // Copyright (c) vis.gl contributors
 
 /**
- * Compares lines and fills at the edges of the vector tiles of a globe with MapLibre GL JS's.
- * Each renderer draws a tile only inside its edges, although the features of the tile go on in its
- * buffer: a translucent feature has one color, and the end of a buffer has no outline. On a globe,
- * `BasemapLayer` used to draw the buffers too.
+ * Compares lines, fills and extrusions at the edges of the vector tiles of a globe with MapLibre GL
+ * JS's. Each renderer draws the lines and fills of a tile only inside its edges, although the features
+ * of the tile go on in its buffer: a translucent feature has one color, and the end of a buffer has no
+ * outline. Extrusions go on in the buffer, but the end of a buffer has no walls, and a building that
+ * is only in the buffer does not draw. On a globe, `BasemapLayer` used to draw all of the buffers.
  *
  * The scenes have no network data: each is one style layer over one GeoJSON source, on white. With
  * `VITE_GLOBE_TILE_EDGES_OUTPUT=1`, a comparison image of each is written to `__output__/`.
@@ -39,6 +40,20 @@ const lines = (...coordinates: number[][][]) => ({
 const COVER = polygon([[-70, -70], [70, -70], [70, 70], [-70, 70], [-70, -70]]);
 /** One line on an edge of the tiles, and one across their corners. */
 const LINES = lines([[-60, 0], [60, 0]], [[-60, -63], [60, 57]]);
+
+/**
+ * Two buildings with a courtyard that is open to the west: one in the tile east of longitude 45, and one
+ * in this tile and in the tile west of it. The buffer of the western tile ends in both courtyards.
+ */
+const COURTYARDS = {
+  type: 'FeatureCollection',
+  features: [
+    polygon([[48, 4], [64, 4], [64, 20], [48, 20], [48, 16], [61, 16], [61, 8], [48, 8], [48, 4]]),
+    polygon([
+      [40, -20], [64, -20], [64, -4], [40, -4], [40, -8], [61, -8], [61, -16], [40, -16], [40, -20]
+    ])
+  ]
+};
 
 const TRANSLUCENT_FILL = {type: 'fill', paint: {'fill-color': '#ff0000', 'fill-opacity': 0.4}};
 const TRANSLUCENT_LINE = {'line-color': '#ff0000', 'line-opacity': 0.4};
@@ -110,6 +125,17 @@ const SCENES: Scene[] = [
       paint: {...TRANSLUCENT_LINE, 'line-width': 6, 'line-gap-width': 30}
     },
     limit: 20
+  },
+  {
+    // The renderers smooth the edges in different ways. A wall in one courtyard has more pixels.
+    title: 'extrusions in the buffer of a tile',
+    view: {longitude: 54, pitch: 50, bearing: 70},
+    data: COURTYARDS,
+    layer: {
+      type: 'fill-extrusion',
+      paint: {'fill-extrusion-color': '#ff0000', 'fill-extrusion-height': 500_000}
+    },
+    limit: 3000
   }
 ];
 

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, type Layer, type View} from '@deck.gl/core';
+import {Deck, type DeckProps, type Layer, type View} from '@deck.gl/core';
 import type {Adapter} from '@luma.gl/core';
 import {expect} from 'vitest';
 import {getBasemapLayers} from '../src/index';
@@ -71,6 +71,11 @@ export class RasterTileService {
     return !this.isAvailable(`${z}/${x}/${y}`);
   }
 
+  /** Whether a request waits for a tile. */
+  hasWaitingRequest(): boolean {
+    return this.waiting.size > 0;
+  }
+
   /** The tile of a URL that ends with `z/x/y`. */
   async load(url: string): Promise<HTMLCanvasElement> {
     const key = url.split('/').slice(-3).join('/');
@@ -87,13 +92,33 @@ export class RasterTileService {
   }
 }
 
+/** Returns a style for the URL template of the tiles. */
+export type GetStyle = (tileUrl: string, paint?: Record<string, unknown>) => any;
+
 /** A style with one raster layer. */
-export function getRasterStyle(tileUrl: string, paint: Record<string, unknown> = {}): any {
-  return {
+export const getRasterStyle: GetStyle = (tileUrl, paint = {}) => ({
+  version: 8,
+  sources: {imagery: {type: 'raster', tiles: [tileUrl], tileSize: TILE_SIZE}},
+  layers: [{id: 'imagery', type: 'raster', source: 'imagery', paint}]
+});
+
+/**
+ * A style with one raster layer over an `image` source. The image is the image of a tile, and it lies
+ * on 30 by 30 degrees around a point.
+ */
+export function getImageStyle([longitude, latitude]: number[], tile = '0/0/0'): GetStyle {
+  const [west, south, east, north] = [longitude - 15, latitude - 15, longitude + 15, latitude + 15];
+  const coordinates = [
+    [west, north],
+    [east, north],
+    [east, south],
+    [west, south]
+  ];
+  return (tileUrl, paint = {}) => ({
     version: 8,
-    sources: {imagery: {type: 'raster', tiles: [tileUrl], tileSize: TILE_SIZE}},
+    sources: {imagery: {type: 'image', url: tileUrl.replace('{z}/{x}/{y}', tile), coordinates}},
     layers: [{id: 'imagery', type: 'raster', source: 'imagery', paint}]
-  };
+  });
 }
 
 export type RasterFadeDeckOptions = {
@@ -104,9 +129,12 @@ export type RasterFadeDeckOptions = {
   mode?: 'map' | 'globe';
   view: View;
   viewState: Record<string, unknown>;
+  getStyle?: GetStyle;
   /** The paint properties of the raster layer. */
   paint?: Record<string, unknown>;
   service?: RasterTileService;
+  /** The `layerFilter` of the deck. */
+  layerFilter?: DeckProps['layerFilter'];
 };
 
 /** A deck with one raster layer. Its fades have a clock that the test moves. */
@@ -120,23 +148,17 @@ export class RasterFadeDeck {
 
   private readonly canvas = document.createElement('canvas');
   private readonly deck: Deck<any>;
-  private readonly deviceType: 'webgl' | 'webgpu';
+  private readonly options: RasterFadeDeckOptions;
   private time = 0;
   private capture: ((frame: ImageData) => void) | null = null;
 
-  constructor({deviceType, adapters, size, mode = 'map', view, viewState, paint, service}: RasterFadeDeckOptions) {
-    this.service = service ?? new RasterTileService();
-    this.deviceType = deviceType;
+  constructor(options: RasterFadeDeckOptions) {
+    const {deviceType, adapters, size, view, viewState, getStyle = getRasterStyle, layerFilter} = options;
+    this.service = options.service ?? new RasterTileService();
+    this.options = options;
     const {canvas} = this;
     canvas.style.cssText = `position: absolute; left: 0; top: 0; width: ${size}px; height: ${size}px;`;
     document.body.append(canvas);
-    const layers = getBasemapLayers({
-      idPrefix: 'basemap',
-      mode,
-      zoom: 0,
-      fetch: (async (url: string) => createImageBitmap(await this.service.load(url))) as any,
-      styleDefinition: getRasterStyle('https://tiles.test/{z}/{x}/{y}', paint)
-    }).map((layer: any) => layer.clone({rasterFadeClock: () => this.time}));
     this.deck = new Deck<any>({
       canvas,
       width: size,
@@ -146,7 +168,8 @@ export class RasterFadeDeck {
       onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       views: view,
       viewState,
-      layers,
+      layerFilter,
+      layers: this.createLayers(getStyle),
       onError: error => {
         this.errors.push(String(error?.message ?? error));
       },
@@ -164,6 +187,10 @@ export class RasterFadeDeck {
 
   setView(viewState: Record<string, unknown>): void {
     this.deck.setProps({viewState});
+  }
+
+  setStyle(getStyle: GetStyle): void {
+    this.deck.setProps({layers: this.createLayers(getStyle)});
   }
 
   /**
@@ -210,6 +237,18 @@ export class RasterFadeDeck {
     this.canvas.remove();
   }
 
+  private createLayers(getStyle: GetStyle): Layer[] {
+    const {mode = 'map', paint} = this.options;
+    const layers: Layer[] = getBasemapLayers({
+      idPrefix: 'basemap',
+      mode,
+      zoom: 0,
+      fetch: (async (url: string) => createImageBitmap(await this.service.load(url))) as any,
+      styleDefinition: getStyle('https://tiles.test/{z}/{x}/{y}', paint)
+    });
+    return layers.map((layer: any) => layer.clone({rasterFadeClock: () => this.time}));
+  }
+
   private getLayers(): Layer[] {
     return (this.deck as any).layerManager?.getLayers() ?? [];
   }
@@ -224,15 +263,18 @@ export class RasterFadeDeck {
     if (!layers.length || layerManager.needsUpdate()) {
       return false;
     }
-    const tiles = this.getTiles();
+    const tilesets = layers.flatMap((layer: any) => layer.state?.tileset ?? []);
     const pipelines = layers.flatMap(layer => layer.getModels().map(model => model.pipeline));
     return (
-      tiles.some(tile => tile.isSelected) &&
-      tiles.every(({isSelected, isLoaded, index: {z, x, y}}) =>
+      tilesets.every(({tiles}) => tiles.some((tile: any) => tile.isSelected)) &&
+      this.getTiles().every(({isSelected, isLoaded, index: {z, x, y}}) =>
         !isSelected || isLoaded || this.service.isHeld(z, x, y)
       ) &&
+      // The image of an `image` source.
+      (this.service.hasWaitingRequest() ||
+        layers.every((layer: any) => !layer.internalState.isAsyncPropLoading())) &&
       // WebGL links a pipeline when it is first drawn, and does not report it as pending.
-      (this.deviceType === 'webgl' || pipelines.every(pipeline => !pipeline?.isPending))
+      (this.options.deviceType === 'webgl' || pipelines.every(pipeline => !pipeline?.isPending))
     );
   }
 

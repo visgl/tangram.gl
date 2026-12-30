@@ -182,8 +182,11 @@ export class LineShapeExtension extends LayerExtension {
       return {};
     }
     if (this.context.device.type !== 'webgpu') {
-      return {plugins: [LINE_SHAPE_PLUGIN]};
+      return {plugins: [LINE_SHAPE_PLUGIN], defines: {LINE_SHAPE_CUTS: true}};
     }
-    return {plugins: [hasPathOffset(this) ? LINE_SHAPE_OFFSET_WGSL : LINE_SHAPE_WGSL]};
+    return {
+      plugins: [hasPathOffset(this) ? LINE_SHAPE_OFFSET_WGSL : LINE_SHAPE_WGSL],
+      defines: {LINE_SHAPE_CUTS: true}
+    };
   }
 }

@@ -12,6 +12,7 @@ import {CONUS_ALBERS_PROJ} from '../../../test/projection-reference';
 import {type BackendPaintTestOptions, expectColor, pixel} from './backend-paint-tests';
 import {
   FADE_DURATION,
+  getImageStyle,
   getTileColor,
   mixColors,
   RasterFadeDeck,
@@ -30,12 +31,14 @@ const CENTER = SIZE / 2;
 const WHITE = [255, 255, 255];
 
 type FadeView = Pick<RasterFadeDeckOptions, 'mode' | 'view'> & {
+  center: number[];
   getViewState: (zoom: number) => Record<string, unknown>;
 };
 
 /** A map with its center in the middle of the tile 4/8/7. At zoom 2, this tile fills the map. */
 const MAP: FadeView = {
   view: new MapView({id: 'view', repeat: false}),
+  center: [11.25, 11.18],
   getViewState: zoom => ({longitude: 11.25, latitude: 11.18, zoom})
 };
 /** A map with its center in the middle of the tile 3/4/3, where its four children meet. */
@@ -44,12 +47,13 @@ const FOUR_TILES: FadeView = {
   getViewState: zoom => ({longitude: 22.5, latitude: 21.94, zoom})
 };
 const GLOBE: FadeView = {
+  ...MAP,
   mode: 'globe',
-  view: new GlobeView({id: 'view', resolution: 10}),
-  getViewState: MAP.getViewState
+  view: new GlobeView({id: 'view', resolution: 10})
 };
 const PROJECTED: FadeView = {
   view: new CustomProjectionView({id: 'view', crs: CONUS_ALBERS_PROJ}),
+  center: [-98, 38],
   getViewState: zoom => ({center: [-98, 38, 0], zoom})
 };
 
@@ -58,12 +62,12 @@ export function defineRasterFadeTests({deviceType, adapters, saveFrame}: Backend
   let deck: RasterFadeDeck | null = null;
 
   const createDeck = (
-    {getViewState, ...view}: FadeView,
+    {mode, view, getViewState}: FadeView,
     zoom: number,
-    options: Pick<RasterFadeDeckOptions, 'paint' | 'service'> = {}
+    options: Pick<RasterFadeDeckOptions, 'getStyle' | 'layerFilter' | 'paint' | 'service'> = {}
   ) => {
     const viewState = getViewState(zoom);
-    deck = new RasterFadeDeck({deviceType, adapters, size: SIZE, ...view, viewState, ...options});
+    deck = new RasterFadeDeck({deviceType, adapters, size: SIZE, mode, view, viewState, ...options});
     return deck;
   };
 
@@ -129,6 +133,47 @@ export function defineRasterFadeTests({deviceType, adapters, saveFrame}: Backend
       expectColor(await getCenter(current, 2000 + FADE_DURATION / 2), middle);
       expectColor(await getCenter(current, 2000 + FADE_DURATION), nextColor);
     });
+
+    test('the image of an image source fades in when it loads', async () => {
+      const service = new RasterTileService();
+      service.setAvailable(() => false);
+      const current = createDeck(view, 2, {service, getStyle: getImageStyle(view.center)});
+      const [background, color] = [await getCenter(current, 0), getTileColor(0)];
+      expect(current.needsFrame()).toBe(false);
+      service.setAvailable(() => true);
+      expectColor(await getCenter(current, 1000), background);
+      expect(current.needsFrame()).toBe(true);
+      const middle = mixColors(background, color, 0.5);
+      expectColor(await getCenter(current, 1000 + FADE_DURATION / 2), middle);
+      expect(current.needsFrame()).toBe(true);
+      expect(current.isLoaded()).toBe(false);
+      expectColor(await getCenter(current, 1000 + FADE_DURATION), color);
+      expect(current.needsFrame()).toBe(false);
+      expect(current.isLoaded()).toBe(true);
+    });
+  });
+
+  test(`${deviceType}: a new image or a new filter of an image source does not fade in`, async () => {
+    const current = createDeck(MAP, 2, {getStyle: getImageStyle(MAP.center)});
+    await current.drawFrame(0);
+    const getCenter = async (time: number) => pixel(await current.drawFrame(time), CENTER, CENTER);
+    expectColor(await getCenter(1000), getTileColor(0));
+    const getStyle = getImageStyle(MAP.center, '1/0/0');
+    current.setStyle(getStyle);
+    expectColor(await getCenter(2000), getTileColor(1));
+    expect(current.isLoaded()).toBe(true);
+    current.setStyle(tileUrl => getStyle(tileUrl, {'raster-resampling': 'nearest'}));
+    expectColor(await getCenter(3000), getTileColor(1));
+    expect(current.isLoaded()).toBe(true);
+  });
+
+  test.each([
+    ['raster tiles', undefined],
+    ['the image of an image source', getImageStyle(MAP.center)]
+  ])(`${deviceType}: a layer that no view draws is loaded with %s`, async (_, getStyle) => {
+    const current = createDeck(MAP, 2, {getStyle, layerFilter: () => false});
+    await current.drawFrame(0);
+    expect(current.isLoaded()).toBe(true);
   });
 
   describe(`${deviceType}: raster tiles that load one after another`, () => {

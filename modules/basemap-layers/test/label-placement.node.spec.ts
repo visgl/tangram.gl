@@ -935,6 +935,23 @@ describe('MVTLabelLayer placement symbols', () => {
     expect(placementOrder(layer)).toEqual(['c', 'b', 'a']);
   });
 
+  test('ranks the symbols by their sort key and the zoom of their tile', () => {
+    const rows = [
+      {properties: {name: 'a', key: 1}, x: 0, tile: {x: 1, y: 0, z: 3}},
+      {properties: {name: 'b', key: 1}, x: 50, tile: {x: 0, y: 1, z: 3}},
+      {properties: {name: 'c', key: 1}, x: 100, tile: {x: 0, y: 0, z: 4}},
+      {properties: {name: 'd', key: 0}, x: 150, tile: {x: 0, y: 0, z: 3}}
+    ];
+    const getRanks = (layout: Record<string, unknown>) => {
+      const layer = labelLayer({'text-field': ['get', 'name'], ...layout}, rows);
+      const symbols = getPlacementSymbols(layer, VIEWPORT);
+      const names = placementOrder(layer);
+      return symbols.map(({rank}, i) => `${names[i]}${rank}`);
+    };
+    expect(getRanks({})).toEqual(['c0', 'd1', 'b1', 'a1']);
+    expect(getRanks({'symbol-sort-key': ['get', 'key']})).toEqual(['d0', 'c1', 'b2', 'a2']);
+  });
+
   test('a symbol takes the slot of its row in the sublayers, which hold the rows reversed', () => {
     const layer = labelLayer({'text-field': ['get', 'name']}, [
       {properties: {name: 'a'}, x: 0},
@@ -1571,11 +1588,11 @@ describe('MVTLabelLayer placement symbols', () => {
       const out: PlacementSymbol[] = [];
       layer.getPlacementSymbols(viewport, 0, out);
       const values = out[0].text!.circles!;
-      // The mean of the circles' centres, from the anchor at (200, 100).
+      // The mean of the circles' centres, from the anchor at the center of the view.
       let [x, y] = [0, 0];
       for (let k = 0; k < values.length; k += 3) {
-        x += values[k] - PLACEMENT_VIEWPORT_PADDING - 200;
-        y += values[k + 1] - PLACEMENT_VIEWPORT_PADDING - 100;
+        x += values[k] - PLACEMENT_VIEWPORT_PADDING - VIEWPORT.width / 2;
+        y += values[k + 1] - PLACEMENT_VIEWPORT_PADDING - VIEWPORT.height / 2;
       }
       return [x, y].map(value => value / (values.length / 3));
     };

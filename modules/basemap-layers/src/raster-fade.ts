@@ -8,6 +8,7 @@ import type {_Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
 import type {ShaderPlugin} from '@luma.gl/shaders';
 import {Texture} from '@luma.gl/core';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
+import {isLayerDrawn} from './layer-visibility';
 import {ProjectedTileLayer} from './projected-tileset';
 import {type CoveredCells, type RasterFade, RasterTileRefinement} from './raster-tile-refinement';
 
@@ -278,13 +279,8 @@ function isPlainValue(value: unknown): boolean {
   return prototype === Object.prototype || prototype === null;
 }
 
-/** Whether deck.gl draws a layer: it and the layers above it are `visible`. */
-function isShown(layer: Layer): boolean {
-  return layer.props.visible && (!layer.parent || isShown(layer.parent));
-}
-
 /** Whether deck.gl draws a layer on a terrain. An application can have its own copy of the extension. */
-function isOnTerrain(layer: Layer): boolean {
+export function isOnTerrain(layer: Layer): boolean {
   return layer.props.extensions.some(
     extension =>
       (extension.constructor as typeof LayerExtension).extensionName === 'TerrainExtension'
@@ -387,13 +383,13 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
   }
 
   /**
-   * Whether the selected tiles are loaded and all fades have been drawn to their end. deck.gl does not
-   * draw the fades of a layer that is not shown. Such a layer is loaded with its tiles.
+   * Whether the selected tiles are loaded and all fades have been drawn to their end. A layer that
+   * deck.gl does not draw is loaded with its tiles.
    */
   get isLoaded(): boolean {
     return (
       super.isLoaded &&
-      (!isShown(this) ||
+      (!isLayerDrawn(this) ||
         this.state.tileset!.tiles.every(tile => !tile.isVisible || this.isFadeFinished(tile)))
     );
   }

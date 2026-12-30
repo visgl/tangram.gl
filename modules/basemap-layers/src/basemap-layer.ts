@@ -1585,6 +1585,27 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
   }
 
   /**
+   * deck.gl draws a layer only when all its parents are visible. But it sets the parent of a layer
+   * only when the layer above it updates, and a tile layer whose props stay equal does not update.
+   * The parent of its sublayers is then an earlier tile layer, and the parent of that one an earlier
+   * basemap layer, with an earlier `visible`. So this layer becomes the parent of the earlier layers
+   * with the ids of its sublayers too.
+   */
+  protected _postUpdate(updateParams: UpdateParameters<this>, forceUpdate: boolean): void {
+    super._postUpdate(updateParams, forceUpdate);
+    const sublayerIds = new Set(this.getSubLayers().map(layer => layer.id));
+    for (const drawnLayer of this.context.layerManager.getLayers()) {
+      let layer: Layer | null = drawnLayer;
+      while (layer && !sublayerIds.has(layer.id)) {
+        layer = layer.parent;
+      }
+      if (layer) {
+        layer.parent = this;
+      }
+    }
+  }
+
+  /**
    * In deck.gl's shadow pass, skips the style runs that do not cast shadows (see
    * `extrusionLighting`), with all of their sublayers.
    */
@@ -1810,11 +1831,13 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
 
   /**
    * Picks an inserted layer as a top-level layer: `info.layer` is the inserted layer, so that deck
-   * calls its `onHover` and `onClick`, and not those of the basemap.
+   * calls its `onHover` and `onClick`, and not those of the basemap. Like the basemap, it is the
+   * current layer with its id: deck.gl can pick through an earlier one (see `_postUpdate`).
    */
   getPickingInfo(params: GetPickingInfoParams): PickingInfo {
     const info = super.getPickingInfo(params);
-    const {sourceLayer} = params;
+    info.layer = this.getCurrentLayer() || this;
+    const sourceLayer = params.sourceLayer?.getCurrentLayer() || params.sourceLayer;
     if (sourceLayer && this.state.insertedLayers.has(sourceLayer)) {
       info.layer = sourceLayer;
       // The inserted layers are not on the terrain.

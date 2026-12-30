@@ -5,6 +5,7 @@
 /* eslint-disable import/no-extraneous-dependencies */
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {log} from '@deck.gl/core';
+import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {getBasemapLayers} from '../src/index.ts';
 import {getStyleLayerRuns} from '../src/globe-layers.ts';
 import {
@@ -418,5 +419,71 @@ describe('image source loading', () => {
       const style = await resolveBasemapStyle(getImageStyle(source), {baseUrl});
       expect(getUrls(style.sources.overlay)).toEqual([url]);
     }
+  });
+});
+
+describe('image source fade', () => {
+  /** An image layer whose image is loaded, and a function that draws it at a time of its clock. */
+  function createLayer(props: Record<string, unknown> = {}, image: unknown = {}) {
+    let time = 0;
+    const layer: any = getImageLayer().clone({rasterFadeClock: () => time, ...props});
+    layer.context = {deck: {props: {}, getViewports: () => [{id: 'view'}]}};
+    const bitmap = renderImage(layer);
+    bitmap.parent = layer;
+    const isAsyncPropLoading = () => false;
+    layer.internalState = {isAsyncPropLoading, subLayers: [bitmap]};
+    bitmap.internalState = {isAsyncPropLoading, hasAsyncProp: () => true, getAsyncProp: () => image};
+    bitmap.state = {};
+    const draw = (nextTime: number): number => {
+      time = nextTime;
+      return layer.updateFade();
+    };
+    return {layer, draw};
+  }
+
+  test('takes raster-fade-duration', () => {
+    expect(getImageLayer().props.rasterFadeDuration).toBe(300);
+    expect(getImageLayer({}, {'raster-fade-duration': 0}).props.rasterFadeDuration).toBe(0);
+  });
+
+  test('starts with the first draw, and the layer is loaded once its end has been drawn', () => {
+    const {layer, draw} = createLayer();
+    expect(layer.isLoaded).toBe(false);
+    expect(draw(1000)).toBe(0);
+    expect(draw(1150)).toBe(0.5);
+    expect(layer.isLoaded).toBe(false);
+    expect(draw(1300)).toBe(1);
+    expect(layer.isLoaded).toBe(true);
+  });
+
+  test('a longer duration does not start it again', () => {
+    const {layer, draw} = createLayer();
+    draw(1000);
+    draw(1300);
+    const {layer: longer, draw: drawLonger} = createLayer({rasterFadeDuration: 1000});
+    // As when deck.gl gives the state of a layer to the next one with its id.
+    longer.state = layer.state;
+    expect(longer.isLoaded).toBe(true);
+    expect(drawLonger(1400)).toBe(1);
+  });
+
+  test('an empty response is loaded without a draw', () => {
+    expect(createLayer({}, null).layer.isLoaded).toBe(true);
+  });
+
+  test('a layer that deck.gl does not draw is loaded with its image', () => {
+    const {layer} = createLayer();
+    // An application hides the basemap.
+    layer.parent = {props: {visible: false}};
+    expect(layer.isLoaded).toBe(true);
+  });
+
+  test.each([
+    ['a duration of 0', {rasterFadeDuration: 0}],
+    ['a terrain', {extensions: [new TerrainExtension()]}]
+  ])('the image does not fade with %s', (_, props) => {
+    const {layer, draw} = createLayer(props);
+    expect(layer.isLoaded).toBe(true);
+    expect(draw(1000)).toBe(1);
   });
 });

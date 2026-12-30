@@ -261,9 +261,10 @@ describe('line-blur', () => {
       // Only per feature: a constant takes a uniform.
       expect(Object.keys(path.attributes)).toEqual(perFeature ? ['instanceLineBlur'] : []);
       const {plugins, defines} = extension.getShaders.call(path, extension);
-      expect(plugins?.[0].injections).toEqual(expect.arrayContaining([
+      expect(plugins?.map(({name}) => name)).toEqual(['lineFade', 'lineBlur']);
+      expect(plugins?.[1].injections).toEqual(expect.arrayContaining([
         expect.objectContaining({stage: 'fragment', target: '#main-end', glsl: expect.stringContaining('edgePixels')}),
-        expect.objectContaining({stage: 'vertex', target: '#main-end', glsl: expect.stringContaining('lineBlur_blur')})
+        expect.objectContaining({stage: 'vertex', target: 'DECKGL_FILTER_SIZE', glsl: expect.stringContaining('lineFade_blur =')})
       ]));
       if (!defines) throw new Error('Expected line blur shader defines');
       expect(Boolean(defines.LINE_BLUR_PER_FEATURE)).toBe(perFeature);
@@ -271,7 +272,7 @@ describe('line-blur', () => {
       const gpu = fakeLayer({pathTesselator: {}}, 'webgpu');
       extension.initializeState.call(gpu, undefined as any, extension);
       expect(Object.keys(gpu.attributes)).toEqual(perFeature ? ['instanceLineBlur'] : []);
-      expect(extension.getShaders.call(gpu, extension).plugins?.[0].module?.source).toContain('LineBlurUniforms');
+      expect(extension.getShaders.call(gpu, extension).plugins?.[1].module?.source).toContain('LineBlurUniforms');
       const other = fakeLayer({});
       extension.initializeState.call(other, undefined as any, extension);
       expect(other.attributes).toEqual({});

@@ -494,6 +494,23 @@ test(`${DEVICE_TYPE}: UTM raster coverage stops at its rendering domain`, async 
   expect(Math.abs(columns[columns.length - 1] + 1 - domainEdges[1])).toBeLessThan(3);
 });
 
+test(`${DEVICE_TYPE}: UTM zone 32N draws a raster source from the zoom at which its tiles have the minzoom`, async () => {
+  const requests = serveMarkerTiles([], 0);
+  const style = createRasterStyle();
+  Object.assign(style.sources.imagery, {minzoom: 13});
+  // At latitude 48, zoom 12.2 of the view is zoom 11.62 of a Web Mercator map of the same scale. Its
+  // tiles of 256 pixels have the zoom 13.
+  harness = createHarness(PROJECTIONS[0], style, 12.2);
+  let image = await harness.render();
+  expect(findPixels(image, isBackground).count).toBe(0);
+  const zooms = requests.map(url => url.slice(TILE_URL.length).split('/')[0]);
+  expect([...new Set(zooms)]).toEqual(['13']);
+  // Zoom 11.9 of the view is zoom 11.32 of that map. The zoom of its tiles is 12.
+  harness.setView({zoom: 11.9});
+  image = await harness.render();
+  expect(findPixels(image, isBackground).count).toBe(WIDTH * HEIGHT);
+});
+
 /** The direction of the long axis of a set of pixels, in degrees counter-clockwise from screen x. */
 function getPixelAxisAngle(image: ImageData, matches: (rgb: number[]) => boolean): number {
   const {count, center} = findPixels(image, matches);

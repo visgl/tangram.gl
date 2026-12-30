@@ -19,6 +19,14 @@ const BACKGROUND_REACH = 4;
 const PITCHED_BACKGROUND_REACH = 64;
 /** The share of the reach by which the view may move before the background is made again. */
 const BACKGROUND_SLACK = 0.5;
+/**
+ * How far the pattern of a map reaches past longitude 180, in degrees. deck.gl can draw two copies of
+ * the world with a gap between them: next to longitude 180, one of them is 360 degrees from the
+ * center of the view, and a number of 32 bits has steps of 2^-15 there. The next copy of the world
+ * draws over this part. A translucent pattern does not reach past it, because this part would be
+ * darker.
+ */
+const PATTERN_OVERLAP = 2 ** -14;
 /** WGS84 equatorial radius, in meters. */
 const EARTH_RADIUS = 6_378_137;
 
@@ -104,13 +112,32 @@ export function getBackgroundSquare(
   return {center: [x, y], reach: viewReach * 2, viewReach};
 }
 
+/**
+ * The longitudes from `west` to `east` as ranges between -180 and 180. With `repeat`, a map draws
+ * them in each copy of the world. A range past its copy would cover the copy to the west, so a range
+ * goes only `overlap` degrees past longitude 180.
+ */
+function getWorldRanges(west: number, east: number, overlap: number): [number, number][] {
+  if (east - west >= 360) {
+    return [[-180, 180 + overlap]];
+  }
+  const start = west - 360 * Math.floor((west + 180) / 360);
+  const end = start + east - west;
+  return end > 180
+    ? [
+        [start, 180 + overlap],
+        [-180, end - 360]
+      ]
+    : [[start, end]];
+}
+
 /** Props of {@link ProjectedBackgroundLayer}. */
 export type ProjectedBackgroundLayerProps = {
   /** The fill color, `[r, g, b, a]`. */
   getFillColor?: Color;
   /**
    * Whether the view is a Web Mercator map rather than a projected view: the square is then in
-   * longitude and latitude, cut at the latitudes of the Web Mercator world. A patterned background
+   * longitude and latitude, cut at the edges of the Web Mercator world. A patterned background
    * of a map draws such a square rather than the whole world, which leaves too little precision to
    * place the pattern at high zoom.
    */
@@ -131,11 +158,13 @@ export class ProjectedBackgroundLayer extends CompositeLayer<ProjectedBackground
 
   declare state: {
     square: BackgroundSquare | null;
+    /** How far the polygons reach past longitude 180, in degrees. */
+    overlap: number;
     polygons: number[][][];
   };
 
   initializeState(): void {
-    this.state = {square: null, polygons: []};
+    this.state = {square: null, overlap: 0, polygons: []};
   }
 
   /** Also when the view leaves the square the background fills. */
@@ -151,23 +180,27 @@ export class ProjectedBackgroundLayer extends CompositeLayer<ProjectedBackground
 
   updateState(): void {
     const square = getBackgroundSquare(this.context.viewport, this.state.square);
-    if (square !== this.state.square) {
+    const alpha = this.props.getFillColor?.[3] ?? 255;
+    const overlap = alpha * this.props.opacity >= 255 ? PATTERN_OVERLAP : 0;
+    if (square !== this.state.square || overlap !== this.state.overlap) {
       const [x, y] = square?.center ?? [0, 0];
       const reach = square?.reach ?? 0;
       const limit = this.props.geographic ? MAX_MERCATOR_LATITUDE : Infinity;
       const bottom = Math.max(y - reach, -limit);
       const top = Math.min(y + reach, limit);
+      // A first-person view draws no copies of the world, so its ground continues over longitude 180.
+      const isMap =
+        this.props.geographic && !isGeographicFirstPersonViewport(this.context.viewport);
+      const ranges = isMap ? getWorldRanges(x - reach, x + reach, overlap) : [[x - reach, x + reach]];
       const polygons = square
-        ? [
-            [
-              [x - reach, bottom],
-              [x + reach, bottom],
-              [x + reach, top],
-              [x - reach, top]
-            ]
-          ]
+        ? ranges.map(([west, east]) => [
+            [west, bottom],
+            [east, bottom],
+            [east, top],
+            [west, top]
+          ])
         : [];
-      this.setState({square, polygons});
+      this.setState({square, overlap, polygons});
     }
   }
 

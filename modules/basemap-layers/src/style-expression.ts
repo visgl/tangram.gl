@@ -175,9 +175,32 @@ export function getBoundGlobalStateId(target: object | null | undefined): number
   return (target && boundGlobalStateIds.get(target)) || 0;
 }
 
+/**
+ * Layout properties of MapLibre GL JS that are newer than the oldest style-spec package that this
+ * module accepts: the parts of the package's reference that the module reads.
+ */
+const NEWER_LAYOUT_PROPERTIES: Record<string, PropertyReference> = {
+  'symbol-height-offset': {
+    type: 'number',
+    default: 0,
+    expression: {interpolated: true, parameters: ['zoom', 'feature']},
+    'property-type': 'data-driven'
+  },
+  'symbol-height-anchor': {
+    type: 'enum',
+    values: {ground: {}, absolute: {}},
+    default: 'ground',
+    expression: {interpolated: false, parameters: ['zoom']},
+    'property-type': 'data-constant'
+  }
+};
+
 /** Returns whether a style property is a `layout` or a `paint` property. */
 export function getStylePropertyType(propertyName: string): 'layout' | 'paint' {
-  return Reference.layout.some((group: string) => Reference[group]?.[propertyName]) ? 'layout' : 'paint';
+  return propertyName in NEWER_LAYOUT_PROPERTIES ||
+    Reference.layout.some((group: string) => Reference[group]?.[propertyName])
+    ? 'layout'
+    : 'paint';
 }
 
 /**
@@ -194,7 +217,7 @@ export function getStylePropertyReference(
       return reference as PropertyReference;
     }
   }
-  return null;
+  return NEWER_LAYOUT_PROPERTIES[propertyName] ?? null;
 }
 
 /** Returns the style-spec geometry type code (1 point, 2 line, 3 polygon) of a feature. */

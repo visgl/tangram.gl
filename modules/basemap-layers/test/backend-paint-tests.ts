@@ -22,6 +22,7 @@ import {
   DEFAULT_FILL_EXTRUSION_LIGHT,
   getFillExtrusionLightDirection
 } from '../src/fill-extrusion-lighting-extension';
+import type {SpriteAtlas} from '../src/sprite';
 
 /**
  * Paint properties drawn by the shader extensions of this module, for one GPU backend. The
@@ -71,18 +72,24 @@ const TILE_PROPS = {
   wrapLongitude: false
 };
 
-/** The sublayers that a vector style layer draws for one tile of `features`. */
+/**
+ * The sublayers that a vector style layer draws for one tile of `features`. Their positions are longitudes and
+ * latitudes, if `tileProps` does not have the coordinates of a tile.
+ */
 export function vectorTile(
   styleLayer: Record<string, unknown>,
   features: unknown[],
   deviceType: 'webgl' | 'webgpu',
   zoom = 5,
-  mode: 'map' | 'globe' = 'map'
+  mode: 'map' | 'globe' = 'map',
+  spriteAtlases?: SpriteAtlas[],
+  tileProps: Record<string, unknown> = {}
 ): any[] {
   const layers = getBasemapLayers({
     idPrefix: 'test',
     mode,
     zoom,
+    spriteAtlases,
     styleDefinition: {
       version: 8,
       sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
@@ -95,7 +102,8 @@ export function vectorTile(
     ...TILE_PROPS,
     id: 'test-tiles-tile',
     data: features,
-    tile: {index: {x: 0, y: 0, z: 5}}
+    tile: {index: {x: 0, y: 0, z: 5}},
+    ...tileProps
   });
 }
 

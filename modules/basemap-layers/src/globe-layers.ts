@@ -29,6 +29,7 @@ import {
   setRaisedPolygonSource,
   type FillProjection
 } from './fill-triangles';
+import {getExtrusionRowsInTile, getTileBoxInLngLat, type TileBox} from './extrusion-tile-edges';
 import {getPathPositionData} from './path-positions';
 import {getFillProjection} from './fill-projection';
 import {getTileTaskPool, triangulateTileFills} from './fill-worker';
@@ -120,10 +121,9 @@ import {getFillRowsToPoles} from './globe-poles';
 import {LayerOpacities, LayerOpacityLayer} from './layer-opacity-layer';
 import type {LayerGroupFilterContext} from './layer-group';
 import {ProjectedTileClipExtension} from './projected-tile-clip-extension';
-import {TileClipExtension} from './tile-clip-extension';
 import {TileCovers} from './tile-covers';
 import {LineBlurExtension} from './line-blur-extension';
-import {addCornerVertices, getPathPixelSize} from './line-corners';
+import {addCornerVertices, getCornerPixels, getPathPixelSize} from './line-corners';
 import {type LineDash, LineDashExtension, getLineDash} from './line-dash-extension';
 import {
   LineGradientExtension,
@@ -158,6 +158,7 @@ import {
   hasRasterColorAdjustments
 } from './raster-color-extension';
 import {parseProperties} from './map-style';
+import {AntimeridianClipExtension} from './antimeridian-clip-extension';
 import {getTileContentLength, type TileContent, TileFilters} from './tile-filter';
 import {getAllTileFeatures, isTileFeatures} from './tile-features';
 import {setFeatureOrigin} from './tile-geometry';
@@ -208,6 +209,7 @@ import {DEFAULT_LAYER_FETCH, DEFAULT_MVT_FETCH} from './basemap-protocol';
 import {getBasemapTileFetch, type BasemapTransformRequest} from './basemap-request';
 import {type ZoomStepBudget, getZoomStepBudget} from './zoom-step-budget';
 import type {SpriteAtlas} from './sprite';
+import {getSymbolHeightRange} from './symbol-height';
 import type {LabelFontFamily} from './text-font';
 import type {
   BasemapLoadOptions,
@@ -556,7 +558,7 @@ const SOLID_DASH: StyleAccessor<LineDash> = {value: [0, 0]};
 const OFFSET_EXTENSION = new LineOffsetExtension({offset: true});
 const LINE_SHAPE_EXTENSION = new LineShapeExtension();
 /** They cut a tile at its edges on a map, on a globe and in a projected view. Shared for the same reason. */
-const TILE_CLIP_EXTENSION = new TileClipExtension();
+const TILE_CLIP_EXTENSION = new AntimeridianClipExtension();
 const GLOBE_TILE_CLIP_EXTENSION = new GlobeTileClipExtension();
 const PROJECTED_TILE_CLIP_EXTENSION = new ProjectedTileClipExtension();
 const LINE_ROUND_LIMIT_EXTENSION = new LineRoundLimitExtension();
@@ -1176,6 +1178,11 @@ function getRasterPaintValue(paint: Record<string, any>, propertyName: string): 
   return paint[propertyName] ?? getStylePropertyDefault(propertyName);
 }
 
+/** `raster-fade-duration` in milliseconds, or 0 if it is not a positive number. */
+function getRasterFadeDuration(paint: Record<string, any>): number {
+  return Math.max(0, Number(getRasterPaintValue(paint, 'raster-fade-duration')) || 0);
+}
+
 function getRasterColorAdjustments(paint: Record<string, any>): RasterColorAdjustments {
   return {
     brightnessMin: getRasterPaintValue(paint, 'raster-brightness-min'),
@@ -1195,11 +1202,12 @@ function getRasterColorAdjustments(paint: Record<string, any>): RasterColorAdjus
 export const VECTOR_TILE_ZOOM_OFFSET = -0.5;
 
 /**
- * The tile pyramid range of a source. `TileLayer` draws nothing at a view zoom below its `minZoom`,
- * unless it has an `extent`. On a globe, the view zoom goes below 0 near the poles: `GlobeView`
- * lowers the zoom with the latitude, so that the globe keeps its size on screen (zoom 0 at the
- * equator is zoom -2 at latitude 76). A source whose pyramid starts at zoom 0 draws its zoom 0
- * tiles at any lower zoom, as in MapLibre; the extent, the whole pyramid, selects them.
+ * The tile pyramid range of a source. A view whose tiles would have a zoom below `minZoom` has no
+ * tiles, unless there is an `extent`. (With `minZoom` 0, deck.gl also draws the root tile on a globe
+ * without one.) On a globe, the view zoom goes below 0 near the poles: `GlobeView` lowers the zoom
+ * with the latitude, so that the globe keeps its size on screen (zoom 0 at the equator is zoom -2 at
+ * latitude 76). A source whose pyramid starts at zoom 0 draws its zoom 0 tiles at any lower zoom, as
+ * in MapLibre; the extent, the whole pyramid, selects them.
  */
 export function getTilePyramidProps(source: BasemapSource): {
   minZoom: number;
@@ -1222,7 +1230,10 @@ export function getSourceZRange(
   const hasExtrusion = styleLayers.some(
     layer => layer.type === 'fill-extrusion' && isStyleLayerVisibleAtZoom(layer, zoom)
   );
-  return hasExtrusion ? EXTRUSION_HEIGHTS : null;
+  const symbolHeights = getSymbolHeightRange(styleLayers, zoom);
+  return hasExtrusion && !(symbolHeights && symbolHeights[1] > EXTRUSION_HEIGHTS[1])
+    ? EXTRUSION_HEIGHTS
+    : symbolHeights;
 }
 
 const transformedOptions = new WeakMap<BasemapTransformRequest, WeakMap<object, NonNullable<BasemapLoadOptions>>>();
@@ -1311,9 +1322,6 @@ function createRasterLayer({
   // The tiles of a PMTiles archive load with a `fetch` that reads them from the archive.
   const tileLoadOptions = getTileLoadOptions(source, withTransformRequest(loadOptions, transformRequest));
 
-  // MapLibre fades raster tiles into each other over `raster-fade-duration` when the zoom changes.
-  const fadeDuration = Math.max(0, Number(getRasterPaintValue(paint, 'raster-fade-duration')) || 0);
-
   // Also selects tiles in a projected view.
   return new RasterFadeTileLayer({
     id: `${idPrefix}-${layer.id}`,
@@ -1345,7 +1353,8 @@ function createRasterLayer({
     // The color adjustments and texture filter are passed down to each tile's bitmap layer.
     ...(isColorAdjusted ? {extensions: [RASTER_COLOR_EXTENSION], rasterColorAdjustments} : {}),
     textureParameters: isNearest ? NEAREST_TEXTURE_PARAMETERS : null,
-    rasterFadeDuration: fadeDuration,
+    // MapLibre fades raster tiles into each other when the zoom changes.
+    rasterFadeDuration: getRasterFadeDuration(paint),
     renderSubLayers: props => {
       const {west, south, east, north} = (props.tile?.bbox || {}) as {
         west: number;
@@ -1440,6 +1449,7 @@ function createImageLayer({
     opacity: getRasterPaintValue(paint, 'raster-opacity') ** 2.2,
     ...(isColorAdjusted ? {extensions: [RASTER_COLOR_EXTENSION], rasterColorAdjustments} : {}),
     textureParameters: isNearest ? NEAREST_TEXTURE_PARAMETERS : null,
+    rasterFadeDuration: getRasterFadeDuration(paint),
     onError: (error: Error) => {
       if (onError) {
         const details = {sourceId: layer.source, url: urls[0]};
@@ -1700,6 +1710,22 @@ type RenderedLabelLayers = {
  * slow computer, the next step comes before the last tile of the step before.
  */
 const MAX_LABEL_WAIT_FRAMES = 12;
+
+/**
+ * Deletes the entries of the views that the tile layer does not have now. deck.gl finalizes the
+ * layers of a view that goes away, and a finalized layer does not draw again when the view comes
+ * back.
+ */
+function deleteOtherViews(
+  byView: Map<string, unknown> | undefined,
+  viewKeys: readonly string[]
+): void {
+  for (const key of byView?.keys() || []) {
+    if (!viewKeys.includes(key)) {
+      byView!.delete(key);
+    }
+  }
+}
 
 /** Render local MVT features with the transform of the active view. */
 export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
@@ -2319,8 +2345,13 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       return [];
     }
     this.state.heatmapLayers ||= new Map();
+    const drawnViews = this.getDrawnViews();
+    deleteOtherViews(
+      this.state.heatmapLayers,
+      drawnViews.map(([viewKey]) => viewKey ?? '')
+    );
     const layers: Layer[] = [];
-    for (const [viewKey, isShown] of this.getDrawnViews()) {
+    for (const [viewKey, isShown] of drawnViews) {
       const drawn = tiles.filter(
         tile => tile.content && isShown(tile) && this.state.tileHeatmapPoints?.has(tile.id)
       );
@@ -2369,16 +2400,19 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
    */
   renderLabelLayers(tiles: readonly VectorTile[]): Layer[] {
     const views = this.state.tilesetViews;
-    const last = this.state.labelLayers;
     // The labels of all tiles change together, after the last tile of a zoom step.
     const waitFrames = this.state.waitingTiles?.size ? (this.state.labelWaitFrames ?? 0) + 1 : 0;
     this.state.labelWaitFrames = waitFrames;
     // Each view draws the labels of the tiles it shows: a tile drawn in one view would otherwise
     // label, and hide the parent labels of, another.
     const isSingleView = !views || views.size <= 1;
+    const viewKeys = isSingleView ? [''] : [...views.keys()];
+    const {labelTiles, labelStyleLayers, labelLayers} = this.state;
+    for (const byView of [labelTiles, labelStyleLayers, labelLayers]) {
+      deleteOtherViews(byView, viewKeys);
+    }
     if (waitFrames > 0 && waitFrames <= MAX_LABEL_WAIT_FRAMES) {
-      // Only of the views drawn now: `last` also keeps the labels of an earlier set of views.
-      const kept = (isSingleView ? [''] : [...views.keys()]).map(key => last?.get(key));
+      const kept = viewKeys.map(key => labelLayers?.get(key));
       if (kept.every(byStyleLayer => byStyleLayer !== undefined)) {
         return kept.flatMap(byStyleLayer =>
           [...byStyleLayer!.values()].flatMap(({layers}) => layers)
@@ -3003,6 +3037,8 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
   /** The arcs that replace the corners of the polygons. The features keep their corners. */
   fillExtrusionCornerRounding?: CornerRounding | null;
   shadowEnabled?: boolean;
+  /** The edges of the tile, for extrusions that nothing cuts there (see `extrusion-tile-edges.ts`). */
+  tileBox?: TileBox;
   /** Whether to check the paint at draw and pick time before rendering retained geometry. */
   deferredZoomPaint?: boolean;
   /** The size of a pixel in the paths that get vertices near their corners: `CornerOptions`. */
@@ -3135,6 +3171,14 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
       return;
     }
     const dataChanged = Boolean(params.changeFlags.dataChanged);
+    const {extruded, tileBox} = this.props;
+    if (dataChanged && extruded && tileBox) {
+      const {polygons} = layerProps;
+      polygons.data = getExtrusionRowsInTile(polygons.data, tileBox);
+      polygons.tileBox = tileBox;
+      // The rows of a partial update can have other numbers here and in the last data: update all of them.
+      delete polygons._dataDiff;
+    }
     if (dataChanged) {
       layerProps.polygons.getPolygon = this.getPolygonAccessor();
       state.polygonRows = layerProps.polygons.data;
@@ -5771,7 +5815,11 @@ function createGeometrySubLayer({
       : {}),
     ...(getOffset ? {getOffset: getOffset.value} : {}),
     ...(lineDash
-      ? {getLineDash: lineDash.value as any, lineDashZoom: Math.floor(zoom)}
+      ? {
+          getLineDash: lineDash.value as any,
+          lineDashZoom: Math.floor(zoom),
+          lineDashCornerPixels: getCornerPixels(props.tile.index.z, zoom)
+        }
       : {}),
     updateTriggers: {
       getFillColor: isFill ? fillColor.updateTrigger : undefined,
@@ -6054,6 +6102,8 @@ function createExtrusionSubLayer(
     stroked: false,
     drawsLineStrings: false,
     wireframe: false,
+    // On a map, `ClipExtension` cuts the extrusions of a tile.
+    ...(props.globeTile ? {tileBox: getTileBoxInLngLat(props.globeTile)} : {}),
     // A pattern's images supply the colors, and the light multiplies them.
     getFillColor: pattern ? PATTERN_EXTRUSION_COLOR : (color.value as any),
     getElevation: elevation.value as any,

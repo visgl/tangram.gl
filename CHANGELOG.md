@@ -10,6 +10,14 @@ All notable changes to the Tangram layers packages are documented here.
 
 ## Unreleased
 
+- Draw the fills and lines of a `BasemapLayer` without a line at longitude 180 in a
+  `MapView` with `repeat: true`, as MapLibre does. Before, on WebGL, the background
+  was visible between the two copies of the world.
+- Draw the tile of zoom 0 of a `BasemapLayer` map only between longitude -180 and
+  180. Before, its buffer drew the shapes near longitude 180 a second time.
+- Draw a `background-pattern` of a `BasemapLayer` map only between longitude -180
+  and 180. Before, with `repeat: true`, the pattern of one copy of the world could
+  hide the shapes in the copy to the west.
 - Draw `fill-extrusion-pattern` values from the data on the buildings of
   `BasemapLayer` with a `fill-extrusion-base` above 0. Before, such a layer
   stopped with an error.
@@ -28,6 +36,17 @@ All notable changes to the Tangram layers packages are documented here.
   features were too dark in the buffers of the tiles, and below new tiles.
 - Make `TangramLayer` maps with many labels faster while the view moves. The
   label layout reads and places only the labels near the screen.
+- Read `symbol-height-offset` and `symbol-height-anchor` in `BasemapLayer`, on
+  WebGL and WebGPU. The labels and icons of points can be at a height above the
+  ground or above sea level, as in MapLibre.
+- Hide all layers of a `BasemapLayer` when `visible` becomes `false`, and draw all
+  of them when it becomes `true`. Before, some layers kept the `visible` of an
+  earlier render: most of a hidden basemap stayed in the view, and a basemap that
+  started hidden had no labels. After an update, deck.gl now calls the new `onHover`
+  and `onClick` of the basemap and of the layers of `insertLayers`.
+- Draw the labels and icons of a `BasemapLayer` on each copy of the world in a
+  `MapView` with `repeat: true`, as MapLibre GL JS does. Before, they were missing
+  on one side of longitude 180, and a label over longitude 180 was cut.
 - Publish the types of `@tangram.gl/tangram-layers/experimental/webxr` as
   declarations, and add the types of `@tangram.gl/tangram-renderer/style-schema`.
   Before, TypeScript applications with these imports had type errors.
@@ -83,6 +102,9 @@ All notable changes to the Tangram layers packages are documented here.
   its tiles and back.
 - Draw the lines and the outlines of fills of `BasemapLayer` with
   `clipByInstance: true` on WebGL. Before, their shader was invalid.
+- Draw the labels and the heatmaps of `BasemapLayer` when the number of views goes
+  back to an earlier one, for example from two views to one. Before, they could
+  stay away.
 - Draw each Chinese, Japanese or Korean character of the labels once, not each
   time that a label layer uses it. The first zoom on a map has less work.
 - Keep the empty lines of the labels of `BasemapLayer`, as MapLibre does.
@@ -165,8 +187,13 @@ All notable changes to the Tangram layers packages are documented here.
   with a miter shorter than the limit is a miter, as in MapLibre. The default
   limit is 1.05, so round joins at shallow turns are miters now.
 - Draw dashed lines and lines with a pattern of `BasemapLayer` on WebGPU with a
-  mask, a terrain, shadows and a `DataFilterExtension` together. Before, such a
-  line used 13 uniform buffers, and WebGPU guarantees 12.
+  mask, a terrain, shadows and a `DataFilterExtension` together, also in a
+  `GlobeView` or with a `line-translate`. Before, such a line used 13 or more uniform buffers in a shader
+  stage, and WebGPU guarantees 12.
+- Slant the ends of the dashes of a `BasemapLayer` toward the line of the join at
+  a corner, as MapLibre does. Before, a dash ended straight across its segment.
+- Fade the cut edge of a `bevel` join of a line with `line-blur`, as MapLibre
+  does. Before, this edge was sharp in a line without an offset and a gap.
 - Draw a line of `BasemapLayer` with a `line-pattern` and an offset or a gap with
   an extension of the application that adds one vertex attribute, such as
   `DataFilterExtension({filterSize: 1})`. Before, the line used more vertex
@@ -188,6 +215,10 @@ All notable changes to the Tangram layers packages are documented here.
   changed in steps of 0.25 zoom, and a casing with `line-gap-width` did not fit
   its road between two steps. Style layers with the same `line-blur` now draw
   together, so a style with many of them draws faster.
+- Make the distant lines of a `BasemapLayer` in a tilted view, and the lines near
+  the horizon of a globe, as strong as in MapLibre. Before, they were too faint on
+  WebGL and too strong on WebGPU. Lines with an offset or a gap were too strong on
+  both.
 - Draw the colors and the widths that `getStyleLayerProps` of `BasemapLayer` gives
   to a fill or a line. Before, WebGL drew the color of the style, and multiplied
   `lineWidthMinPixels` by the width of the line.
@@ -325,6 +356,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the outline of a `BasemapLayer` fill on the same pixels as MapLibre GL JS.
   Before, some pixels of an outline were one pixel away, for example the green dots
   at the edges of parks at low zooms.
+- Draw a `raster` source of a `BasemapLayer` from the zoom at which its tiles have
+  the `minzoom` of the source, as MapLibre does. Before, nothing drew until the
+  view had that zoom: on a map, 1.5 zooms too late for tiles of 256 pixels.
 - Move features on a globe as far as MapLibre GL JS does for the properties
   `fill-translate`, `line-translate`, `fill-extrusion-translate`,
   `text-translate` and `icon-translate` of `BasemapLayer`, and keep them on the
@@ -336,6 +370,9 @@ All notable changes to the Tangram layers packages are documented here.
   their tiles, as MapLibre GL JS does. Before, all fills were opaque, translucent
   lines were darker near the edges of tiles, and an outline of a polygon followed
   the end of each tile's buffer.
+- Draw the extrusions of `BasemapLayer` on a globe at the edges of tiles as in
+  MapLibre GL JS. Before, a building in the buffer of another tile drew two times,
+  and a large polygon had walls where the buffer of a tile ends.
 - Do not draw a fill of `BasemapLayer` with a `fill-opacity` of 0 and a color
   from the data. It was invisible, but it used time on the GPU. A pick finds its
   features as before, as `queryRenderedFeatures` of MapLibre GL JS does.
@@ -378,7 +415,10 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw each pixel of a translucent raster layer of `BasemapLayer` from one tile.
   Before, a tile of a lower zoom showed through the new tiles while they loaded.
 - Report a hidden `BasemapLayer` with a raster layer as loaded when its tiles are
-  loaded. Before, `isLoaded` stayed `false` while `visible` was `false`.
+  loaded. Before, `isLoaded` stayed `false` while `visible` was `false`, or while
+  the `layerFilter` of the deck hid the layer.
+- Fade the image of an `image` source of `BasemapLayer` in when it loads, over
+  `raster-fade-duration`, as MapLibre does. Before, the image appeared at once.
 - Take the layout of the lines, fills and circles of a `BasemapLayer` at the
   integer zoom, as the style specification says and MapLibre does. This is for
   zoom expressions in `line-cap`, `line-join`, `line-miter-limit` and the sort

@@ -442,7 +442,15 @@ Limits:
 - In deck.gl 10.0.0-alpha.1, `MaskExtension` draws its mask in Web Mercator. It does not mask a basemap in a `_CustomProjectionView`.
 - WebGL 2 and WebGPU guarantee 16 vertex attributes for each layer. `DataFilterExtension` needs one for its values (two with `fp64`) and one for its categories. A line has one to three free attributes. But a line with a `line-gradient`, a `line-dasharray`, and a `line-offset`, a `line-gap-width` or a per-feature `line-blur` has none. A line without enough free attributes does not draw, and the layer logs a warning. Give the extension to the other style layers only, with [`getStyleLayerProps`](#getstylelayerprops).
 - The paint of a line that depends on both the zoom and the features also needs a vertex attribute. Without a free one, all paint of this line changes in steps of 0.25 zoom. In this count, an extension of your own with an `initializeState` method needs two.
-- WebGPU guarantees 12 uniform buffers for each layer. In a `GlobeView`, a line with a `line-dasharray` or a `line-pattern`, but without a `line-offset` or a `line-gap-width`, needs 13 with a mask, a `terrain`, the shadows of a light and a `DataFilterExtension` together. Such a line does not draw on a device with 12.
+
+### `visible`
+
+Type: `boolean`
+
+deck.gl's `visible` prop. With `false`, deck.gl does not draw or pick the basemap and its
+`insertLayers`, and the labels of another basemap can take the places of its labels. The basemap
+keeps its tiles, so it shows again without a new load. Like deck.gl's `TileLayer`, a hidden basemap
+can load new tiles when the view moves. Defaults to `true`.
 
 ### `labels`
 
@@ -610,6 +618,8 @@ It is also `false` while an `image` or `video` source has no picture yet, and wh
 the style runs, as MapLibre GL JS's `loaded()`. A style, a sprite, a tile, an image or a video that
 failed to load counts as loaded, and also a video that the browser does not play or load now, for
 example to save power.
+
+`isLoaded` is `false` too while a raster tile or an image fades (`raster-fade-duration`).
 
 ## Draping on terrain (experimental)
 
@@ -887,6 +897,8 @@ new TileLayer({data: 'https://example.com/{z}/{x}/{y}.png', TilesetClass: Projec
 
 A deck.gl `Tileset2D` that selects tiles with `getProjectedTileIndices` in a projected view, and as `Tileset2D` does in other views. In a `GlobeView`, it also selects the tiles that show and that `Tileset2D` leaves out, for example between latitude 85.05° and a pole. `BasemapLayer` uses it for raster sources.
 
+Its `minZoom` is a zoom of tiles, as the `minzoom` of a source is in MapLibre GL JS. A view at zoom 5 draws the tiles of 256 pixels of zoom 6. With `Tileset2D`, a `TileLayer` also compares `minZoom` with the zoom of the view, and draws no tiles there, unless it has an `extent`. To hide a layer by the zoom of the view, use the `visibleMinZoom` of the `TileLayer`.
+
 ### `ProjectedBitmapLayer`
 
 A deck.gl `BitmapLayer` for one Web Mercator tile image. In a projected view it draws the image on the mesh described above. In a `GlobeView`, the image needs `_imageCoordinateSystem: 'cartesian'`. The mesh there is finer than that of `BitmapLayer`, and goes on to the pole from a tile at latitude 85.05°. In other views it draws as `BitmapLayer` does. But while a map rests, it moves the image to the pixel grid, as MapLibre GL JS does. Pass `bounds` as `[west, south, east, north]`.
@@ -982,7 +994,7 @@ Converts a sprite's JSON index to a deck.gl `IconLayer` icon mapping.
 
 ### `ProjectedTileLayer`
 
-A deck.gl `TileLayer` that uses `ProjectedTileset2D`, and gives it its `maxStretch` prop (see `ProjectedTileSelectionOptions`).
+A deck.gl `TileLayer` that uses [`ProjectedTileset2D`](#projectedtileset2d), and gives it its `maxStretch` prop (see `ProjectedTileSelectionOptions`). Its `minZoom` is a zoom of tiles, not of the view.
 
 ### `DEFAULT_MAX_STRETCH`
 

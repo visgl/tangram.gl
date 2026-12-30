@@ -6,6 +6,7 @@ import {LayerExtension, project32} from '@deck.gl/core';
 import type {Layer} from '@deck.gl/core';
 import type {ShaderPlugin} from '@luma.gl/shaders';
 import {fillTranslateModule, hasSymbolTranslate} from './fill-style-extensions';
+import {GLOBE_RADIUS, globeHorizonModuleGLSL, globeHorizonModuleWGSL} from './globe-horizon-module';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {VERTEX_STAGE} from './shader-stages';
 
@@ -21,18 +22,22 @@ export type SymbolProjection = (x: number, y: number) => [number, number];
 const uniformTypes = {right: 'vec2<f32>', isFlat: 'f32'} as const;
 
 /**
- * The matrix of the east, the north and the up on the ground of a globe, at the anchor of a symbol,
- * in GLSL and in WGSL. `isTranslated`: whether the layer has a `SymbolTranslateExtension` that moves
- * the anchor (see `hasSymbolTranslate`).
+ * The common-space position on a globe of the anchor of a symbol, in GLSL and in WGSL.
+ * `isTranslated`: whether the layer has a `SymbolTranslateExtension` that moves the anchor (see
+ * `hasSymbolTranslate`). It moves the anchor on a plane. This position has the height before the move.
  */
-const getGlobeAxesSource = (isTranslated: boolean): string =>
-  `project_get_orientation_matrix(${
-    isTranslated ? 'fillTranslate_getPosition(geometry.position)' : 'geometry.position'
-  }.xyz)`;
+const getGlobeAnchorSource = (isTranslated: boolean): string =>
+  isTranslated
+    ? 'normalize(fillTranslate_getPosition(geometry.position).xyz) * length(geometry.position.xyz)'
+    : 'geometry.position.xyz';
 
 const getAlignmentGLSL = (isTranslated: boolean) => createShaderInjectionPlugin({
   name: 'symbolAlignment',
-  dependencies: isTranslated ? [project32, fillTranslateModule.module!] : [project32],
+  dependencies: [
+    project32,
+    globeHorizonModuleGLSL,
+    ...(isTranslated ? [fillTranslateModule.module!] : [])
+  ],
   vs: /* glsl */ `
 layout(std140) uniform symbolAlignmentUniforms {
   vec2 right;
@@ -44,7 +49,14 @@ void symbolAlignment_align(inout vec3 size) {
   // The east, the north and the up on the ground.
   mat3 axes = mat3(1.0);
   if (project.projectionMode == PROJECTION_MODE_GLOBE) {
-    axes = ${getGlobeAxesSource(isTranslated)};
+    vec3 globePosition = ${getGlobeAnchorSource(isTranslated)};
+    // At a height above the ground, the map is larger.
+    axes = project_get_orientation_matrix(globePosition) * (length(globePosition) / GLOBE_RADIUS);
+    if (symbolAlignment.isFlat > 0.5 && globeHorizon_isPastPlane(globePosition)) {
+      gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+      size.xy = vec2(0.0);
+      return;
+    }
   }
   vec4 anchor = gl_Position;
   if (symbolAlignment.isFlat > 0.5) {
@@ -74,6 +86,7 @@ const getAlignmentWGSL = (isTranslated: boolean): ShaderPlugin => ({
   module: {
     name: 'symbolAlignment',
     bindingLayout: [{name: 'symbolAlignment', group: 1, visibility: VERTEX_STAGE}],
+    dependencies: [globeHorizonModuleWGSL],
     source: /* wgsl */ `
 struct SymbolAlignmentUniforms {
   right: vec2<f32>,
@@ -105,12 +118,19 @@ var<private> symbolAlignment_size: vec2<f32>;
   if ((*position).w > 0.0) {
     let pixels = symbolAlignment_size;
     let anchor = *position;
+    let isFlat = symbolAlignment.isFlat > 0.5;
+    var isHidden = false;
     // The east, the north and the up on the ground.
     var axes = mat3x3<f32>(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
     if (project.projectionMode == PROJECTION_MODE_GLOBE) {
-      axes = ${getGlobeAxesSource(isTranslated)};
+      let globePosition = ${getGlobeAnchorSource(isTranslated)};
+      // At a height above the ground, the map is larger.
+      axes = project_get_orientation_matrix(globePosition) * (length(globePosition) / GLOBE_RADIUS);
+      isHidden = isFlat && globeHorizon_isPastPlane(globePosition);
     }
-    if (symbolAlignment.isFlat > 0.5) {
+    if (isHidden) {
+      *position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    } else if (isFlat) {
       let right = symbolAlignment.right;
       let offset = (right * pixels.x + vec2<f32>(-right.y, right.x) * pixels.y) / project.scale;
       let clip =
@@ -134,7 +154,8 @@ var<private> symbolAlignment_size: vec2<f32>;
  * on a globe, at every frame without updating any attribute. With `map` pitch alignment they lie
  * on the ground, turned with the map or, for `viewport` rotation alignment, by the bearing against
  * it. With `viewport` pitch alignment they face the viewer, turned to the map's east on the screen.
- * The shaders use the anchor where `*-translate` and a terrain have moved it.
+ * The shaders use the anchor where `*-translate` and a terrain have moved it. As in MapLibre GL JS, a
+ * flat symbol does not show past the plane through the horizon of a globe, also at a height.
  */
 export class SymbolAlignmentExtension extends LayerExtension<SymbolAlignment> {
   static extensionName = 'SymbolAlignmentExtension';
@@ -178,8 +199,11 @@ function getAlignedRight({rotation}: SymbolAlignment, viewport: any): [number, n
 type GroundAxes = {east: number[]; north: number[]};
 const MAP_AXES: GroundAxes = {east: [1, 0, 0], north: [0, 1, 0]};
 
-/** The east and the north on the ground at the common-space point `common`. */
-function getGroundAxes(common: number[], isGlobe: boolean): GroundAxes {
+/**
+ * The east and the north on the ground at the common-space point `common`, as long as a common unit
+ * of the map at the height of `origin`: at a height above the ground of a globe, the map is larger.
+ */
+function getGroundAxes(common: number[], origin: number[], isGlobe: boolean): GroundAxes {
   if (!isGlobe) {
     return MAP_AXES;
   }
@@ -188,7 +212,9 @@ function getGroundAxes(common: number[], isGlobe: boolean): GroundAxes {
   const length = Math.hypot(cx, cy, cz) || 1;
   const up = [cx / length, cy / length, cz / length];
   const eastLength = Math.hypot(up[0], up[1]);
-  const east = eastLength > 0 ? [-up[1] / eastLength, up[0] / eastLength, 0] : [1, 0, 0];
+  const size = Math.hypot(...origin) / GLOBE_RADIUS;
+  const east =
+    eastLength > 0 ? [(-up[1] / eastLength) * size, (up[0] / eastLength) * size, 0] : [size, 0, 0];
   const north = [
     up[1] * east[2] - up[2] * east[1],
     up[2] * east[0] - up[0] * east[2],
@@ -206,15 +232,16 @@ const MIN_CORNER_DEPTH = 0.05;
 
 /**
  * How `SymbolAlignmentExtension` draws a symbol whose anchor is at the common-space point `anchor`,
- * where `*-translate` has moved it.
+ * where `*-translate` has moved it from `origin`.
  */
 export function getAlignedProjection(
   viewport: any,
   anchor: number[],
   alignment: SymbolAlignment,
-  isGlobe: boolean
+  isGlobe: boolean,
+  origin: number[] = anchor
 ): SymbolProjection {
-  const {east, north} = getGroundAxes(anchor, isGlobe);
+  const {east, north} = getGroundAxes(anchor, origin, isGlobe);
   const m = viewport.pixelProjectionMatrix as number[];
   const step = 1 / (viewport.scale || 1);
   const [cx, cy, cz = 0] = anchor;

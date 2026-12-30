@@ -25,6 +25,7 @@ import {hasGlobeLineGlyphs} from './globe-line-glyph-extension';
 import {isGlobeViewport} from './is-globe-viewport';
 import {getLabelFontRenderer} from './label-font-renderer';
 import {destroyHaloTable, hasHaloTable} from './label-halo-extension';
+import type {PlacementVisibility} from './label-placement';
 import {FRAGMENT_STAGE} from './shader-stages';
 import {SharedTextureSet} from './shared-texture';
 import {withShadowEnabled} from './shadow-props';
@@ -39,6 +40,7 @@ import {
 } from './symbol-perspective-extension';
 import {DRAWN_IMAGE_CHARACTER} from './text-images';
 import {layOutTextSections, type TextSections} from './text-sections';
+import {withWorldCopies} from './world-copies';
 
 /** `text-justify`: `auto` aligns the lines of a label by its text anchor, as `TextLayer` does. */
 export type LabelTextJustify = 'auto' | 'left' | 'center' | 'right';
@@ -516,7 +518,7 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
   };
 
   getShaders(): any {
-    const iconShaders = super.getShaders();
+    const iconShaders = withWorldCopies(super.getShaders());
     const hasPerspective = hasSymbolPerspective(this);
     const hasTable = hasHaloTable(this);
     const haloPaint = getHaloPaintCode(this);
@@ -543,11 +545,12 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
       if (!SDF_EDGES_WGSL.test(iconShaders.source)) {
         throw new Error(`${this.id}: MultiIconLayer WGSL distance field edges not found`);
       }
+      const labelShaders = withGlobeHorizonWGSL(iconShaders, this);
       return {
-        ...iconShaders,
-        modules: [...iconShaders.modules, labelEdgeUniforms],
+        ...labelShaders,
+        modules: [...labelShaders.modules, labelEdgeUniforms],
         // Location 12 is reserved for collision priorities.
-        source: withGlobeHorizonWGSL(withSymbolPaint(this, source, this.getColorModeCode()), this).replace(clip, `${clip}
+        source: withSymbolPaint(this, labelShaders.source, this.getColorModeCode()).replace(clip, `${clip}
   @location(13) instanceLineGlyphs: vec4<f32>,
   @location(14) instanceGlyphCenters: vec3<f32>,`)
           .replace(turn, `if (inp.instanceLineGlyphs.w > 0.5) {
@@ -734,14 +737,14 @@ ${HIDE_CHARACTER_BEFORE}`
     if (getLineGlyphs && getLineGlyphKey && attribute && !attribute.isConstant && attribute.value) {
       const {viewport} = this.context;
       const id = getViewId(viewport);
-      const key = getLineGlyphKey(viewport);
+      const visibility = this.getLineGlyphVisibility();
+      const key = getViewLineGlyphKey(viewport, getLineGlyphKey, visibility);
       const held = this.state.lineGlyphView;
       let buffer: Buffer | null = null;
       if (!held || held.id === id) {
         // Only the rows the label placement shows are placed again: the others are not drawn, and
         // are placed when a placement shows them. MapLibre GL JS also places only the shown labels
         // along their lines at each frame.
-        const visibility = this.getLineGlyphVisibility();
         if (!held || held.key !== key) {
           // Another step: the shown rows are placed, the hidden ones are marked to place later.
           const skipped = visibility ? new Uint8Array(this.getNumLineGlyphRows()) : null;
@@ -749,7 +752,7 @@ ${HIDE_CHARACTER_BEFORE}`
           this.state.lineGlyphSkipped = skipped;
           uploadLineGlyphs(
             attribute,
-            this.fillLineGlyphs(attribute, 0, Infinity, undefined, visibility?.values, skipped)
+            this.fillLineGlyphs(attribute, 0, Infinity, undefined, visibility, skipped)
           );
         } else if (held.placements !== null && held.placements !== visibility?.placements) {
           // Another placement at the same step: only the rows it shows that were hidden at the
@@ -759,7 +762,7 @@ ${HIDE_CHARACTER_BEFORE}`
           uploadLineGlyphs(
             attribute,
             visibility && skipped
-              ? this.fillLineGlyphs(attribute, 0, Infinity, undefined, visibility.values, skipped, true)
+              ? this.fillLineGlyphs(attribute, 0, Infinity, undefined, visibility, skipped, true)
               : this.fillLineGlyphs(attribute, 0, Infinity)
           );
           if (!visibility) {
@@ -768,7 +771,7 @@ ${HIDE_CHARACTER_BEFORE}`
         }
         buffer = attribute.getBuffer();
       } else {
-        buffer = this.getViewLineGlyphs(attribute, id, key).buffer;
+        buffer = this.getViewLineGlyphs(attribute, id, key, visibility).buffer;
       }
       // With one view, the attribute stays bound; with more, each view binds its own glyphs.
       if (this.state.lineGlyphViews?.size && buffer) {
@@ -787,7 +790,7 @@ ${HIDE_CHARACTER_BEFORE}`
    * The text visibility of this layer's label placement in the current viewport, when its
    * characters are hidden by it; null otherwise, and in picking passes.
    */
-  getLineGlyphVisibility(): {values: Uint8Array; placements: number} | null {
+  getLineGlyphVisibility(): PlacementVisibility | null {
     const {labelPlacement, placementPart} = this.props as any;
     if (!labelPlacement || placementPart || !this.context.viewport) {
       return null;
@@ -799,7 +802,12 @@ ${HIDE_CHARACTER_BEFORE}`
    * The glyphs along lines of view `id`, which the glyph attribute does not hold: kept while its
    * key and the attribute's rows are the same, placed again and uploaded otherwise.
    */
-  getViewLineGlyphs(attribute: Attribute, id: string, key: string): ViewLineGlyphs {
+  getViewLineGlyphs(
+    attribute: Attribute,
+    id: string,
+    key: string,
+    visibility: PlacementVisibility | null
+  ): ViewLineGlyphs {
     if (!this.state.lineGlyphViews) {
       this.state.lineGlyphViews = new Map();
     }
@@ -826,7 +834,7 @@ ${HIDE_CHARACTER_BEFORE}`
       }
       entry.key = key;
       entry.revision = revision;
-      const changed = this.fillLineGlyphs(attribute, 0, Infinity, entry.values);
+      const changed = this.fillLineGlyphs(attribute, 0, Infinity, entry.values, visibility);
       const [start, end] = isNew ? [0, length] : changed ?? [0, 0];
       if (end > start) {
         entry.buffer.write(
@@ -889,9 +897,10 @@ ${HIDE_CHARACTER_BEFORE}`
 
   /**
    * Writes the `getLineGlyphs` values of rows `startRow` to `endRow` at the current viewport, into
-   * `output`, laid out as the attribute: by default, its value. With `visibility`, a label
-   * placement's values, rows whose text it hides are left as they are, and marked in `skipped`;
-   * with `onlySkipped`, only the marked rows it shows are written. Returns the range of the values
+   * `output`, laid out as the attribute: by default, its value. With `visibility`, that of a label
+   * placement, a row is written at the viewport of the copy of the world that shows its text. With
+   * `skipped` too, rows whose text it hides are left as they are, and marked in `skipped`; with
+   * `onlySkipped`, only the marked rows it shows are written. Returns the range of the values
    * that changed, or null: on a pitched map, most rows keep their glyphs from one view to the next.
    */
   fillLineGlyphs(
@@ -899,7 +908,7 @@ ${HIDE_CHARACTER_BEFORE}`
     startRow: number,
     endRow: number,
     output = attribute.value as Float32Array,
-    visibility?: Uint8Array,
+    visibility?: PlacementVisibility | null,
     skipped?: Uint8Array | null,
     onlySkipped = false
   ): [number, number] | null {
@@ -920,19 +929,25 @@ ${HIDE_CHARACTER_BEFORE}`
       if (end <= start || !getIcon(object, objectInfo)) {
         continue;
       }
+      let rowViewport = viewport;
       if (getSlot) {
         const slot = getSlot(object, objectInfo);
-        if (slot >= 0 && !visibility![slot * 4]) {
-          if (skipped && row < skipped.length) {
-            skipped[row] = 1;
+        const {values, viewports} = visibility!;
+        if (slot >= 0 && !values[slot * 4]) {
+          if (skipped) {
+            if (row < skipped.length) {
+              skipped[row] = 1;
+            }
+            continue;
           }
-          continue;
+        } else if (slot >= 0 && viewports) {
+          rowViewport = viewports[values[slot * 4 + 2]];
         }
       }
       if (skipped && row < skipped.length) {
         skipped[row] = 0;
       }
-      const glyphs = getLineGlyphs(object, viewport) as Float32Array | null;
+      const glyphs = getLineGlyphs(object, rowViewport) as Float32Array | null;
       const values = glyphs?.length === end - start ? glyphs : null;
       let isSame = true;
       for (let i = start; i < end; i++) {
@@ -1063,6 +1078,22 @@ ${HIDE_CHARACTER_BEFORE}`
       i += entry.defs.length;
     }
   }
+}
+
+/**
+ * What the glyphs along lines depend on in a view: `getLineGlyphKey`. If the view draws copies of
+ * the world at other depths, also the label placement, which says which copy shows each label.
+ */
+function getViewLineGlyphKey(
+  viewport: any,
+  getLineGlyphKey: (viewport: any) => string,
+  visibility: PlacementVisibility | null
+): string {
+  const key = getLineGlyphKey(viewport);
+  const isSameKey = (copy: any) => copy === viewport || getLineGlyphKey(copy) === key;
+  return !visibility?.viewports || visibility.viewports.every(isSameKey)
+    ? key
+    : `${key}|${visibility.placements}`;
 }
 
 /**

@@ -79,6 +79,8 @@ export type RenderOptions = {
 
 /** Options of a `BasemapLayer` render. */
 export type BasemapLayerRenderOptions = RenderOptions & {
+  /** Whether the view shows copies of the world, as MapLibre GL JS does. Default false. */
+  repeat?: boolean;
   /**
    * Runs once the render read back is read, before the deck is finalized: to move the view, say.
    * The deck draws no frame by itself then; `waitForStableFrame` makes it draw every frame until
@@ -368,7 +370,7 @@ async function drawBasemapLayer(
   style: any,
   scene: ReferenceScene,
   layerProps: Record<string, unknown>,
-  {pixelRatio = 1, pitch = 0, bearing = 0, onRendered}: BasemapLayerRenderOptions
+  {pixelRatio = 1, pitch = 0, bearing = 0, repeat = false, onRendered}: BasemapLayerRenderOptions
 ): Promise<BasemapLayerDraw> {
   const parent = createContainer();
   // Start at the final physical size: resizing a newly created WebGL canvas can
@@ -421,7 +423,7 @@ async function drawBasemapLayer(
       onDeviceInitialized: device => {
         if (device.type !== 'webgl') frameWait.fail(new Error(`Expected WebGL. Got ${device.type}.`));
       },
-      views: new MapView(),
+      views: new MapView({repeat}),
       initialViewState: {
         longitude: scene.center[0],
         latitude: scene.center[1],

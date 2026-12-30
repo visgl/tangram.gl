@@ -82,7 +82,7 @@ export function getVideoStyle(
     },
     layers: [
       {id: 'background', type: 'background', paint: {'background-color': '#ffffff'}},
-      {id: 'overlay', type: 'raster', source: 'overlay', paint}
+      {id: 'overlay', type: 'raster', source: 'overlay', paint: {'raster-fade-duration': 0, ...paint}}
     ]
   };
 }

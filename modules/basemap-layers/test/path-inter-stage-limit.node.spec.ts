@@ -21,7 +21,7 @@ import {
 } from '@deck.gl/extensions';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {resolveShaderPlugins} from '@luma.gl/shaders';
-import type {ShaderPlugin} from '@luma.gl/shaders';
+import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
 import {describe, expect, test} from 'vitest';
 import {DrapedPathLayer} from '../src/draped-geometry';
 import {
@@ -30,6 +30,7 @@ import {
   getStyleLayerPropsMap,
   ZoomPaintContext
 } from '../src/globe-layers';
+import {FillTranslateExtension} from '../src/fill-style-extensions';
 import {GlobeTileClipExtension} from '../src/globe-tile-clip-extension';
 import {LineBlurExtension} from '../src/line-blur-extension';
 import {LineDashExtension} from '../src/line-dash-extension';
@@ -42,13 +43,12 @@ import {pathRangeClip} from '../src/path-range-clip';
 import {ProjectedTileClipExtension} from '../src/projected-tile-clip-extension';
 import {TileClipExtension} from '../src/tile-clip-extension';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
+import {expectUniformBuffersInLimit} from './uniform-buffers';
 
 /** WebGPU guarantees 16 inter-stage locations, `maxInterStageShaderVariables`: 0 to 15. */
 const MAX_INTER_STAGE_LOCATIONS = 16;
 /** WebGPU and WebGL2 guarantee 16 vertex attributes. */
 const MAX_VERTEX_ATTRIBUTES = 16;
-/** WebGPU guarantees 12 uniform buffers in a stage, `maxUniformBuffersPerShaderStage`. */
-const MAX_UNIFORM_BUFFERS = 12;
 
 const WGSL_PLATFORM = {
   type: 'webgpu',
@@ -61,12 +61,12 @@ const WGSL_PLATFORM = {
 /** The modules that deck.gl adds to every layer. */
 const {defaultShaderModules} = new LayerManager(new NullDevice({}), {}).context;
 
-/** Assembles the WGSL of the path layer of a basemap with these extensions. */
-function assembleWGSL(
+/** Assembles the shader of the path layer of a basemap with these extensions, on WebGPU. */
+function assembleShader(
   extensions: LayerExtension[],
   props: Record<string, unknown> = {},
   defaultShaderPlugins: ShaderPlugin[] = []
-): string {
+): {source: string; modules: ShaderModule[]} {
   const layer: any = Object.create(DrapedPathLayer.prototype);
   layer.props = {antialiasing: true, clipByInstance: undefined, extensions, ...props};
   layer.state = {pathTesselator: {}};
@@ -79,17 +79,23 @@ function assembleWGSL(
   layer.getAttributeManager = () => ({attributes: {}});
   const shaders = layer.getShaders();
   const plugins = resolveShaderPlugins(shaders.plugins, 'wgsl');
+  const modules = [...shaders.modules, ...plugins.modules];
   const {source} = (getShaderAssembler('wgsl') as any).assembleWGSLShader({
     platformInfo: WGSL_PLATFORM,
     source: shaders.source,
-    modules: [...shaders.modules, ...plugins.modules],
+    modules,
     defines: {...plugins.defines, ...shaders.defines},
     pluginInjectionTargets: plugins.injectionTargets,
     pluginInjections: plugins.injections,
     pluginVertexInputs: plugins.vertexInputs,
     pluginInterStageVariables: plugins.interStageVariables
   });
-  return source;
+  return {source, modules};
+}
+
+/** Assembles the WGSL of the path layer of a basemap with these extensions. */
+function assembleWGSL(...options: Parameters<typeof assembleShader>): string {
+  return assembleShader(...options).source;
 }
 
 type ShaderVariable = {location: number; name: string};
@@ -117,9 +123,21 @@ function getVertexInputs(source: string): ShaderVariable[] {
   ];
 }
 
-/** The uniform buffers, in their order. luma.gl gives each one to both stages. */
-function getUniformBuffers(source: string): ShaderVariable[] {
-  return [...source.matchAll(/var<uniform>\s+(\w+)/g)].map(([, name], location) => ({location, name}));
+/** The uniform buffers, with the shader stages that their modules give them. */
+function getUniformBuffers(source: string, modules: ShaderModule[]) {
+  const visibilities = new Map<string, number | undefined>();
+  const addModules = (added: readonly ShaderModule[]) => {
+    for (const {bindingLayout = [], dependencies = []} of added) {
+      for (const {name, visibility} of bindingLayout) visibilities.set(name, visibility);
+      addModules(dependencies);
+    }
+  };
+  addModules(modules);
+  return [...source.matchAll(/var<uniform>\s+(\w+)/g)].map(([, name]) => ({
+    type: 'uniform',
+    name,
+    visibility: visibilities.get(name)
+  }));
 }
 
 const OFFSET = new LineOffsetExtension({offset: true});
@@ -177,6 +195,7 @@ const TERRAIN = (new TerrainExtension().getShaders as () => {plugins: ShaderPlug
 const SHADOWS = getShadowPlugins();
 /** An application can also filter the features of the basemap. */
 const FILTER = new DataFilterExtension({filterSize: 1});
+const TRANSLATE = new FillTranslateExtension();
 const CATEGORY_FILTER = new DataFilterExtension({filterSize: 1, categorySize: 1});
 const DOUBLE_FILTER = new DataFilterExtension({filterSize: 1, categorySize: 1, fp64: true});
 
@@ -440,13 +459,21 @@ describe('basemap path WGSL locations', () => {
   });
 
   test('every line style combination with all of these stays within the uniform buffer limit', () => {
-    // On a globe, the clip of a tile has a uniform buffer too: a line with dashes or a pattern has 13.
-    const cases = getCases().filter(
-      ({name}) => !/^(dash|gradient\+dash|pattern) globe-clip /.test(name)
-    );
-    for (const line of cases) line.extensions.push(MASK, FILTER);
-    const plugins = [...TERRAIN, ...SHADOWS];
-    expect(getOverflows(cases, getUniformBuffers, MAX_UNIFORM_BUFFERS, plugins)).toEqual([]);
+    for (const {name, extensions, props} of getCases()) {
+      const {source, modules} = assembleShader(
+        [...extensions, TRANSLATE, MASK, FILTER], props, [...TERRAIN, ...SHADOWS]
+      );
+      const shaderLayout: any = {bindings: getUniformBuffers(source, modules)};
+      expectUniformBuffersInLimit({id: name, source, props: {shaderLayout}}, [
+        'fillTranslate',
+        'mask',
+        'dataFilter',
+        'terrain',
+        'shadow',
+        // `LineOffsetExtension` takes the blur from its attributes.
+        ...(name.includes('offset') ? [] : ['lineBlur'])
+      ]);
+    }
   });
 
   test('the variables of the path shader of deck.gl share the vectors of the extensions', () => {
