@@ -26,6 +26,11 @@ All notable changes to the Tangram layers packages are documented here.
   as MapLibre GL JS does. Before, `text-size` and `icon-size` changed in steps
   of 0.25 zoom levels. Icons now collide at their size at the next integer
   zoom, as text does.
+- Take the other layout properties of the symbols of `BasemapLayer` at the
+  integer zoom, as the style specification says and MapLibre does. Before, zoom
+  expressions in `text-offset`, `text-letter-spacing`, `text-field` and others
+  changed in steps of 0.25 zoom. The labels are laid out again less frequently
+  while the map zooms. In a view below zoom 0, they use zoom 0.
 - Release the old rows of the shared line and outline draws of `BasemapLayer`.
   Before, the memory grew by some megabytes each time the map moved away from
   its tiles and back.

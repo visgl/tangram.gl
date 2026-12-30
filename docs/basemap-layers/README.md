@@ -222,9 +222,9 @@ paint that depends only on the zoom is evaluated at the exact zoom of each frame
 GPU in a small texture or in uniforms, and paint that also depends on the feature is evaluated at
 the two steps around the zoom into vertex attributes and interpolated on the GPU. Zooming within
 a step writes no attributes and makes no sublayers. The size of text and icons follows the zoom
-continuously too: the shaders scale the symbols. Other paint and other layout values use the zoom
-rounded down to the step. Filters use the integer zoom, as the style spec specifies, and layer
-visibility uses the exact zoom.
+continuously too: the shaders scale the symbols. Other paint, and the layout of lines, fills and
+circles, use the zoom rounded down to the step. Filters and the other layout of symbols use the
+integer zoom, as the style spec specifies, and layer visibility uses the exact zoom.
 
 ### Label fonts
 

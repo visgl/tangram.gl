@@ -188,11 +188,12 @@ describe('MVTLabelLayer text layout', () => {
     expect(font).toHaveBeenCalledTimes(1);
   });
 
-  test('evaluates line height at stepped zoom and forwards it to TextLayer', () => {
+  test('evaluates line height at the integer zoom and forwards it to TextLayer', () => {
     const layers = [
       [labelLayer(), 1.2],
       [labelLayer({'text-line-height': 2}), 2],
-      [labelLayer({'text-line-height': ['interpolate', ['linear'], ['zoom'], 5, 1, 10, 2]}), 1.5]
+      // At zoom 7.6.
+      [labelLayer({'text-line-height': ['interpolate', ['linear'], ['zoom'], 5, 1, 10, 2]}), 1.4]
     ] as const;
     for (const [layer, expected] of layers) {
       expect(layer.getLineHeight()).toBe(expected);
