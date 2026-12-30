@@ -6,7 +6,8 @@ import {_deepEqual as deepEqual, createIterable} from '@deck.gl/core';
 import type {Attribute, Layer, UpdateParameters} from '@deck.gl/core';
 import {getFlatPositionProjector, wrapWorld} from './flat-positions';
 import {isGlobeViewport} from './is-globe-viewport';
-import {isGeographicViewport} from './projected-viewport';
+import {isGeographicViewport, lngLatToMercatorWorld, MERCATOR_WORLD_SIZE} from './projected-viewport';
+import {getLastVertex} from './ring-vertices';
 
 /** The distances of one rendered segment of a path, in units of flat common space. */
 export type SegmentDistances = {
@@ -16,6 +17,8 @@ export type SegmentDistances = {
   end: number;
   /** The path's length. */
   length: number;
+  /** The distance that dashes and patterns have at the start of the path (see `getRingPhase`). */
+  phase: number;
 };
 
 /** The object of a path, as deck.gl gives it to accessors, and the props of its layer. */
@@ -61,6 +64,45 @@ export function getSegmentProgress(
   return [getProgress(start), getProgress(end)];
 }
 
+/** From this tile zoom on, MapLibre GL JS does not divide the lines of a globe. */
+const UNDIVIDED_GLOBE_ZOOM = 9;
+/** The units of MapLibre GL JS across a vector tile. It rounds the vertices to them. */
+const TILE_UNITS = 8192;
+
+/**
+ * The distance that the dashes and the pattern of a path have at its start. It is 0 for a line. For the
+ * ring of a polygon, it is the length of the ring's last segment: MapLibre GL JS measures a ring from
+ * the vertex before its start. In a globe's tile of a zoom below `UNDIVIDED_GLOBE_ZOOM` (`globeZoom`),
+ * MapLibre first divides the lines along a grid with cells of 1 unit of the Web Mercator world, so the
+ * last segment is then the last of these pieces.
+ */
+function getRingPhase(
+  row: any,
+  project: (position: number[]) => number[],
+  globeZoom?: number
+): number {
+  // `GeoJsonLayer` gives a ring as a line string, with the feature that it is from.
+  const type = row?.__source?.object?.geometry?.type;
+  if (type !== 'Polygon' && type !== 'MultiPolygon') {
+    return 0;
+  }
+  const {coordinates} = row.geometry;
+  let [from, to] = [getLastVertex(coordinates), coordinates[0]].map(project);
+  let share = 1;
+  if (globeZoom !== undefined && globeZoom < UNDIVIDED_GLOBE_ZOOM) {
+    const scale = (TILE_UNITS * 2 ** globeZoom) / MERCATOR_WORLD_SIZE;
+    const round = (position: number[]) => position.map(value => Math.round(value * scale) / scale);
+    [from, to] = [round(from), round(to)];
+    for (const axis of [0, 1]) {
+      const length = to[axis] - from[axis];
+      // The distance from the last edge of the grid before the start of the ring.
+      const start = Math.sign(length) * to[axis];
+      share = Math.min(share, (start - Math.ceil(start) + 1) / Math.abs(length));
+    }
+  }
+  return share * Math.hypot(to[0] - from[0], to[1] - from[1]);
+}
+
 /**
  * An attribute `update` for a `PathLayer` that writes `size` values per rendered segment, from
  * `getValues` given the segment's distances and its path. The distances are measured between the
@@ -104,6 +146,11 @@ export function createSegmentAttributeUpdate(
     // These positions come from longitudes.
     const isUnprojected = isMercator ? isGeographicViewport(viewport) : isGlobeViewport(viewport);
     const project = getFlatPositionProjector(this, isUnprojected);
+    // The same projection, for a position of the data.
+    const projectPosition = isUnprojected
+      ? lngLatToMercatorWorld
+      : (position: number[]) => this.projectPosition(position, {autoOffset: false});
+    const {globeTile} = this.props as {globeTile?: [x: number, y: number, z: number]};
     const starts: number[] = [];
     const ends: number[] = [];
     const {iterable, objectInfo} = createIterable(this.props.data, firstRow, lastRow);
@@ -127,9 +174,10 @@ export function createSegmentAttributeUpdate(
         previous = segment;
         previousEnd = b;
       }
+      const phase = segments.length ? getRingPhase(object, projectPosition, globeTile?.[2]) : 0;
       segments.forEach((segment, index) => {
         const values = getValues(
-          {start: starts[index], end: ends[index], length: distance},
+          {start: starts[index], end: ends[index], length: distance, phase},
           {object, objectInfo, props: this.props}
         );
         output.set(values, segment * size);

@@ -252,6 +252,9 @@ All notable changes to the Tangram layers packages are documented here.
   Before, the copy of 100,000 points stopped the main thread for about 0.4 s.
 - Draw the outline of a `BasemapLayer` fill over a deck.gl layer on the ground in a
   pitched view. Before, the ground hid a part of the outline.
+- Draw the dashes and the `line-pattern` images of a `BasemapLayer` line layer at
+  the places of MapLibre on the outline of a polygon too, for example on the parks
+  of OpenFreeMap Liberty. Before, they were at other places along the outline.
 - Draw `line-pattern` and `line-gradient` of `BasemapLayer` on a globe as MapLibre
   GL JS does. Before, the images of a line were up to 3 times too short.
 - Draw the patterns of `BasemapLayer` in a projected view in the size of the Web

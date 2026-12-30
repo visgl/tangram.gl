@@ -13,7 +13,8 @@ const SIZE = VIEWPORT.width;
 
 /**
  * Returns a function that draws a style with `BasemapLayer` on a globe, and resolves with its
- * pixels on a white page. Call it once in a test file: the deck of a test is removed after it.
+ * pixels on a white page. Call it once in a test file: the deck of a render is removed before the
+ * next render and after the test.
  */
 export function createGlobeRenderer(): (
   style: any,
@@ -38,15 +39,17 @@ export function createGlobeRenderer(): (
     }
   });
 
-  afterEach(() => {
+  const release = () => {
     deck?.finalize();
     deck = null;
     stableFrames.cancel();
     parent?.remove();
     parent = null;
-  });
+  };
+  afterEach(release);
 
   return (style, viewState) => {
+    release();
     parent = document.createElement('div');
     parent.style.cssText = `position: absolute; left: 0; top: 0; width: ${SIZE}px; height: ${SIZE}px;`;
     document.body.append(parent);
