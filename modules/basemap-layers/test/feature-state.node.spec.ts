@@ -260,5 +260,26 @@ describe('picked features', () => {
       getFeatureStateId(feature, {type: 'vector', promoteId: {road: 'ref'}}, 'building')
     ).toBe(undefined);
     expect(getFeatureStateId(feature, {type: 'vector'}, 'building')).toBe(2);
+    // A tile set of clusters can have their ids as text.
+    const cluster = {id: 2, properties: {cluster: true, cluster_id: '47'}};
+    expect(getFeatureStateId(cluster, {type: 'vector', promoteId: 'ref'}, 'building')).toBe(47);
+  });
+
+  // The ids are those of `FeatureIndex.getId` of MapLibre GL JS 6.13, for the same features.
+  test('take the id of a GeoJSON source from promoteId, as a name or by source layer', () => {
+    const feature = {id: 2, properties: {ref: 'b', open: true}};
+    const getId = (promoteId: unknown, properties: Record<string, unknown> = feature.properties) =>
+      getFeatureStateId({...feature, properties}, {type: 'geojson', promoteId} as any, undefined);
+    expect(getId(undefined)).toBe(2);
+    expect(getId('ref')).toBe('b');
+    expect(getId({_geojsonTileLayer: 'ref'})).toBe('b');
+    expect(getId({_geojsonTileLayer: 'open'})).toBe(1);
+    // No id: another source layer, or a feature without the property.
+    expect(getId({other: 'ref'})).toBe(undefined);
+    expect(getId('missing')).toBe(undefined);
+    // A cluster has its own id, unless `clusterProperties` gives it the property.
+    const cluster = {cluster: true, cluster_id: 47, point_count: 3};
+    expect(getId('ref', cluster)).toBe(47);
+    expect(getId({_geojsonTileLayer: 'ref'}, {...cluster, ref: 'abc'})).toBe('abc');
   });
 });

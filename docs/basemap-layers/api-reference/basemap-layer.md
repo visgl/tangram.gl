@@ -140,7 +140,7 @@ Type: `BasemapFeatureState | null`
 
 The state of features, which `["feature-state", key]` reads in paint properties. It is the state that
 MapLibre GL JS's `map.setFeatureState()` sets, as data: by source id, then, for a `vector` source, by
-source layer, then by feature id. A feature of a `vector` source with a `promoteId` has the id of that
+source layer, then by feature id. A feature of a source with a `promoteId` has the id of that
 property. Defaults to `null`: every state is empty.
 
 ```ts

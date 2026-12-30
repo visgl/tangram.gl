@@ -3,7 +3,11 @@
 // Copyright (c) vis.gl contributors
 
 import {getCompiledStyleProperty, type StyleFeature} from './style-expression';
-import type {BasemapSource, ResolvedBasemapStyleLayer} from './style-resolver';
+import {
+  GEOJSON_SOURCE_LAYER,
+  type BasemapSource,
+  type ResolvedBasemapStyleLayer
+} from './style-resolver';
 
 /** The state of one feature, which `["feature-state", key]` reads. */
 export type FeatureState = Readonly<Record<string, unknown>>;
@@ -30,25 +34,28 @@ export type FeatureStateLookup = {
 };
 
 /**
- * The id a feature's state is kept under, as MapLibre GL JS reads it: the `promoteId` property of a
- * vector source (none for a source layer that an object `promoteId` does not name), or the
- * feature's id. A GeoJSON source's `promoteId` is already the id of its tile features.
+ * The id a feature's state is kept under, as MapLibre GL JS reads it: the property that the
+ * `promoteId` of its source names (a name, or a name for each source layer), or the feature's id
+ * without a `promoteId`. A cluster without that property has its `cluster_id`.
  */
 export function getFeatureStateId(
   feature: StyleFeature,
   source: BasemapSource | undefined,
   sourceLayer: string | undefined
 ): string | number | undefined {
-  const promoteId = source?.type === 'vector' ? source.promoteId : undefined;
+  const promoteId = source?.promoteId;
   let id: unknown = feature.id;
-  if (promoteId !== undefined && promoteId !== null) {
+  if (promoteId) {
+    const layerName = source.type === 'geojson' ? GEOJSON_SOURCE_LAYER : sourceLayer;
     const property =
       typeof promoteId === 'string'
         ? promoteId
-        : sourceLayer && typeof promoteId === 'object'
-          ? (promoteId as Record<string, unknown>)[sourceLayer]
-          : undefined;
-    id = typeof property === 'string' ? feature.properties?.[property] : undefined;
+        : (promoteId as Record<string, unknown>)[layerName ?? ''];
+    const {properties} = feature;
+    id = typeof property === 'string' ? properties?.[property] : undefined;
+    if (id === undefined && properties?.cluster && properties.cluster_id !== undefined) {
+      id = Number(properties.cluster_id);
+    }
   }
   if (typeof id === 'boolean') {
     id = Number(id);
@@ -131,7 +138,7 @@ export function getFeatureStateLookup(
  * names it. `BasemapLayer` adds it to deck.gl's picking info as `basemapFeature`.
  */
 export type BasemapPickedFeature = {
-  /** The feature's id (a vector source's `promoteId` property), or undefined without one. */
+  /** The feature's id (the property that the source's `promoteId` names), or undefined without one. */
   id: string | number | undefined;
   /** The id of the feature's source in the style. */
   source: string;

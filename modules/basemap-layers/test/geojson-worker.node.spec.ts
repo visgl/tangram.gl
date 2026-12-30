@@ -75,7 +75,7 @@ const TILES = [
 type Fake = {
   url: string;
   options: unknown;
-  messages: {type: string}[];
+  messages: GeoJsonWorkerRequest[];
 };
 
 /**
@@ -99,8 +99,9 @@ async function loadWithFakeWorker(mode: 'run' | 'fail') {
       }
     }
     postMessage(message: {type: string; payload: {input: {operation: string; input?: GeoJsonWorkerRequest}}}) {
-      const request = structuredClone(message.payload.input);
-      if (request.operation === 'run' && request.input) this.fake.messages.push(request.input);
+      const sent = message.payload.input;
+      if (sent.operation === 'run' && sent.input) this.fake.messages.push(sent.input);
+      const request = structuredClone(sent);
       setTimeout(() => {
         let value;
         try {
@@ -148,6 +149,7 @@ async function getMainThreadTiles(data: unknown) {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.doUnmock('@math.gl/tasks');
 });
@@ -172,6 +174,25 @@ describe('GeoJSON worker', () => {
     expect(types.filter(type => type === 'features').length).toBe(3);
     expect(types.indexOf('index')).toBe(3);
     expect(types.slice(4)).toEqual(['tile', 'tile', 'tile']);
+  });
+
+  test('points go to the worker in batches of 10,000, without those that a filter rejects', async () => {
+    const features = Array.from({length: 25_000}, (_, i) => ({
+      type: 'Feature',
+      properties: {i},
+      geometry: {type: 'Point', coordinates: [i / 1000, 0]}
+    }));
+    const {module, fakes} = await loadWithFakeWorker('run');
+    const getBatches = async (properties: Record<string, unknown>) => {
+      const count = fakes[0]?.messages.length ?? 0;
+      const source = {type: 'geojson', data: {type: 'FeatureCollection', features}, ...properties};
+      await module.getGeoJsonTileFeatures(source, TILES[1]);
+      return fakes[0].messages
+        .slice(count)
+        .flatMap(message => (message.type === 'features' ? [message.features.length] : []));
+    };
+    expect(await getBatches({})).toEqual([10_000, 10_000, 5000]);
+    expect(await getBatches({filter: ['<', ['get', 'i'], 15_000]})).toEqual([10_000, 5000]);
   });
 
   test('every geometry type and the source options cross to the worker', async () => {
@@ -217,6 +238,128 @@ describe('GeoJSON worker', () => {
     )) as any[];
     expect(features).toHaveLength(1);
     expect(features[0].properties).toMatchObject({cluster: true, point_count: 10});
+  });
+
+  /** 200 points in 40 places. One has no size, and one has no properties. */
+  const POINTS = {
+    type: 'FeatureCollection',
+    features: Array.from({length: 200}, (_, i): object => ({
+      type: 'Feature',
+      properties: i === 7 ? null : {name: `n${i}`, open: i % 3 === 0, ...(i !== 3 && {size: i})},
+      geometry: {type: 'Point', coordinates: [(i % 40) * 4 - 80, (i % 7) * 0.01]}
+    }))
+  };
+  // A line of 100,000 positions ends the first batch of features in the middle of the points.
+  POINTS.features.splice(100, 0, {
+    type: 'Feature',
+    properties: {name: 'line'},
+    geometry: {type: 'LineString', coordinates: Array.from({length: 100_000}, (_, i) => [i / 1e6, 0])}
+  });
+
+  /** The tiles of a source over `POINTS`, on the main thread and with the fake worker. */
+  async function getTilesOfPoints(properties: Record<string, unknown>) {
+    // An expression that fails warns.
+    vi.spyOn(console, 'warn').mockReturnValue(undefined);
+    const source = {type: 'geojson', data: POINTS, ...properties};
+    vi.resetModules();
+    const mainThread = await import('../src/geojson-source');
+    const expected = await Promise.all(
+      TILES.map(index => mainThread.getGeoJsonTileFeatures({...source}, index))
+    );
+    const {module, fakes} = await loadWithFakeWorker('run');
+    const workerSource = {...source};
+    const tiles = await Promise.all(
+      TILES.map(index => module.getGeoJsonTileFeatures(workerSource, index))
+    );
+    return {expected, tiles, messages: fakes.flatMap(fake => fake.messages)};
+  }
+
+  test('the features that the filter rejects are not sent to the worker', async () => {
+    const {expected, tiles, messages} = await getTilesOfPoints({
+      filter: ['get', 'open'],
+      generateId: true
+    });
+    expect(tiles[0].length).toBeGreaterThan(0);
+    expect(tiles[0].every((feature: any) => feature.properties.open)).toBe(true);
+    expect(tiles).toEqual(expected);
+    const [features] = messages;
+    expect(features.type === 'features' && features.features).toHaveLength(67);
+  });
+
+  test('clusters have the same properties in the worker, which reduces them with operators', async () => {
+    const {expected, tiles, messages} = await getTilesOfPoints({
+      cluster: true,
+      clusterMaxZoom: 6,
+      clusterProperties: {
+        sum: ['+', ['number', ['get', 'size'], 0]],
+        // A point without a size makes the value null.
+        sizes: ['+', ['get', 'size']],
+        largest: ['max', ['number', ['get', 'size'], 0]],
+        open: ['any', ['boolean', ['get', 'open'], false]],
+        names: [['concat', ['accumulated'], ['get', 'names']], ['get', 'name']]
+      }
+    });
+    const clusters = tiles.flat().filter((feature: any) => feature.properties.cluster) as any[];
+    expect(clusters.length).toBeGreaterThan(4);
+    expect(clusters.some(cluster => cluster.properties.sizes === null)).toBe(true);
+    expect(clusters.some(cluster => cluster.properties.sizes > 0)).toBe(true);
+    expect(tiles).toEqual(expected);
+    // The expressions stay on the main thread.
+    expect(messages.slice(0, 3).map(({type}) => type)).toEqual(['features', 'features', 'index']);
+    expect(messages[2]).toMatchObject({
+      clusterOperators: {sum: '+', sizes: '+', largest: 'max', open: 'any', names: 'concat'}
+    });
+  });
+
+  test('clusters keep their properties where points past the edge of Web Mercator tiles are dropped', async () => {
+    // Every third place is past the edge. The two positions of the last feature are not.
+    const features: object[] = Array.from({length: 30}, (_, i) => ({
+      type: 'Feature',
+      properties: {size: 2 ** i},
+      geometry: {type: 'Point', coordinates: [i / 100, i % 3 === 0 ? -87 : 0]}
+    }));
+    features.push({
+      type: 'Feature',
+      properties: {size: 0.5},
+      geometry: {
+        type: 'MultiPoint',
+        coordinates: [
+          [0, 0],
+          [0, 89],
+          [0.1, 0]
+        ]
+      }
+    });
+    const {module, fakes} = await loadWithFakeWorker('run');
+    const {log} = await import('@deck.gl/core');
+    vi.spyOn(log, 'warn').mockReturnValue(() => {});
+    const source = {
+      type: 'geojson',
+      data: {type: 'FeatureCollection', features},
+      cluster: true,
+      clusterProperties: {sum: ['+', ['get', 'size']]}
+    };
+    const options = {clipToMercatorRange: true};
+    const tile = (await module.getGeoJsonTileFeatures(source, TILES[0], options)) as any[];
+    // The sum of 2 ** i for each point that is left, and two times 0.5.
+    const sum = features.slice(0, 30).reduce((total, _, i) => total + (i % 3 ? 2 ** i : 0), 1);
+    expect(tile).toHaveLength(1);
+    expect(tile[0].properties).toMatchObject({point_count: 22, sum});
+    module.setGeoJsonWorkerEnabled(false);
+    expect(await module.getGeoJsonTileFeatures({...source}, TILES[0], options)).toEqual(tile);
+    expect(fakes[0].messages.map(({type}) => type)).toEqual(['features', 'index', 'tile']);
+  });
+
+  test('a source with another reduce expression is indexed on the main thread', async () => {
+    const {expected, tiles, messages} = await getTilesOfPoints({
+      cluster: true,
+      clusterProperties: {
+        names: [['concat', ['accumulated'], ' ', ['get', 'names']], ['get', 'name']]
+      }
+    });
+    expect(tiles).toEqual(expected);
+    expect((tiles[0] as any[])[0].properties.names).toMatch(/^n0 n\d+ /);
+    expect(messages).toEqual([]);
   });
 
   test('a source cut at the edges of Web Mercator tiles in the worker warns once, as on the main thread', async () => {

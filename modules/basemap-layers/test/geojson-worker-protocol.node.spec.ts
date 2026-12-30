@@ -34,4 +34,10 @@ test('legacy worker protocol batches, indexes, transfers tiles and releases sour
   send({type: 'index', source: 3, options: {}});
   send({type: 'tile', source: 3, request: 13, z: 0, x: 0, y: 0});
   expect(postMessage.mock.calls.at(-1)![0].tile.positions).toHaveLength(0);
+  // The properties of clusters, as with the task protocol.
+  const clusterOptions = {maxZoom: 0, minPoints: 2, extent: 4096, radius: 400};
+  send({type: 'features', source: 4, features: [feature, structuredClone(feature)], clusterValues: [{sum: 1}, {sum: 2}]});
+  send({type: 'index', source: 4, options: {maxZoom: 0, cluster: true, clusterOptions}, clusterOperators: {sum: '+'}});
+  send({type: 'tile', source: 4, request: 14, z: 0, x: 0, y: 0});
+  expect(postMessage.mock.calls.at(-1)![0].tile.features[0].properties).toMatchObject({point_count: 2, sum: 3});
 });

@@ -181,13 +181,16 @@ test('a BasemapLayer cuts GeoJSON in the mode it draws, also with mode auto', as
 test('generated ids are the same in every view: a feature dropped before another does not move its id', async () => {
   vi.spyOn(log, 'warn').mockReturnValue(() => {});
   const data = {type: 'FeatureCollection', features: [POINTS[1], POINTS[0], LINE]};
-  const ids = async (clipToMercatorRange: boolean) =>
+  const ids = async (clipToMercatorRange: boolean, cluster = false) =>
     Object.fromEntries(
-      (await getGeoJsonTileFeatures({type: 'geojson', data, generateId: true}, {x: 0, y: 0, z: 0}, {clipToMercatorRange}))
+      (await getGeoJsonTileFeatures({type: 'geojson', data, generateId: true, cluster}, {x: 0, y: 0, z: 0}, {clipToMercatorRange}))
         .map((item: any) => [item.properties.name, item.id])
     );
   expect(await ids(false)).toEqual({past: 0, inside: 1, line: 2});
   expect(await ids(true)).toEqual({inside: 1, line: 2});
+  // The points of a clustered source that are not in a cluster.
+  expect(await ids(false, true)).toEqual({past: 0, inside: 1});
+  expect(await ids(true, true)).toEqual({inside: 1});
 });
 
 test('with lineMetrics, the parts of a cut line keep their line-progress along the whole line', async () => {

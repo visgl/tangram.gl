@@ -73,6 +73,9 @@ export type BasemapStyleLayer = {
   [key: string]: unknown;
 };
 
+/** The source layer that MapLibre GL JS gives to the features of a GeoJSON source. */
+export const GEOJSON_SOURCE_LAYER = '_geojsonTileLayer';
+
 /** A style layer after legacy `ref` inheritance has been resolved. */
 export type ResolvedBasemapStyleLayer = BasemapStyleLayer & {
   /** Concrete style layer type after optional `ref` inheritance. */
@@ -420,6 +423,26 @@ export function getResolvedBasemapStyleBaseUrl(style: ResolvedBasemapStyle): str
 }
 
 /**
+ * The style layers of a style with the properties that a legacy `ref` layer inherits. A layer of a
+ * GeoJSON source can name `GEOJSON_SOURCE_LAYER` as its source layer, as in MapLibre GL JS. The
+ * features have no source layer here, so the name is removed.
+ */
+export function resolveStyleLayers(
+  layers: BasemapStyleLayer[] | undefined,
+  sources: Record<string, BasemapSource>
+): ResolvedBasemapStyleLayer[] {
+  const resolved = derefLayers([...(layers || [])] as Parameters<
+    typeof derefLayers
+  >[0]) as ResolvedBasemapStyleLayer[];
+  return resolved.map(layer => {
+    const {'source-layer': sourceLayer, ...rest} = layer;
+    return sourceLayer === GEOJSON_SOURCE_LAYER && sources[layer.source || '']?.type === 'geojson'
+      ? (rest as ResolvedBasemapStyleLayer)
+      : layer;
+  });
+}
+
+/**
  * Resolves a basemap style input into a style object whose sources contain
  * directly consumable tile templates and source metadata. `BasemapLayer` draws the result
  * without resolving it again (see `isResolvedBasemapStyle`).
@@ -485,9 +508,7 @@ export async function resolveBasemapStyle(
   const resolved = ResolvedBasemapStyleSchema.parse({
     ...styleDefinition,
     sources: resolvedSources,
-    layers: derefLayers([...(styleDefinition.layers || [])] as Parameters<
-      typeof derefLayers
-    >[0]) as ResolvedBasemapStyleLayer[]
+    layers: resolveStyleLayers(styleDefinition.layers, resolvedSources)
   });
   return markResolvedBasemapStyle(resolved, baseUrl);
 }

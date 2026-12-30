@@ -60,6 +60,26 @@ test('packaged GeoJSON task worker retains independent source indexes', async ()
   }
 });
 
+test('packaged GeoJSON task worker reduces the properties of clusters', async () => {
+  const workerUrl = `${location.origin}/modules/basemap-layers/dist/geojson-task-worker.js`;
+  const runner = new TaskRunner();
+  const resource = await runner.initializeTask({...GeoJsonTask, worker: {url: workerUrl, capabilities: GeoJsonTask.worker.capabilities}}, {}, {execution: 'worker'});
+  const options = {maxZoom: 0, extent: 4096, buffer: 0, tolerance: 0, cluster: true, clusterOptions: {maxZoom: 0, minPoints: 2, extent: 4096, radius: 400}};
+  const feature = (longitude: number) => ({type: 'Feature', properties: {}, geometry: {type: 'Point', coordinates: [longitude, 0]}});
+  try {
+    // The values of the points come in the batches of the points.
+    await resource.runTask({type: 'features', source: 1, features: [feature(0), feature(1)], clusterValues: [{sum: 1, names: 'a'}, {sum: 2, names: 'b'}]});
+    await resource.runTask({type: 'features', source: 1, features: [feature(2)], clusterValues: [{sum: 4, names: 'c'}]});
+    await resource.runTask({type: 'index', source: 1, options, clusterOperators: {sum: '+', names: 'concat'}});
+    const result = await resource.runTask({type: 'tile', source: 1, request: 1, x: 0, y: 0, z: 0}, {outputOwnership: 'copy'});
+    expect('tile' in result && result.tile && decodeTile(result.tile).map(({properties}) => properties)).toEqual([
+      expect.objectContaining({point_count: 3, sum: 7, names: 'abc'})
+    ]);
+  } finally {
+    await runner.close();
+  }
+});
+
 test('uncloneable GeoJSON falls back to main-thread tiling', async () => {
   const marker = () => 'local';
   const source = {type: 'geojson', data: {type: 'FeatureCollection', features: [

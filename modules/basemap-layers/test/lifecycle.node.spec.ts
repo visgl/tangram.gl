@@ -417,23 +417,25 @@ describe('BasemapLayer onAttributionChange', () => {
         terrain: {type: 'raster', tiles: TILES, attribution: '© Terrain'},
         places: {type: 'vector', tiles: TILES, attribution: '© Places'},
         // A source drawn only by hidden layers is not reported.
-        heat: {type: 'geojson', data: {type: 'FeatureCollection', features: []}, attribution: '© Heat'}
+        heat: {type: 'geojson', data: {type: 'FeatureCollection', features: []}, attribution: '© Heat'},
+        shapes: {type: 'geojson', data: {type: 'FeatureCollection', features: []}, attribution: '© Shapes'}
       },
       [
         {id: 'terrain', type: 'raster', source: 'terrain'},
         {id: 'places', type: 'symbol', source: 'places', 'source-layer': 'places'},
-        {id: 'heat', type: 'heatmap', source: 'heat', layout: {visibility: 'none'}}
+        {id: 'heat', type: 'heatmap', source: 'heat', layout: {visibility: 'none'}},
+        {id: 'shapes', type: 'fill', source: 'shapes'}
       ]
     );
     const props = {id: 'basemap', style: labelled, fetch: neverFetch, onAttributionChange};
     layerManager.setLayers([new BasemapLayer(props as any)]);
     await settle();
-    expect(onAttributionChange.mock.calls.at(-1)).toEqual([['© Terrain', '© Places']]);
+    expect(onAttributionChange.mock.calls.at(-1)).toEqual([['© Terrain', '© Places', '© Shapes']]);
     layerManager.setLayers([
       new BasemapLayer({...props, globe: {config: {labels: false}}} as any)
     ]);
     await settle();
-    expect(onAttributionChange.mock.calls.at(-1)).toEqual([['© Terrain']]);
+    expect(onAttributionChange.mock.calls.at(-1)).toEqual([['© Terrain', '© Shapes']]);
     onAttributionChange.mockClear();
 
     layerManager.setLayers([

@@ -41,7 +41,7 @@ import {
   type UpdateParameters,
   type Viewport
 } from '@deck.gl/core';
-import {derefLayers, diff, type StyleSpecification} from '@maplibre/maplibre-gl-style-spec';
+import {diff, type StyleSpecification} from '@maplibre/maplibre-gl-style-spec';
 import {getBasemapTileFetch, type BasemapTransformRequest} from './basemap-request';
 import {
   createDemTileset,
@@ -81,7 +81,11 @@ import {getTileLoadOptions} from './pmtiles-source';
 import {getStyleZoomKey} from './style-accessor';
 import {PaintTransitions} from './style-transition';
 import {getStyleProjection} from './style-view';
-import {getResolvedBasemapStyleBaseUrl, isResolvedBasemapStyle} from './style-resolver';
+import {
+  getResolvedBasemapStyleBaseUrl,
+  isResolvedBasemapStyle,
+  resolveStyleLayers
+} from './style-resolver';
 import type {
   BasemapLoadOptions,
   BasemapStyle,
@@ -1835,7 +1839,7 @@ function getUpdatedStyle(
   const resolved = ResolvedBasemapStyleSchema.safeParse({
     ...parsed.data,
     sources: {},
-    layers: derefLayers([...(parsed.data.layers || [])] as Parameters<typeof derefLayers>[0])
+    layers: resolveStyleLayers(parsed.data.layers, current.sources)
   });
   if (!resolved.success) {
     return null;

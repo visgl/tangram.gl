@@ -238,6 +238,241 @@ describe('GeoJSON source tiling', () => {
   });
 });
 
+/** Three points that make one cluster at zoom 0, and two points far from them. */
+const PLACES = {
+  type: 'FeatureCollection',
+  features: [
+    [0, 0, {name: 'a', size: 1, open: false}],
+    [0.1, 0, {name: 'b', size: 5, open: true}],
+    [0.2, 0.1, {name: 'c', size: 3}],
+    [120, 40, {name: 'east', size: 9}],
+    [-120, 40, {name: 'west', size: 9}]
+  ].map(([lng, lat, properties], i) => ({
+    type: 'Feature',
+    id: i + 1,
+    properties,
+    geometry: {type: 'Point', coordinates: [lng, lat]}
+  }))
+};
+
+/** The names of the features of the zoom 0 tile of a source, in the order of the tile. */
+async function getNames(source: Record<string, unknown>): Promise<unknown[]> {
+  const features = (await getGeoJsonTileFeatures(
+    {type: 'geojson', data: PLACES, buffer: 0, ...source},
+    {x: 0, y: 0, z: 0}
+  )) as any[];
+  return features.map(feature => feature.properties.name);
+}
+
+// The expected values are those of MapLibre GL JS 6.13: of the tiles that its worker source
+// (`GeoJSONWorkerSource`) cuts from the same source.
+describe('GeoJSON source filter', () => {
+  test('the features that it rejects are not in the tiles', async () => {
+    expect(await getNames({filter: ['>', ['get', 'size'], 3]})).toEqual(['b', 'east', 'west']);
+    expect(await getNames({filter: ['==', ['id'], 2]})).toEqual(['b']);
+    expect(await getNames({filter: false})).toEqual([]);
+    // A value of another type is not selected.
+    expect(await getNames({filter: ['get', 'open']})).toEqual(['b']);
+  });
+
+  test('no expression selects every feature', async () => {
+    for (const filter of [undefined, null, [], true]) {
+      expect(await getNames({filter})).toEqual(['a', 'b', 'c', 'east', 'west']);
+    }
+  });
+
+  test('it reads the GeoJSON feature, not the feature of a tile', async () => {
+    expect(await getNames({filter: ['==', ['zoom'], 0]})).toHaveLength(5);
+    expect(await getNames({filter: ['==', ['geometry-type'], 'Feature']})).toHaveLength(5);
+    expect(await getNames({filter: ['==', ['geometry-type'], 'Point']})).toHaveLength(0);
+  });
+
+  test('generated ids count the features that it selects', async () => {
+    const features = (await getGeoJsonTileFeatures(
+      {
+        type: 'geojson',
+        data: PLACES,
+        buffer: 0,
+        generateId: true,
+        filter: ['>', ['get', 'size'], 3]
+      },
+      {x: 0, y: 0, z: 0}
+    )) as any[];
+    expect(features.map(({id, properties}) => [id, properties.name])).toEqual([
+      [0, 'b'],
+      [1, 'east'],
+      [2, 'west']
+    ]);
+  });
+
+  test('it does not apply to data that is one feature', async () => {
+    const names = await getNames({data: PLACES.features[0], filter: ['>', ['get', 'size'], 3]});
+    expect(names).toEqual(['a']);
+  });
+
+  test('a filter that is not an expression draws nothing of the source and gives an error', async () => {
+    const legacy = getNames({filter: ['>', 'size', 3]});
+    await expect(legacy).rejects.toThrow(
+      "Invalid filter: Cannot compare types 'string' and 'number'."
+    );
+    await expect(getNames({filter: ['nope', 1]})).rejects.toThrow('Unknown expression "nope"');
+  });
+
+  test('clusters count the features that it selects', async () => {
+    const features = (await getGeoJsonTileFeatures(
+      {type: 'geojson', data: PLACES, cluster: true, filter: ['>', ['get', 'size'], 2]},
+      {x: 0, y: 0, z: 0}
+    )) as any[];
+    expect(features[0].properties).toMatchObject({cluster: true, point_count: 2});
+  });
+});
+
+describe('GeoJSON clusters', () => {
+  /** The features of a tile of a clustered source. */
+  const getClusters = async (
+    source: Record<string, unknown>,
+    index = {x: 0, y: 0, z: 0}
+  ): Promise<any[]> =>
+    (await getGeoJsonTileFeatures(
+      {type: 'geojson', data: PLACES, cluster: true, ...source},
+      index
+    )) as any[];
+
+  test('have the properties that clusterProperties makes, in the order of the points', async () => {
+    const [cluster, ...points] = await getClusters({
+      clusterProperties: {
+        sum: ['+', ['get', 'size']],
+        largest: ['max', ['get', 'size']],
+        names: ['concat', ['get', 'name']],
+        hasFive: ['any', ['==', ['get', 'size'], 5]],
+        named: ['all', ['has', 'name']]
+      }
+    });
+    expect(cluster).toMatchObject({
+      id: 47,
+      properties: {
+        sum: 9,
+        largest: 5,
+        names: 'abc',
+        hasFive: true,
+        named: true,
+        cluster: true,
+        cluster_id: 47,
+        point_count: 3,
+        point_count_abbreviated: 3
+      }
+    });
+    // A point that is not in a cluster keeps its own properties.
+    expect(points.map(point => point.properties)).toEqual([
+      {name: 'east', size: 9},
+      {name: 'west', size: 9}
+    ]);
+  });
+
+  test('reduce with any expression of the accumulated value and the next value', async () => {
+    const [cluster] = await getClusters({
+      clusterProperties: {
+        // The long form of `['+', ['get', 'size']]`.
+        sum: [['+', ['accumulated'], ['get', 'sum']], ['get', 'size']],
+        names: [['concat', ['accumulated'], '-', ['get', 'names']], ['get', 'name']]
+      }
+    });
+    expect(cluster.properties).toMatchObject({sum: 9, names: 'a-b-c'});
+  });
+
+  test('have null where a value has another type', async () => {
+    const [cluster] = await getClusters({
+      clusterProperties: {
+        sum: ['+', ['get', 'nope']],
+        open: ['any', ['get', 'open']],
+        smallest: ['min', ['get', 'size']],
+        first: ['coalesce', ['get', 'nope']]
+      }
+    });
+    expect(cluster.properties).toMatchObject({sum: null, open: true, smallest: 1, first: null});
+  });
+
+  test('concat makes the text of a value of any type, as the style specification does', async () => {
+    const clusterProperties = {
+      sizes: ['concat', ['get', 'size']],
+      open: ['concat', ['get', 'open']],
+      colors: ['concat', ['rgb', 255, 0, 0]],
+      // An expression that fails gives no text.
+      failed: ['concat', ['number', ['get', 'name']]]
+    };
+    const texts = {
+      sizes: '153',
+      open: 'falsetrue',
+      colors: 'rgba(255,0,0,1)'.repeat(3),
+      failed: ''
+    };
+    const [byOperators] = await getClusters({clusterProperties});
+    expect(byOperators.properties).toMatchObject(texts);
+    // With another `reduce` expression, the expression engine reduces all properties.
+    const list = [['concat', ['accumulated'], ' ', ['get', 'list']], ['rgb', 0, 0, 0]];
+    const [byExpressions] = await getClusters({clusterProperties: {...clusterProperties, list}});
+    expect(byExpressions.properties).toMatchObject({
+      ...texts,
+      list: 'rgba(0,0,0,1) rgba(0,0,0,1) rgba(0,0,0,1)'
+    });
+  });
+
+  test('take the positions of one feature or geometry, with clusterProperties too', async () => {
+    const geometry = {
+      type: 'MultiPoint',
+      coordinates: [
+        [0, 0],
+        [0.1, 0],
+        [0.2, 0]
+      ]
+    };
+    const [ofFeature] = await getClusters({
+      data: {type: 'Feature', properties: {size: 2}, geometry},
+      clusterProperties: {sum: ['+', ['get', 'size']]}
+    });
+    expect(ofFeature.properties).toMatchObject({sum: 6, point_count: 3});
+    const [ofGeometry] = await getClusters({
+      data: geometry,
+      clusterProperties: {count: ['+', 1]}
+    });
+    expect(ofGeometry.properties).toMatchObject({count: 3, point_count: 3});
+  });
+
+  test('an expression that is not valid draws nothing of the source and gives an error', async () => {
+    await expect(getClusters({clusterProperties: {sum: ['+', ['nope']]}})).rejects.toThrow(
+      'Invalid clusterProperties.sum[1]: [0] Unknown expression "nope"'
+    );
+    await expect(getClusters({clusterProperties: {sum: ['nope', 1]}})).rejects.toThrow(
+      'Invalid clusterProperties.sum[0]: [0] Unknown expression "nope"'
+    );
+    // Without `cluster`, MapLibre does not evaluate them.
+    const points = await getClusters({
+      cluster: false,
+      buffer: 0,
+      clusterProperties: {sum: ['+', ['nope']]}
+    });
+    expect(points).toHaveLength(5);
+  });
+
+  test('a clusterMaxZoom or a clusterRadius of 0 is one that is not set', async () => {
+    const [atZoom1] = await getClusters({clusterMaxZoom: 0}, {x: 1, y: 0, z: 1});
+    expect(atZoom1.properties).toMatchObject({point_count: 3});
+    const [cluster] = await getClusters({clusterRadius: 0});
+    expect(cluster.properties).toMatchObject({point_count: 3});
+  });
+
+  test('a source with a maxzoom of 0 has none', async () => {
+    const features = await getClusters({maxzoom: 0});
+    expect(features.map(feature => feature.properties.name)).toEqual([
+      'a',
+      'b',
+      'c',
+      'east',
+      'west'
+    ]);
+  });
+});
+
 describe('GeoJSON style layers', () => {
   const STYLE: any = {
     version: 8,
@@ -300,7 +535,8 @@ describe('GeoJSON style layers', () => {
       clusterMaxZoom: 1e9
     } as any);
     expect(options.maxZoom).toBeLessThanOrEqual(24);
-    expect(options.clusterOptions?.maxZoom).toBe(options.maxZoom);
+    // As in MapLibre, a source can make clusters past its `maxzoom`. geojson-vt takes 30 levels.
+    expect(options.clusterOptions?.maxZoom).toBe(30);
     const negative = getGeoJsonVtOptions({
       type: 'geojson',
       data: {type: 'FeatureCollection', features: []},
