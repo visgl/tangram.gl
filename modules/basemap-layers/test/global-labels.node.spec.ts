@@ -225,7 +225,7 @@ describe('a label layer of several tiles', () => {
         builds++;
         return build.apply(this, args);
       };
-      return [layer.getLabelText(feature), layer.getLabelText(feature)];
+      return [layer.getLabel(feature), layer.getLabel(feature)];
     };
     const layout = {'text-field': '{name}'};
     expect(read([a], layout)).toEqual(['Bern', 'Bern']);

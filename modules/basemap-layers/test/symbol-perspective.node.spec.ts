@@ -66,8 +66,8 @@ test("the sizes are MapLibre GL JS's perspective ratios", () => {
 
 test('the extension sizes symbols in a map view and in a first-person view', () => {
   const camera = {width: 400, height: 200, longitude: 0, latitude: 0};
-  const getUniforms = (viewport: any, billboard: boolean, isConstant = false) => {
-    const layer = new LabelTextLayer({id: 'text', billboard});
+  const getUniforms = (viewport: any, billboard: boolean, isConstant = false, props = {}) => {
+    const layer = new LabelTextLayer({id: 'text', billboard, ...props});
     const setUniforms = vi.spyOn(layer, 'setShaderModuleProps').mockImplementation(() => {});
     layer.context = {...layer.context, viewport};
     const extension = new SymbolPerspectiveExtension({isConstant});
@@ -75,14 +75,34 @@ test('the extension sizes symbols in a map view and in a first-person view', () 
     return (setUniforms.mock.lastCall![0] as any).symbolPerspective;
   };
   const firstPerson = new FirstPersonViewport({...camera, position: [0, 0, 100], pitch: 30});
-  const uniforms = {referenceDepth: expect.closeTo(200), isFlat: 0, isConstant: 0};
+  const size = {zoomScale: 1, zoomFactor: 0};
+  const uniforms = {referenceDepth: expect.closeTo(200), isFlat: 0, isConstant: 0, ...size};
   expect(getUniforms(firstPerson, true)).toEqual(uniforms);
   expect(getUniforms(firstPerson, true, true)).toEqual(uniforms);
   // Flat symbols keep the perspective of the map in a first-person view.
-  expect(getUniforms(firstPerson, false)).toEqual({referenceDepth: 0, isFlat: 1, isConstant: 0});
+  expect(getUniforms(firstPerson, false)).toEqual({
+    referenceDepth: 0,
+    isFlat: 1,
+    isConstant: 0,
+    ...size
+  });
   const map = new WebMercatorViewport({...camera, zoom: 14, pitch: 60});
-  expect(getUniforms(map, true)).toEqual({referenceDepth: 1.5, isFlat: 0, isConstant: 0});
-  expect(getUniforms(map, false, true)).toEqual({referenceDepth: 1.5, isFlat: 1, isConstant: 1});
+  expect(getUniforms(map, true)).toEqual({referenceDepth: 1.5, isFlat: 0, isConstant: 0, ...size});
+  expect(getUniforms(map, false, true)).toEqual({
+    referenceDepth: 1.5,
+    isFlat: 1,
+    isConstant: 1,
+    ...size
+  });
+  // The size at the zoom of the view.
+  const symbolSize = {getZoomScale: (zoom: number) => ({scale: zoom / 20, factor: 0.25})};
+  expect(getUniforms(map, true, false, {symbolSize})).toEqual({
+    referenceDepth: 1.5,
+    isFlat: 0,
+    isConstant: 0,
+    zoomScale: 0.7,
+    zoomFactor: 0.25
+  });
 });
 
 const ATLAS = {

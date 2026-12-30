@@ -22,6 +22,10 @@ All notable changes to the Tangram layers packages are documented here.
   Before, TypeScript applications with these imports had type errors.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
+- Draw text and icons of `BasemapLayer` at their size at the zoom of each frame,
+  as MapLibre GL JS does. Before, `text-size` and `icon-size` changed in steps
+  of 0.25 zoom levels. Icons now collide at their size at the next integer
+  zoom, as text does.
 - Release the old rows of the shared line and outline draws of `BasemapLayer`.
   Before, the memory grew by some megabytes each time the map moved away from
   its tiles and back.

@@ -253,8 +253,8 @@ test('point labels reuse wrapping across layers and charge the current budget in
     vi.spyOn(layer, 'getCharacterMeasurer').mockReturnValue(measure);
     state.labelText.budget.steps = steps;
     const features = reverse ? [...tile.features].reverse() : tile.features;
-    const labels = features.map(f => layer.getLabelText(f));
-    expect(layer.getLabelText(features[0])).toBe(labels[0]);
+    const labels = features.map(f => layer.getLabel(f));
+    expect(layer.getLabel(features[0])).toBe(labels[0]);
     return {labels, left: state.labelText.budget.steps};
   };
   expect(draw(7)).toEqual({labels: ['abc def', 'abc def'], left: 7});
@@ -291,7 +291,7 @@ test('point wrapping uses current feature values, layout, font and loaded glyph 
     );
     vi.spyOn(layer, 'getCharacterMeasurer').mockReturnValue(measure);
     measure.mockClear();
-    return layer.getLabelText(feature);
+    return layer.getLabel(feature);
   };
   Object.assign(feature.properties, {name: 'abc def'});
   expect(draw()).toBe('abc\ndef');

@@ -827,7 +827,7 @@ describe('MVTLabelLayer line placement', () => {
     expect(anchorKey(16, 14)).not.toBe(anchorKey(18, 14));
   });
 
-  test('places labels hidden at the map zoom but sized at the tile zoom', () => {
+  test('places labels without a size at the map zoom but sized at the tile zoom', () => {
     // A zoom-15 tile shown at zoom 14.75, where the text is 0 pixels tall; it shows from zoom 15
     // on, with the same anchors.
     const layer = lineLayer(
@@ -836,7 +836,7 @@ describe('MVTLabelLayer line placement', () => {
     );
     layer.state = {};
     layer.updateState({changeFlags: {dataChanged: true}} as any);
-    expect(layer.getLabel(ACROSS_TILE as any)).toBeUndefined();
+    expect(layer.getLabelSize(ACROSS_TILE as any)).toBe(10);
     expect(layer.state.labelData?.length).toBeGreaterThan(0);
   });
 
@@ -1205,7 +1205,7 @@ describe('icons along lines', () => {
     ).toBe(1);
   });
 
-  test('places the icon of a symbol whose text has no size', () => {
+  test('places a symbol whose text has no size, with an icon or without one', () => {
     const getPositions = (layout: Record<string, unknown>) =>
       (arrows({'text-field': '{name}', 'text-size': 0, ...layout}) as any)
         .getLabelData([ACROSS_TILE], false)
@@ -1213,7 +1213,9 @@ describe('icons along lines', () => {
     const positions = [expect.closeTo(125, 6), expect.closeTo(375, 6)];
     expect(getPositions({})).toEqual(positions);
     expect(getPositions({'icon-text-fit': 'both'})).toEqual(positions);
-    expect(getPositions({'icon-image': ''})).toEqual([]);
+    // As in MapLibre, the text takes the room of its padding.
+    expect(getPositions({'icon-image': ''})).toEqual(positions);
+    expect(getPositions({'icon-image': '', 'text-field': ''})).toEqual([]);
   });
 
   test('changes the anchor key when the sprites load', () => {

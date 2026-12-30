@@ -71,14 +71,15 @@ describe('text-size', () => {
     expect(layer.getLabelSize(feature({size: 21}) as any)).toBe(21);
   });
 
-  test('interpolates zoom expressions at the 0.25 zoom step', () => {
-    const layer = labelLayer(
-      {'text-field': 'x', 'text-size': ['interpolate', ['linear'], ['zoom'], 5, 10, 10, 20]},
-      {},
-      7.6
-    );
-    // Evaluated at z7.5: 10 + (20 - 10) * (7.5 - 5) / 5.
-    expect(layer.getLabelSize(feature({}) as any)).toBe(15);
+  test('has the size at the next integer zoom in the data, which does not change before it', () => {
+    const layout = {
+      'text-field': 'x',
+      'text-size': ['interpolate', ['linear'], ['zoom'], 5, 10, 10, 20]
+    };
+    // At z8: 10 + (20 - 10) * (8 - 5) / 5.
+    for (const zoom of [7, 7.6, 7.9]) {
+      expect(labelLayer(layout, {}, zoom).getLabelSize(feature({}) as any)).toBe(16);
+    }
   });
 });
 
@@ -115,32 +116,16 @@ describe('update triggers', () => {
   const paint = {'text-color': ['step', ['zoom'], '#000000', 8, '#ffffff']};
 
   test('re-evaluates only zoom-dependent label accessors when the zoom step changes', () => {
-    const at = labelLayer(layout, paint, 7.6).getLabelUpdateTriggers();
-    const next = labelLayer(layout, paint, 8.6).getLabelUpdateTriggers();
-    const changed = Object.keys(at).filter(key => at[key] !== next[key]);
-    // `text-offset` is in ems of `text-size`, which depends on zoom here. The text depends on
-    // `text-size` only where it is 0, which hides the label.
-    expect(changed.sort()).toEqual(['getColor', 'getPixelOffset', 'getSize']);
-    expect(labelLayer(layout, paint, 7.7).getLabelUpdateTriggers()).toEqual(at);
-  });
-
-  test('re-evaluates the text when a zoom-dependent text-size reaches or leaves 0', () => {
-    const sizeLayout = {
-      'text-field': ['get', 'name'],
-      'text-size': ['interpolate', ['linear'], ['zoom'], 5, 0, 6, 10, 10, 20]
-    };
-    const textAt = (zoom: number) =>
-      labelLayer(sizeLayout, {}, zoom).getLabelUpdateTriggers().getText;
-    expect(textAt(5.1)).not.toEqual(textAt(6.1));
-    expect(textAt(6.1)).toEqual(textAt(9.6));
-    // A size that depends on the feature as well re-evaluates at every zoom step.
-    const byFeature = {
-      ...sizeLayout,
-      'text-size': ['interpolate', ['linear'], ['zoom'], 5, ['get', 'rank'], 10, 20]
-    };
-    expect(labelLayer(byFeature, {}, 6.1).getLabelUpdateTriggers().getText).not.toEqual(
-      labelLayer(byFeature, {}, 9.6).getLabelUpdateTriggers().getText
-    );
+    const getTriggers = (zoom: number) => labelLayer(layout, paint, zoom).getLabelUpdateTriggers();
+    const at = getTriggers(7.6);
+    const getChanged = (zoom: number) =>
+      Object.keys(at).filter(key => at[key] !== getTriggers(zoom)[key]).sort();
+    // `text-offset` is in ems of `text-size`, which depends on zoom here. The text does not depend
+    // on it.
+    expect(getChanged(8.6)).toEqual(['getColor', 'getPixelOffset', 'getSize', 'getSizeRange']);
+    // The shaders draw the size at each zoom up to the next integer zoom.
+    expect(getChanged(7.75)).toEqual(['getColor']);
+    expect(getChanged(7.7)).toEqual([]);
   });
 
   test('re-evaluates label placement when text-offset or text-anchor is edited', () => {

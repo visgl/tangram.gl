@@ -442,9 +442,9 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
         // Location 12 is reserved for collision priorities.
         source: withGlobeHorizonWGSL(source).replace(clip, `${clip}
   @location(13) instanceLineGlyphs: vec4<f32>,
-  @location(14) instanceGlyphCenters: f32,`)
+  @location(14) instanceGlyphCenters: vec3<f32>,`)
           .replace(turn, `if (inp.instanceLineGlyphs.w > 0.5) {
-    pixelOffset.x -= inp.instanceGlyphCenters;
+    pixelOffset.x -= inp.instanceGlyphCenters.x;
     pixelOffset = rotate_by_angle(pixelOffset, inp.instanceLineGlyphs.z) * instanceScale +
       inp.instanceLineGlyphs.xy${lineScale};
   } else {
@@ -512,7 +512,7 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
           'in vec4 instanceClipRect;',
           `in vec4 instanceClipRect;
 in vec4 instanceLineGlyphs;
-in float instanceGlyphCenters;
+in vec3 instanceGlyphCenters;
 // The halo's outer edge and the width of its blur, in units of the distance field.
 flat out vec2 labelHalo;${hasTable ? '\nflat out vec4 labelHaloColor;' : ''}`
         )
@@ -520,7 +520,7 @@ flat out vec2 labelHalo;${hasTable ? '\nflat out vec4 labelHaloColor;' : ''}`
           TURN_CHARACTER,
           `if (instanceLineGlyphs.w > 0.5) {
   // A glyph along a line: turned about its advance centre, placed on the line.
-  pixelOffset.x -= instanceGlyphCenters;
+  pixelOffset.x -= instanceGlyphCenters.x;
   pixelOffset = rotate_by_angle(pixelOffset, instanceLineGlyphs.z) * instanceScale + instanceLineGlyphs.xy${lineScale};
 } else {
 ${TURN_CHARACTER}
@@ -561,8 +561,8 @@ ${HIDE_CHARACTER_BEFORE}`
         update: this.calculateInstanceLineGlyphs
       },
       instanceGlyphCenters: {
-        size: 1,
-        accessor: ['getIcon', 'getIconOffsets', 'getLineGlyphs'],
+        size: 3,
+        accessor: ['getIcon', 'getIconOffsets', 'getLineGlyphs', 'getSizeRange'],
         update: this.calculateInstanceGlyphCenters
       }
     });
@@ -576,7 +576,7 @@ ${HIDE_CHARACTER_BEFORE}`
       if (props.iconMapping !== oldProps.iconMapping) {
         attributes.invalidate('instanceGlyphCenters');
       }
-      // Without glyphs along lines, both attributes are constant; with them, the centres are needed.
+      // Only glyphs along lines need the centres.
       if (Boolean(props.getLineGlyphs) !== Boolean(oldProps.getLineGlyphs)) {
         attributes.invalidate('instanceGlyphCenters');
       }
@@ -837,15 +837,18 @@ ${HIDE_CHARACTER_BEFORE}`
 
   /**
    * Each character's advance centre in the label, in font atlas pixels, about which a glyph along a
-   * line turns: its offset in the label, less its frame's anchor, plus half its advance.
+   * line turns: its offset in the label, less its frame's anchor, plus half its advance. Then the
+   * two values of the label's `getSizeRange` (see `SymbolPerspectiveExtension`), which have no
+   * attribute of their own: a device can have no more than the 16 that the text then takes.
    */
   protected calculateInstanceGlyphCenters(
     attribute: Attribute,
     {startRow, endRow}: {startRow: number; endRow: number}
   ): void {
     const {data, getIcon, getIconOffsets, getLineGlyphs, iconMapping} = this.props as any;
-    if (!getLineGlyphs) {
-      setConstant(attribute);
+    const getSizeRange = (this.props as any).getSizeRange ?? [1, 1];
+    if (!getLineGlyphs && typeof getSizeRange !== 'function') {
+      setConstant(attribute, [0, ...getSizeRange]);
       return;
     }
     const output = attribute.value as Float32Array;
@@ -857,6 +860,7 @@ ${HIDE_CHARACTER_BEFORE}`
         continue;
       }
       const offsets = getIconOffsets(object, objectInfo) as number[];
+      const [lower, upper] = evaluate<unknown, [number, number]>(getSizeRange, object, objectInfo);
       let i = attribute.getVertexOffset(objectInfo.index);
       let j = 0;
       for (const character of Array.from(text)) {
@@ -864,6 +868,8 @@ ${HIDE_CHARACTER_BEFORE}`
         output[i++] = frame
           ? offsets[j * 2] - (frame.anchorX ?? 0) + (frame.advance ?? 0) / 2
           : offsets[j * 2];
+        output[i++] = lower;
+        output[i++] = upper;
         j++;
       }
     }
@@ -947,10 +953,10 @@ function getViewId(viewport: any): string {
   return String(viewport?.id ?? '');
 }
 
-/** Makes an attribute with a custom updater a constant zero. */
-function setConstant(attribute: Attribute): void {
+/** Makes an attribute with a custom updater a constant: by default, zero. */
+function setConstant(attribute: Attribute, value: number[] = Array(attribute.size).fill(0)): void {
   (attribute as any).constant = true;
-  attribute.value = new Float32Array(attribute.size);
+  attribute.value = new Float32Array(value);
 }
 
 /**

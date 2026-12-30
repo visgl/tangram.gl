@@ -7,6 +7,7 @@ import {withShadowEnabled} from './shadow-props';
 import {isGlobeViewport} from './is-globe-viewport';
 import {
   getProjectedPlaneAngle,
+  getStyleZoom,
   isGeographicViewport,
   isPositionDrawn,
   isProjectedViewport
@@ -62,8 +63,10 @@ import {
   getPlanePerspective,
   getScreenPerspective,
   getSymbolReferenceDepth,
-  SymbolPerspectiveExtension
+  SymbolPerspectiveExtension,
+  type SymbolPerspectiveExtensionProps
 } from './symbol-perspective-extension';
+import {SymbolSize} from './symbol-size';
 import {isGeographicFirstPersonViewport} from './projected-background-layer';
 import {DEFAULT_TEXT_FONT, getTextLayerFontWeight, resolveLabelFont} from './text-font';
 import {SdfIconExtension} from './sdf-icon-extension';
@@ -76,6 +79,7 @@ import {
 } from './glyph-font-renderer';
 import {getGlyphMetricVersion, type GlyphStore} from './glyph-store';
 import {
+  getCircleSpacing,
   getPathCircles,
   shouldFlip,
   placeLineGlyphs,
@@ -663,10 +667,11 @@ const MERCATOR_TEXT_ANGLE_EXTENSIONS = {
   upright: new GlobeLineAngleExtension({keepUpright: true, keepOffsetSide: true, mercator: true})
 };
 
-/** Size symbols by the depth of their anchor (see `getPerspectiveExtensions`). */
+/** Size symbols by the zoom and by the depth of their anchor (see `getSymbolSizeProps`). */
 const SYMBOL_PERSPECTIVE_EXTENSIONS = {
   damped: new SymbolPerspectiveExtension(),
-  constant: new SymbolPerspectiveExtension({isConstant: true})
+  constant: new SymbolPerspectiveExtension({isConstant: true}),
+  none: new SymbolPerspectiveExtension({isDepthUsed: false})
 };
 
 /** One quad of an icon stretched by `icon-text-fit`, as a `StretchIconLayer` draws it. */
@@ -834,6 +839,8 @@ type MVTLabelLayerState = {
     CompiledStyleProperty,
     {zoom: number; values: WeakMap<FeatureLike, unknown>}
   >;
+  /** See `getSymbolSize`. */
+  symbolSizes?: {text?: SymbolSize; icon?: SymbolSize};
   /** In a `tiles` layer: each tile's anchors, by tile index, and the tiles they were combined for. */
   tileRows?: Map<string, TileRows>;
   rowTiles?: LabelTile[];
@@ -1502,14 +1509,36 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     return icon;
   }
 
-  /** On-screen icon height in pixels: the image's CSS-pixel height scaled by `icon-size`. */
+  /**
+   * `text-size` or `icon-size` from the integer zoom to the next one. The data of the symbols has
+   * the size of `SymbolSize.getDataSize`, and `SymbolPerspectiveExtension` draws them at their size
+   * at the zoom of the view.
+   */
+  getSymbolSize(part: 'text' | 'icon'): SymbolSize {
+    const property = this.getStyleProperty(`${part}-size`);
+    const zoom = Math.floor(this.props.zoom || 0);
+    let size = this.state?.symbolSizes?.[part];
+    if (!size || size.property !== property || size.zoom !== zoom) {
+      size = new SymbolSize(property, Number(getStylePropertyDefault(`${part}-size`)), zoom);
+      if (this.state) {
+        this.state.symbolSizes = {...this.state.symbolSizes, [part]: size};
+      }
+    }
+    return size;
+  }
+
+  /** `icon-size` of a feature's icon, at the size of its data (see `getSymbolSize`). */
+  getIconScale(feature: FeatureLike): number {
+    return this.getSymbolSize('icon').getDataSize(feature);
+  }
+
+  /** Icon height in pixels: the image's CSS-pixel height scaled by `icon-size` (see `getIconScale`). */
   getIconSize(feature: FeatureLike): number {
     const icon = this.getIcon(feature);
     if (!icon) {
       return 0;
     }
-    const scale = Number(this.evaluateStyleProperty('icon-size', feature) ?? 1);
-    return (icon.entry.height / icon.entry.pixelRatio) * scale;
+    return (icon.entry.height / icon.entry.pixelRatio) * this.getIconScale(feature);
   }
 
   /**
@@ -1533,10 +1562,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (!this.getIcon(feature)?.entry.mask) {
       return [0, 1, 0, 0];
     }
-    const scale = Number(this.evaluateStyleProperty('icon-size', feature) ?? 1);
     const width = Number(this.evaluateStyleProperty('icon-halo-width', feature) ?? 0);
     const blur = Number(this.evaluateStyleProperty('icon-halo-blur', feature) ?? 0);
-    return [1, scale, Math.max(width, 0) || 0, Math.max(blur, 0) || 0];
+    return [1, this.getIconScale(feature), Math.max(width, 0) || 0, Math.max(blur, 0) || 0];
   }
 
   /**
@@ -1556,14 +1584,17 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /**
    * Icon pixel offset: `icon-anchor` places that edge or corner of the icon on the point, and
-   * `icon-offset` shifts it by pixels scaled with `icon-size`, as in MapLibre.
+   * `icon-offset` shifts it by pixels scaled with `icon-size`, as in MapLibre. `scale` is the
+   * `icon-size`: by default, that of the data.
    */
-  getIconPixelOffset(feature: FeatureLike): [number, number] {
+  getIconPixelOffset(
+    feature: FeatureLike,
+    scale = this.getIconScale(feature)
+  ): [number, number] {
     const icon = this.getIcon(feature);
     if (!icon) {
       return [0, 0];
     }
-    const scale = Number(this.evaluateStyleProperty('icon-size', feature) ?? 1);
     const width = (icon.entry.width / icon.entry.pixelRatio) * scale;
     const height = (icon.entry.height / icon.entry.pixelRatio) * scale;
     const [ax, ay] =
@@ -1579,16 +1610,19 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * Text pixel offset from `text-offset`, which is in ems of `text-size`, or from a non-zero
    * `text-radial-offset`, which MapLibre GL JS takes instead, in the direction of `text-anchor`.
    * A layer with variable anchors takes its offset from its anchor at placement, which MapLibre
-   * does only for point labels, so its line labels have none.
+   * does only for point labels, so its line labels have none. `size` is the text size: by default,
+   * that of the data.
    */
-  getLabelPixelOffset(feature: FeatureLike): [number, number] {
+  getLabelPixelOffset(
+    feature: FeatureLike,
+    size = this.getLabelSize(feature)
+  ): [number, number] {
     if (
       this.getStyleProperty('text-variable-anchor-offset') ||
       this.getStyleProperty('text-variable-anchor')
     ) {
       return [0, 0];
     }
-    const size = this.getLabelSize(feature);
     const radial = Number(this.evaluateStyleProperty('text-radial-offset', feature)) || 0;
     if (radial) {
       const anchor = String(this.evaluateStyleProperty('text-anchor', feature) ?? 'center');
@@ -1660,14 +1694,18 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       : String(this.evaluateStyleProperty('text-anchor', (row as any).__source?.object ?? row));
   }
 
-  /** A row's text pixel offset: its variable anchor's, or the feature's (`getLabelPixelOffset`). */
-  getRowPixelOffset(row: LabelRow): [number, number] {
-    const feature = (row as any).__source?.object ?? row;
+  /**
+   * A row's text pixel offset at a text size: its variable anchor's, or the feature's
+   * (`getLabelPixelOffset`).
+   */
+  getRowPixelOffset(
+    row: LabelRow,
+    size = this.getLabelSize((row as any).__source?.object ?? row)
+  ): [number, number] {
     const variable = this.getRowTextAnchor(row);
     if (!variable) {
-      return this.getLabelPixelOffset(feature);
+      return this.getLabelPixelOffset((row as any).__source?.object ?? row, size);
     }
-    const size = this.getLabelSize(feature);
     // MapLibre GL JS shifts the text by half its padded box (`calculateVariableLayoutShift`), so
     // `text-padding` moves the text away from the point too.
     const [ax, ay] = ANCHOR_FRACTIONS[variable.anchor] || ANCHOR_FRACTIONS.center;
@@ -1686,11 +1724,22 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
+   * The zoom that the values of a style property in the layer's data are for: the integer zoom for
+   * `text-size` and `icon-size` (see `getSymbolSize`), and the stepped zoom for the others.
+   */
+  getPropertyZoom(propertyName: string): number {
+    const zoom = this.props.zoom || 0;
+    return propertyName === 'text-size' || propertyName === 'icon-size'
+      ? Math.floor(zoom)
+      : getZoomBucket(zoom);
+  }
+
+  /**
    * Update trigger for accessors that read `propertyNames`: the properties' style values, plus the
-   * stepped zoom when any of them depends on zoom, and the global state bound to the style layer
-   * when any of them reads `["global-state", ...]` (see `bindStyleGlobalState`). A value edited in
-   * place, a new zoom step for a zoom-dependent value, or a new global state for a value that reads
-   * it, re-evaluates the accessor; other zoom changes do not.
+   * zoom of those that depend on zoom (see `getPropertyZoom`), and the global state bound to the
+   * style layer when any of them reads `["global-state", ...]` (see `bindStyleGlobalState`). A value
+   * edited in place, a new zoom for a zoom-dependent value, or a new global state for a value that
+   * reads it, re-evaluates the accessor; other zoom changes do not.
    */
   getStyleUpdateTrigger(...propertyNames: string[]): string {
     const {styleLayer} = this.props;
@@ -1698,12 +1747,18 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       const value = styleLayer?.layout?.[name] ?? styleLayer?.paint?.[name];
       return value === undefined ? '' : JSON.stringify(value);
     });
-    const properties = propertyNames.map(name => this.getStyleProperty(name));
-    const isZoomDependent = properties.some(property => property?.isZoomDependent);
-    const globalState = properties.some(property => property?.isGlobalStateDependent)
-      ? `global-${getBoundGlobalStateId(styleLayer)}|`
-      : '';
-    return `${globalState}${isZoomDependent ? getZoomBucket(this.props.zoom || 0) : ''}|${values.join('|')}`;
+    const zooms = new Set<number>();
+    let globalState = '';
+    for (const name of propertyNames) {
+      const property = this.getStyleProperty(name);
+      if (property?.isZoomDependent) {
+        zooms.add(this.getPropertyZoom(name));
+      }
+      if (property?.isGlobalStateDependent) {
+        globalState = `global-${getBoundGlobalStateId(styleLayer)}|`;
+      }
+    }
+    return `${globalState}${[...zooms].join()}|${values.join('|')}`;
   }
 
   /** Update triggers for the icon accessors (see `getStyleUpdateTrigger`). */
@@ -1717,6 +1772,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     return {
       getIcon: getTrigger('icon-image'),
       getSize: getTrigger('icon-image', 'icon-size'),
+      getSizeRange: getTrigger('icon-size'),
       getColor: getTrigger('icon-image', 'icon-color', 'icon-opacity'),
       getSdfIcon: getTrigger('icon-image', 'icon-size', 'icon-halo-width', 'icon-halo-blur'),
       getSdfIconHaloColor: getTrigger(
@@ -1872,6 +1928,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const textFit = this.getStyleProperty('text-field') ? this.getIconTextFit() : 'none';
     const fitted = textFit === 'none' ? null : this.getFittedIconParts(icons, textFit);
     const iconTranslate = this.getSymbolTranslateProps('icon');
+    const iconSize = this.getSymbolSizeProps('icon');
     // Sprite ids are arbitrary strings, so `${id}${idSuffix}` (and a copy's `-overlap`) can repeat
     // another sprite's id; a repeated id gets a number.
     const ids = new Set<string>();
@@ -1909,11 +1966,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             LABEL_PLACEMENT_EXTENSION,
             GLOBE_HORIZON_EXTENSION,
             ...angleExtensions,
-            ...this.getPerspectiveExtensions(),
+            ...iconSize.extensions,
             ...iconTranslate.extensions,
             // Only for sprites with SDF images among the rows: other icons draw without it.
             ...(hasSdfIcons ? [SDF_ICON_EXTENSION] : [])
           ],
+          ...iconSize.props,
           ...iconTranslate.props,
           ...this.getPlacementProps(1),
           getPosition: (d: LabelRow) => d.position,
@@ -2362,24 +2420,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * Extracts the visible label text for a decoded feature. Legacy `{token}` placeholders are
+   * Extracts the label text for a decoded feature. Legacy `{token}` placeholders are
    * resolved only in literal and zoom-function values, as in the style specification.
    * Applies `text-transform` and Arabic shaping, balanced `text-max-width` wrapping for point
    * labels, and the reordering of right-to-left text into the order it is drawn.
    */
   getLabel(feature: FeatureLike): string | undefined {
-    // A `text-size` of 0 hides the label.
-    if (!(this.getLabelSize(feature) > 0)) {
-      return undefined;
-    }
-    return this.getLabelText(feature);
-  }
-
-  /**
-   * The label text of a feature as `getLabel` returns it, whatever its `text-size` at the map's
-   * zoom. Labels along lines are placed at the tile's zoom, where the text may be visible.
-   */
-  getLabelText(feature: FeatureLike): string | undefined {
     // `updateState` discards these when the text's update trigger or the font changes. A label is
     // read about five times per update of its rows, so the text is not built again to find it.
     const labels = this.state?.labelText?.labels;
@@ -2493,26 +2539,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * Returns the font size for a decoded feature label.
+   * The font size that a feature's label has in the data (see `getSymbolSize`). A label also
+   * collides at this size (see `measureLabel`).
    */
   getLabelSize(feature: FeatureLike): number {
-    const size = this.evaluateStyleProperty('text-size', feature);
-    return Number(size ?? getStylePropertyDefault('text-size'));
-  }
-
-  /**
-   * The font size a label's collision box is laid out at, as MapLibre GL JS lays it out: `text-size`
-   * at the zoom after the tile's, the integer zoom (its `layoutTextSize`). Where `text-size`
-   * changes with zoom, the box is that size and not the one drawn: at z3.6, a size that grows with
-   * zoom collides at its z4 size.
-   */
-  getCollisionLabelSize(feature: FeatureLike): number {
-    const property = this.getStyleProperty('text-size');
-    if (!property?.isZoomDependent) {
-      return this.getLabelSize(feature);
-    }
-    const size = property.evaluate(Math.floor(this.props.zoom || 0) + 1, feature);
-    return Number(size ?? getStylePropertyDefault('text-size'));
+    return this.getSymbolSize('text').getDataSize(feature);
   }
 
   /**
@@ -2581,21 +2612,6 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     return {halo: null, table: createHaloTable(drawnHalos)};
   }
 
-  /**
-   * What the label text takes from `text-size`: a size of 0 hides the label (see `getLabel`). A size
-   * that depends on zoom but not on the feature re-evaluates the text only when it reaches or leaves
-   * 0, not at every zoom step, since the text and its wrapping do not depend on the size otherwise.
-   */
-  getLabelSizeTextTrigger(): string {
-    const size = this.getStyleProperty('text-size');
-    if (!size?.isZoomDependent || size.isFeatureDependent) {
-      return this.getStyleUpdateTrigger('text-size');
-    }
-    const value = size.evaluate(getZoomBucket(this.props.zoom || 0));
-    const isVisible = Number(value ?? getStylePropertyDefault('text-size')) > 0;
-    return `${JSON.stringify(this.props.styleLayer?.layout?.['text-size'])}|${isVisible}`;
-  }
-
   /** Update triggers for the text accessors (see `getStyleUpdateTrigger`). */
   getLabelUpdateTriggers(): Record<string, string> {
     const getTrigger = (...propertyNames: string[]) => this.getStyleUpdateTrigger(...propertyNames);
@@ -2613,8 +2629,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         'text-letter-spacing',
         'symbol-placement',
         'text-font'
-      )}|${this.getLabelSizeTextTrigger()}|${fontFamilyKey}`,
+      )}|${fontFamilyKey}`,
       getSize: getTrigger('text-size'),
+      getSizeRange: getTrigger('text-size'),
       getColor: getTrigger('text-color', 'text-opacity'),
       // A layer's slots move when it needs more of them.
       getPlacementSlot: String(this.state?.placementSlotBase ?? -1),
@@ -2679,8 +2696,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The width and height in pixels of a feature's label at its `text-size`: its widest line, with
-   * letter spacing between characters, by its lines at `text-line-height`.
+   * The width and height in pixels of a feature's label: its widest line, with letter spacing
+   * between characters, by its lines at `text-line-height`. As in MapLibre GL JS, it collides at its
+   * size at the next integer zoom (see `SymbolSize.getLayoutSize`): at z3.6, at its z4 size.
    */
   measureLabel(
     feature: FeatureLike,
@@ -2688,7 +2706,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     lineHeight: number
   ): [number, number] {
     const label = this.getLabel(feature) || '';
-    const size = this.getLabelSize(feature);
+    const size = this.getSymbolSize('text').getLayoutSize(feature);
     const spacing = this.getLetterSpacing(feature, label);
     const lines = label.split('\n');
     let textWidth = 0;
@@ -2714,7 +2732,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /**
    * A row's icon stretched to its text by `icon-text-fit` (see `fitIconToText`), at `icon-size` 1.
-   * As in MapLibre, the text box is the one laid out for collision: at the collision text size, with
+   * As in MapLibre, the text box is the one laid out for collision (see `measureLabel`), with
    * `text-anchor` and `text-offset`. `icon-anchor` is not read.
    */
   getFittedIcon(
@@ -2725,14 +2743,14 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     lineHeight: number
   ): FittedIcon {
     const feature = (row as any).__source?.object ?? row;
-    const size = this.getLabelSize(feature);
     const [w, h] = this.measureLabel(feature, measure, lineHeight);
     const [ax, ay] = ANCHOR_FRACTIONS[this.getRowAnchor(row)] || ANCHOR_FRACTIONS.center;
-    const [dx, dy] = this.getRowPixelOffset(row);
-    const linePlacement = isLinePlacement(this.getSymbolPlacement());
-    const scale = linePlacement || !(size > 0) ? 1 : this.getCollisionLabelSize(feature) / size;
-    const left = (-(ax + 0.5) * w + dx) * scale;
-    const top = (-(ay + 0.5) * h + dy) * scale;
+    const [dx, dy] = this.getRowPixelOffset(
+      row,
+      this.getSymbolSize('text').getLayoutSize(feature)
+    );
+    const left = -(ax + 0.5) * w + dx;
+    const top = -(ay + 0.5) * h + dy;
     const padding = ((this.getStyleProperty('icon-text-fit-padding')?.evaluate(
       getZoomBucket(this.props.zoom || 0)
     ) as number[] | undefined) ?? (getStylePropertyDefault('icon-text-fit-padding') as number[])).map(
@@ -2743,7 +2761,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     ];
     return fitIconToText(
       icon.entry,
-      {left, top, right: left + w * scale, bottom: top + h * scale},
+      {left, top, right: left + w, bottom: top + h},
       textFit,
       padding,
       offset
@@ -2788,7 +2806,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         return null;
       }
       const feature = (row as any).__source?.object ?? row;
-      const iconSize = Number(this.evaluateStyleProperty('icon-size', feature) ?? 1);
+      const iconSize = this.getIconScale(feature);
       const fitted = this.getFittedIcon(row, icon, textFit, measure, lineHeight);
       const quads = getIconQuads(icon.entry, fitted);
       const stretchable = isStretchableIcon(icon.entry);
@@ -2987,7 +3005,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       Number(this.getStyleProperty(name)?.evaluate(at, feature) ?? getStylePropertyDefault(name));
     const maxTextSize = evaluate('text-size', 18);
     const textSize = maxTextSize > 0 ? maxTextSize : evaluate('text-size');
-    const text = this.getLabelText(feature);
+    const text = this.getLabel(feature);
     // Icons are known once the sprites have loaded; the anchors are recomputed then.
     const icon = this.props.spriteAtlases?.length ? this.getIcon(feature) : null;
     // One feature may spend at most the single-feature default, and never more than the tile has.
@@ -2995,12 +3013,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const start = featureBudget.steps;
     // Measuring the text costs a step per character.
     featureBudget.steps -= text?.length || 0;
+    const isTextMeasured = Boolean(text) && featureBudget.steps > 0;
     // As MapLibre's shaping, the letter spacing follows every character but the last. MapLibre
     // lays symbols out at the tile's zoom, so the spacing is the one at the placement zoom, not
     // at the map's.
     const letterSpacing = text && canUseLetterSpacing(text) ? evaluate('text-letter-spacing') : 0;
     const textLength =
-      text && featureBudget.steps > 0
+      text && isTextMeasured
         ? (context.measureText(text) +
             (Array.from(text).length - 1) * (Number.isFinite(letterSpacing) ? letterSpacing : 0)) *
           textSize
@@ -3027,8 +3046,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       // As MapLibre's `getShapedLabelLength`.
       labelLength: Math.max(textLength, iconLength)
     };
-    // A feature without text and icon has no symbol. At a `text-size` of 0, an icon has one.
-    const hasSymbol = Boolean(icon) || textLength > 0;
+    // A feature without text and icon has no symbol. As in MapLibre, a `text-size` of 0 has one.
+    const hasSymbol = Boolean(icon) || isTextMeasured;
     // `tileSize` is the tile's size at the placement zoom, so the world is `2 ** tileZoom` tiles
     // across: globe coordinates, `[0, 1]` across the world, take the overzoom factor only once.
     const scale = geographic ? tileSize * 2 ** tileZoom : tileSize;
@@ -3147,7 +3166,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const featureLines = features.map(getLabelLines);
     const firstLines = features.map((feature, index) => {
       const [line] = featureLines[index];
-      return line ? {text: this.getLabelText(feature), line} : {text: null, line: []};
+      return line ? {text: this.getLabel(feature), line} : {text: null, line: []};
     });
     return mergeLines(firstLines).map((line, index) => {
       if (!line) {
@@ -3604,7 +3623,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return null;
     }
     const zoom = this.getRowGlyphZoom(row, viewport);
-    const key = `${zoom}|${styleKey}`;
+    // The depth of the anchor does not change the size at which the style draws the text.
+    const sizeZoom = this.getGlyphZoom(viewport);
+    const key = `${zoom}|${this.getStyleProperty('text-size')?.isZoomDependent ? sizeZoom : ''}|${styleKey}`;
     if (!this.state.lineGlyphs) {
       this.state.lineGlyphs = new Map();
     }
@@ -3629,7 +3650,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       entry = {
         key,
         placements:
-          text && !text.includes('\n') ? this.placeRowGlyphs(row, line, feature, text, zoom) : null
+          text && !text.includes('\n')
+            ? this.placeRowGlyphs(row, line, feature, text, zoom, sizeZoom)
+            : null
       };
       cache.set(row, entry);
     }
@@ -3649,19 +3672,22 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * `row`'s glyphs placed along its line at `zoom` (see `getLineGlyphs`): unturned, and turned to
-   * read the other way when `text-keep-upright` may turn the label (null otherwise).
+   * `row`'s glyphs placed along its line at `zoom` (see `getLineGlyphs`), with the text at its size
+   * at `sizeZoom`: unturned, and turned to read the other way when `text-keep-upright` may turn the
+   * label (null otherwise).
    */
   placeRowGlyphs(
     row: LabelRow,
     line: RowLine,
     feature: FeatureLike,
     text: string,
-    zoom: number
+    zoom: number,
+    sizeZoom: number
   ): RowGlyphPlacements {
     const characters = Array.from(text);
     const count = characters.length;
-    const size = this.getLabelSize(feature);
+    const symbolSize = this.getSymbolSize('text');
+    const size = symbolSize.getDataSize(feature) * symbolSize.getScale(feature, sizeZoom);
     const spacing = this.getLetterSpacing(feature, text) * size;
     const measure = this.getCharacterMeasurer();
     // Advance centres from the anchor, as MapLibre's shaping places them: `text-anchor` across the
@@ -3677,7 +3703,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       offsets[i] = x + widths[i] / 2;
       x += widths[i] + spacing;
     }
-    const [lineOffsetX, lineOffsetY] = this.getLabelPixelOffset(feature);
+    const [lineOffsetX, lineOffsetY] = this.getLabelPixelOffset(feature, size);
     const options = {offsets, lineOffsetX, lineOffsetY, scale: 2 ** (zoom - line.zoom)};
     const hidden: RowLineGlyphs = {glyphs: new Float32Array(count * 4), path: null};
     for (let i = 0; i < count; i++) {
@@ -3716,19 +3742,31 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The extension that sizes this layer's text and icons by the depth of their anchor, for symbols
-   * sized in pixels. MapLibre GL JS draws the symbols of a style layer that sets `icon-offset` at
-   * their own size at every depth.
+   * The extension and props that draw the text or the icons at their size at the zoom of the view
+   * (see `getSymbolSize`) and, for symbols sized in pixels, at the depth of their anchor. MapLibre
+   * GL JS draws the symbols of a style layer that sets `icon-offset` at their own size at every depth.
    */
-  getPerspectiveExtensions(): SymbolPerspectiveExtension[] {
-    if (this.props.labelSizeUnits !== 'pixels') {
-      return [];
-    }
-    return [
-      this.getStyleProperty('icon-offset')
-        ? SYMBOL_PERSPECTIVE_EXTENSIONS.constant
-        : SYMBOL_PERSPECTIVE_EXTENSIONS.damped
-    ];
+  getSymbolSizeProps(part: 'text' | 'icon'): {
+    extensions: SymbolPerspectiveExtension[];
+    props: SymbolPerspectiveExtensionProps<LabelRow>;
+  } {
+    const {damped, constant, none} = SYMBOL_PERSPECTIVE_EXTENSIONS;
+    const symbolSize = this.getSymbolSize(part);
+    return {
+      extensions: [
+        this.props.labelSizeUnits !== 'pixels'
+          ? none
+          : this.getStyleProperty('icon-offset')
+            ? constant
+            : damped
+      ],
+      props: {
+        symbolSize,
+        getSizeRange: symbolSize.hasFeatureRanges
+          ? (this.getSubLayerAccessor((feature: FeatureLike) => symbolSize.getRange(feature)) as any)
+          : [1, 1]
+      }
+    };
   }
 
   /**
@@ -4470,7 +4508,6 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const icons = hasIconData ? this.getRowIcons() : null;
     const measure = this.getCharacterMeasurer();
     const lineHeight = this.getLineHeight();
-    const linePlacement = isLinePlacement(this.getSymbolPlacement());
     const textFit = hasIconData && hasTextData ? this.getIconTextFit() : 'none';
     const textBoxes = new Float64Array(count * 4).fill(Number.NaN);
     const textOffsets = new Float64Array(count * 2);
@@ -4487,6 +4524,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const sortKey = this.getStyleProperty('symbol-sort-key');
     const keys = sortKey ? new Float64Array(count) : null;
     const textPadding = this.getTextPadding();
+    const textSize = this.getSymbolSize('text');
+    const iconSize = this.getSymbolSize('icon');
     const getTextRotate = this.getTextRotateAngle();
     for (let i = 0; i < count; i++) {
       const row = labelData[i];
@@ -4503,22 +4542,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         continue;
       }
       if (rowsWithText?.[rowIndex]) {
-        const size = this.getLabelSize(feature);
         const [w, h] = this.measureLabel(feature, measure, lineHeight);
         const [ax, ay] = ANCHOR_FRACTIONS[this.getRowAnchor(row)] || ANCHOR_FRACTIONS.center;
-        const [dx, dy] = this.getRowPixelOffset(row);
-        // A point label's box, offset included, is laid out at its collision size; text along a
-        // line collides by circles along the text as drawn.
-        const scale = linePlacement || !(size > 0) ? 1 : this.getCollisionLabelSize(feature) / size;
-        // Variable anchors include a shift by the padded box. Padding stays in pixels when the
-        // text and its em offsets are scaled to the collision size.
-        const padding = this.getRowTextAnchor(row) ? 2 * textPadding : 0;
-        const box = [
-          (-(ax + 0.5) * w + dx + ax * padding) * scale - ax * padding,
-          (-(ay + 0.5) * h + dy + ay * padding) * scale - ay * padding,
-          w * scale,
-          h * scale
-        ];
+        const [dx, dy] = this.getRowPixelOffset(row, textSize.getLayoutSize(feature));
+        const box = [-(ax + 0.5) * w + dx, -(ay + 0.5) * h + dy, w, h];
         const angle = getTextRotate ? getTextRotate(row) : 0;
         if (angle) {
           // As in MapLibre, turned text collides with the box around its turned, padded box.
@@ -4539,7 +4566,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         iconBoxes.copyWithin(i * 4, sourceRow * 4, sourceRow * 4 + 4);
       } else if (resolved) {
         iconBoxRows?.set(resolved.entry, i);
-        const scale = Number(this.evaluateStyleProperty('icon-size', feature) ?? 1);
+        const scale = iconSize.getLayoutSize(feature);
         const padding = (
           (this.evaluateStyleProperty('icon-padding', feature) as number[] | undefined) ??
           (getStylePropertyDefault('icon-padding') as number[])
@@ -4553,7 +4580,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         } else {
           const w = (resolved.entry.width / resolved.entry.pixelRatio) * scale;
           const h = (resolved.entry.height / resolved.entry.pixelRatio) * scale;
-          const [ox, oy] = this.getIconPixelOffset(feature);
+          const [ox, oy] = this.getIconPixelOffset(feature, scale);
           const [top, right, bottom, left] = padding;
           iconBoxes.set(
             [ox - w / 2 - left, oy - h / 2 - top, ox + w / 2 + right, oy + h / 2 + bottom],
@@ -4648,6 +4675,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const curves = textInMapPlane && this.shouldCurveLineText(viewport);
     const bearingStep = curves ? this.getBearingStep(viewport) : 0;
     const styleKey = curves ? this.getLineGlyphStyleKey() : '';
+    const styleZoom = getStyleZoom(viewport);
     const spritesLoading = rules.hasIconData && this.props.spriteAtlases === null;
     // Line billboards collide along the direction the shader draws them on screen.
     const textBillboardTurn = this.getLineAngleExtensions(Boolean(lineProps.getAngle), 'text-keep-upright')[0];
@@ -4678,7 +4706,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // taken there from the map plane (see `getPointTextAlignment`).
     let pointTextTurn = 0;
     let pointTextPlane: number[] | null = null;
-    // The padded text box of row `j` at the grid point `x, y`, around the text as drawn. As in
+    // The padded text box of row `j` at the grid point `x, y`, at the depth of the text. As in
     // MapLibre GL JS, the padding changes with the text.
     const getTextBox = (j: number, x: number, y: number, scale: number): PlacementShape => {
       const x1 = textBoxes[j * 4];
@@ -4813,25 +4841,29 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           }
           const ux = Math.cos(angle);
           const uy = -Math.sin(angle);
+          // As for curved text, the circles have the height of the text in the data, and they follow
+          // the text as drawn.
+          const feature = (row as any).__source?.object ?? row;
+          const drawnScale = textScale * this.getSymbolSize('text').getScale(feature, styleZoom);
           const radius = (h / 2) * textScale + textPadding;
-          const textWidth = w * textScale;
+          const textWidth = w * drawnScale;
           // The text turns with its upright angle, and its offset with the line (see
           // `withLineDirection`), as drawn.
           const dx = textOffsets[i * 2];
           const dy = textOffsets[i * 2 + 1];
           // The offset follows the line's direction, even if the text is turned upright.
           const [ex, ey] = rotatePixelOffset(
-            [dx * textScale, dy * textScale],
+            [dx * drawnScale, dy * drawnScale],
             textBillboardTurn
               ? (toBillboardAngle(((row.angle ?? 0) * Math.PI) / 180, false) * 180) / Math.PI
               : (row.angle ?? 0)
           );
-          const cx = (x1 + w / 2 - dx) * textScale;
-          const cy = (y1 + h / 2 - dy) * textScale;
+          const cx = (x1 + w / 2 - dx) * drawnScale;
+          const cy = (y1 + h / 2 - dy) * drawnScale;
           // A label without height has a single circle.
           const n =
             radius > 0
-              ? Math.max(1, Math.ceil(Math.max(0, textWidth - 2 * radius) / (radius * 2.5)) + 1)
+              ? Math.ceil(Math.max(0, textWidth - 2 * radius) / getCircleSpacing(radius)) + 1
               : 1;
           const circles: number[] = [];
           for (let k = 0; k < n; k++) {
@@ -5060,6 +5092,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         const lineGlyphs = this.getLineGlyphProps();
         updateTriggers.getLineGlyphs = lineGlyphs.trigger;
         const textTranslate = this.getSymbolTranslateProps('text');
+        const textSize = this.getSymbolSizeProps('text');
         const textProps = {
           data: this.getRows(),
           extensions: [
@@ -5070,9 +5103,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             ...(haloTable ? [LABEL_HALO_EXTENSION] : []),
             ...this.getLineAngleExtensions('getAngle' in lineLabelProps, 'text-keep-upright'),
             ...pointText.extensions,
-            ...this.getPerspectiveExtensions(),
+            ...textSize.extensions,
             ...textTranslate.extensions
           ],
+          ...textSize.props,
           ...textTranslate.props,
           ...this.getPlacementProps(0),
           parameters: LABEL_PARAMETERS,
@@ -5120,7 +5154,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           getLetterSpacing: this.getStyleProperty('text-letter-spacing')
             ? forGroupRows(
                 (feature: FeatureLike) =>
-                  this.getLetterSpacing(feature, this.getLabelText(feature) || ''),
+                  this.getLetterSpacing(feature, this.getLabel(feature) || ''),
                 0
               )
             : 0,
