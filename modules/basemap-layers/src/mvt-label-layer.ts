@@ -62,12 +62,13 @@ import {
   SymbolTranslateExtension
 } from './fill-style-extensions';
 import type {FillTranslateExtensionProps} from './fill-style-extensions';
+import {GlobeLineAngleExtension} from './globe-line-angle-extension';
 import {
-  FirstPersonLabelSizeExtension,
-  GlobeLineAngleExtension,
-  getFirstPersonLabelPerspective,
-  getFirstPersonLabelReferenceDepth
-} from './globe-line-angle-extension';
+  getPlanePerspective,
+  getScreenPerspective,
+  getSymbolReferenceDepth,
+  SymbolPerspectiveExtension
+} from './symbol-perspective-extension';
 import {isGeographicFirstPersonViewport} from './projected-background-layer';
 import {getVerticesInTile} from './projected-tile-data';
 import {setFeatureOrigin} from './tile-geometry';
@@ -655,6 +656,9 @@ type PlacementGeometry = {
   commons?: {kind: string; positions: Float64Array};
 };
 
+/** MapLibre GL JS's `perspectiveRatioCutoff`: symbols drawn smaller than this are not placed. */
+const PERSPECTIVE_CUTOFF = 0.6;
+
 /** A tile's place in MapLibre's placement order: deeper tiles first, then by x, then y. */
 function compareTiles(a: any, b: any): number {
   const ia = a?.index;
@@ -677,7 +681,12 @@ const MERCATOR_TEXT_ANGLE_EXTENSIONS = {
   free: new GlobeLineAngleExtension({keepUpright: false, mercator: true}),
   upright: new GlobeLineAngleExtension({keepUpright: true, keepOffsetSide: true, mercator: true})
 };
-const FIRST_PERSON_LABEL_SIZE_EXTENSION = new FirstPersonLabelSizeExtension();
+
+/** Size symbols by the depth of their anchor (see `getPerspectiveExtensions`). */
+const SYMBOL_PERSPECTIVE_EXTENSIONS = {
+  damped: new SymbolPerspectiveExtension(),
+  constant: new SymbolPerspectiveExtension({isConstant: true})
+};
 
 /** One quad of an icon stretched by `icon-text-fit`, as a `StretchIconLayer` draws it. */
 type FittedIconPart = {
@@ -965,6 +974,14 @@ export function getOutlineWidth(
  * between steps, the line is scaled by less than 0.6% under its text.
  */
 const LINE_GLYPH_ZOOM_STEPS = 128;
+
+/**
+ * On a pitched map, the distances between glyphs along a line also depend on the depth of the
+ * label's anchor. Its glyphs are placed again when they change by a step of
+ * `1 / LINE_GLYPH_DEPTH_STEPS` zoom levels: between steps, the line is scaled by at most 2.2%
+ * under its text.
+ */
+const LINE_GLYPH_DEPTH_STEPS = 16;
 
 /**
  * A row's glyphs along its line: `dx, dy, angle, mode` per character (see `LineGlyphPlacement`),
@@ -1846,7 +1863,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * data cannot.
    */
   renderIconLayers(icons: (ResolvedSpriteIcon | null)[] = this.getRowIcons()): any[] {
-    const {iconLoadOptions, billboard, labelSizeUnits, spriteAtlases} = this.props;
+    const {iconLoadOptions, billboard, spriteAtlases} = this.props;
     const labelRows = this.getRows();
     const atlases = new Set<SpriteAtlas>();
     for (const icon of icons) {
@@ -1860,10 +1877,6 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     }
     const groups = this.getSymbolPartGroups('icon', () => this.getRowsWithText());
     const {props: angleProps, getAngle, extensions: angleExtensions} = this.getIconAngleProps();
-    const scaleBillboard =
-      labelSizeUnits === 'pixels' &&
-      (angleProps.billboard ?? billboard) &&
-      isGeographicFirstPersonViewport(this.context?.viewport);
     const textFit = this.getStyleProperty('text-field') ? this.getIconTextFit() : 'none';
     const fitted = textFit === 'none' ? null : this.getFittedIconParts(icons, textFit);
     const iconTranslate = this.getSymbolTranslateProps('icon');
@@ -1904,7 +1917,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             LABEL_PLACEMENT_EXTENSION,
             GLOBE_HORIZON_EXTENSION,
             ...angleExtensions,
-            ...(scaleBillboard ? [FIRST_PERSON_LABEL_SIZE_EXTENSION] : []),
+            ...this.getPerspectiveExtensions(),
             ...iconTranslate.extensions,
             // Only for sprites with SDF images among the rows: other icons draw without it.
             ...(hasSdfIcons ? [SDF_ICON_EXTENSION] : [])
@@ -3742,6 +3755,40 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
+   * The zoom the glyphs of `row` are placed along its line at: `getGlyphZoom`, and in a pitched map
+   * view a step for the depth of its anchor. As in MapLibre GL JS, text far from the camera takes
+   * more of its line, and text near it less, as at a zoom moved by the logarithm of
+   * `getScreenPerspective`. The shader draws the exact distances (see `SYMBOL_LINE_SCALE`).
+   */
+  getRowGlyphZoom(row: LabelRow, viewport: any = this.context?.viewport): number {
+    const zoom = this.getGlyphZoom(viewport);
+    const referenceDepth = isGeographicFirstPersonViewport(viewport)
+      ? 0
+      : getSymbolReferenceDepth(viewport);
+    if (!(referenceDepth > 0)) {
+      return zoom;
+    }
+    const m = viewport.pixelProjectionMatrix as number[];
+    const [x, y, z] = this.projectPosition(row.position, {viewport, autoOffset: false});
+    const perspective = getScreenPerspective(
+      referenceDepth,
+      m[3] * x + m[7] * y + m[11] * z + m[15]
+    );
+    return zoom + Math.round(Math.log2(perspective) * LINE_GLYPH_DEPTH_STEPS) / LINE_GLYPH_DEPTH_STEPS;
+  }
+
+  /**
+   * What the depths of the anchors, against that of the center, depend on in `viewport`. It is the
+   * same for every view of a map without pitch at a zoom.
+   */
+  getGlyphDepthKey(viewport: any): string {
+    const m = viewport?.pixelProjectionMatrix;
+    return m && !isGeographicFirstPersonViewport(viewport)
+      ? [m[3], m[7], m[11], m[15], getSymbolReferenceDepth(viewport)].join()
+      : '';
+  }
+
+  /**
    * The style inputs of glyphs along lines, besides the row's text and line: the style values,
    * and the revision of the label font's advances (`getCharacterWidthsRevision`).
    */
@@ -3796,7 +3843,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           `${styleTrigger}|${widthsRevision()}`
         )?.glyphs ?? null,
       getLineGlyphKey: viewport =>
-        `${this.getGlyphZoom(viewport)}|${this.getBearingStep(viewport)}|${widthsRevision()}`,
+        `${this.getGlyphZoom(viewport)}|${this.getBearingStep(viewport)}|${widthsRevision()}|${this.getGlyphDepthKey(viewport)}`,
       trigger: styleTrigger
     };
   }
@@ -3821,7 +3868,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (!line) {
       return null;
     }
-    const zoom = this.getGlyphZoom(viewport);
+    const zoom = this.getRowGlyphZoom(row, viewport);
     const key = `${zoom}|${styleKey}`;
     if (!this.state.lineGlyphs) {
       this.state.lineGlyphs = new Map();
@@ -3948,6 +3995,22 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       unturned: toRow(layout),
       turned: keepUpright ? toRow(turned) : null
     };
+  }
+
+  /**
+   * The extension that sizes this layer's text and icons by the depth of their anchor, for symbols
+   * sized in pixels. MapLibre GL JS draws the symbols of a style layer that sets `icon-offset` at
+   * their own size at every depth.
+   */
+  getPerspectiveExtensions(): SymbolPerspectiveExtension[] {
+    if (this.props.labelSizeUnits !== 'pixels') {
+      return [];
+    }
+    return [
+      this.getStyleProperty('icon-offset')
+        ? SYMBOL_PERSPECTIVE_EXTENSIONS.constant
+        : SYMBOL_PERSPECTIVE_EXTENSIONS.damped
+    ];
   }
 
   /**
@@ -4846,15 +4909,15 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const pointText = linePlacement ? 'billboard' : this.getPointTextAlignment(viewport);
     const pointTextToScreen = !isGlobe && pointText !== 'billboard';
     const iconInMapPlane = !isGlobe && iconAngleProps?.props.billboard === false;
-    const scaleBillboards = firstPerson && this.props.labelSizeUnits === 'pixels';
-    const scaleText =
-      scaleBillboards &&
-      pointText !== 'map-plane' &&
-      (lineProps.billboard ?? this.props.billboard);
-    const scaleIcon = scaleBillboards && iconAngleProps &&
-      (iconAngleProps.props.billboard ?? this.props.billboard);
+    // Symbols sized in pixels change their size with the depth of their anchor (see
+    // `SymbolPerspectiveExtension`). In a first-person view, only those that face the viewer do.
     const referenceDepth =
-      (scaleText || scaleIcon) && firstPerson ? getFirstPersonLabelReferenceDepth(viewport) : 0;
+      this.props.labelSizeUnits === 'pixels' ? getSymbolReferenceDepth(viewport) : 0;
+    const isTextFlat =
+      pointText === 'map-plane' || !(lineProps.billboard ?? this.props.billboard);
+    const isIconFlat = !(iconAngleProps?.props.billboard ?? this.props.billboard);
+    const textReferenceDepth = firstPerson && isTextFlat ? 0 : referenceDepth;
+    const iconReferenceDepth = firstPerson && isIconFlat ? 0 : referenceDepth;
     const toScreen = [1, 0, 0, 1];
     // Glyphs placed along lines, as drawn (see `getLineGlyphProps`).
     const curves = textInMapPlane && this.shouldCurveLineText(viewport);
@@ -4888,16 +4951,17 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // taken there from the map plane (see `getPointTextAlignment`).
     let pointTextTurn = 0;
     let pointTextPlane: number[] | null = null;
-    // The padded text box of row `j` at the grid point `x, y`, around the text as drawn.
+    // The padded text box of row `j` at the grid point `x, y`, around the text as drawn. As in
+    // MapLibre GL JS, the padding changes with the text.
     const getTextBox = (j: number, x: number, y: number, scale: number): PlacementShape => {
       const x1 = textBoxes[j * 4];
       const y1 = textBoxes[j * 4 + 1];
       const [bx1, by1, bx2, by2] = getTurnedBounds(
         [
-          x1 * scale - textPadding,
-          y1 * scale - textPadding,
-          (x1 + textBoxes[j * 4 + 2]) * scale + textPadding,
-          (y1 + textBoxes[j * 4 + 3]) * scale + textPadding
+          (x1 - textPadding) * scale,
+          (y1 - textPadding) * scale,
+          (x1 + textBoxes[j * 4 + 2] + textPadding) * scale,
+          (y1 + textBoxes[j * 4 + 3] + textPadding) * scale
         ],
         pointTextTurn,
         pointTextPlane
@@ -4911,7 +4975,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       let occluded = false;
       let common: number[] | null = null;
       let anchorDepth = 0;
-      if (commons || firstPerson) {
+      if (commons || firstPerson || referenceDepth > 0) {
         common = commons
           ? [commons[i * 3], commons[i * 3 + 1], commons[i * 3 + 2]]
           : this.projectPosition(row.position, {viewport, autoOffset: false});
@@ -4966,8 +5030,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           : getMercatorDrawnAngle(toScreen, 0, false);
         pointTextTurn = (radians * 180) / Math.PI;
       }
-      const perspective = getFirstPersonLabelPerspective(referenceDepth, anchorDepth);
-      const textScale = scaleText ? perspective : 1;
+      const textPerspective = getScreenPerspective(textReferenceDepth, anchorDepth);
+      const textScale =
+        pointText === 'map-plane' || textInMapPlane
+          ? getPlanePerspective(textReferenceDepth, anchorDepth)
+          : textPerspective;
+      // MapLibre GL JS places no symbol near the horizon. Those that may overlap are still drawn.
+      const isTooFar =
+        referenceDepth > 0 &&
+        !firstPerson &&
+        !(anchorDepth > 0 && getScreenPerspective(referenceDepth, anchorDepth) >= PERSPECTIVE_CUTOFF);
       let text: PlacementShape | null = null;
       let textAnchors: PlacementSymbol['textAnchors'];
       const w = textBoxes[t + 2];
@@ -4977,24 +5049,32 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         const h = textBoxes[t + 3];
         // As MapLibre's `CollisionFeature`: the circles of small text along a line are at least 10 of
         // 24 parts of the text size across, before the padding.
-        const getCircleHeight = () =>
-          h > 0
+        const circleHeight =
+          h > 0 && (curves || lineProps.getAngle)
             ? Math.max(h, (10 / 24) * this.getLabelSize((row as any).__source?.object ?? row))
             : h;
-        const curved = curves ? this.getLineGlyphs(row, viewport, bearingStep, styleKey) : null;
-        if (curved && common) {
+        const curved =
+          curves && !isTooFar ? this.getLineGlyphs(row, viewport, bearingStep, styleKey) : null;
+        // As in MapLibre GL JS, the view does not foreshorten the circles of text along a line.
+        const [ax, ay, bx, by] = textInMapPlane ? toScreen : [1, 0, 0, 1];
+        const circleRadius =
+          textReferenceDepth > 0
+            ? (circleHeight / 2) * textPerspective + textPadding
+            : (circleHeight / 2 + textPadding) * Math.sqrt(Math.abs(ax * by - ay * bx));
+        if (isTooFar) {
+          text = {circles: []};
+        } else if (curved && common) {
           // Circles along the line under the text, as MapLibre's: the path from its first glyph to
           // its last, taken to the screen vertex by vertex. As in MapLibre, they follow the line,
           // moved by `text-offset` only, whatever the `text-anchor`. Text that does not fit on the
           // line unturned has none, and is not drawn (see `LineGlyphPlacement`); text that fits
           // only unturned but must turn has its unturned circles, and is not drawn.
-          const [ax, ay, bx, by] = toScreen;
-          const screenRadius = (getCircleHeight() / 2 + textPadding) * Math.sqrt(Math.abs(ax * by - ay * bx));
           const {path} = curved;
           if (!path) {
             text = {circles: []};
           } else {
-            const step = 1 / (viewport.scale || 1);
+            // The path is in pixels at the zoom of `getRowGlyphZoom`.
+            const step = 1 / ((viewport.scale || 1) * textPerspective);
             const screenPath: number[] = [];
             for (let k = 0; k < path.length; k += 2) {
               const cx = common[0] + path[k] * step;
@@ -5007,7 +5087,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
               );
             }
             LINE_GLYPH_STATS.placementPaths++;
-            text = {circles: getPathCircles(screenPath, screenRadius)};
+            text = {circles: getPathCircles(screenPath, circleRadius)};
           }
         } else if (lineProps.getAngle) {
           // Circles along the turned label, as MapLibre's collision circles along a line, taken
@@ -5022,7 +5102,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           }
           const ux = Math.cos(angle);
           const uy = -Math.sin(angle);
-          const radius = (getCircleHeight() / 2) * textScale + textPadding;
+          const radius = (circleHeight / 2) * textScale + textPadding;
           const textWidth = w * textScale;
           // The text turns with its upright angle, and its offset with the line (see
           // `withLineDirection`), as drawn.
@@ -5042,15 +5122,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             radius > 0
               ? Math.max(1, Math.ceil(Math.max(0, textWidth - 2 * radius) / (radius * 2.5)) + 1)
               : 1;
-          const [ax, ay, bx, by] = textInMapPlane ? toScreen : [1, 0, 0, 1];
-          const screenRadius = radius * Math.sqrt(Math.abs(ax * by - ay * bx));
           const circles: number[] = [];
           for (let k = 0; k < n; k++) {
             const along = n === 1 ? 0 : -textWidth / 2 + radius + ((textWidth - 2 * radius) * k) / (n - 1);
             const ox = cx + along;
             const mx = ox * ux - cy * uy + ex;
             const my = ox * uy + cy * ux + ey;
-            circles.push(x + mx * ax + my * bx, y + mx * ay + my * by, screenRadius);
+            circles.push(x + mx * ax + my * bx, y + mx * ay + my * by, circleRadius);
           }
           text = {circles};
         } else {
@@ -5082,8 +5160,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         }
       }
       let icon: PlacementShape | null = null;
-      if (!Number.isNaN(iconBoxes[t])) {
-        const iconScale = scaleIcon ? perspective : 1;
+      if (isTooFar && !Number.isNaN(iconBoxes[t])) {
+        icon = {circles: []};
+      } else if (!Number.isNaN(iconBoxes[t])) {
+        const iconScale = iconInMapPlane
+          ? getPlanePerspective(iconReferenceDepth, anchorDepth)
+          : getScreenPerspective(iconReferenceDepth, anchorDepth);
         let iconAngle = getIconAngle ? getIconAngle(row) : 0;
         if (iconGlobeTurn) {
           iconAngle =
@@ -5203,8 +5285,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   renderLayers(): any {
     const {config, labelSizeUnits, billboard, renderGeometry} = this.props;
     const layers: any[] = [];
-    const firstPerson = isGeographicFirstPersonViewport(this.context?.viewport);
-    this.state.firstPersonText = firstPerson;
+    this.state.firstPersonText = isGeographicFirstPersonViewport(this.context?.viewport);
 
     if (renderGeometry) {
       layers.push(
@@ -5268,11 +5349,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             TEXT_HALO_BLUR_EXTENSION,
             ...this.getLineAngleExtensions('getAngle' in lineLabelProps, 'text-keep-upright'),
             ...pointText.extensions,
-            ...(firstPerson &&
-            labelSizeUnits === 'pixels' &&
-            (lineLabelProps.billboard ?? pointText.props.billboard ?? billboard)
-              ? [FIRST_PERSON_LABEL_SIZE_EXTENSION]
-              : []),
+            ...this.getPerspectiveExtensions(),
             ...textTranslate.extensions
           ],
           ...textTranslate.props,

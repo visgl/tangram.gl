@@ -222,7 +222,8 @@ describe('text-translate and icon-translate', () => {
       };
       const expected = getTextBox([0, 0], getMovedAnchor(zoom, [60, 0]));
       getTextBox([60, 0], [0, 0]).forEach((value, index) => {
-        expect(value).toBeCloseTo(expected[index], 2);
+        // The text has the size of its place before the translation.
+        expect(value).toBeCloseTo(expected[index], 0);
       });
     });
 

@@ -9,12 +9,14 @@
 /**
  * Counts the work of placing glyphs along lines while the view moves, frame by frame, over a
  * reference scene: rows whose glyphs are placed again, collision paths projected, and glyph
- * attribute refreshes, rows filled and bytes written. No timing is measured; the counts are written
+ * attribute uploads, rows changed and bytes written. No timing is measured; the counts are written
  * to `__output__/line-glyph-work.json` for benchmarks run elsewhere.
  *
- * At a fixed zoom, neither an orbit nor a tilt places glyphs again: an orbit refreshes the glyph
- * attribute when the bearing crosses a keep-upright step, to turn labels upright, and when a new
- * label placement shows labels that it hid at that step.
+ * At a fixed zoom, a turn of a map without pitch places no glyphs again: it writes the glyphs of the
+ * labels that turn upright when the bearing crosses a keep-upright step, and of the labels that a
+ * new placement shows. On a pitched map, the distances between the glyphs also depend on the
+ * distance of the label from the camera: an orbit and a tilt place the glyphs of the few labels
+ * again whose distance crosses a step. MapLibre GL JS places those of every label at every frame.
  */
 
 import '@fontsource/montserrat/latin-400.css';
@@ -89,7 +91,7 @@ async function countWork(deck: Deck<any>, views: ViewState[]): Promise<FrameWork
 
 const scene = DEFAULT_SCENES.find(({id}) => id === 'paris-carto-positron-z14.2')!;
 
-test('counts the work of glyphs along lines in an orbit, a tilt and a zoom', async () => {
+test('counts the work of glyphs along lines in a turn, an orbit, a tilt and a zoom', async () => {
   const style = await loadReferenceStyle(scene.style);
   const work: Record<string, FrameWork[]> = {};
   const base = {longitude: scene.center[0], latitude: scene.center[1], zoom: scene.zoom};
@@ -106,6 +108,10 @@ test('counts the work of glyphs along lines in an orbit, a tilt and a zoom', asy
           // Settles the controlled view first.
           await drawFrame(deck, {...base, pitch: 0, bearing: 0});
           await drawFrame(deck, {...base, pitch: 0, bearing: 0});
+          work.turn = await countWork(
+            deck,
+            Array.from({length: 60}, (_, i) => ({...base, pitch: 0, bearing: (i + 1) * 3}))
+          );
           work.orbit = await countWork(
             deck,
             Array.from({length: 60}, (_, i) => ({...base, pitch: 40, bearing: (i + 1) * 3}))
@@ -138,24 +144,19 @@ test('counts the work of glyphs along lines in an orbit, a tilt and a zoom', asy
   const total = (frames: FrameWork[], key: keyof FrameWork) =>
     frames.reduce((sum, frame) => sum + (frame[key] as number), 0);
   // Labels along lines are on screen, and their collision follows their glyphs.
-  expect(total(work.orbit, 'placementPaths')).toBeGreaterThan(0);
-  // Neither tilting nor turning the map places glyphs again at a fixed zoom: a turn only checks
-  // which way each label reads, and refreshes the glyphs of frames that cross a 5 degree step.
-  expect(total(work.tilt.slice(1), 'rows')).toBe(0);
-  expect(total(work.tilt.slice(1), 'attributeRefreshes')).toBe(0);
-  expect(total(work.orbit.slice(1), 'rows')).toBe(0);
-  // Between steps, a frame refreshes the glyphs only of the labels a new placement shows, that it
-  // hid at the step: fewer than a frame that crosses a step places for every shown label.
-  const crossed = (frame: FrameWork) =>
-    Math.round(work.orbit[frame.frame - 1].view.bearing / 5) !==
-    Math.round(frame.view.bearing / 5);
-  const steps = work.orbit.slice(1).filter(crossed);
-  const fewestStepFills = Math.min(...steps.map(frame => frame.attributeFills));
-  expect(fewestStepFills).toBeGreaterThan(0);
-  for (const frame of work.orbit.slice(1)) {
-    if (!crossed(frame)) {
-      expect(frame.attributeFills, `frame ${frame.frame}`).toBeLessThan(fewestStepFills);
-    }
+  expect(total(work.turn, 'placementPaths')).toBeGreaterThan(0);
+  // Turning a map without pitch places no glyphs again at a fixed zoom: it only checks which way
+  // each label reads. The labels that turn around write their glyphs.
+  expect(total(work.turn.slice(1), 'rows')).toBe(0);
+  expect(total(work.turn.slice(1), 'attributeFills')).toBeGreaterThan(0);
+  expect(total(work.turn.slice(1), 'attributeFills')).toBeLessThan(
+    0.25 * total(work.turn.slice(1), 'placementPaths')
+  );
+  // On a pitched map, few labels cross a step of their distance from one frame to the next.
+  for (const frames of [work.orbit.slice(1), work.tilt.slice(1)]) {
+    expect(total(frames, 'rows')).toBeGreaterThan(0);
+    expect(total(frames, 'rows')).toBeLessThan(0.25 * total(frames, 'placementPaths'));
+    expect(total(frames, 'attributeFills')).toBeLessThan(0.25 * total(frames, 'placementPaths'));
   }
   // Zooming places them again at each 1/128 zoom step, refreshing only the glyph attribute.
   expect(total(work.zoom, 'rows')).toBeGreaterThan(0);

@@ -341,7 +341,7 @@ describe('MVTLabelLayer glyphs along lines', () => {
       labels.state = {...labels.state, labelData: [{...nearStart}]};
       labels.context = {viewport, device: {type: 'webgl'}} as any;
       (labels as any).internalState = {subLayers: []};
-      (labels as any).project = () => [200, 100];
+      (labels as any).projectPosition = () => viewport.projectPosition([0, 0]);
       const out: PlacementSymbol[] = [];
       const rules = labels.getPlacementSymbols(viewport, 0, out)!;
       const padded = 2 * PLACEMENT_VIEWPORT_PADDING;
@@ -508,6 +508,7 @@ describe('MVTLabelLayer glyphs along lines', () => {
       const layer = lineLayer(layout);
       const [row] = rowsOf(layer, EAST);
       layer.context = {...layer.context, viewport};
+      layer.projectPosition = position => viewport.projectPosition(position as number[]);
       return layer.getLineGlyphProps().getLineGlyphs?.(row, viewport);
     };
     const expected = glyphs({});

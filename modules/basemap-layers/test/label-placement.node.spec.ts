@@ -10,7 +10,6 @@ import {afterEach, describe, expect, test, vi} from 'vitest';
 import {FirstPersonViewport, _GlobeViewport as GlobeViewport, WebMercatorViewport} from '@deck.gl/core';
 import {IconLayer} from '@deck.gl/layers';
 import {GridIndex, canOverlap} from '../src/grid-index.ts';
-import {FirstPersonLabelSizeExtension} from '../src/globe-line-angle-extension.ts';
 import {
   ANCHOR_SHIFT,
   ICON_VISIBLE,
@@ -26,6 +25,7 @@ import {
 } from '../src/label-placement.ts';
 import {MVTLabelLayer, getVariableAnchorOffset} from '../src/mvt-label-layer.ts';
 import {getSpriteIconMapping} from '../src/sprite.ts';
+import {SymbolPerspectiveExtension} from '../src/symbol-perspective-extension.ts';
 import {getTextLayerFontWeight} from '../src/text-font.ts';
 import {
   forgetCharacterWidths,
@@ -806,6 +806,8 @@ function labelLayer(
   layer.context = {viewport: {}} as any;
   layer.internalState = {subLayers: []} as any;
   layer.project = ([x]: number[]) => [x, 100];
+  layer.projectPosition = ([x]: number[], {viewport}: any) =>
+    viewport.projectPosition(viewport.unproject([x, 100]));
   return layer;
 }
 
@@ -849,7 +851,7 @@ describe('MVTLabelLayer first-person placement', () => {
   test.each(['meters', 'common'])('leaves %s text out of first-person pixel sizing', labelSizeUnits => {
     const layer = firstPersonLayer({'text-field': 'Road', 'text-padding': 0}, {labelSizeUnits});
     const text = layer.renderLayers().at(-1);
-    expect.soft(text.props.extensions).not.toContainEqual(expect.any(FirstPersonLabelSizeExtension));
+    expect.soft(text.props.extensions).not.toContainEqual(expect.any(SymbolPerspectiveExtension));
 
     const symbols: PlacementSymbol[] = [];
     layer.getPlacementSymbols(viewport, 0, symbols);
@@ -867,8 +869,8 @@ describe('MVTLabelLayer first-person placement', () => {
     });
     const [shield, text] = layer.renderLayers();
     expect(shield.id).toContain('icons-fit');
-    expect.soft(shield.props.extensions).toContainEqual(expect.any(FirstPersonLabelSizeExtension));
-    expect(text.props.extensions).toContainEqual(expect.any(FirstPersonLabelSizeExtension));
+    expect.soft(shield.props.extensions).toContainEqual(expect.any(SymbolPerspectiveExtension));
+    expect(text.props.extensions).toContainEqual(expect.any(SymbolPerspectiveExtension));
 
     const symbols: PlacementSymbol[] = [];
     layer.getPlacementSymbols(viewport, 0, symbols);
@@ -1293,7 +1295,8 @@ describe('MVTLabelLayer placement symbols', () => {
     const circles = (bearing: number, layout: Record<string, unknown> = {}) => {
       const layer = labelLayer(
         {'text-field': 'abcdefgh', 'symbol-placement': 'line', 'text-padding': 0, ...layout},
-        [{properties: {}, x: 0}]
+        [{properties: {}, x: 0}],
+        {tiles: []}
       );
       const viewport = new GlobeViewport({
         ...VIEWPORT,
@@ -1331,7 +1334,8 @@ describe('MVTLabelLayer placement symbols', () => {
           'text-size': 10,
           'text-offset': [0, -1]
         },
-        [{properties: {}, x: 0}]
+        [{properties: {}, x: 0}],
+        {tiles: []}
       );
       const viewport = new GlobeViewport({
         ...VIEWPORT,
@@ -1344,10 +1348,10 @@ describe('MVTLabelLayer placement symbols', () => {
       const out: PlacementSymbol[] = [];
       layer.getPlacementSymbols(viewport, 0, out);
       const values = out[0].text!.circles!;
-      // The mean of the circles' centres, from the anchor at (0, 100).
+      // The mean of the circles' centres, from the anchor at (200, 100).
       let [x, y] = [0, 0];
       for (let k = 0; k < values.length; k += 3) {
-        x += values[k] - PLACEMENT_VIEWPORT_PADDING;
+        x += values[k] - PLACEMENT_VIEWPORT_PADDING - 200;
         y += values[k + 1] - PLACEMENT_VIEWPORT_PADDING - 100;
       }
       return [x, y].map(value => value / (values.length / 3));
@@ -1366,7 +1370,8 @@ describe('MVTLabelLayer placement symbols', () => {
     const box = (bearing: number) => {
       const layer = labelLayer(
         {'icon-image': 'bar', 'symbol-placement': 'line', 'icon-padding': 0},
-        [{properties: {}, x: 0}]
+        [{properties: {}, x: 0}],
+        {tiles: []}
       );
       const viewport = new GlobeViewport({
         ...VIEWPORT,

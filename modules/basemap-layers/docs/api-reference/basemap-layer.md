@@ -683,8 +683,9 @@ In a geospatial `FirstPersonView`, map-aligned line text with `text-pitch-alignm
 `viewport` faces the camera and follows the line's screen direction. In a WebGL `MapView`,
 pixel-sized, map-aligned text follows the line glyph by glyph wherever it fits.
 
-The first-person distance adjustment applies to billboard symbols when `labelSizeUnits` is
-`'pixels'` (the default). Billboard text and icons, including `icon-text-fit` shields,
+The size of billboard symbols changes with their distance when `labelSizeUnits` is `'pixels'`
+(the default), as in a `MapView` with pitch: a symbol is drawn at its own size at the distance of
+the ground in the middle of the view. Billboard text and icons, including `icon-text-fit` shields,
 use the same adjustment for drawing and collision. Symbols behind the camera are excluded
 from collision placement. The ground horizon bounds the background's reach as the far plane
 increases.

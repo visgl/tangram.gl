@@ -301,8 +301,10 @@ Approximations:
   (`never`, `always`, `cooperative`), `*-ignore-placement` and `*-optional` follow MapLibre's
   rules. Placement runs when the view or the labels change: at most every
   `labelPlacementInterval` ms (300) while the view moves, and again when the view stays the same
-  for 100 ms. Labels switch without MapLibre's fade, and text along lines is straight, so its
-  circles are too.
+  for 100 ms. Labels switch without MapLibre's fade.
+- On a pitched map and on a globe, labels and icons far from the camera are drawn smaller, and
+  those near it larger, by half of the perspective of the map, as in MapLibre. Their boxes and
+  circles change with them. A symbol very far from the camera is not placed.
 - `icon-text-fit` stretches icons over their labels, with the sprite's `stretchX`, `stretchY` and
   `content`. With `text-variable-anchor`, a fitted icon stays at the first anchor.
 
