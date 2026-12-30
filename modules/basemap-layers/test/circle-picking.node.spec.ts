@@ -126,6 +126,13 @@ describe('the reach of the circles of a tile', () => {
     expect(layer.getReach(viewport)).toBeCloseTo(17.5, 4);
   });
 
+  test('has the longest way of a translation on a globe', async () => {
+    const layer = (await getCircleLayers({'circle-radius': 12, 'circle-translate': [30, 40]})).get('0,0')!;
+    // A translation has the length of a Web Mercator map. A pixel of the view is half as long at latitude 60.
+    const viewport = new GlobeViewport({...VIEW, latitude: 60});
+    expect(layer.getReach(viewport)).toBeCloseTo(112, 4);
+  });
+
   test('is not known for a size that is not in pixels', async () => {
     const layer = (await getCircleLayers({'circle-radius': 12})).get('0,0')!;
     expect((layer.clone({radiusUnits: 'meters'}) as typeof layer).getReach(VIEWPORT)).toBe(Infinity);

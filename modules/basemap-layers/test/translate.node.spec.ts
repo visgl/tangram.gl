@@ -3,8 +3,9 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
+import {_GlobeViewport as GlobeViewport} from '@deck.gl/core';
 import {describe, expect, test} from 'vitest';
-import {FillTranslateExtension} from '../src/fill-style-extensions';
+import {FillTranslateExtension, getGlobeTranslatedPosition} from '../src/fill-style-extensions';
 import {getBasemapLayers} from '../src/globe-layers';
 
 const LINE = {
@@ -148,5 +149,50 @@ describe('fill-extrusion-translate', () => {
     const [layer] = render([extrusion({})], [POLYGON]);
     expect(translates(layer)).toBe(false);
     expect(layer.props.fillTranslate).toBeUndefined();
+  });
+});
+
+describe('getGlobeTranslatedPosition', () => {
+  const RADIANS = Math.PI / 180;
+
+  test.each([0, 3.3, 11.9])('moves a position as a Web Mercator map does, and keeps its height, at zoom %d', zoom => {
+    const viewport = new GlobeViewport({width: 512, height: 512, longitude: 10, latitude: 50, zoom});
+    for (const latitude of [-84, -45, 0, 30, 60, 84]) {
+      for (const [x, y] of [[60, 25], [-40, -30], [0, 100], [-200, 0]] as [number, number][]) {
+        const altitude = 5000;
+        const moved = getGlobeTranslatedPosition(
+          viewport.projectPosition([12, latitude, altitude]),
+          [x, y],
+          zoom
+        );
+        const radiansPerPixel = (2 * Math.PI) / (512 * 2 ** zoom);
+        const mercatorY = Math.asinh(Math.tan(latitude * RADIANS)) - y * radiansPerPixel;
+        const expected = viewport.projectPosition([
+          12 + (x * radiansPerPixel) / RADIANS,
+          Math.atan(Math.sinh(mercatorY)) / RADIANS,
+          altitude
+        ]);
+        const distance = Math.hypot(...moved.map((value, index) => value - expected[index]));
+        expect(distance * viewport.scale, `pixels at latitude ${latitude}, offset ${x}, ${y}`).toBeLessThan(1e-6);
+      }
+    }
+  });
+
+  test('a position at a pole stays there', () => {
+    expect(getGlobeTranslatedPosition([0, 0, 256], [60, 25], 1)).toEqual([0, 0, 256]);
+    expect(getGlobeTranslatedPosition([0, 0, -256], [60, 25], 1)).toEqual([0, 0, -256]);
+  });
+
+  test('a long way over a pole ends near the pole', () => {
+    // The way is 25 times the radius of a Web Mercator map. In 32 bits, `tanh` is 1 there.
+    expect(getGlobeTranslatedPosition([0, 0, -256], [0, -1024], 0)).toEqual([0, 0, -256]);
+    const [x, y, z] = getGlobeTranslatedPosition([0, -256, 0], [0, -2048], 0);
+    expect(Math.hypot(x, y, z)).toBeCloseTo(256, 6);
+    expect(z).toBeGreaterThan(255.999);
+  });
+
+  test('without an offset, a position does not move', () => {
+    const position = [100, -120, 150];
+    expect(getGlobeTranslatedPosition(position, [0, 0], 4)).toEqual(position);
   });
 });

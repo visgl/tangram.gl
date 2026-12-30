@@ -16,6 +16,9 @@ import {createShaderInjectionPlugin} from './shader-injection-plugin';
  * globe's surface (the derivatives of `project_globe_`), through the view-projection matrix: exact,
  * with no difference of nearby positions to lose precision.
  *
+ * With `SymbolTranslateExtension`, which defines `SYMBOL_TRANSLATE`, the tangent turns with the ground
+ * of a globe to the translated anchor, as in MapLibre GL JS.
+ *
  * With `keepUpright`, a billboard that would read upside down there is turned by another half turn,
  * as `getUprightAngle` turns it from the bearing alone: away from the middle of the view the bearing
  * does not tell which way the view draws a line.
@@ -56,9 +59,14 @@ vec2 globeLineAngle_pixelOffset;
     );
     vec3 globeLineAngle_tangent = cos(globeLineAngle_angle) * globeLineAngle_east +
       sin(globeLineAngle_angle) * globeLineAngle_north;
-    vec4 globeLineAngle_clip = project_common_position_to_clipspace(
-      vec4(project_position(geometry.worldPosition), 1.0)
-    );
+    vec3 globeLineAngle_anchor = project_position(geometry.worldPosition);
+#ifdef SYMBOL_TRANSLATE
+    vec3 globeLineAngle_moved = fillTranslate_getPosition(vec4(globeLineAngle_anchor, 1.0)).xyz;
+    globeLineAngle_tangent =
+      fillTranslate_turn(globeLineAngle_tangent, globeLineAngle_anchor, globeLineAngle_moved);
+    globeLineAngle_anchor = globeLineAngle_moved;
+#endif
+    vec4 globeLineAngle_clip = project_common_position_to_clipspace(vec4(globeLineAngle_anchor, 1.0));
     `}
     vec4 globeLineAngle_clipTangent = project.viewProjectionMatrix * vec4(globeLineAngle_tangent, 0.0);
     // The derivative of the anchor's normalized device coordinates, times w squared, in pixels.
@@ -124,6 +132,11 @@ ${keepUpright && keepOffsetSide ? `linePixelOffset = vec2<f32>(${input}.${pixelO
       let north = vec3<f32>(-sin(lng) * sin(lat), cos(lng) * sin(lat), cos(lat));
       axis = direction.x * east + direction.y * north;
       anchor = vec4<f32>(project_position_vec3_f64(geometry.worldPosition, vec3<f32>(0.0)), 1.0);
+#ifdef SYMBOL_TRANSLATE
+      let moved = fillTranslate_getPosition(anchor);
+      axis = fillTranslate_turn(axis, anchor.xyz, moved.xyz);
+      anchor = moved;
+#endif
     }
     let clip = project_common_position_to_clipspace(anchor);
     let tangent = project.viewProjectionMatrix * vec4<f32>(axis, 0.0);

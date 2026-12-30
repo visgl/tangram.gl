@@ -184,13 +184,31 @@ describe('placeSymbol', () => {
   test('a symbol beyond the horizon is hidden, even when it always overlaps', () => {
     const grid = new GridIndex(300, 300, 25);
     expect(
-      placeSymbol(grid, {...symbol(FREE, null), occluded: true}, {...RULES, textOverlap: 'always'})
+      placeSymbol(grid, {...symbol(FREE, null), textOccluded: true}, {...RULES, textOverlap: 'always'})
     ).toBe(0);
+  });
+
+  test('a part beyond the horizon is hidden, and the other part only if it needs that part', () => {
+    const overlap = {textOverlap: 'always', iconOverlap: 'always'} as const;
+    const place = (occluded: Partial<PlacementSymbol>, rules: Partial<SymbolPlacementRules> = {}) =>
+      placeSymbol(
+        new GridIndex(300, 300, 25),
+        {...symbol(FREE, [140, 100, 160, 120]), ...occluded},
+        {...RULES, ...rules}
+      );
+    expect(place({textOccluded: true})).toBe(0);
+    expect(place({iconOccluded: true})).toBe(0);
+    expect(place({textOccluded: true, iconOccluded: true}, overlap)).toBe(0);
+    expect(place({textOccluded: true}, {textOptional: true})).toBe(ICON_VISIBLE);
+    expect(place({iconOccluded: true}, {iconOptional: true})).toBe(TEXT_VISIBLE);
+    // Parts that always overlap show alone, as MapLibre's `alwaysShowText` and `alwaysShowIcon`.
+    expect(place({textOccluded: true}, overlap)).toBe(ICON_VISIBLE);
+    expect(place({iconOccluded: true}, overlap)).toBe(TEXT_VISIBLE);
   });
 
   test('a symbol beyond the horizon takes no room from the symbols placed after it', () => {
     const grid = new GridIndex(300, 300, 25);
-    expect(placeSymbol(grid, {...symbol(FREE, null), occluded: true}, RULES)).toBe(0);
+    expect(placeSymbol(grid, {...symbol(FREE, null), textOccluded: true}, RULES)).toBe(0);
     expect(placeSymbol(grid, symbol(FREE, null), RULES)).toBe(TEXT_VISIBLE);
   });
 });

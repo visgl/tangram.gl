@@ -58,6 +58,13 @@ All notable changes to the Tangram layers packages are documented here.
   failed for the same reason, and the main thread did their work.
 - Fix fully transparent fills on a globe. `BasemapLayer` drew them as opaque
   black areas, for example the water of the Carto Positron style.
+- Move features on a globe as far as MapLibre GL JS does for the properties
+  `fill-translate`, `line-translate`, `fill-extrusion-translate`,
+  `text-translate` and `icon-translate` of `BasemapLayer`, and keep them on the
+  sphere. Before, they were at the wrong place far from the center of the view.
+- Move texts and icons of `BasemapLayer` on a terrain with WebGL by
+  `text-translate` and `icon-translate`. Before, these properties had no effect
+  there.
 - Draw the lines and fills of `BasemapLayer` on a globe only inside the edges of
   their tiles, as MapLibre GL JS does. Before, all fills were opaque, translucent
   lines were darker near the edges of tiles, and an outline of a polygon followed

@@ -21,6 +21,9 @@ import {createShaderInjectionPlugin} from './shader-injection-plugin';
  * - with an orthographic camera, whose rays are parallel, it is visible when the normal does not
  *   point away from the viewer. The fourth row of an orthographic view-projection matrix is
  *   `(0, 0, 0, 1)`, and its third row is the direction in which depth grows.
+ *
+ * With `SymbolTranslateExtension`, which defines `SYMBOL_TRANSLATE`, the anchor is the translated one,
+ * as in MapLibre GL JS. The position hook gets it from that extension.
  */
 const globeHorizonModule = createShaderInjectionPlugin({
   name: 'globeHorizon',
@@ -28,6 +31,9 @@ const globeHorizonModule = createShaderInjectionPlugin({
   inject: {
     'vs:#decl': /* glsl */ `
 bool tangramBillboardOccluded(vec3 commonPosition) {
+#ifdef SYMBOL_TRANSLATE
+  commonPosition = fillTranslate_getPosition(vec4(commonPosition, 1.0)).xyz;
+#endif
   vec3 wRow = vec3(project.viewProjectionMatrix[0][3],
     project.viewProjectionMatrix[1][3], project.viewProjectionMatrix[2][3]);
   return dot(wRow, wRow) > 0.0 && project_globe_is_occluded(commonPosition);
@@ -78,7 +84,8 @@ export class GlobeHorizonExtension extends LayerExtension {
 
 /**
  * deck.gl tests the anchor before the position hook. Replace that test so an orthographic
- * view keeps the full visible hemisphere. Perspective views keep the native test.
+ * view keeps the full visible hemisphere. Perspective views keep the native test. As in
+ * `globeHorizonModule`, the test uses the translated anchor of a symbol.
  */
 export function withGlobeHorizonWGSL(source: string): string {
   const test = 'project_globe_is_occluded(anchorCommon)';
@@ -86,7 +93,12 @@ export function withGlobeHorizonWGSL(source: string): string {
     throw new Error('The WGSL billboard horizon test has changed');
   }
   return source.replace(test, 'label_isOccluded(anchorCommon)') + /* wgsl */ `
-fn label_isOccluded(anchor: vec3<f32>) -> bool {
+fn label_isOccluded(anchorCommon: vec3<f32>) -> bool {
+#ifdef SYMBOL_TRANSLATE
+  let anchor = fillTranslate_getPosition(vec4<f32>(anchorCommon, 1.0)).xyz;
+#else
+  let anchor = anchorCommon;
+#endif
   let m = project.viewProjectionMatrix;
   let w = vec3<f32>(m[0][3], m[1][3], m[2][3]);
   if (project.projectionMode == PROJECTION_MODE_GLOBE && dot(w, w) == 0.0) {

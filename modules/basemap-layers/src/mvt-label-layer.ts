@@ -55,7 +55,11 @@ import type {FittedIcon, IconTextFit} from './icon-text-fit';
 import {StretchIconLayer} from './stretch-icon-layer';
 import type {ResolvedSpriteIcon, SpriteAtlas} from './sprite';
 import {GlobeHorizonExtension, LabelIconLayer} from './globe-horizon-extension';
-import {getFillTranslateOffset, SymbolTranslateExtension} from './fill-style-extensions';
+import {
+  getFillTranslateOffset,
+  getGlobeTranslatedPosition,
+  SymbolTranslateExtension
+} from './fill-style-extensions';
 import type {FillTranslateExtensionProps} from './fill-style-extensions';
 import {
   FirstPersonLabelSizeExtension,
@@ -534,41 +538,37 @@ function getMercatorDrawnAngle(toScreen: number[], angle: number, keepUpright: b
 }
 
 /**
- * The screen shift, in pixels, of a symbol whose anchor is at `common` and that `text-translate` or
- * `icon-translate` moves by `offset` pixels on the ground (x east, y south, already turned for a
- * `viewport` anchor; see `getFillTranslateOffset`), as `SymbolTranslateExtension` moves it: on a
- * globe, along the local east and north.
+ * The common-space position that `text-translate` or `icon-translate` moves an anchor at `common` to,
+ * as `SymbolTranslateExtension` moves it: by `offset` pixels on the ground (x east, y south, already
+ * turned for a `viewport` anchor; see `getFillTranslateOffset`).
  */
-function getTranslateScreenShift(
-  viewport: {scale: number; pixelProjectionMatrix: number[]},
+function getTranslatedAnchor(
+  viewport: {scale: number; zoom: number},
   common: number[],
-  [x, y]: number[],
+  offset: readonly [number, number],
   globe: boolean
-): [number, number] {
+): number[] {
+  if (globe) {
+    return getGlobeTranslatedPosition(common, offset, viewport.zoom);
+  }
   const [cx, cy, cz = 0] = common;
   const scale = viewport.scale || 1;
-  let moved: number[];
-  if (globe) {
-    const length = Math.hypot(cx, cy, cz) || 1;
-    const up = [cx / length, cy / length, cz / length];
-    const eastLength = Math.hypot(up[0], up[1]);
-    const east = eastLength > 0 ? [-up[1] / eastLength, up[0] / eastLength, 0] : [1, 0, 0];
-    const north = [
-      up[1] * east[2] - up[2] * east[1],
-      up[2] * east[0] - up[0] * east[2],
-      up[0] * east[1] - up[1] * east[0]
-    ];
-    moved = [0, 1, 2].map(k => common[k] + (east[k] * x - north[k] * y) / scale);
-  } else {
-    moved = [cx + x / scale, cy - y / scale, cz];
-  }
+  return [cx + offset[0] / scale, cy - offset[1] / scale, cz];
+}
+
+/** The shift on the screen, in pixels, from the common-space position `from` to the position `to`. */
+function getScreenShift(
+  viewport: {pixelProjectionMatrix: number[]},
+  from: number[],
+  to: number[]
+): [number, number] {
   const m = viewport.pixelProjectionMatrix;
-  const toScreen = ([px, py, pz]: number[]) => {
+  const toScreen = ([px, py, pz = 0]: number[]) => {
     const w = m[3] * px + m[7] * py + m[11] * pz + m[15];
     return [(m[0] * px + m[4] * py + m[8] * pz + m[12]) / w, (m[1] * px + m[5] * py + m[9] * pz + m[13]) / w];
   };
-  const [ax, ay] = toScreen([cx, cy, cz]);
-  const [bx, by] = toScreen(moved);
+  const [ax, ay] = toScreen(from);
+  const [bx, by] = toScreen(to);
   return [bx - ax, by - ay];
 }
 
@@ -4574,6 +4574,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const commons = this.props.tiles ? this.getPlacementCommons(viewport, geometry) : null;
     const m = viewport.pixelProjectionMatrix as number[];
     const horizon = isGlobe ? this.getHorizonTest(viewport) : null;
+    // `text-translate` and `icon-translate` can take a symbol over the horizon, and also back.
+    const isOccluded = (moved: number[] | null, occluded: boolean) =>
+      moved && horizon ? horizon(moved[0], moved[1], moved[2]) : occluded;
     // How the current row's point text is turned on screen, in degrees counter-clockwise, and
     // taken there from the map plane (see `getPointTextAlignment`).
     let pointTextTurn = 0;
@@ -4641,11 +4644,18 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       if (textGround || iconGround) {
         common ||= this.projectPosition(row.position, {viewport, autoOffset: false});
       }
+      const textAnchor = textGround && getTranslatedAnchor(viewport, common!, textGround, isGlobe);
+      const iconAnchor = iconGround && getTranslatedAnchor(viewport, common!, iconGround, isGlobe);
+      // On a globe, a symbol that turns with the map has the direction of its moved place.
+      const textPlace: number[] =
+        textAnchor && isGlobe ? viewport.unprojectPosition(textAnchor) : row.position;
+      const iconPlace: number[] =
+        iconAnchor && isGlobe ? viewport.unprojectPosition(iconAnchor) : row.position;
       if (pointText === 'map-plane') {
         pointTextPlane = toScreen;
       } else if (pointText === 'turned-billboard') {
         const radians = isGlobe
-          ? getGlobeDrawnAngle(viewport, row.position as number[], 0, false)
+          ? getGlobeDrawnAngle(viewport, textPlace, 0, false)
           : getMercatorDrawnAngle(toScreen, 0, false);
         pointTextTurn = (radians * 180) / Math.PI;
       }
@@ -4693,7 +4703,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           const toBillboardAngle = (radians: number, upright: boolean) =>
             textBillboardTurn?.opts.mercator
               ? getMercatorDrawnAngle(toScreen, radians, upright)
-              : getGlobeDrawnAngle(viewport, row.position as number[], radians, upright);
+              : getGlobeDrawnAngle(viewport, textPlace, radians, upright);
           if (textBillboardTurn) {
             angle = toBillboardAngle(angle, textBillboardTurn.opts.keepUpright);
           }
@@ -4752,8 +4762,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           }
         }
       }
-      if (text && textGround && common) {
-        const [dx, dy] = getTranslateScreenShift(viewport, common, textGround, isGlobe);
+      if (text && textAnchor) {
+        const [dx, dy] = getScreenShift(viewport, common!, textAnchor);
         for (const shape of textAnchors?.shapes ?? [text]) {
           shiftPlacementShape(shape, dx, dy);
         }
@@ -4766,7 +4776,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           iconAngle =
             (getGlobeDrawnAngle(
               viewport,
-              row.position as number[],
+              iconPlace,
               (iconAngle * Math.PI) / 180,
               iconGlobeTurn.opts.keepUpright
             ) *
@@ -4783,8 +4793,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           iconAngle,
           iconInMapPlane ? toScreen : null
         );
-        const [dx, dy] =
-          iconGround && common ? getTranslateScreenShift(viewport, common, iconGround, isGlobe) : [0, 0];
+        const [dx, dy] = iconAnchor ? getScreenShift(viewport, common!, iconAnchor) : [0, 0];
         icon = {box: [x + bx1 + dx, y + by1 + dy, x + bx2 + dx, y + by2 + dy]};
       }
       // While the sprites load, a row whose `icon-image` names an image waits for it.
@@ -4795,7 +4804,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           slot: slotBase + count - 1 - i,
           text,
           icon,
-          occluded,
+          textOccluded: isOccluded(textAnchor, occluded),
+          iconOccluded: isOccluded(iconAnchor, occluded),
           iconPending,
           ...(textAnchors && {textAnchors})
         });

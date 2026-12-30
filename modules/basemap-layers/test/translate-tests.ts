@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {MapView, _GlobeView as GlobeView, type View} from '@deck.gl/core';
+import {MapView, _GlobeView as GlobeView, type Layer, type View} from '@deck.gl/core';
 import {describe, expect, test} from 'vitest';
+import {BasemapLayer} from '../src/basemap-layer';
+import {MVTLabelLayer} from '../src/mvt-label-layer';
+import {getSpriteIconMapping} from '../src/sprite';
 import {
   type BackendPaintTestOptions,
   createBackendRenderer,
@@ -13,8 +16,8 @@ import {
 
 /**
  * The tests of `line-translate`, `fill-extrusion-translate` and `circle-translate`, with their
- * anchors, for one GPU backend. The browser suite of this module runs them on WebGL, and the
- * rendering suite on WebGL and WebGPU.
+ * anchors, and of the translation of fills, circles, texts and icons on a globe, for one GPU backend.
+ * The browser suite of this module runs them on WebGL, and the rendering suite on WebGL and WebGPU.
  */
 
 const CENTER = SIZE / 2;
@@ -50,6 +53,35 @@ function getFootprint(image: ImageData): {centroid: [number, number]; width: num
     width: right - left + 1,
     height: bottom - top + 1
   };
+}
+
+type Color = 'red' | 'lime';
+
+/** The part of a pixel that has a color, from 0 to 1. It is 0 for white and for the dark blue ground of a globe. */
+function getCoverage({data}: ImageData, pixel: number, color: Color): number {
+  const [red, green, blue] = data.subarray(pixel * 4, pixel * 4 + 3);
+  return Math.max(color === 'red' ? red - green : green - blue, 0) / 255;
+}
+
+/** The sum of the coverage of a color, and its center, up to `reach` pixels from a place on the canvas. */
+function getColorCenter(image: ImageData, color: Color, [x, y]: number[], reach = 10) {
+  let [sumX, sumY, coverage] = [0, 0, 0];
+  for (let row = Math.max(0, Math.round(y - reach)); row < Math.min(image.height, y + reach); row++) {
+    for (let column = Math.max(0, Math.round(x - reach)); column < Math.min(image.width, x + reach); column++) {
+      const part = getCoverage(image, row * image.width + column, color);
+      sumX += part * (column + 0.5);
+      sumY += part * (row + 0.5);
+      coverage += part;
+    }
+  }
+  return {coverage, center: [sumX / coverage, sumY / coverage]};
+}
+
+/** The way from a place on the canvas to the center of the pixels of a color near it. */
+function getColorOffset(image: ImageData, color: Color, [x, y]: number[], reach?: number): [number, number] {
+  const {coverage, center} = getColorCenter(image, color, [x, y], reach);
+  expect(coverage, `${color} pixels at ${x.toFixed(1)}, ${y.toFixed(1)}`).toBeGreaterThan(5);
+  return [center[0] - x, center[1] - y];
 }
 
 function expectMoved(
@@ -225,6 +257,233 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
       getFootprint(await renderCircle([0, 0]));
       const translated = await renderCircle([12, 0]);
       expect(translated.data.every(channel => channel === 255), 'no pixels drawn').toBe(true);
+    });
+  });
+
+  // A software renderer needs seconds to compile new shaders. So each test draws one frame with all its features.
+  describe(`${deviceType}: translate on a globe`, () => {
+    const RADIANS = Math.PI / 180;
+    const view = new GlobeView({id: 'translate-on-globe', resolution: 10});
+    type Camera = {longitude: number; latitude: number; zoom: number; bearing?: number; minZoom?: number};
+    // The horizon is 80 degrees from the center of this view. East is up on the canvas.
+    const FAR_CAMERA = {longitude: 0, latitude: 0, zoom: -1, minZoom: -1, bearing: 90};
+    /** The longitudes of a place in front of the horizon and of a place behind it. */
+    const [FRONT, BACK] = [60, 110];
+
+    /** The pixels of a Web Mercator map for degrees of the longitude. */
+    const getPixels = (degrees: number, zoom: number) => (degrees / 360) * 512 * 2 ** zoom;
+
+    /**
+     * Where MapLibre GL JS moves a place: by an offset in the pixels of a Web Mercator map at the zoom of
+     * the view, x east and y south.
+     */
+    function getMovedPlace([longitude, latitude]: number[], [x, y]: number[], zoom: number): number[] {
+      const degrees = 1 / getPixels(1, zoom);
+      const mercatorY = Math.asinh(Math.tan(latitude * RADIANS)) - y * degrees * RADIANS;
+      return [longitude + x * degrees, Math.atan(Math.sinh(mercatorY)) / RADIANS];
+    }
+
+    /** The place on the canvas of a longitude and latitude. */
+    const project = ([longitude, latitude]: number[], viewState: Camera): number[] =>
+      view.makeViewport({width: SIZE, height: SIZE, viewState})!.project([longitude, latitude]);
+
+    /** Draws features on a globe, each with its own style layer. */
+    const drawOnGlobe = (
+      features: {type: string; paint: object; layout?: object; geometry: object}[],
+      viewState: Camera,
+      terrain?: {source: object}
+    ) =>
+      draw(
+        [
+          new BasemapLayer({
+            id: 'basemap',
+            mode: 'globe',
+            style: {
+              version: 8,
+              sources: {
+                ...Object.fromEntries(
+                  features.map(({geometry}, index) => [
+                    `feature-${index}`,
+                    {type: 'geojson', data: feature(geometry)}
+                  ])
+                ),
+                ...(terrain && {terrain: terrain.source})
+              },
+              ...(terrain && {terrain: {source: 'terrain'}}),
+              layers: features.map(({type, paint, layout = {}}, index) => ({
+                id: `feature-${index}`,
+                source: `feature-${index}`,
+                type,
+                paint,
+                layout
+              }))
+            }
+          } as any)
+        ],
+        {view, viewState}
+      );
+
+    test('a fill and a circle move on the sphere, and a fill moves over the horizon and back', async () => {
+      const offset = getPixels(BACK - FRONT, FAR_CAMERA.zoom);
+      const getFill = (color: Color, longitude: number, x: number) => ({
+        type: 'fill',
+        paint: {'fill-color': color, 'fill-translate': [x, 0]},
+        geometry: {
+          type: 'Polygon',
+          coordinates: [
+            [[-7, 18], [7, 18], [7, 32], [-7, 32], [-7, 18]].map(([east, latitude]) => [longitude + east, latitude])
+          ]
+        }
+      });
+      const image = await drawOnGlobe(
+        [
+          getFill('red', FRONT, offset),
+          getFill('lime', BACK, -offset),
+          {
+            type: 'circle',
+            paint: {'circle-color': 'lime', 'circle-radius': 3, 'circle-translate': [0, 40]},
+            geometry: {type: 'Point', coordinates: [0, 0]}
+          }
+        ],
+        FAR_CAMERA
+      );
+      expect(getColorCenter(image, 'red', [CENTER, CENTER], SIZE).coverage, 'behind the horizon').toBe(0);
+      const fill = getColorOffset(image, 'lime', project([FRONT, 25], FAR_CAMERA));
+      expect(Math.hypot(...fill), `offset of the fill ${fill}`).toBeLessThan(1);
+      const circlePlace = getMovedPlace([0, 0], [0, 40], FAR_CAMERA.zoom);
+      const circle = getColorOffset(image, 'lime', project(circlePlace, FAR_CAMERA));
+      // The ground can hide the inner half of a circle.
+      expect(Math.hypot(...circle), `offset of the circle ${circle}`).toBeLessThan(2);
+    });
+
+    test('a text and an icon move over the horizon and back, and a text has the direction of its place', async () => {
+      const square = new OffscreenCanvas(16, 8);
+      const context = square.getContext('2d')!;
+      for (const [index, color] of ['red', 'lime'].entries()) {
+        context.fillStyle = color;
+        context.fillRect(index * 8, 0, 8, 8);
+      }
+      const spriteAtlases = [
+        {
+          id: 'default',
+          image: square.transferToImageBitmap(),
+          mapping: getSpriteIconMapping({
+            red: {x: 0, y: 0, width: 8, height: 8},
+            lime: {x: 8, y: 0, width: 8, height: 8}
+          })
+        }
+      ];
+      /** Symbols with a color that move to the east by an offset in degrees. */
+      const getSymbols = (id: string, color: Color, degrees: number, places: {text: number[]; icon?: number[]}) => {
+        const offset = getPixels(degrees, FAR_CAMERA.zoom);
+        return new MVTLabelLayer({
+          id,
+          zoom: FAR_CAMERA.zoom,
+          mode: 'globe',
+          config: {labels: true},
+          styleLayer: {
+            layout: {
+              'text-field': ['get', 'text'],
+              'text-size': 14,
+              'text-rotation-alignment': 'map',
+              'text-allow-overlap': true,
+              'icon-image': ['get', 'icon'],
+              'icon-allow-overlap': true
+            },
+            paint: {
+              // With the anchor `viewport`, an offset to the top of the canvas goes east here.
+              'text-translate': [0, -offset],
+              'text-translate-anchor': 'viewport',
+              'icon-translate': [offset, 0]
+            }
+          },
+          textColor: color === 'red' ? [255, 0, 0, 255] : [0, 255, 0, 255],
+          spriteAtlases,
+          data: Object.entries(places).map(([part, coordinates]) => ({
+            ...feature({type: 'Point', coordinates}),
+            properties: part === 'text' ? {text: 'L'} : {icon: color}
+          }))
+        } as any);
+      };
+      const image = await draw(
+        [
+          getSymbols('hidden', 'red', FRONT - BACK, {text: [-FRONT, -25], icon: [-FRONT, 25]}),
+          // Behind the horizon, east has the opposite direction on the canvas.
+          getSymbols('from-behind', 'lime', BACK - FRONT, {text: [-BACK, 0], icon: [-BACK, 25]}),
+          getSymbols('from-the-front', 'lime', 20, {text: [FRONT - 20, 0]})
+        ],
+        {view, viewState: FAR_CAMERA}
+      );
+      expect(getColorCenter(image, 'red', [CENTER, CENTER], SIZE).coverage, 'behind the horizon').toBe(0);
+      const icon = getColorOffset(image, 'lime', project([-FRONT, 25], FAR_CAMERA), 6);
+      expect(Math.hypot(...icon), `offset of the icon ${icon}`).toBeLessThan(1);
+      const text = getColorOffset(image, 'lime', project([-FRONT, 0], FAR_CAMERA), 8);
+      const reference = getColorOffset(image, 'lime', project([FRONT, 0], FAR_CAMERA), 8);
+      const difference = Math.hypot(text[0] - reference[0], text[1] - reference[1]);
+      expect(difference, `offsets of the texts ${text}; ${reference}`).toBeLessThan(1);
+    });
+
+    test('just below zoom 12, a circle moves exactly', async () => {
+      // A pixel is 1.6e-6 radii of the globe here, and a 32-bit number of the size 1 has steps of 6e-8. On a
+      // software renderer, the errors of the sine and the cosine move all features by more than 10 pixels. So the
+      // reference is a circle without an offset at the moved place, over the moved circle. The center of the ring
+      // that stays visible shows a difference between the two circles 2.3 times larger.
+      const camera = {longitude: 45, latitude: 60, zoom: 11.9};
+      const offset = [45, -40];
+      const image = await drawOnGlobe(
+        [
+          {
+            type: 'circle',
+            paint: {'circle-color': 'red', 'circle-radius': 12, 'circle-translate': offset},
+            geometry: {type: 'Point', coordinates: [45, 60]}
+          },
+          {
+            type: 'circle',
+            paint: {'circle-color': 'lime', 'circle-radius': 9},
+            geometry: {type: 'Point', coordinates: getMovedPlace([45, 60], offset, camera.zoom)}
+          }
+        ],
+        camera
+      );
+      const ring = getColorOffset(image, 'red', [CENTER, CENTER], SIZE);
+      const reference = getColorOffset(image, 'lime', [CENTER, CENTER], SIZE);
+      const difference = Math.hypot(ring[0] - reference[0], ring[1] - reference[1]) / 2.3;
+      // The place of the reference has a rounding error of about 0.1 pixels on a software renderer.
+      expect(difference, `offsets ${ring}; ${reference}`).toBeLessThan(0.25);
+    });
+
+    // On WebGL, deck.gl calculates the position of a symbol on a terrain a second time.
+    test.skipIf(deviceType === 'webgpu')('a terrain keeps the translation of a text', async () => {
+      const camera = {longitude: 45, latitude: 52, zoom: 1};
+      const offset = [0, 40];
+      const canvas = new OffscreenCanvas(32, 32);
+      const context = canvas.getContext('2d')!;
+      // The color of 0 meters.
+      context.fillStyle = 'rgb(128, 0, 0)';
+      context.fillRect(0, 0, 32, 32);
+      const bytes = new Uint8Array(await (await canvas.convertToBlob({type: 'image/png'})).arrayBuffer());
+      const image = await drawOnGlobe(
+        [
+          {
+            type: 'symbol',
+            paint: {'text-color': 'red', 'text-translate': offset},
+            layout: {'text-field': 'X', 'text-size': 14, 'text-allow-overlap': true},
+            geometry: {type: 'Point', coordinates: [45, 52]}
+          }
+        ],
+        camera,
+        {
+          source: {
+            type: 'raster-dem',
+            tiles: [`data:image/png;base64,${btoa(String.fromCharCode(...bytes))}`],
+            encoding: 'terrarium',
+            tileSize: 256
+          }
+        }
+      );
+      const place = project(getMovedPlace([45, 52], offset, camera.zoom), camera);
+      const text = getColorOffset(image, 'red', place, SIZE);
+      expect(Math.hypot(...text), `offset of the text ${text}`).toBeLessThan(3);
     });
   });
 }

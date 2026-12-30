@@ -283,11 +283,14 @@ vec2 fillOutline_getGroundStep(vec4 clipPosition, vec2 pixels) {
     vec2(offset.x * stepY.y - offset.y * stepY.x, stepX.x * offset.y - stepX.y * offset.x) / area;
 }
 
-/** Whether the ground under a common position faces away from the camera, on a globe. */
+/** On a globe, whether the ground faces away from the camera where \`fill-translate\` moves a position. */
 bool fillOutline_isFarSide(vec3 commonPosition) {
   if (!fillOutline_isGlobe()) {
     return false;
   }
+#ifdef FILL_TRANSLATE
+  commonPosition = fillTranslate_getPosition(vec4(commonPosition, 1.0)).xyz;
+#endif
   vec3 normal = normalize(commonPosition);
   mat4 matrix = project.viewProjectionMatrix;
   vec3 wRow = vec3(matrix[0][3], matrix[1][3], matrix[2][3]);
@@ -515,7 +518,11 @@ fn fillOutline_isFarSide(commonPosition: vec3<f32>) -> bool {
   if (!fillOutline_isGlobe()) {
     return false;
   }
+#ifdef FILL_TRANSLATE
+  let normal = normalize(fillTranslate_getPosition(vec4<f32>(commonPosition, 1.0)).xyz);
+#else
   let normal = normalize(commonPosition);
+#endif
   let matrix = project.viewProjectionMatrix;
   let wRow = vec3<f32>(matrix[0][3], matrix[1][3], matrix[2][3]);
   if (dot(wRow, wRow) == 0.0) {
