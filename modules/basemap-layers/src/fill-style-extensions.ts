@@ -27,6 +27,7 @@ import {createOutlineCoordinatesPlugin} from './fill-outline-layer';
 import {getStyleZoom} from './projected-viewport';
 import {SDF_ICON_EDGE} from './sdf-icon-extension';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
+import {getDrawView, requestFadeFrame} from './terrain-cover';
 
 /** Whether a layer's device runs the GLSL injections of these extensions. */
 function isGLSLDevice(layer: Layer): boolean {
@@ -879,7 +880,7 @@ export class FillPatternExtension extends FillStyleExtension {
     if (!extension.hasCrossfade(this)) {
       return;
     }
-    const {viewport} = this.context;
+    const {viewport} = getDrawView(this, params);
     const zoom = getStyleZoom(viewport);
     const now = (this.props.fillPatternFadeClock || defaultPatternFadeClock)();
     const history = getPatternZoomHistory(this.context, viewport.id);
@@ -896,7 +897,7 @@ export class FillPatternExtension extends FillStyleExtension {
       }
     } as any);
     if (enabled && fade.timeFactor < 1) {
-      this.setNeedsRedraw();
+      requestFadeFrame(this, params);
     }
   }
 }

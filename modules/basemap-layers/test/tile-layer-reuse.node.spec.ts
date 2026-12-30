@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {describe, expect, test} from 'vitest';
+import {describe, expect, test, vi} from 'vitest';
 import {getStyleSubLayers} from './geometry-layers';
 import {PathStyleExtension} from '@deck.gl/extensions';
 import {getBasemapLayers} from '../src/index.ts';
@@ -120,6 +120,23 @@ describe('tile sublayers across a zoom step', () => {
       expect(layer, id).toBe(first.layers.get(id));
     }
     expect(second.layers.get('test-tiles-a-"road"').props.zoomPaintGeneration.zoom).toBe(8.3);
+  });
+
+  // The tiles of a zoom step can wait for a later frame: their covers then show the zoom before the step.
+  test('that keep their instance draw the covers of a terrain again', () => {
+    const first = renderAt(8.1);
+    const getRedraw = (id: string, terrainDrawMode: string) => {
+      const [drawingLayer] = first.layers.get(id).getSubLayers();
+      drawingLayer.state = {terrainDrawMode};
+      return vi.spyOn(drawingLayer, 'setNeedsRedraw');
+    };
+    const draped = getRedraw('test-tiles-a-"road"', 'drape');
+    const raised = getRedraw('test-tiles-b-"road"', 'offset');
+    renderAt(8.1, first.state);
+    expect(draped).not.toHaveBeenCalled();
+    renderAt(8.3, first.state);
+    expect(draped).toHaveBeenCalledOnce();
+    expect(raised).not.toHaveBeenCalled();
   });
 
   test('are new when a zoom-dependent value changes, where it is a prop', () => {

@@ -472,8 +472,9 @@ export class ColorReliefTileLayer extends DemTileLayer<ColorReliefTileLayerProps
     ...DemTileLayer.defaultProps,
     colorReliefColor: {type: 'object', value: null, compare: false},
     colorReliefOpacity: {type: 'number', value: 1},
-    colorReliefUnpack: {type: 'array', value: [6553.6, 25.6, 0.1, 10000], compare: false},
-    colorReliefSubLayerProps: {type: 'object', value: null, compare: false}
+    // A style zoom step gives new objects. With the same values, the tiles stay as they are.
+    colorReliefUnpack: {type: 'array', value: [6553.6, 25.6, 0.1, 10000], compare: true},
+    colorReliefSubLayerProps: {type: 'object', value: null, compare: -1}
   };
 
   declare state: DemTileLayer<ColorReliefTileLayerProps>['state'] & {

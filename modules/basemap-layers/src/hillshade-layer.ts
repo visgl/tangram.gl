@@ -946,8 +946,9 @@ export class HillshadeTileLayer extends DemTileLayer<HillshadeTileLayerProps> {
   static layerName = 'HillshadeTileLayer';
   static defaultProps = {
     ...DemTileLayer.defaultProps,
-    hillshadeParameters: {type: 'object', value: null, compare: false},
-    hillshadeSubLayerProps: {type: 'object', value: null, compare: false}
+    // A style zoom step gives new objects. With the same values, the tiles stay as they are.
+    hillshadeParameters: {type: 'object', value: null, compare: -1},
+    hillshadeSubLayerProps: {type: 'object', value: null, compare: -1}
   };
 
   renderSubLayers(props: any): Layer | null | LayersList {

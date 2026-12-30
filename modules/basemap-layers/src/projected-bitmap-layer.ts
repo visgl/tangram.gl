@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import type {Layer, Viewport} from '@deck.gl/core';
 import {BitmapLayer} from '@deck.gl/layers';
 import {subdivideTriangleMesh} from '@math.gl/geometry/polygon';
 import {
@@ -9,6 +10,7 @@ import {
   lngLatToMercatorWorld,
   mercatorWorldToLngLat
 } from './projected-viewport';
+import {getLayerViewport, keepLayerViewport} from './terrain-cover';
 
 /** The cells along each side of the grid a tile's mesh starts from. */
 const SEED_GRID_CELLS = 4;
@@ -241,6 +243,15 @@ function isRectangularBounds(bounds: unknown): bounds is number[] {
  */
 export class ProjectedBitmapLayer<ExtraPropsT extends {} = {}> extends BitmapLayer<ExtraPropsT> {
   static layerName = 'ProjectedBitmapLayer';
+
+  activateViewport(viewport: Viewport): void {
+    super.activateViewport(getLayerViewport(this, viewport));
+  }
+
+  setChangeFlags(flags: Parameters<Layer['setChangeFlags']>[0]): void {
+    keepLayerViewport(this);
+    super.setChangeFlags(flags);
+  }
 
   protected _createMesh() {
     const {bounds} = this.props;

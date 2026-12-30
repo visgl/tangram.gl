@@ -72,16 +72,18 @@ export function defineTerrainSurfaceTests(options: BackendPaintTestOptions): voi
   const render = createBackendRenderer(options);
   /** The eastern half of the world. */
   const EAST = {bounds: [0, -85.0511, 180, 85.0511]};
+  /** Above this `maxzoom`, the views of the tests divide the DEM tiles. */
+  const LOW_ZOOM = {maxzoom: 3};
   // Four DEM tiles meet at the center. The ground of a pitched view hides their skirts.
   const CENTER = {longitude: 0, latitude: 0, zoom: 6, pitch: 50, bearing: 30};
   const [LOOKS_WEST, LOOKS_EAST] = [-90, 90].map(bearing => ({...CENTER, zoom: 8, bearing}));
 
   /**
-   * Draws a translucent background on a terrain with the source {@link EAST}: each pixel has the
-   * color of the frame `flat`, or of one layer.
+   * Draws a translucent background on a terrain with the source {@link EAST} and the props of `dem`: each
+   * pixel has the color of the frame `flat`, or of one layer.
    */
-  async function expectOneLayer(view: RenderView, elevation: number, flat?: ImageData) {
-    const image = await render([createBasemap(EAST, () => elevation)], view);
+  async function expectOneLayer(view: RenderView, elevation: number, flat?: ImageData, dem?: object) {
+    const image = await render([createBasemap({...EAST, ...dem}, () => elevation)], view);
     // A second drawing changes red by 48. With 4 samples per pixel, the depths of the software renderer
     // are not exact where two surfaces share an edge: a skirt shows in one or two samples of the
     // pixels along the edge, and changes red by up to 24. Real GPUs do not have this fault.
@@ -100,14 +102,15 @@ export function defineTerrainSurfaceTests(options: BackendPaintTestOptions): voi
     test.each([
       ['a DEM source that ends in the view', CENTER, 0],
       ['flat ground behind the edge of a high DEM source', LOOKS_WEST, 8000],
-      ['flat ground in front of the edge of a high DEM source', LOOKS_EAST, 8000]
-    ])('a map draws a translucent layer once: %s', async (_name, viewState, elevation) => {
-      await expectOneLayer({view: new MapView({id: 'surface-map'}), viewState}, elevation);
+      ['flat ground in front of the edge of a high DEM source', LOOKS_EAST, 8000],
+      ['flat ground in front of the parts of high DEM tiles', LOOKS_EAST, 8000, LOW_ZOOM]
+    ])('a map draws a translucent layer once: %s', async (_name, viewState, elevation, dem?: object) => {
+      await expectOneLayer({view: new MapView({id: 'surface-map'}), viewState}, elevation, undefined, dem);
     });
 
-    test('a globe draws a translucent layer once', async () => {
+    test.each([{}, LOW_ZOOM])('a globe draws a translucent layer once: %o', async dem => {
       const view = new GlobeView({id: 'surface-globe', resolution: 1});
-      await expectOneLayer({view, viewState: {...CENTER, pitch: 30}}, 0);
+      await expectOneLayer({view, viewState: {...CENTER, pitch: 30}}, 0, undefined, dem);
     });
 
     test('a whole globe draws a translucent layer once', async () => {

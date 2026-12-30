@@ -9,6 +9,7 @@ import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
 import {Matrix4} from '@math.gl/core/matrix';
 import {isGlobeViewport} from './is-globe-viewport';
 import {MERCATOR_WORLD_SIZE} from './projected-viewport';
+import {getDrawView} from './terrain-cover';
 
 // The features of a vector tile go on past its edges, in a buffer that covers part of the next tile.
 // On a map, `ClipExtension` cuts them at the edges, with coordinates that the GPU interpolates in each
@@ -410,20 +411,19 @@ export class GlobeTileClipExtension extends LayerExtension {
     return {plugins: [globeTileClipPlugin]};
   }
 
-  draw(this: Layer<Required<GlobeTileClipExtensionProps>>, {shaderModuleProps}: DrawOptions): void {
-    const {device, viewport} = this.context;
+  draw(this: Layer<Required<GlobeTileClipExtensionProps>>, options: DrawOptions): void {
     const {globeTile, globeCellSize, hasGlobeTileBuffer} = this.props;
     // The view of the pass: the cover of a terrain has a flat one.
-    const {viewport: passViewport = viewport, devicePixelRatio} = shaderModuleProps?.project ?? {};
+    const {viewport, pixelRatio} = getDrawView(this as Layer, options);
     this.setShaderModuleProps({
       globeTileClip: getGlobeTileClipUniforms({
         tile: globeTile,
         isCut: hasGlobeTileBuffer,
         isStroke: (this as Layer) instanceof PathLayer,
         cellSize: globeCellSize,
-        viewport: passViewport,
-        pixelRatio: devicePixelRatio,
-        isWebGPU: device.type === 'webgpu'
+        viewport,
+        pixelRatio,
+        isWebGPU: this.context.device.type === 'webgpu'
       })
     });
   }

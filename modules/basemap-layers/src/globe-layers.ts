@@ -8,7 +8,7 @@ import {_getURLFromTemplate as getURLFromTemplate, _Tile2DLayer as Tile2DLayer} 
 import {Tileset2D, type Tile2D, type TileLoadProps} from '@loaders.gl/tiles/tileset-2d';
 import {MVTLoader} from '@loaders.gl/tiles/mvt';
 import {isGlobeViewport} from './is-globe-viewport';
-import {getStyleZoom, isGeographicViewport, isProjectedViewport, MERCATOR_WORLD_SIZE} from './projected-viewport';
+import {isGeographicViewport, isProjectedViewport, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {getGlobeCellSize, getSourceFeature, getTileFeaturesInLngLat, hasTileBuffer} from './projected-tile-data';
 import {MapPathBatches, getPathOwner, getPathDraw} from './map-path-batches';
 import {pathRangeClip} from './path-range-clip';
@@ -27,6 +27,7 @@ import {getTileTaskPool, triangulateTileFills} from './fill-worker';
 import {isTileBytes, loadTileWithTask} from './tile-task-loader';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
+import {getPassZoom, redrawCovers} from './terrain-cover';
 import {getTerrainFilterContext} from './terrain-culling';
 import {getSourceTileBounds, getSourceTileTemplates, WORLD_TILE_EXTENT} from './source-tiles';
 import {
@@ -1144,7 +1145,8 @@ function createBackgroundLayer({
         getPolygon: d => d,
         stroked: false,
         filled: true,
-        ...patternProps
+        ...patternProps,
+        _subLayerProps: {fill: {type: DrapedPolygonLayer}}
       });
     }
     // A square around the view rather than the whole world, whose far vertices would leave too
@@ -1161,11 +1163,10 @@ function createBackgroundLayer({
       parameters
     });
   }
-  return new SolidPolygonLayer({
+  return new DrapedPolygonLayer({
     id,
     data,
     getPolygon: d => d,
-    stroked: false,
     filled: true,
     getFillColor,
     parameters
@@ -2814,7 +2815,7 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     return (
       (!deferredZoomPaint ||
         Boolean(zoomPaint?.isVisible(
-          getZoomPaintZoom(getStyleZoom(context.viewport), zoomPaintGeneration?.zoom),
+          getZoomPaintZoom(getPassZoom(this.context, context), zoomPaintGeneration?.zoom),
           zoomPaintBucket ?? undefined,
           filled,
           stroked
@@ -3215,9 +3216,14 @@ function getTileGeoJsonLayer(
   const inputs = previous && tileLayerInputs.get(previous);
   if (inputs && isSameProps(props, inputs)) {
     const generation = previous.props.zoomPaintGeneration;
-    if (generation && zoomPaintGenerationZoom !== undefined) {
+    if (
+      generation &&
+      zoomPaintGenerationZoom !== undefined &&
+      generation.zoom !== zoomPaintGenerationZoom
+    ) {
       // The drawing layers share this value, so reusing them still updates their fallback zoom.
       generation.zoom = zoomPaintGenerationZoom;
+      redrawCovers(previous);
     }
     keptTileLayers.add(previous);
     return previous;
@@ -6499,11 +6505,10 @@ function getGlobePreLayers({
   );
   if (mode === 'globe' && !hasBackground) {
     layers.push(
-      new SolidPolygonLayer({
+      new DrapedPolygonLayer({
         id: `${idPrefix}-background-fallback`,
         data: GLOBE_BACKGROUND_DATA,
         getPolygon: d => d,
-        stroked: false,
         filled: true,
         getFillColor: GLOBE_FALLBACK_COLOR,
         parameters: getBackgroundParameters(mode)
@@ -6534,11 +6539,10 @@ function getGlobePostLayers({
   if (mode === 'globe' && config.basemap) {
     const {poleColor} = config;
     layers.push(
-      new SolidPolygonLayer({
+      new DrapedPolygonLayer({
         id: `${idPrefix}-background-north-pole`,
         data: BACKGROUND_NORTH_POLE_DATA,
         getPolygon: d => d,
-        stroked: false,
         filled: true,
         getFillColor: poleColor
           ? [poleColor[0], poleColor[1], poleColor[2], poleColor[3] ?? 255]

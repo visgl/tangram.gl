@@ -1637,7 +1637,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     const basemapLayers = layers.map(layer => {
       if (this.state.insertedLayers.has(layer)) return layer;
       const extended = extensions.length ? this.addExtensions(layer) : layer;
-      if (!terrainLayer) return extended;
+      // The sky is not on the ground.
+      if (!terrainLayer || layer instanceof BasemapSkyLayer) return extended;
       const poleLayer = getPoleLayer(extended, `${this.props.id}:poles:${layer.id}`);
       if (poleLayer) poleLayers.push(poleLayer);
       return addTerrainExtension(extended);
