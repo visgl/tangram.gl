@@ -4,7 +4,7 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {describe, expect, test} from 'vitest';
-import {MVTLabelLayer, combineTileRows} from '../src/mvt-label-layer.ts';
+import {MVTLabelLayer, areTileRowsEqual, combineTileRows} from '../src/mvt-label-layer.ts';
 import {getBasemapLayers, getStyleLayerRuns} from '../src/globe-layers.ts';
 
 /** Longitude/latitude of a point given in world units, `[0, 1]` across the world. */
@@ -43,6 +43,45 @@ describe('labels of several tiles', () => {
   test('a grandchild tile replaces the labels it covers', () => {
     const row = {position: lngLat(0.01, 0.01)};
     expect(combineTileRows([tile(0, 0, 1), tile(0, 0, 3)], [[row], []])).toEqual([]);
+  });
+
+  test('a tile can have more rows than a function takes arguments', () => {
+    const rows = Array.from({length: 3e5}, () => ({position: [0, 0]}));
+    expect(combineTileRows([tile(0, 0, 1)], [rows])).toHaveLength(3e5);
+  });
+});
+
+describe('the rows of a tile that loads again', () => {
+  const createRows = (lines: {length: number; [index: number]: number}[]): any[] =>
+    lines.flatMap(points =>
+      Array.from({length: 100}, (_, segment) => ({
+        position: [segment, 0],
+        line: {points, segment, t: 0.5, zoom: 14}
+      }))
+    );
+
+  test('are the same only if each line has the same vertices', () => {
+    const rows = createRows([[0, 0, 1, 0], [0, 0, 2, 0], [0, 0, 1, 0]]);
+    expect(areTileRowsEqual(rows, createRows([[0, 0, 1, 0], [0, 0, 2, 0], [0, 0, 1, 0]]))).toBe(true);
+    expect(areTileRowsEqual(rows, createRows([[0, 0, 1, 0], [0, 0, 2, 0], [0, 0, 3, 0]]))).toBe(
+      false
+    );
+    expect(areTileRowsEqual(rows, createRows([[0, 0, 1, 0], [0, 0, 9, 0], [0, 0, 1, 0]]))).toBe(
+      false
+    );
+  });
+
+  test('compares the vertices that the rows of a line share once', () => {
+    let reads = 0;
+    const createLine = () => ({
+      length: 1,
+      get 0() {
+        reads++;
+        return 0;
+      }
+    });
+    expect(areTileRowsEqual(createRows([createLine()]), createRows([createLine()]))).toBe(true);
+    expect(reads).toBe(2);
   });
 });
 
