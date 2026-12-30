@@ -99,6 +99,13 @@ const getCenter = (index: number) => [
   CELL * ((index % COLUMNS) + 0.5),
   CELL * (Math.floor(index / COLUMNS) + 1)
 ];
+/**
+ * How far the image with its own colors is from the middle of its cell, in pixels. Both renderers
+ * take the nearest pixel of this image. If one of its edges is near the middle of a pixel, an error
+ * of less than 0.1 pixels adds or removes a row of pixels. At this place, on a map and on a globe,
+ * no edge is.
+ */
+const IMAGE_OFFSET = [0.35, 0.7];
 
 async function getStyle(symbols: Symbols, isGlobe: boolean): Promise<any> {
   const names = Object.keys(symbols);
@@ -116,7 +123,9 @@ async function getStyle(symbols: Symbols, isGlobe: boolean): Promise<any> {
     sources: Object.fromEntries(
       names.map((name, i) => {
         const properties = {one: 1, size: 48, color: '#ffff00', haloColor: '#0080ff'};
-        const geometry = {type: 'Point', coordinates: viewport.unproject(getCenter(i))};
+        const offset = name === 'icon-opacity of an image' ? IMAGE_OFFSET : [0, 0];
+        const place = getCenter(i).map((center, k) => center + offset[k]);
+        const geometry = {type: 'Point', coordinates: viewport.unproject(place)};
         // Without a buffer, a symbol is in one tile only.
         return [name, {type: 'geojson', buffer: 0, data: {type: 'Feature', properties, geometry}}];
       })
