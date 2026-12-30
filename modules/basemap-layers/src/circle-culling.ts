@@ -6,10 +6,10 @@ import type {Viewport} from '@deck.gl/core';
 import {isGlobeViewport} from './is-globe-viewport';
 
 /** A screen rectangle in pixels, as deck.gl's `cullRect`. */
-type CullRect = {x: number; y: number; width: number; height: number};
+export type CullRect = {x: number; y: number; width: number; height: number};
 
 /** The longitudes and latitudes of a tile. */
-type TileBounds = {west: number; south: number; east: number; north: number};
+export type TileBounds = {west: number; south: number; east: number; north: number};
 
 /** The antialiased edge outside a circle, in pixels. */
 const EDGE_WIDTH = 1;
@@ -17,7 +17,7 @@ const EDGE_WIDTH = 1;
 const RADIANS = Math.PI / 180;
 
 /** `matrix * [x, y, z, 1]`, for a matrix in column order. */
-function transform(matrix: number[], [x, y, z]: number[]): number[] {
+export function transform(matrix: number[], [x, y, z]: number[]): number[] {
   return [0, 1, 2, 3].map(
     row => matrix[row] * x + matrix[row + 4] * y + matrix[row + 8] * z + matrix[row + 12]
   );
@@ -28,7 +28,7 @@ function transform(matrix: number[], [x, y, z]: number[]): number[] {
  * gives between the corners of the tile. It is the error of this interpolation: an eighth of the
  * square of the length of each side, for a radius of 1.
  */
-function getGlobeTileBend({west, south, east, north}: TileBounds, radius: number): number {
+export function getGlobeTileBend({west, south, east, north}: TileBounds, radius: number): number {
   const width = (east - west) * RADIANS;
   const height = (north - south) * RADIANS;
   const latitudeNearEquator = south * north <= 0 ? 0 : Math.min(Math.abs(south), Math.abs(north));

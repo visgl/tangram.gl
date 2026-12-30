@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {shouldSkipShadowCaster} from './shadow-props';
-import {Tileset2D, type Tile2D, type Tile2DRequestScheduler, type Tileset2DAdapter} from '@loaders.gl/tiles/tileset-2d';
+import type {Tileset2D, Tile2D, Tile2DRequestScheduler, Tileset2DAdapter} from '@loaders.gl/tiles/tileset-2d';
 import {RequestScheduler} from '@loaders.gl/core/loader-utils';
 import {TileLayer, _Tile2DLayer as Tile2DLayer, _Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
 import {pickTerrainSurface, type TerrainSurface, type TerrainSurfaceHit} from './terrain-query';
@@ -16,6 +16,7 @@ import {getStyleZoom, isProjectedViewport} from './projected-viewport';
 import {getFillProjection} from './fill-projection';
 import {isGeographicFirstPersonViewport} from './projected-background-layer';
 import {getBasemapTilesetAdapter} from './projected-tileset';
+import {VectorSourceTileset} from './extrusion-heights';
 import {getSourceTileBounds, getSourceTileTemplates} from './source-tiles';
 import {DEFAULT_MAX_STRETCH} from './projected-tile-selection';
 import {fetchJson, resolveBasemapStyle, getSourceKey, loadGeoJsonData, type BasemapSource} from './style-resolver';
@@ -51,6 +52,7 @@ import {
   getPathSourceLayers,
   getInsertionError,
   getSourceLoadOptions,
+  getSourceZRange,
   getStyleDefinitionZoomLimits,
   getStyleSourceLayers,
   getStyleSourceStyleLayers,
@@ -1281,7 +1283,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     this.state.tilesetSourceLayers.clear();
   }
 
-  private updateSourceTilesets(style: ResolvedBasemapStyle): void {
+  private updateSourceTilesets(style: ResolvedBasemapStyle, zoom: number): void {
     const {transformRequest = null} = this.props;
     const sources = new Set(
       Object.values(style.sources || {}).filter(source => isVectorTileSource(source))
@@ -1406,7 +1408,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
               }
             }
           : undefined);
-        const tileset: Tileset2D<any[], Viewport> = new Tileset2D({
+        const tileset: Tileset2D<any[], Viewport> = new VectorSourceTileset({
           requestScheduler: holdBeforeRequestSlot(() => tileset, gate, priority, loader.props),
           ...loader._getTilesetOptions(),
           adapter: getZoomGatedAdapter(
@@ -1438,6 +1440,9 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         this.state.tilesets.set(source, tileset);
         this.state.tilesetSourceLayers.set(source, sourceLayerKeys.get(source)!);
       }
+      // A new range selects the tiles again, also in a still view after a style edit.
+      const styleLayers = this.state.sourceStyleLayers.get(source) || [];
+      this.state.tilesets.get(source)!.setOptions({zRange: getSourceZRange(styleLayers, zoom)});
     }
     for (const source of demSources) {
       if (!this.state.tilesets.has(source)) {
@@ -1617,7 +1622,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     this.updateAttributions(resolvedStyle, zoom);
 
     this.state.zoomLoadGate.delay = Math.max(0, Number(this.props.zoomLoadDelay) || 0);
-    this.updateSourceTilesets(resolvedStyle);
+    this.updateSourceTilesets(resolvedStyle, zoom);
     this.state.zoomKey = this.getZoomKey(resolvedStyle, viewport);
     this.warnProjectionMismatch(baseStyle, viewport);
 

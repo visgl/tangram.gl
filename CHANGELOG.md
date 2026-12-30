@@ -359,6 +359,9 @@ All notable changes to the Tangram layers packages are documented here.
   the tile is past longitude 180. Before, the label layer stopped with an error.
 - Pick a circle of a `BasemapLayer` also where it reaches over the edge of its
   tile.
+- Draw and pick the buildings of a `BasemapLayer` also where they cover the ground
+  of another tile in a pitched view. Before, buildings at the lower edge of the
+  view were cut or missing.
 - Draw the edges of circles in `BasemapLayer` as MapLibre does: inside the radius
   and one device pixel wide. Before, circles were half a pixel larger. `circle-blur`
   also fades the edge between the fill and the stroke, and can be more than 1.

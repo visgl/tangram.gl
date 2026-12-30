@@ -5,7 +5,7 @@
 import {shouldSkipShadowCaster} from './shadow-props';
 import type {GlyphStore} from './glyph-store';
 import {_getURLFromTemplate as getURLFromTemplate, _Tile2DLayer as Tile2DLayer} from '@deck.gl/geo-layers';
-import {Tileset2D, type Tile2D, type TileLoadProps} from '@loaders.gl/tiles/tileset-2d';
+import type {Tileset2D, Tile2D, TileLoadProps} from '@loaders.gl/tiles/tileset-2d';
 import {isGlobeViewport} from './is-globe-viewport';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {
@@ -66,6 +66,7 @@ import {
 } from './image-source-layer';
 import {BasemapSkyLayer, type BasemapSkyLayerProps} from './atmosphere-layer';
 import {isCircleTileInCullRect} from './circle-culling';
+import {EXTRUSION_HEIGHTS, isExtrusionTileInCullRect, VectorSourceTileset} from './extrusion-heights';
 import {
   canMergeCircles,
   createCircleSubLayer,
@@ -1211,6 +1212,17 @@ export function getTilePyramidProps(source: BasemapSource): {
     maxZoom: source.type === 'geojson' ? getGeoJsonMaxZoom(source) : (source.maxzoom ?? 22),
     extent: minZoom <= 0 ? WORLD_TILE_EXTENT : null
   };
+}
+
+/** The `zRange` of the tileset of a source, for the style layers that draw it and the zoom of the view. */
+export function getSourceZRange(
+  styleLayers: readonly BasemapStyleLayer[],
+  zoom: number
+): [number, number] | null {
+  const hasExtrusion = styleLayers.some(
+    layer => layer.type === 'fill-extrusion' && isStyleLayerVisibleAtZoom(layer, zoom)
+  );
+  return hasExtrusion ? EXTRUSION_HEIGHTS : null;
 }
 
 const transformedOptions = new WeakMap<BasemapTransformRequest, WeakMap<object, NonNullable<BasemapLoadOptions>>>();
@@ -2571,11 +2583,14 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       }
       const filterContext = getTerrainFilterContext(context);
       const {viewport, cullRect} = filterContext;
-      if (cullRect && isCircleSubLayer(layer)) {
-        // For a pick, deck.gl culls a tile by its box alone. A circle reaches over the edge of its tile.
+      if (cullRect && (isCircleSubLayer(layer) || layer.props.extruded)) {
+        // For a pick, deck.gl culls a tile by its ground alone. A circle reaches over the edge of its
+        // tile, and an extrusion covers the ground of other tiles.
         return (
           super.filterSubLayer({...filterContext, cullRect: undefined}) &&
-          isCircleTileInCullRect(viewport, cullRect, tile.bbox, layer.getReach(viewport))
+          (isCircleSubLayer(layer)
+            ? isCircleTileInCullRect(viewport, cullRect, tile.bbox, layer.getReach(viewport))
+            : isExtrusionTileInCullRect(viewport, cullRect, tile.bbox))
         );
       }
       return super.filterSubLayer(filterContext);
@@ -6742,9 +6757,13 @@ function getStyleLayers({
             getSourceLoadOptions(withTransformRequest(loadOptions, transformRequest), sourceLayers.get(run.source!))
           )
         });
-        const ownedTileset: VectorTileset = new Tileset2D({
+        const ownedTileset: VectorTileset = new VectorSourceTileset({
           ...loader._getTilesetOptions(),
           adapter: getBasemapTilesetAdapter(projectedMaxStretch, getSourceTileBounds(run.source!)),
+          zRange: getSourceZRange(
+            runs.filter(other => other.source === run.source).flatMap(other => other.styleLayers),
+            zoom
+          ),
           ...getTilePyramidProps(run.source!),
           tileSize: run.source!.tileSize || 512,
           zoomOffset: VECTOR_TILE_ZOOM_OFFSET,
