@@ -84,7 +84,7 @@ type TileNode = ProjectedTileIndex & {
   samples: ScreenSample[];
 };
 
-function wrapLongitude(longitude: number): number {
+export function wrapLongitude(longitude: number): number {
   return ((((longitude + 180) % 360) + 360) % 360) - 180;
 }
 

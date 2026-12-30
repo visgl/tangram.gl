@@ -477,6 +477,20 @@ const GLOBE_BACKGROUND_DATA = getGlobeBackgroundPatches(-90, 90);
 const GLOBE_FALLBACK_COLOR: [number, number, number, number] = [10, 24, 46, 255];
 const BACKGROUND_NORTH_POLE_DATA = getGlobeBackgroundPatches(85, 90);
 
+/** Whether a layer is a background with an opaque color in the whole view. */
+export function isOpaqueBackground(layer: Layer): boolean {
+  const {data, getFillColor, opacity, visible, extensions} = layer.props as Layer['props'] & {getFillColor?: unknown};
+  return (
+    ([BACKGROUND_DATA, GLOBE_BACKGROUND_DATA] as unknown[]).includes(data) &&
+    Array.isArray(getFillColor) &&
+    getFillColor[3] >= 255 &&
+    opacity === 1 &&
+    visible &&
+    // The images of a pattern can be translucent.
+    !extensions?.length
+  );
+}
+
 const SUPPORTED_TYPES = new Set([
   'background',
   'circle',

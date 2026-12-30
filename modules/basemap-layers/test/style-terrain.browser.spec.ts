@@ -297,14 +297,14 @@ function expectDrapedShapes(pixels: Uint8ClampedArray) {
 }
 
 /**
- * A layer of DEM tiles (terrain, hillshade or color relief), or one of its tile layers. The flat
- * surface of the terrain, which needs no DEM tile, is not one.
+ * A layer of DEM tiles (terrain, hillshade or color relief), or one of its tile layers. A flat tile
+ * of the terrain, which needs no DEM tile, is not one.
  */
 function isDemLayer(layer: any): boolean {
+  if (layer.id.includes(':terrain-flat-')) {
+    return false;
+  }
   for (let current = layer; current; current = current.parent) {
-    if (current.constructor.layerName === 'FlatSurfaceTileLayer') {
-      return false;
-    }
     if (current instanceof DemTileLayer) {
       return true;
     }
