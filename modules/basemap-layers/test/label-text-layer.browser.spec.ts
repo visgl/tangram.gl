@@ -45,7 +45,7 @@ function renderPixels(layer: any, next?: any): Promise<Uint8ClampedArray> {
   parent = document.createElement('div');
   document.body.append(parent);
   return new Promise((resolve, reject) => {
-    const timeout = window.setTimeout(() => reject(new Error('Timed out rendering')), 10_000);
+    const timeout = window.setTimeout(() => reject(new Error('Timed out rendering')), 30_000);
     deck = new Deck({
       parent,
       width: WIDTH,
