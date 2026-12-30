@@ -187,14 +187,18 @@ export function defineCirclePitchTests(options: BackendPaintTestOptions): void {
 
     test('on a globe, the ground hides no part of a large circle on the map after an extrusion', async () => {
       const radius = 50;
-      const {area} = await renderOnGround(
-        [0, 0],
-        {'circle-pitch-alignment': 'map', 'circle-radius': radius},
-        {longitude: 0, latitude: 0, zoom: 1},
-        // The source has no polygons, so this layer draws nothing.
-        [{id: 'buildings', type: 'fill-extrusion', source: 'points'}]
-      );
-      expect(area).toBeGreaterThan(0.89 * Math.PI * radius ** 2);
+      const paint = {'circle-pitch-alignment': 'map', 'circle-radius': radius};
+      const viewState = {longitude: 0, latitude: 0, zoom: 1};
+      // The source has no polygons, so this layer draws nothing.
+      const extrusion = {id: 'buildings', type: 'fill-extrusion', source: 'points'};
+      const size = await renderOnGround([0, 0], paint, viewState, [extrusion]);
+      expect(size).toEqual(await renderOnGround([0, 0], paint, viewState));
+      // The circle follows the sphere, so it is smaller on the screen than a flat circle.
+      const viewport = globe.view.makeViewport({width: SIZE, height: SIZE, viewState})!;
+      const angle = (radius / (512 * 2 ** viewState.zoom)) * 360;
+      const drawnRadius = (viewport.project([angle, 0])[0] - viewport.project([-angle, 0])[0]) / 2;
+      expect(drawnRadius).toBeLessThan(radius);
+      expect(size.area).toBeGreaterThan(0.89 * Math.PI * drawnRadius ** 2);
     });
 
     test('on a globe, a circle that a translation moves over a pole stays behind the ground', async () => {

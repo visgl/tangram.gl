@@ -318,9 +318,9 @@ through it. `fill-extrusion-pattern` draws a sprite image on the roofs and the w
 `light` and `fill-extrusion-vertical-gradient` shade the extrusions, or deck.gl lights with
 `extrusionLighting: 'deck'`.
 
-Extrusions are depth-tested against each other, and flat layers are depth-tested against them
-without writing depth, so flat layers keep drawing in style order but do not paint over a building
-from another tile. In a flat view, the roofs draw.
+Extrusions are depth-tested against each other. The other layers draw in style order, as in MapLibre:
+the buildings hide the layers before the `fill-extrusion` layer, and the layers after it draw over the
+buildings. On a `terrain`, the buildings hide these too. In a flat view, the roofs draw.
 
 `line-dasharray` dashes lines with deck.gl's `PathStyleExtension`. Lengths are in line widths, as
 in MapLibre, and the pattern runs continuously along each line. Zoom-dependent patterns are
@@ -339,8 +339,6 @@ Approximations:
   MapLibre's bevel on paths without offsets. On WebGPU, square caps draw as butt caps and
   bevel joins are cut flat at 1.05 half widths. The renderer uses deck.gl's round joins at every
   angle for `line-join: round`.
-- A flat layer that comes after a `fill-extrusion` layer in the style is hidden behind the
-  buildings; MapLibre draws it over them.
 - MapLibre cross-fades a zoom-dependent `line-dasharray` between integer zooms; here it switches
   at each integer zoom.
 

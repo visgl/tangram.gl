@@ -959,7 +959,7 @@ export function createCircleSubLayer({
   styleProps?: Record<string, unknown>;
   /** `circle-translate` and its anchor, when the layer sets them, as `FillTranslateExtension` takes them. */
   translate?: FillTranslateExtensionProps | null;
-  /** Whether an object that was drawn before the layer, such as a building, can hide the circles. */
+  /** Whether an object that was drawn before the layer, such as a mountain, can hide the circles. */
   depthTested: boolean;
   /** Returns the deck.gl parameters of a layer that such an object can hide, or not. */
   getParameters: (depthTested: boolean) => {depthCompare?: string};
