@@ -996,6 +996,84 @@ describe('MVTLabelLayer placement symbols', () => {
     expect(out).toHaveLength(1);
   });
 
+  test('the glyphs of a layer depend on its writing modes', () => {
+    const key = (modes: string[]) =>
+      labelLayer({'text-field': ['get', 'name'], 'text-writing-mode': modes}, [], {
+        glyphs: {id: 1, url: 'fonts'}
+      }).getGlyphKey();
+    expect(key(['horizontal'])).not.toBe(key(['vertical']));
+    // The property is not for text along lines, where no character has its vertical form.
+    const placed = (placement: string) =>
+      labelLayer(
+        {
+          'text-field': ['get', 'name'],
+          'text-writing-mode': ['vertical'],
+          'symbol-placement': placement
+        },
+        [],
+        {glyphs: {id: 1, url: 'fonts'}}
+      ).getGlyphKey();
+    expect(placed('line-center')).not.toBe(placed('point'));
+  });
+
+  test('the vertical glyphs of a layer depend on its glyph store', () => {
+    const trigger = (id: number) =>
+      labelLayer({'text-field': ['get', 'name'], 'text-writing-mode': ['vertical']}, [], {
+        glyphs: {id, url: 'fonts'}
+      }).getLineGlyphProps().trigger;
+    expect(trigger(1)).not.toBe(trigger(2));
+  });
+
+  test('the offset of a vertical label depends on the writing mode and the text', () => {
+    const trigger = (layout: Record<string, unknown>) =>
+      labelLayer({'text-field': ['get', 'name'], 'text-offset': [2, 0], ...layout}, [])
+        .getLabelUpdateTriggers().getPixelOffset;
+    const vertical = {'text-writing-mode': ['vertical']};
+    expect(trigger(vertical)).not.toBe(trigger({}));
+    expect(trigger({...vertical, 'text-field': 'A'})).not.toBe(trigger({...vertical, 'text-field': '東'}));
+    // Other labels are not updated for them.
+    expect(trigger({'text-field': 'A'})).toBe(trigger({'text-field': '東'}));
+  });
+
+  test('a layer has its own text variants, also after a change of its style', () => {
+    const feature = {
+      type: 'Feature',
+      geometry: {type: 'Point', coordinates: [0, 0]},
+      properties: {name: '東京'}
+    };
+    const createLayer = (layout: Record<string, unknown>) => {
+      const layer: any = new MVTLabelLayer({
+        id: 'labels',
+        config: {labels: true},
+        styleLayer: {layout: {'text-field': ['get', 'name'], ...layout}, paint: {}},
+        zoom: 8,
+        data: [feature]
+      } as any);
+      layer.context = {} as any;
+      layer.internalState = {subLayers: []} as any;
+      layer.setState = (partial: Record<string, unknown>) => Object.assign(layer.state, partial);
+      return layer;
+    };
+    const update = (layer: any) => layer.updateState({changeFlags: {dataChanged: true}} as any);
+    const getAnchors = (layer: any) =>
+      layer.getTextVariants(feature).map(({anchor}: any) => anchor?.anchor);
+    const modes = {'text-writing-mode': ['horizontal', 'vertical']};
+    const old = createLayer({...modes, 'text-variable-anchor': ['left', 'right']});
+    const layer = createLayer({...modes, 'text-variable-anchor': ['top', 'bottom']});
+    old.state = {};
+    update(old);
+    // deck.gl hands the state on, and the old layer keeps it too: its accessors can still run.
+    layer.state = old.state;
+    update(layer);
+    expect(getAnchors(old)).toEqual(['left', 'right', 'left', 'right']);
+    expect(getAnchors(layer)).toEqual(['top', 'bottom', 'top', 'bottom']);
+    expect(layer.state.labelData).toHaveLength(4);
+    layer.props.styleLayer.layout['text-writing-mode'] = ['vertical'];
+    update(layer);
+    expect(getAnchors(layer)).toEqual(['top', 'bottom']);
+    expect(layer.state.labelData).toHaveLength(2);
+  });
+
   test('icon-rotate does not stop icon-keep-upright on the screen', () => {
     const layer = labelLayer(
       {

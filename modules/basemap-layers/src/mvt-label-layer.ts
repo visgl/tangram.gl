@@ -81,6 +81,15 @@ import {
   type SymbolPerspectiveExtensionProps
 } from './symbol-perspective-extension';
 import {
+  canWriteVertically,
+  getVerticalLayout,
+  getVerticalLine,
+  getVerticalText,
+  type TextCodec,
+  type VerticalLayout,
+  type VerticalLine
+} from './vertical-text';
+import {
   getAlignedProjection,
   SymbolAlignmentExtension,
   type SymbolAlignment,
@@ -101,8 +110,10 @@ import {
 import {getGlyphMetricVersion, type GlyphStore} from './glyph-store';
 import {
   canNeedFontCharacters,
+  decodeFontCharacter,
   decodeFontText,
   encodeFontCharacter,
+  isFontCharacter,
   needsFontCharacter
 } from './font-characters';
 import {toGraphemes} from './graphemes';
@@ -110,6 +121,8 @@ import {
   getCircleSpacing,
   getPathCircles,
   shouldFlip,
+  shouldFlipVertical,
+  shouldWriteVertically,
   placeLineGlyphs,
   type LabelLine,
   type LineGlyphs
@@ -198,9 +211,9 @@ type LabelRow = {
   /** For labels along a line: the line, along which their glyphs are placed (see `getLineGlyphs`). */
   line?: RowLine;
   /**
-   * With `text-variable-anchor`, a point label has a row per anchor, in order, one after the other
-   * in `labelData`: the index of this row's anchor (0, the default, for the first row, which also
-   * draws the icon) and the number of anchors.
+   * With `text-variable-anchor` or two values of `text-writing-mode`, a point label has a row per
+   * variant (see `getTextVariants`), in order, one after the other in `labelData`: the index of this
+   * row's variant (0, the default, for the first row, which also draws the icon) and their number.
    */
   textAnchorIndex?: number;
   textAnchorCount?: number;
@@ -1067,13 +1080,17 @@ type RowLineGlyphs = {glyphs: Float32Array; path: number[] | null};
 /**
  * A row's glyphs along its line at one zoom step, both ways round: `layout` is the unturned
  * placement (null when the text does not fit on the line), from which `getLineGlyphs` decides which
- * way the label reads; `turned` is null when `text-keep-upright` never turns it.
+ * way the label reads; `turned` is null when `text-keep-upright` never turns it. `getVertical` gives
+ * the same for text that is written down where its line is steep, and is null for text that never is.
  */
 type RowGlyphPlacements = {
   count: number;
   layout: LineGlyphs | null;
   unturned: RowLineGlyphs;
   turned: RowLineGlyphs | null;
+  getVertical:
+    | (() => {layout: LineGlyphs | null; unturned: RowLineGlyphs; turned: RowLineGlyphs})
+    | null;
 };
 
 /**
@@ -1090,6 +1107,9 @@ const MAX_LINE_GLYPH_VIEWS = 4;
  * while the map rotates. A label may read upside down by up to this much before it turns.
  */
 const BEARING_STEP = 5;
+
+/** Pitch step, in degrees, at which labels along lines are re-checked for text written down. */
+const PITCH_STEP = 5;
 
 /**
  * Average glyph advance, in ems, used to estimate a label's length when placing it along a line
@@ -1195,6 +1215,25 @@ export function getResolvedAlignment(
  * `SymbolAlignmentExtension` aligns in the shader.
  */
 type SymbolDrawing = 'billboard' | 'map-plane' | SymbolAlignment;
+
+/** A function that calls `compute` the first time, and returns its result each time. */
+function once<T>(compute: () => T): () => T {
+  let result: {value: T} | null = null;
+  return () => (result ??= {value: compute()}).value;
+}
+
+/**
+ * The length on the screen of a line down the ground in the center of a view, for a length of 1. It
+ * changes in steps of the pitch, as the direction in which labels read in steps of the bearing.
+ */
+function getGroundTilt(viewport: {pitch?: number} | undefined): number {
+  const radians = (Math.round((viewport?.pitch || 0) / PITCH_STEP) * PITCH_STEP * Math.PI) / 180;
+  // The pitch of a first-person view is measured from the horizon.
+  return isGeographicFirstPersonViewport(viewport) ? Math.abs(Math.sin(radians)) : Math.cos(radians);
+}
+
+/** One way to draw a label at a point: at a variable anchor or none, and written in a direction. */
+type TextVariant = {anchor: TextAnchorOffset | null; isVertical: boolean};
 
 /** The alignment that turns or tilts a symbol in a view, or null for a billboard as it is. */
 function getDrawnAlignment(drawing: SymbolDrawing, isGlobe: boolean): SymbolAlignment | null {
@@ -1454,6 +1493,8 @@ function isBoxInside(outer: number[], inner: number[]): boolean {
 type LinePlacementContext = {
   measureText: (text: string, scales?: number[]) => number;
   placed: Map<string, number[][]>;
+  /** Whether text that can be written vertically is written down along steep lines. */
+  isWrittenDown: boolean;
 };
 
 /**
@@ -1575,6 +1616,14 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /** The tile whose anchors are being placed, in a `tiles` layer; see `getTileProps`. */
   private placingTile: LabelTile | null = null;
+
+  /**
+   * The writing modes, and the text variants of each feature (see `getTextVariants`): each row reads
+   * them several times. They are not in the state, which an accessor of a replaced layer still
+   * reads: it would write the variants of its own style there.
+   */
+  private writingModes: string[] | null = null;
+  private textVariants = new WeakMap<object, TextVariant[]>();
 
   /** The tile props that anchors are placed with: the tile being placed, or this layer's. */
   getTileProps(): Pick<
@@ -1803,10 +1852,154 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     }));
   }
 
-  /** The variable anchor a row's label is drawn at (see `LabelRow.textAnchorIndex`), or `null`. */
+  /** `text-writing-mode` at the integer zoom, for labels at points sized in pixels. */
+  private getWritingModes(): string[] {
+    if (!this.writingModes) {
+      const property = this.getStyleProperty('text-writing-mode');
+      const modes =
+        property &&
+        this.props.labelSizeUnits === 'pixels' &&
+        !isLinePlacement(this.getSymbolPlacement())
+          ? this.evaluateStyleProperty('text-writing-mode')
+          : null;
+      this.writingModes = Array.isArray(modes) ? [...new Set(modes.map(String))] : [];
+    }
+    return this.writingModes;
+  }
+
+  /** Whether a label of this layer can be drawn vertically. */
+  private canDrawVertically(): boolean {
+    return this.getWritingModes().includes('vertical');
+  }
+
+  /**
+   * The ways a point label can be drawn, in the order in which placement tries them: each writing
+   * mode that its text allows, at each variable anchor.
+   */
+  getTextVariants(feature: FeatureLike, placement?: string): TextVariant[] {
+    let variants = this.textVariants.get(feature);
+    if (!variants) {
+      const anchors = this.getTextAnchors(feature, placement) ?? [null];
+      const directions =
+        this.canDrawVertically() &&
+        // Formatted text with its own sizes, colors, fonts or images is horizontal.
+        !this.getFormattedLabel(feature)?.sections &&
+        canWriteVertically(this.getUnwrappedLabelText(feature) || '')
+          ? this.getWritingModes().map(mode => mode === 'vertical')
+          : [false];
+      variants = directions.flatMap(isVertical => anchors.map(anchor => ({anchor, isVertical})));
+      this.textVariants.set(feature, variants);
+    }
+    return variants;
+  }
+
+  /** The way a row's label is drawn (see `LabelRow.textAnchorIndex`). */
+  private getRowVariant(row: LabelRow): TextVariant {
+    const variants = this.getTextVariants((row as any).__source?.object ?? row);
+    return variants[Math.min(row.textAnchorIndex ?? 0, variants.length - 1)];
+  }
+
+  /** Whether a row's label is written vertically. */
+  private isRowVertical(row: LabelRow): boolean {
+    return this.canDrawVertically() && this.getRowVariant(row).isVertical;
+  }
+
+  /** The variable anchor a row's label is drawn at, or `null`. */
   getRowTextAnchor(row: LabelRow): TextAnchorOffset | null {
+    if (this.canDrawVertically()) {
+      return this.getRowVariant(row).anchor;
+    }
     const anchors = this.getTextAnchors((row as any).__source?.object ?? row);
     return anchors ? anchors[Math.min(row.textAnchorIndex ?? 0, anchors.length - 1)] : null;
+  }
+
+  /** The characters a row draws: the label, or its vertical form. */
+  private getRowText(row: LabelRow): string | undefined {
+    const label = this.getLabel((row as any).__source?.object ?? row);
+    return label && this.isRowVertical(row) ? getVerticalText(label, this.getTextCodec()) : label;
+  }
+
+  /** The graphemes that the characters of a label stand for (see `encodeFontCharacter`). */
+  private getTextCodec(): TextCodec {
+    const {glyphs} = this.props;
+    const decode = (character: string) => decodeFontCharacter(glyphs, '', character);
+    return {
+      decode: character => decode(character).character,
+      encode: (grapheme, character) =>
+        isFontCharacter(character)
+          ? encodeFontCharacter(glyphs, decode(character).fontStack, grapheme)
+          : grapheme
+    };
+  }
+
+  /**
+   * A row's anchor as a fraction of its label box (see `ANCHOR_FRACTIONS`). MapLibre turns vertical
+   * text with its anchor and its offset, except for variable anchors.
+   */
+  private getRowAnchorFractions(row: LabelRow): [number, number] {
+    const [ax, ay] = ANCHOR_FRACTIONS[this.getRowAnchor(row)] || ANCHOR_FRACTIONS.center;
+    return this.isRowVertical(row) && !this.getRowTextAnchor(row) ? [-ay, ax] : [ax, ay];
+  }
+
+  /** The layout of a row's vertical label, in ems. */
+  private getRowVerticalLayout(
+    row: LabelRow,
+    measure: (character: string) => number
+  ): VerticalLayout {
+    const feature = (row as any).__source?.object ?? row;
+    const label = this.getLabel(feature) || '';
+    const spacing = this.getLetterSpacing(feature, decodeFontText(this.props.glyphs, label));
+    return getVerticalLayout(label, measure, spacing, this.getLineHeight(), this.getTextCodec());
+  }
+
+  /** The width and height in pixels of a row's label (see `measureLabel`). */
+  private measureRowLabel(
+    row: LabelRow,
+    measure: (character: string) => number,
+    lineHeight: number
+  ): [number, number] {
+    const feature = (row as any).__source?.object ?? row;
+    if (!this.isRowVertical(row)) {
+      return this.measureLabel(feature, measure, lineHeight);
+    }
+    const size = this.getSymbolSize('text').getLayoutSize(feature);
+    const {width, height} = this.getRowVerticalLayout(row, measure);
+    return [width * size, height * size];
+  }
+
+  /**
+   * The box of a row's vertical label without its offset: `x, y, width, height` in ems from the
+   * point of the label, y down. Null for a row that is not vertical.
+   */
+  private getVerticalBox(row: LabelRow): [number, number, number, number] | null {
+    if (!this.isRowVertical(row)) {
+      return null;
+    }
+    const {width, height} = this.getRowVerticalLayout(row, this.getCharacterMeasurer());
+    const [ax, ay] = this.getRowAnchorFractions(row);
+    return [-(ax + 0.5) * width, -(ay + 0.5) * height, width, height];
+  }
+
+  /**
+   * Where each character of a row's vertical label is drawn, as `getLineGlyphs` of `LabelTextLayer`.
+   * Null for a row that is not vertical.
+   */
+  private getVerticalGlyphs(row: LabelRow): Float32Array | null {
+    const box = this.getVerticalBox(row);
+    if (!box) {
+      return null;
+    }
+    const size = this.getLabelSize((row as any).__source?.object ?? row);
+    const {glyphs} = this.getRowVerticalLayout(row, this.getCharacterMeasurer());
+    const [left, top, width] = box;
+    const [dx, dy] = this.getRowPixelOffset(row);
+    const turn = this.getTextRotateAngle()?.(row) ?? 0;
+    const values = new Float32Array(glyphs.length * 4);
+    glyphs.forEach(({x, y, angle}, i) => {
+      const offset = [(left + width + x) * size + dx, (top + y) * size + dy];
+      values.set([...rotatePixelOffset(offset as [number, number], turn), angle + turn, 2], i * 4);
+    });
+    return values;
   }
 
   /** The `text-anchor` a row's label is drawn at: its variable anchor, or the feature's. */
@@ -1827,7 +2020,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   ): [number, number] {
     const variable = this.getRowTextAnchor(row);
     if (!variable) {
-      return this.getLabelPixelOffset((row as any).__source?.object ?? row, size);
+      const [x, y] = this.getLabelPixelOffset((row as any).__source?.object ?? row, size);
+      return this.isRowVertical(row) ? [-y, x] : [x, y];
     }
     // MapLibre GL JS shifts the text by half its padded box (`calculateVariableLayoutShift`), so
     // `text-padding` moves the text away from the point too.
@@ -1922,6 +2116,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       !feature ||
       !this.props.tiles ||
       this.getSymbolPlacement() !== 'point' ||
+      // The offset of a vertical label turns with it (see `getRowPixelOffset`).
+      this.canDrawVertically() ||
       !this.getStyleProperty('icon-image') ||
       this.getStyleProperty('text-rotate') ||
       this.getStyleProperty('text-variable-anchor') ||
@@ -2653,7 +2849,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const sections = this.getFormattedLabel(feature)?.sections;
     if (!sections?.images && !sections?.fonts.some(Boolean)) {
       // A line break has no glyph.
-      return texts.set(labelStack, new Set(text.trim().split(/[\n\r]+/)));
+      const lines = new Set(text.trim().split(/[\n\r]+/));
+      if (this.canDrawVertically() && canWriteVertically(text)) {
+        // Punctuation has another form in vertical text.
+        lines.add(getVerticalText(text));
+      }
+      return texts.set(labelStack, lines);
     }
     toGraphemes(text).forEach((grapheme, index) => {
       if (/^[\n\r]/.test(grapheme) || sections.images?.[index]) {
@@ -2725,9 +2926,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    */
   getGlyphKey(): string {
     const {glyphs} = this.props;
-    return glyphs
-      ? `${glyphs.id}|${glyphs.url}|${this.getStyleUpdateTrigger('text-field', 'text-transform', 'text-font')}${this.getTextImageKey()}`
-      : '';
+    if (!glyphs) {
+      return '';
+    }
+    const trigger = this.getStyleUpdateTrigger('text-field', 'text-transform', 'text-font');
+    // Vertical text has the vertical forms of its punctuation (see `getLabelFontTexts`).
+    return `${glyphs.id}|${glyphs.url}|${trigger}${this.getTextImageKey()}|${this.getWritingModes().join()}`;
   }
 
   /**
@@ -3255,6 +3459,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         'text-letter-spacing',
         'symbol-placement',
         'text-font',
+        'text-writing-mode',
         // Formatted text is laid out about its middle with variable anchors (see `TextSections`).
         ...(this.hasFormattedText() ? ['text-variable-anchor', 'text-variable-anchor-offset'] : [])
       )}|${fontFamilyKey}${
@@ -3282,7 +3487,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         'text-size',
         'text-rotation-alignment',
         'text-rotate',
-        'symbol-placement'
+        'symbol-placement',
+        // The offset of a vertical label turns with it (see `getRowPixelOffset`).
+        ...(this.canDrawVertically() ? ['text-writing-mode', 'text-field'] : [])
       ),
       getAngle: `${this.state?.bearingStep}|${getTrigger(
         'text-keep-upright',
@@ -3401,8 +3608,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     lineHeight: number
   ): FittedIcon {
     const feature = (row as any).__source?.object ?? row;
-    const [w, h] = this.measureLabel(feature, measure, lineHeight);
-    const [ax, ay] = ANCHOR_FRACTIONS[this.getRowAnchor(row)] || ANCHOR_FRACTIONS.center;
+    const [w, h] = this.measureRowLabel(row, measure, lineHeight);
+    const [ax, ay] = this.getRowAnchorFractions(row);
     const [dx, dy] = this.getRowPixelOffset(
       row,
       this.getSymbolSize('text').getLayoutSize(feature)
@@ -3689,6 +3896,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             this.getLabelSections(feature)
           ) * textSize
         : 0;
+    // MapLibre places text that can be written down along a steep line by the length it has there.
+    const labelLength =
+      textLength > 0 && context.isWrittenDown && this.canWriteDown(feature, text!)
+        ? getVerticalLine(text!, context.measureText, letterSpacing || 0, this.getTextCodec()).length *
+          textSize
+        : textLength;
     // MapLibre measures the icon at `icon-size` 1, or stretched to the text by `icon-text-fit`, and
     // scales it with the text: an icon has its own length at a `text-size` of 24 pixels.
     let iconWidth = icon ? icon.entry.width / icon.entry.pixelRatio : 0;
@@ -3709,7 +3922,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       hasText: Boolean(text),
       overscaling,
       // As MapLibre's `getShapedLabelLength`.
-      labelLength: Math.max(textLength, iconLength)
+      labelLength: Math.max(labelLength, iconLength)
     };
     // A feature without text and icon has no symbol. As in MapLibre, a `text-size` of 0 has one.
     const hasSymbol = Boolean(icon) || isTextMeasured;
@@ -3823,7 +4036,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /** What the line placements of one tile and style layer share; see `getLineLabelPlacements`. */
   getLinePlacementContext(): LinePlacementContext {
-    return {measureText: this.getLineTextMeasurer(), placed: new Map()};
+    return {
+      measureText: this.getLineTextMeasurer(),
+      placed: new Map(),
+      isWrittenDown:
+        this.getAlignment('text').rotation === 'map' &&
+        this.evaluateStyleProperty('text-keep-upright') !== false
+    };
   }
 
   /**
@@ -3891,9 +4110,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             merged ? merged[index] || [] : undefined
           ).map(row => this.getSubLayerRow(row, feature, index))
         : this.getLabelAnchors(feature, geographic, budget).flatMap(position => {
-            // A row per variable anchor, so that each is laid out and drawn on its own, and
-            // placement shows the one it places the label at (see `getPlacementSymbols`).
-            const count = this.getTextAnchors(feature, placement)?.length ?? 0;
+            // A row per variant, so that each is laid out and drawn on its own, and placement
+            // shows the one it places the label as (see `getPlacementSymbols`).
+            const count = this.getTextVariants(feature, placement).length;
             if (count < 2) {
               return [this.getSubLayerRow({position}, feature, index)];
             }
@@ -3933,7 +4152,15 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       // The number of rows of a point label (see `getLabelData`).
       isLinePlacement(placement)
         ? null
-        : this.getStyleUpdateTrigger('text-variable-anchor', 'text-variable-anchor-offset'),
+        : [
+            this.getStyleUpdateTrigger(
+              'text-variable-anchor',
+              'text-variable-anchor-offset',
+              'text-writing-mode'
+            ),
+            // Whether a label can be vertical depends on its text.
+            this.canDrawVertically() ? this.getStyleUpdateTrigger('text-field') : null
+          ],
       isLinePlacement(placement)
         ? [
             this.getLinePlacementScale(),
@@ -3948,7 +4175,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
               'icon-text-fit-padding',
               'symbol-spacing',
               'text-max-angle',
-              'text-letter-spacing'
+              'text-letter-spacing',
+              'text-keep-upright',
+              'text-rotation-alignment'
             ),
             // The text is measured in the label font, once it has loaded.
             ...(this.getStyleProperty('text-field')
@@ -4257,8 +4486,19 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   getLineGlyphProps(): {
     getLineGlyphs: ((row: LabelRow, viewport: any) => Float32Array | null) | null;
     getLineGlyphKey: ((viewport: any) => string) | null;
+    getGlyphBox?: (row: LabelRow) => [number, number, number, number] | null;
     trigger: string;
   } {
+    if (this.canDrawVertically()) {
+      const lineHeight = this.getStyleUpdateTrigger('text-line-height');
+      const widthsRevision = this.getLineGlyphWidthsRevision();
+      return {
+        getLineGlyphs: row => this.getVerticalGlyphs(row),
+        getLineGlyphKey: () => String(widthsRevision()),
+        getGlyphBox: row => this.getVerticalBox(row),
+        trigger: `${this.getLineGlyphStyleTrigger()}|${lineHeight}|${this.getFontKey()}`
+      };
+    }
     if (!this.shouldCurveLineText()) {
       return {getLineGlyphs: null, getLineGlyphKey: null, trigger: 'straight'};
     }
@@ -4273,7 +4513,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           `${styleTrigger}|${widthsRevision()}`
         )?.glyphs ?? null,
       getLineGlyphKey: viewport =>
-        `${this.getGlyphZoom(viewport)}|${this.getBearingStep(viewport)}|${widthsRevision()}|${this.getGlyphDepthKey(viewport)}`,
+        `${this.getGlyphZoom(viewport)}|${this.getBearingStep(viewport)}|${getGroundTilt(viewport)}|${widthsRevision()}|${this.getGlyphDepthKey(viewport)}`,
       trigger: styleTrigger
     };
   }
@@ -4333,6 +4573,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (!placements) {
       return null;
     }
+    const vertical =
+      placements.getVertical &&
+      shouldWriteVertically(placements.layout!, row.angle ?? 0, bearingStep, getGroundTilt(viewport))
+        ? placements.getVertical()
+        : null;
+    if (vertical) {
+      return vertical.layout && shouldFlipVertical(vertical.layout, row.angle ?? 0, bearingStep)
+        ? vertical.turned
+        : vertical.unturned;
+    }
     if (!placements.unturned.path || !placements.turned) {
       return placements.unturned;
     }
@@ -4345,9 +4595,24 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
+   * Whether the text of a label along a line is written down where the line is steep: one line, with
+   * characters of one size and without images.
+   */
+  private canWriteDown(feature: FeatureLike, text: string): boolean {
+    const sections = this.getLabelSections(feature);
+    return (
+      !text.includes('\n') &&
+      !sections?.images &&
+      !sections?.scales.some(scale => scale !== 1) &&
+      canWriteVertically(decodeFontText(this.props.glyphs, text))
+    );
+  }
+
+  /**
    * `row`'s glyphs placed along its line at `zoom` (see `getLineGlyphs`), with the text at its size
    * at `sizeZoom`: unturned, and turned to read the other way when `text-keep-upright` may turn the
-   * label (null otherwise).
+   * label (null otherwise). As in MapLibre GL JS, it also lets Chinese, Japanese and Korean text be
+   * written down along a steep line.
    */
   placeRowGlyphs(
     row: LabelRow,
@@ -4404,7 +4669,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     }
     const layout = placeLineGlyphs(line, {...options, flip: false});
     if (!layout) {
-      return {count, layout: null, unturned: hidden, turned: null};
+      return {count, layout: null, unturned: hidden, turned: null, getVertical: null};
     }
     const keepUpright =
       (this.evaluateStyleProperty('text-keep-upright') ??
@@ -4413,24 +4678,43 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // MapLibre's collision circles follow the unturned placement, whichever way the label reads.
     // A label that must turn but does not fit turned is not drawn, yet still takes the room of its
     // unturned circles: MapLibre places it by those, and hides its glyphs only when drawing.
-    const toRow = (placed: LineGlyphs | null): RowLineGlyphs => {
+    const toRow = (placed: LineGlyphs | null, down?: VerticalLine['glyphs']): RowLineGlyphs => {
       if (!placed) {
         return {glyphs: hidden.glyphs, path: layout.path};
       }
       const glyphs = hidden.glyphs.slice();
       drawn.forEach((i, k) => {
-        glyphs[i * 4] = placed.glyphs[k * 3];
-        glyphs[i * 4 + 1] = placed.glyphs[k * 3 + 1];
-        glyphs[i * 4 + 2] = placed.glyphs[k * 3 + 2];
+        const angle = placed.glyphs[k * 3 + 2];
+        const radians = (angle * Math.PI) / 180;
+        const {shift, isUpright} = down?.[k] ?? {shift: 0, isUpright: false};
+        glyphs[i * 4] = placed.glyphs[k * 3] + shift * size * Math.cos(radians);
+        glyphs[i * 4 + 1] = placed.glyphs[k * 3 + 1] - shift * size * Math.sin(radians);
+        // An upright character is turned against the line, which runs down.
+        glyphs[i * 4 + 2] = isUpright ? angle + 90 : angle;
         glyphs[i * 4 + 3] = 1;
       });
       return {glyphs, path: layout.path};
+    };
+    const placeVertical = () => {
+      const letterSpacing = this.getLetterSpacing(feature, decodeFontText(this.props.glyphs, text));
+      const {length, glyphs} = getVerticalLine(text, measure, letterSpacing, this.getTextCodec());
+      const start = -(ax + 0.5) * length;
+      const down = Float64Array.from(glyphs, ({offset}) => (start + offset) * size);
+      const unflipped = placeLineGlyphs(line, {...options, offsets: down, flip: false});
+      // As in MapLibre, a label that does not fit unflipped is not flipped.
+      const flipped = unflipped && placeLineGlyphs(line, {...options, offsets: down, flip: true});
+      return {
+        layout: unflipped,
+        unturned: toRow(unflipped, glyphs),
+        turned: toRow(flipped, glyphs)
+      };
     };
     return {
       count,
       layout,
       unturned: toRow(layout),
-      turned: keepUpright ? toRow(turned) : null
+      turned: keepUpright ? toRow(turned) : null,
+      getVertical: keepUpright && this.canWriteDown(feature, text) ? once(placeVertical) : null
     };
   }
 
@@ -4633,6 +4917,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * changes.
    */
   updateState({oldProps, changeFlags}: UpdateParameters<this>): void {
+    this.writingModes = null;
+    this.textVariants = new WeakMap();
     if (oldProps?.glyphs && oldProps.glyphs !== this.props.glyphs) {
       oldProps.glyphs.release(this.state);
     }
@@ -5303,8 +5589,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         continue;
       }
       if (rowsWithText?.[rowIndex]) {
-        const [w, h] = this.measureLabel(feature, measure, lineHeight);
-        const [ax, ay] = ANCHOR_FRACTIONS[this.getRowAnchor(row)] || ANCHOR_FRACTIONS.center;
+        const [w, h] = this.measureRowLabel(row, measure, lineHeight);
+        const [ax, ay] = this.getRowAnchorFractions(row);
         const [dx, dy] = this.getRowPixelOffset(row, textSize.getLayoutSize(feature));
         const box = [-(ax + 0.5) * w + dx, -(ay + 0.5) * h + dy, w, h];
         const angle = getTextRotate ? getTextRotate(row) : 0;
@@ -5682,7 +5968,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             }
             // A tile's rows are kept while it is drawn, so the first row names the label across
             // placements.
-            textAnchors = {shapes, slots, key: row};
+            textAnchors = {
+              shapes,
+              slots,
+              key: row,
+              groupSize:
+                this.getTextAnchors((row as any).__source?.object ?? row)?.length ?? 1
+            };
           }
         }
         if (textAnchor.occluded) {
@@ -5870,7 +6162,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         const forGroupRows = <T>(accessor: (feature: FeatureLike) => T, fallback: T) =>
           createRowsAccessor(rows, this.getSubLayerAccessor(accessor) as any, fallback) as any;
         const updateTriggers = this.getLabelUpdateTriggers();
-        const getText = forGroupRows((feature: FeatureLike) => this.getLabel(feature), undefined);
+        // Another font can break the lines of a label at other characters.
+        updateTriggers.getText += `|${this.state.labelText?.key[2]}`;
+        const getText = createRowsAccessor(rows, (row: LabelRow) => this.getRowText(row), undefined);
         // Which rows have an icon decides the group's rows. `all` is always set, so that a change
         // between split and unsplit groups refreshes the rows masked out before.
         const groupTrigger = rows
@@ -5885,6 +6179,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         const lineLabelProps = this.getLineLabelProps();
         const pointText = this.getPointTextAlignmentProps();
         const getTextRotate = this.getTextRotateAngle();
+        // Vertical text is placed character by character, about the middle of its line.
+        const getDrawnAnchor = (row: LabelRow) =>
+          this.isRowVertical(row) ? 'center' : this.getRowAnchor(row);
         const lineGlyphs = this.getLineGlyphProps();
         updateTriggers.getLineGlyphs = lineGlyphs.trigger;
         const textTranslate = this.getSymbolTranslateProps('text');
@@ -5946,15 +6243,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           ),
           getLineGlyphs: lineGlyphs.getLineGlyphs,
           getLineGlyphKey: lineGlyphs.getLineGlyphKey,
+          getGlyphBox: lineGlyphs.getGlyphBox ?? null,
           // A row of a label with variable anchors is drawn at its own anchor.
           getTextAnchor: createRowsAccessor(
             rows,
-            (row: LabelRow) => getTextAnchorProps(this.getRowAnchor(row)).textAnchor,
+            (row: LabelRow) => getTextAnchorProps(getDrawnAnchor(row)).textAnchor,
             'middle'
           ),
           getAlignmentBaseline: createRowsAccessor(
             rows,
-            (row: LabelRow) => getTextAnchorProps(this.getRowAnchor(row)).alignmentBaseline,
+            (row: LabelRow) => getTextAnchorProps(getDrawnAnchor(row)).alignmentBaseline,
             'center'
           ),
           // Constant where the style layer leaves the property at its default.

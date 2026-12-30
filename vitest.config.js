@@ -41,6 +41,8 @@ const config = getVitestConfig({
           replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/symbol/get_anchors.ts', import.meta.url))},
         {find: '@maplibre-test/unicode-properties',
           replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/util/unicode_properties.g.ts', import.meta.url))},
+        {find: '@maplibre-test/shaping',
+          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/symbol/shaping.ts', import.meta.url))},
         // The cross-fade of `*-pattern` images: MapLibre's zoom history, evaluation and the
         // pattern positions a fill draws with.
         {find: '@maplibre-test/zoom-history',

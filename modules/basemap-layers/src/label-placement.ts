@@ -70,7 +70,16 @@ export type PlacementSymbol = {
    * names the symbol across placements, so that it keeps the anchor it was placed at while that
    * still fits, as in MapLibre GL JS.
    */
-  textAnchors?: {shapes: PlacementShape[]; slots: number[]; key: object};
+  textAnchors?: {
+    shapes: PlacementShape[];
+    slots: number[];
+    key: object;
+    /**
+     * The number of anchors, which the shapes repeat for each writing mode: a mode is tried only
+     * when the text fits at no anchor in the modes before it. By default, all shapes are anchors.
+     */
+    groupSize?: number;
+  };
 };
 
 /** A symbol style layer's placement rules, from its layout, as MapLibre GL JS reads them. */
@@ -177,7 +186,15 @@ export function placeSymbol(
   let anchor = 0;
   let placeText: boolean;
   if (text && textAnchors && textAnchors.shapes.length > 1) {
-    const index = getTextAnchor(grid, textAnchors.shapes, rules.textOverlap, previousAnchor);
+    const {shapes, groupSize = shapes.length} = textAnchors;
+    let index = -1;
+    for (let start = 0; start < shapes.length && index < 0; start += groupSize) {
+      // As in MapLibre GL JS, only the first mode tries the last anchor first.
+      const previous = start > 0 || previousAnchor < 0 ? -1 : previousAnchor % groupSize;
+      const anchors = shapes.slice(start, start + groupSize);
+      const placed = getTextAnchor(grid, anchors, rules.textOverlap, previous);
+      index = placed < 0 ? -1 : start + placed;
+    }
     placeText = index >= 0;
     anchor = Math.max(index, 0);
     text = textAnchors.shapes[anchor];
