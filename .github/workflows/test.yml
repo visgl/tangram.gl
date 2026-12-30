@@ -164,6 +164,10 @@ jobs:
           path: .vitest-reports/
           include-hidden-files: true
           if-no-files-found: error
+          # A second run of one shard replaces the report of the first run. With two reports of one
+          # name, download-artifact takes the higher artifact number, and a newer report can have the
+          # lower number. Then the coverage job reads the old report and fails again.
+          overwrite: true
 
   test-coverage:
     # Preserve the existing check name for branch-protection compatibility.
