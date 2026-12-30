@@ -27,6 +27,7 @@ import {
   LabelPlacement,
   LabelPlacementExtension,
   releaseSharedLabelPlacement,
+  type PlacementGround,
   type PlacementLayer,
   type PlacementShape,
   type PlacementSymbol,
@@ -35,6 +36,8 @@ import {
 } from './label-placement';
 import type {OverlapMode} from './grid-index';
 import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
+import {hasTerrainExtension} from './terrain-layer';
+import type {Device} from '@luma.gl/core';
 import {GeoJsonLayer} from '@deck.gl/layers';
 import {bindLabelAnchor, LabelTextLayer} from './label-text-layer';
 import type {LabelTextJustify} from './label-text-layer';
@@ -655,6 +658,8 @@ type SymbolAnchor = {
   y: number;
   /** Clip-space w. */
   depth: number;
+  /** The anchor at sea level, where a terrain raised this one. The shaders use it for size and angle. */
+  sea?: SymbolAnchor;
   clipZ: number;
   /** Whether it is beyond the horizon of a globe, or outside the depth range of the view. */
   occluded: boolean;
@@ -706,6 +711,48 @@ function projectAnchor(m: number[], common: number[]): SymbolAnchor {
   };
 }
 
+/** Whether deck.gl's `TerrainExtension` can move symbols to a terrain on a device. */
+function isHeightMapSupported(device: Device): boolean {
+  return device.type === 'webgpu' || device.isTextureFormatRenderable('rgba32float');
+}
+
+/** The kind of the common space of a viewport: in each kind, a place on the ground has one position. */
+function getCommonSpaceKind(viewport: any): string {
+  if (isGlobeViewport(viewport)) {
+    return 'globe';
+  }
+  return isProjectedViewport(viewport) ? `projected:${viewport.crs?.signature}` : 'map';
+}
+
+/** The height in common space of a meter at a longitude and latitude. */
+function getMeterRise(viewport: Viewport, [x, y]: number[], globe: boolean): number {
+  // A meter alone has only a few digits against the radius of a globe.
+  const height = 1000;
+  const raised = viewport.projectPosition([x, y, height]);
+  const rise = globe
+    ? Math.hypot(...raised) - GLOBE_RADIUS
+    : scaleFirstPersonHeight(viewport, y, raised as number[])[2];
+  return rise / height;
+}
+
+/** A common-space position, moved up by `rise`. */
+function getRaisedPosition([x, y, z = 0]: number[], rise: number, globe: boolean): number[] {
+  if (globe) {
+    const scale = 1 + rise / Math.hypot(x, y, z);
+    return [x * scale, y * scale, z * scale];
+  }
+  return [x, y, z + rise];
+}
+
+/**
+ * The size on the screen of a symbol that faces the viewer, against its own size. The shader sets the
+ * size for the depth at sea level. The view then draws a symbol that a terrain raises nearer to it.
+ */
+function getDrawnPerspective(referenceDepth: number, {depth, sea}: SymbolAnchor): number {
+  const perspective = getScreenPerspective(referenceDepth, sea?.depth ?? depth);
+  return sea && referenceDepth > 0 && depth > 0 && sea.depth > 0 ? (perspective * sea.depth) / depth : perspective;
+}
+
 /** What placement needs of a label layer's rows that does not change with the view. */
 type PlacementGeometry = {
   key: unknown[];
@@ -724,6 +771,8 @@ type PlacementGeometry = {
   textPadding: number;
   /** See `getPlacementCommons`. */
   commons?: {kind: string; positions: Float64Array};
+  /** The height of the ground at each row on a terrain (see `getPlacementRises`). */
+  rises?: {kind: string; revision: string; values: Float64Array; perMeter: Float64Array};
 };
 
 /** MapLibre GL JS's `perspectiveRatioCutoff`: symbols drawn smaller than this are not placed. */
@@ -2148,7 +2197,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       : extensions;
   }
 
-  /** Whether a terrain moves the symbols to its surface, whose height placement does not know. */
+  /** Whether a terrain moves the symbols to its surface, whose height comes from `getPlacementRises`. */
   private isOnTerrain(): boolean {
     return this.getSymbolExtensions().some(extension => extension instanceof TerrainExtension);
   }
@@ -5578,8 +5627,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         getPlacementSlotRevision: () => handle!.layer.getPlacementSlotRevision(),
         getPlacementSlotCount: () => handle!.layer.getPlacementSlotCount(),
         isDrawnIn: viewport => handle!.layer.isDrawnIn(viewport),
-        getPlacementSymbols: (viewport, base, out) =>
-          handle!.layer.getPlacementSymbols(viewport, base, out),
+        getPlacementSymbols: (viewport, base, out, ground) =>
+          handle!.layer.getPlacementSymbols(viewport, base, out, ground),
         setNeedsRedraw: () => handle!.layer.setNeedsRedraw(),
         getPlacementRoot: () => handle!.layer.getPlacementRoot()
       };
@@ -5914,7 +5963,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   getPlacementSymbols(
     viewport: any,
     slotBase: number,
-    out: PlacementSymbol[]
+    out: PlacementSymbol[],
+    ground: PlacementGround | null = null
   ): SymbolPlacementRules | null {
     const geometry = this.getPlacementGeometry();
     if (!geometry) {
@@ -5991,10 +6041,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // with the view, are kept, and projected to the screen with the viewport's matrix.
     const commons = this.props.tiles ? this.getPlacementCommons(viewport, geometry) : null;
     const hasHeight = this.hasSymbolHeight();
-    const hasKnownHeight = hasHeight && !this.isOnTerrain();
     const getPosition = this.getPositionAccessor();
     const m = viewport.pixelProjectionMatrix as number[];
     const horizon = isGlobe ? this.getHorizonTest(viewport) : null;
+    // On a terrain, deck.gl draws a symbol at the height of the ground at its anchor.
+    const isOnTerrain = hasTerrainExtension(this.getSymbolExtensions());
+    const rises =
+      ground && isOnTerrain && isHeightMapSupported(this.context.device)
+        ? this.getPlacementRises(ground, viewport, geometry)
+        : null;
+    const hasKnownHeight = isOnTerrain ? rises !== null : hasHeight;
     // `this.project` has no viewport argument, and `viewport` draws one copy of a repeated world.
     const isRepeated = Boolean(this.context?.viewport?.subViewports);
     // The GPU clips a symbol outside the depth range of the view. A symbol above or below the
@@ -6004,11 +6060,15 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     /**
      * The anchor of a symbol, of its text or of its icon, at a position in common space. The place
      * where a part is drawn hides it, as in MapLibre GL JS: a translation can take a part beyond the
-     * horizon, and also back.
+     * horizon, and also back. `rise` is the height of the ground of a terrain in common space. The
+     * shaders test the horizon and set the size before the terrain raises the symbol.
      */
-    const getAnchor = (common: number[]): SymbolAnchor => {
-      const anchor = projectAnchor(m, common);
+    const getAnchor = (common: number[], rise = 0): SymbolAnchor => {
       const [cx, cy, cz] = common;
+      const anchor = projectAnchor(m, rise ? getRaisedPosition(common, rise, isGlobe) : common);
+      if (rise) {
+        anchor.sea = projectAnchor(m, common);
+      }
       anchor.occluded = isClipped(anchor) || Boolean(horizon?.(cx, cy, cz));
       return anchor;
     };
@@ -6034,12 +6094,14 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     for (const i of order) {
       const row = labelData[i];
       let anchor: SymbolAnchor;
-      if (commons || firstPerson || hasHeight || isGlobe || referenceDepth > 0 || isRepeated) {
-        anchor = getAnchor(
-          commons
-            ? [commons[i * 3], commons[i * 3 + 1], commons[i * 3 + 2]]
-            : this.projectSymbolPosition(getPosition(row), viewport)
-        );
+      // The common-space position at sea level, where the view needs it.
+      let seaCommon: number[] | null = null;
+      const rise = rises ? rises[i] : 0;
+      if (commons || firstPerson || hasHeight || isGlobe || referenceDepth > 0 || isRepeated || rises) {
+        seaCommon = commons
+          ? [commons[i * 3], commons[i * 3 + 1], commons[i * 3 + 2]]
+          : this.projectSymbolPosition(getPosition(row), viewport);
+        anchor = getAnchor(seaCommon, rise);
       } else {
         const [sx, sy] = this.project(row.position as any) as number[];
         anchor = {common: null, x: sx, y: sy, depth: 0, clipZ: 0, occluded: false};
@@ -6060,31 +6122,34 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       }
       const t = i * 4;
       if (textGround || iconGround) {
-        anchor.common ||= this.projectSymbolPosition(getPosition(row), viewport);
+        seaCommon ||= this.projectSymbolPosition(getPosition(row), viewport);
+        anchor.common ||= seaCommon;
       }
       let text: PlacementShape | null = null;
       let textAnchors: PlacementSymbol['textAnchors'];
       const w = textBoxes[t + 2];
       if (!Number.isNaN(w)) {
         const textAnchor =
-          textGround && anchor.common
-            ? getAnchor(getTranslatedAnchor(viewport, anchor.common, textGround, isGlobe))
+          textGround && seaCommon
+            ? getAnchor(getTranslatedAnchor(viewport, seaCommon, textGround, isGlobe), rise)
             : anchor;
-        const {common} = textAnchor;
+        const {common, sea = textAnchor} = textAnchor;
         const textX = textAnchor.x + padding;
         const textY = textAnchor.y + padding;
-        const textPerspective = getScreenPerspective(textReferenceDepth, textAnchor.depth);
+        const textPerspective = getDrawnPerspective(textReferenceDepth, textAnchor);
         const textScale =
           pointTextAlignment?.pitch === 'map' || textInMapPlane
-            ? getPlanePerspective(textReferenceDepth, textAnchor.depth)
+            ? getPlanePerspective(textReferenceDepth, sea.depth)
             : textPerspective;
-        if (textInMapPlane || textBillboardTurn?.opts.mercator) {
+        if (textInMapPlane) {
           setToScreen(textAnchor);
+        } else if (textBillboardTurn?.opts.mercator) {
+          setToScreen(sea);
         }
         // On a globe, a symbol that turns with the map has the direction of its moved place.
         const textPlace: number[] =
-          isGlobe && common && textAnchor !== anchor
-            ? viewport.unprojectPosition(common)
+          isGlobe && sea.common && textAnchor !== anchor
+            ? viewport.unprojectPosition(sea.common)
             : getPosition(row);
         if (pointTextAlignment) {
           pointTextProjection = getAlignedProjection(
@@ -6128,7 +6193,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             text = {circles: []};
           } else {
             // The path is in pixels at the zoom of `getRowGlyphZoom`.
-            const scale = (viewport.scale || 1) * textPerspective;
+            const scale = (viewport.scale || 1) * getScreenPerspective(textReferenceDepth, sea.depth);
             const screenPath: number[] = [];
             let isBehindCamera = false;
             const addPoint = (cx: number, cy: number, cz: number) => {
@@ -6141,8 +6206,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             };
             if (horizon) {
               // As in MapLibre GL JS, only the text before the horizon collides.
-              const points = getGlobePath(common, path, getGlobePlaneZoom(common, scale), horizon);
-              points.forEach(([cx, cy, cz]) => addPoint(cx, cy, cz));
+              const start = sea.common ?? common;
+              for (const point of getGlobePath(start, path, getGlobePlaneZoom(start, scale), horizon)) {
+                const [cx, cy, cz] = getRaisedPosition(point, rise, true);
+                addPoint(cx, cy, cz);
+              }
             } else {
               for (let k = 0; k < path.length; k += 2) {
                 addPoint(common[0] + path[k] / scale, common[1] - path[k + 1] / scale, common[2]);
@@ -6235,15 +6303,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       let icon: PlacementShape | null = null;
       if (!Number.isNaN(iconBoxes[t])) {
         const iconAnchor =
-          iconGround && anchor.common
-            ? getAnchor(getTranslatedAnchor(viewport, anchor.common, iconGround, isGlobe))
+          iconGround && seaCommon
+            ? getAnchor(getTranslatedAnchor(viewport, seaCommon, iconGround, isGlobe), rise)
             : anchor;
+        const {sea = iconAnchor} = iconAnchor;
         const iconScale =
           iconAlignment?.pitch === 'map'
-            ? getPlanePerspective(iconReferenceDepth, iconAnchor.depth)
-            : getScreenPerspective(iconReferenceDepth, iconAnchor.depth);
+            ? getPlanePerspective(iconReferenceDepth, sea.depth)
+            : getDrawnPerspective(iconReferenceDepth, iconAnchor);
         if (iconTurn?.opts.mercator) {
-          setToScreen(iconAnchor);
+          setToScreen(sea);
         }
         let iconAngle = getIconAngle ? getIconAngle(row) : 0;
         if (iconTurn) {
@@ -6252,8 +6321,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           const rotation = (rotated && iconAngleProps?.getRotation?.(row)) || 0;
           const radians = ((iconAngle - rotation) * Math.PI) / 180;
           const iconPlace: number[] =
-            !mercator && iconAnchor.common && iconAnchor !== anchor
-              ? viewport.unprojectPosition(iconAnchor.common)
+            !mercator && sea.common && iconAnchor !== anchor
+              ? viewport.unprojectPosition(sea.common)
               : getPosition(row);
           const drawn = mercator
             ? getMercatorDrawnAngle(toScreen, radians, keepUpright)
@@ -6317,15 +6386,37 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
+   * The height of the ground of a terrain at each `labelData` row, in common space. Kept until the ground
+   * or the kind of viewport changes.
+   */
+  private getPlacementRises(ground: PlacementGround, viewport: Viewport, geometry: PlacementGeometry): Float64Array {
+    const labelData = this.state.labelData!;
+    const kind = getCommonSpaceKind(viewport);
+    let {rises} = geometry;
+    if (rises?.kind !== kind) {
+      const perMeter = Float64Array.from(labelData, ({position}) => getMeterRise(viewport, position, kind === 'globe'));
+      rises = {kind, revision: '', values: new Float64Array(labelData.length), perMeter};
+      geometry.rises = rises;
+    }
+    if (rises.revision !== ground.revision) {
+      // On WebGL, deck.gl's height map has no ground below sea level.
+      const lowest = this.context.device.type === 'webgpu' ? -Infinity : 0;
+      const {values, perMeter} = rises;
+      for (let i = 0; i < labelData.length; i++) {
+        const {position} = labelData[i];
+        values[i] = Math.max(lowest, ground.getElevation(position[0], position[1]) ?? 0) * perMeter[i];
+      }
+      rises.revision = ground.revision;
+    }
+    return rises.values;
+  }
+
+  /**
    * The common-space position of each `labelData` row (in longitude/latitude), for the kind of
    * viewport: a globe's or a map's, which do not change with the view. Kept per row and height.
    */
   getPlacementCommons(viewport: any, geometry: PlacementGeometry): Float64Array {
-    const view = isGlobeViewport(viewport)
-      ? 'globe'
-      : isProjectedViewport(viewport)
-        ? `projected:${viewport.crs?.signature}`
-        : 'map';
+    const view = getCommonSpaceKind(viewport);
     // `getRowCommon` has the kind of a layer without heights as its default.
     const kind = this.hasSymbolHeight() ? `${view}|${this.getPositionTrigger()}` : view;
     if (geometry.commons?.kind === kind) {

@@ -312,6 +312,54 @@ describe('TerrainTileLayer meshes', () => {
   });
 });
 
+describe('TerrainTileLayer.getPlacementGround', () => {
+  const viewport = new WebMercatorViewport({id: 'view', width: 256, height: 256, longitude: 0, latitude: 0, zoom: 3});
+  const flatTile = (x: number, y: number, z: number, elevation: number) =>
+    demTileAt(x, y, z, demOf(4, () => elevation));
+  const centerOf = ({bbox: {west, east, north, south}}: ReturnType<typeof demTileAt>) =>
+    [(west + east) / 2, (north + south) / 2] as const;
+
+  test('reads the elevation of the tile at each place', () => {
+    const tiles = [flatTile(3, 3, 3, 100), flatTile(4, 3, 3, 200), flatTile(3, 4, 3, 300), flatTile(0, 5, 3, 400)];
+    const {getElevation} = terrainLayerWith(tiles, 2).getPlacementGround(viewport);
+    const elevations = tiles.map(tile => getElevation(...centerOf(tile)));
+    [200, 400, 600, 800].forEach((elevation, i) => expect(elevations[i]).toBeCloseTo(elevation, 3));
+    expect(getElevation(...centerOf(flatTile(6, 6, 3, 0)))).toBeNull();
+    // A repeated map has longitudes outside of the world.
+    const [longitude, latitude] = centerOf(tiles[3]);
+    expect(getElevation(longitude + 360, latitude)).toBeCloseTo(800, 3);
+  });
+
+  test('reads the highest tile where a parent and a child draw', () => {
+    const parent = flatTile(3, 3, 3, 100);
+    const [low, high] = [flatTile(6, 6, 4, 50), flatTile(7, 6, 4, 150)];
+    const {getElevation} = terrainLayerWith([parent, low, high]).getPlacementGround(viewport);
+    expect(getElevation(...centerOf(low))).toBeCloseTo(100, 3);
+    expect(getElevation(...centerOf(high))).toBeCloseTo(150, 3);
+  });
+
+  test('has an elevation at the north and south edges of the world', () => {
+    const tiles = [flatTile(4, 0, 3, 100), flatTile(4, 7, 3, 200)];
+    const {getElevation} = terrainLayerWith(tiles).getPlacementGround(viewport);
+    expect(getElevation(10, tiles[0].bbox.north)).toBeCloseTo(100, 3);
+    expect(getElevation(10, tiles[1].bbox.south)).toBeCloseTo(200, 3);
+    expect(getElevation(10, 89)).toBeNull();
+  });
+
+  test('is the same until the tiles or the exaggeration change', () => {
+    const tiles = [flatTile(3, 3, 3, 100)];
+    const layer = terrainLayerWith(tiles);
+    const ground = layer.getPlacementGround(viewport);
+    expect(layer.getPlacementGround(viewport)).toBe(ground);
+    tiles.push(flatTile(4, 3, 3, 200));
+    const next = layer.getPlacementGround(viewport);
+    expect(next.revision).not.toBe(ground.revision);
+    expect(next.getElevation(...centerOf(tiles[1]))).toBeCloseTo(200, 3);
+    (layer as any).props = {...layer.props, exaggeration: 2};
+    expect(layer.getPlacementGround(viewport).getElevation(...centerOf(tiles[1]))).toBeCloseTo(400, 3);
+  });
+});
+
 describe('TerrainTileLayer.unprojectOnSurface', () => {
   test('meets the displayed mesh, not the DEM pixels', () => {
     // Pixel columns of 0 m and 1000 m. Each inner mesh point is the mean of two columns: the

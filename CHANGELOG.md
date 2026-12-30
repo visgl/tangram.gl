@@ -77,6 +77,9 @@ All notable changes to the Tangram layers packages are documented here.
   `BasemapLayer`. Before, a basemap with such a layer stopped with an error.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
+- Place the labels of `BasemapLayer` on a terrain at the height of the ground,
+  where they draw. Before, labels collided at sea level: two labels could be at
+  one place, and a label could be hidden without a label near it.
 - Read `text-writing-mode` in `BasemapLayer`: labels at points in Chinese,
   Japanese and Korean can be written from top to bottom, as in MapLibre.
 - Write Chinese, Japanese and Korean labels of `BasemapLayer` from top to bottom

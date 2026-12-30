@@ -34,6 +34,7 @@ import {
   lngLatToMercatorWorld,
   MERCATOR_WORLD_SIZE
 } from './projected-viewport';
+import type {PlacementGround} from './label-placement';
 import {isTileInBounds, type SourceTileBounds, WORLD_TILE_EXTENT} from './source-tiles';
 import type {BasemapSource, ResolvedBasemapStyle} from './style-resolver';
 import {
@@ -381,13 +382,56 @@ type PartMesh = {mesh: TerrainMesh; demMesh: TerrainMesh};
  */
 const VIEW_TILE_SIZE = 512.001;
 
+/** The mesh of a DEM tile that a view draws. */
+type DrawnMesh = {tile: DemTileHeader; mesh: TerrainMesh};
+
+/** Counts the grounds of all terrains (see `PlacementGround`). */
+let groundRevisions = 0;
+
+/**
+ * Reads the highest of the exaggerated elevations of `tiles` at a longitude and latitude, or null
+ * outside them. deck.gl's height map, which moves the labels, has this elevation while a tile of a lower
+ * zoom draws below its children. At each zoom level, one tile can be at a place: the number of tiles does
+ * not change the time of a read.
+ */
+function createElevationReader(tiles: DrawnMesh[]): PlacementGround['getElevation'] {
+  /** The meshes of each zoom level, by the number of the tile in its level. */
+  const levels = new Map<number, Map<number, {mesh: TerrainMesh; dim: number}>>();
+  for (const {tile, mesh} of tiles) {
+    const {x, y, z} = tile.index;
+    const count = 2 ** z;
+    const level = levels.get(z) ?? new Map();
+    level.set(y * count + (((x % count) + count) % count), {mesh, dim: (tile.content as DemTile).dim});
+    levels.set(z, level);
+  }
+  return (longitude, latitude) => {
+    const u = (wrapLongitude(longitude) + 180) / 360;
+    const v = 0.5 - latitudeToMercatorY(latitude) / (2 * Math.PI);
+    let highest: number | null = null;
+    // The edges of the world in the north and south are 0 and 1, with the rounding of the numbers.
+    if (v > -1e-9 && v < 1 + 1e-9) {
+      for (const [z, level] of levels) {
+        const count = 2 ** z;
+        const x = Math.floor(u * count);
+        const y = Math.min(Math.max(Math.floor(v * count), 0), count - 1);
+        const surface = level.get(y * count + x);
+        if (surface) {
+          const elevation = getMeshElevation(surface.mesh, surface.dim, u * count - x, v * count - y);
+          highest = Math.max(highest ?? elevation, elevation);
+        }
+      }
+    }
+    return highest;
+  };
+}
+
 /**
  * The exaggerated elevation of the displayed surface at a longitude and latitude, from the mesh of
  * the loaded DEM tile of the highest zoom there (`tiles` sorted by zoom, highest first). 0
  * without a tile. A repeated map gives longitudes past 180°.
  */
 function getSurfaceElevation(
-  tiles: {tile: DemTileHeader; mesh: TerrainMesh}[],
+  tiles: DrawnMesh[],
   mapLongitude: number,
   latitude: number
 ): number {
@@ -611,6 +655,8 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
   };
 
   declare state: DemTileLayer['state'] & {
+    /** The ground of each view (see `getPlacementGround`). */
+    placementGrounds?: Map<string, {tiles: DrawnMesh[]; ground: PlacementGround}>;
     /** The flat tiles and the parts of DEM tiles, by the `id` of the `tile` of their layers. */
     viewTiles?: Map<string, ViewTile>;
     /** The surfaces by the id of their view. */
@@ -827,15 +873,8 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
    * picked pixel at elevation 0, which is not where a draped feature shows on raised terrain.
    */
   unprojectOnSurface(viewport: Viewport, [x, y]: readonly number[]): number[] | null {
-    // The meshes that show: the ray meets them, not the DEM pixels. One lookup of the loaded tiles
-    // serves all of them: a pick reads the tileset a fixed number of times, not once per tile.
-    const loaded = this.getLoadedDemTiles();
-    // Only the meshes that the picked view draws: a cached tile of another zoom has other heights.
-    const view = this.state.tilesetViews?.get(viewport.id || 'default');
-    const tiles = (this.state.tileset?.tiles || [])
-      .filter(tile => tile.contentReady && tile.content && (!view || view.isTileVisible(tile)))
-      .sort((a, b) => b.index.z - a.index.z)
-      .map(tile => ({tile, mesh: this.getTileMesh(tile, tile.content as DemTile, loaded)}));
+    // The meshes that show: the ray meets them, not the DEM pixels.
+    const tiles = this.getDrawnMeshes(viewport);
     // The range of the heights of the meshes, at the scale of the view's center.
     let top = 1;
     let bottom = -1;
@@ -888,6 +927,40 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
       }
     }
     return null;
+  }
+
+  /** The meshes that a view draws, highest zoom first: a cached tile of another zoom has other heights. */
+  private getDrawnMeshes(viewport: Viewport): DrawnMesh[] {
+    // One lookup of the loaded tiles serves all meshes.
+    const loaded = this.getLoadedDemTiles();
+    const view = this.state.tilesetViews?.get(viewport.id || 'default');
+    return (this.state.tileset?.tiles || [])
+      .filter(tile => tile.contentReady && tile.content && (!view || view.isTileVisible(tile)))
+      .sort((a, b) => b.index.z - a.index.z)
+      .map(tile => ({tile, mesh: this.getTileMesh(tile, tile.content as DemTile, loaded)}));
+  }
+
+  /** The ground that the labels of a view stand on, for their placement (see `LabelPlacement`). */
+  getPlacementGround(viewport: Viewport): PlacementGround {
+    const {tilesetViews} = this.state;
+    const grounds = (this.state.placementGrounds ||= new Map());
+    const id = viewport.id || 'default';
+    const tiles = this.getDrawnMeshes(viewport);
+    let entry = grounds.get(id);
+    if (entry?.tiles.length !== tiles.length || tiles.some(({mesh}, i) => mesh !== entry!.tiles[i].mesh)) {
+      const ground = {
+        revision: `${++groundRevisions}`,
+        getElevation: createElevationReader(tiles)
+      };
+      entry = {tiles, ground};
+      grounds.set(id, entry);
+      for (const viewId of grounds.keys()) {
+        if (viewId !== id && !tilesetViews?.has(viewId)) {
+          grounds.delete(viewId);
+        }
+      }
+    }
+    return entry.ground;
   }
 
   /**
