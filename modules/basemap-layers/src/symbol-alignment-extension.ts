@@ -7,6 +7,7 @@ import type {Layer} from '@deck.gl/core';
 import type {ShaderPlugin} from '@luma.gl/shaders';
 import {fillTranslateModule, hasSymbolTranslate} from './fill-style-extensions';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
+import {VERTEX_STAGE} from './shader-stages';
 
 /** A symbol's `*-rotation-alignment` and `*-pitch-alignment`, with `auto` resolved. */
 export type SymbolAlignment = {rotation: 'map' | 'viewport'; pitch: 'map' | 'viewport'};
@@ -72,6 +73,7 @@ const getAlignmentWGSL = (isTranslated: boolean): ShaderPlugin => ({
   name: 'symbolAlignment',
   module: {
     name: 'symbolAlignment',
+    bindingLayout: [{name: 'symbolAlignment', group: 1, visibility: VERTEX_STAGE}],
     source: /* wgsl */ `
 struct SymbolAlignmentUniforms {
   right: vec2<f32>,

@@ -22,6 +22,7 @@ import type {Texture} from '@luma.gl/core';
 import {LabelBackgroundLayer, withGlobeHorizonWGSL} from './globe-horizon-extension';
 import {getLabelFontRenderer} from './label-font-renderer';
 import {destroyHaloTable, hasHaloTable} from './label-halo-extension';
+import {FRAGMENT_STAGE} from './shader-stages';
 import {SharedTextureSet} from './shared-texture';
 import {withShadowEnabled} from './shadow-props';
 import {hasFlatAlignment} from './symbol-alignment-extension';
@@ -260,6 +261,11 @@ layout(std140) uniform labelEdgeUniforms {
 `;
 const labelEdgeUniforms = {
   name: 'labelEdge',
+  // The vertex shader of the glyphs does not read these two blocks of deck.gl.
+  bindingLayout: [
+    {name: 'layer', group: 0, visibility: FRAGMENT_STAGE},
+    {name: 'shadow', group: 2, visibility: FRAGMENT_STAGE}
+  ],
   source: /* wgsl */ `
 struct LabelEdgeUniforms {
   distancePerAtlasPixel: f32,

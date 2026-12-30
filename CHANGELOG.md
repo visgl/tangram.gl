@@ -60,6 +60,9 @@ All notable changes to the Tangram layers packages are documented here.
   at the place where it is drawn, as MapLibre GL JS does. Before, a symbol that was
   moved beyond the horizon of a globe was drawn past the edge of the globe, and it
   could hide other labels. Text that turns with the map could have a wrong angle.
+- Draw text with a `text-translate` of a `BasemapLayer` on WebGPU with a terrain
+  and the shadows of a deck.gl light. Before, the shaders had more uniform buffers
+  than WebGPU permits, and the frame was empty.
 - Draw each label of a `BasemapLayer` with its own `text-halo-color`,
   `text-halo-width` and `text-halo-blur`, without a limit. Before, a tile drew at
   most 8 different halos for each style layer, and it drew the other labels with

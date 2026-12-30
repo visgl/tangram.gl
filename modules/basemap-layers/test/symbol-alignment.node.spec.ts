@@ -9,21 +9,19 @@ import {
   WebMercatorViewport,
   _GlobeViewport as GlobeViewport
 } from '@deck.gl/core';
-import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
-import type {ShaderLayout} from '@luma.gl/core';
+import {MaskExtension} from '@deck.gl/extensions';
 import {NullDevice} from '@luma.gl/core/test-utils';
-import type {ShaderPlugin} from '@luma.gl/shaders';
 import {describe, expect, test, vi} from 'vitest';
 import {LabelCharactersLayer} from '../src/label-text-layer';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
 import {getAlignedProjection} from '../src/symbol-alignment-extension';
+import {expectUniformBuffersInLimit, getShadowPlugins, getTerrainPlugin} from './uniform-buffers';
 
 const FLAT = {rotation: 'map', pitch: 'map'} as const;
 
-/** The uniform buffers that each WebGPU device supports in a stage, `maxUniformBuffersPerShaderStage`. */
-const MAX_UNIFORM_BUFFERS = 12;
-/** The bits of the vertex and the fragment stage in the `visibility` of a WebGPU binding. */
-const SHADER_STAGES = [0x1, 0x2];
+/** The `layout` of a text that turns with the map and faces the viewer, and of a text on the ground. */
+const TURNED = {'text-rotation-alignment': 'map', 'text-pitch-alignment': 'viewport'};
+const FLAT_TEXT = {'text-rotation-alignment': 'map'};
 
 describe('getAlignedProjection', () => {
   test('a flat symbol: each point is projected, not extrapolated from one pixel', () => {
@@ -98,27 +96,31 @@ describe('getAlignedProjection', () => {
   });
 });
 
-test('a flat text that moves on a globe with a terrain has at most the uniform buffers of a WebGPU stage', () => {
+/** Makes the WebGPU model that draws the glyphs of a text at a point with a `text-translate`. */
+function createGlyphModel(
+  mode: 'map' | 'globe',
+  addition: 'shadows' | 'a mask',
+  layout: Record<string, unknown>
+): any {
   const device = new NullDevice({_cachePipelines: false});
   Object.defineProperty(device, 'type', {value: 'webgpu'});
   Object.defineProperty(device, 'info', {value: {...device.info, type: 'webgpu', shadingLanguage: 'wgsl'}});
-  // The device cannot run the program that fills the shared buffers.
-  const updateAttributes = vi.spyOn(Layer.prototype as any, 'updateAttributes').mockImplementation(() => {});
-  const viewport = new GlobeViewport({width: 100, height: 100, longitude: 0, latitude: 0, zoom: 5});
+  const viewState = {width: 100, height: 100, longitude: 0, latitude: 0, zoom: 5};
+  const viewport = mode === 'globe' ? new GlobeViewport(viewState) : new WebMercatorViewport(viewState);
   const labels: any = new MVTLabelLayer({
     id: 'labels',
     config: {labels: true},
     zoom: 5,
-    styleLayer: {
-      layout: {'text-field': 'abc', 'text-rotation-alignment': 'map'},
-      paint: {'text-translate': [3, 4]}
-    }
+    extensions: addition === 'a mask' ? [new MaskExtension()] : [],
+    styleLayer: {layout: {'text-field': 'abc', ...layout}, paint: {'text-translate': [3, 4]}}
   } as any);
   labels.state = {labelData: [{position: [0, 0]}]};
   labels.context = {viewport, device};
   labels.internalState = {subLayers: []};
   const {extensions} = labels.renderLayers().at(-1).props;
   const glyphs: any = new LabelCharactersLayer({id: 'glyphs', data: [], extensions});
+  // The device cannot run the program that fills the shared buffers.
+  const updateAttributes = vi.spyOn(Layer.prototype as any, 'updateAttributes').mockImplementation(() => {});
   const manager = new LayerManager(device, {viewport});
   try {
     manager.setProps({
@@ -126,19 +128,32 @@ test('a flat text that moves on a globe with a terrain has at most the uniform b
         throw error;
       }
     });
-    // The effect of a terrain adds this plugin to each layer of the deck.
-    const {plugins} = (new TerrainExtension().getShaders as () => {plugins: ShaderPlugin[]})();
-    manager.addDefaultShaderPlugin(plugins[0]);
-    manager.setLayers([glyphs]);
-    const {bindings}: ShaderLayout = glyphs.getModels()[0].props.shaderLayout;
-    const buffers = bindings.filter(({type}) => type === 'uniform');
-    for (const stage of SHADER_STAGES) {
-      const names = buffers.filter(({visibility = stage}) => visibility & stage).map(({name}) => name);
-      expect(names).toEqual(expect.arrayContaining(['terrain', 'symbolAlignment', 'symbolPerspective']));
-      expect(names.length, `stage ${stage}: ${names}`).toBeLessThanOrEqual(MAX_UNIFORM_BUFFERS);
+    for (const plugin of [getTerrainPlugin(), ...(addition === 'shadows' ? getShadowPlugins() : [])]) {
+      manager.addDefaultShaderPlugin(plugin);
     }
+    manager.setLayers([glyphs]);
+    return glyphs.getModels()[0];
   } finally {
     manager.finalize();
     updateAttributes.mockRestore();
   }
-});
+}
+
+test.each([
+  ['a text', 'map', 'shadows', {}],
+  ['a text that turns with the map', 'map', 'shadows', TURNED],
+  ['a text that turns with the map', 'map', 'a mask', TURNED],
+  ['a flat text', 'globe', 'shadows', FLAT_TEXT],
+  ['a flat text', 'globe', 'a mask', FLAT_TEXT]
+] as const)(
+  '%s with a translate on a %s, with a terrain and %s, has at most the uniform buffers of WebGPU',
+  (_name, mode, addition, layout) => {
+    expectUniformBuffersInLimit(createGlyphModel(mode, addition, layout), [
+      'terrain',
+      'fillTranslate',
+      'symbolPerspective',
+      ...('text-rotation-alignment' in layout ? ['symbolAlignment'] : []),
+      addition === 'a mask' ? 'mask' : 'shadow'
+    ]);
+  }
+);
