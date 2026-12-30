@@ -492,6 +492,9 @@ All notable changes to the Tangram layers packages are documented here.
   became `%`, which can be the URL of another file.
 - Draw up to 32 light sources of a `hillshade` layer with the `multidirectional`
   method in `BasemapLayer`. Before, only the first four were drawn.
+- Update a `BasemapLayer` that a `layerFilter` draws only in a second view when
+  that view changes. Before, it could keep the style layers of the old zoom, the
+  symbol order of the old bearing, and a patterned background at the old place.
 - Draw the images of the `raster`, `hillshade` and `color-relief` layers of a
   `BasemapLayer` on the pixel grid while a map rests, as MapLibre does. Before, a
   raster basemap was blurred at an integer zoom.

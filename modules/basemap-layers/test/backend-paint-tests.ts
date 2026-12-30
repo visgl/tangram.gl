@@ -235,6 +235,8 @@ export type RenderView = {
   update?: boolean;
   /** For example a light with shadows. */
   effects?: Effect[];
+  /** Selects the views in which the Deck draws a layer. */
+  layerFilter?: DeckProps['layerFilter'];
   /** Reads the Deck of the stable frame, for example to pick. */
   inspect?: (deck: Deck<any>) => void | Promise<void>;
 };
@@ -439,6 +441,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       isLayerReady,
       update = false,
       effects = [],
+      layerFilter = null,
       inspect
     }: RenderView = {}
   ): Promise<ImageData> {
@@ -448,6 +451,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       props.views = view;
       props.initialViewState = (previousViewStates[0] ?? viewState) as any;
       props.effects = effects;
+      props.layerFilter = layerFilter;
       props.useDevicePixels = pixelRatio;
     }
     hasDrawn = true;

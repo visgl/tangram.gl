@@ -83,6 +83,7 @@ import {
   LabelPlacement,
   releaseSharedLabelPlacement
 } from './label-placement';
+import {getUpdateViewport} from './layer-visibility';
 import {MapStyleLoader, type MapStyleLoaderOptions} from './map-style-loader';
 import {BasemapStyleSchema, ResolvedBasemapStyleSchema} from './map-style-schema';
 import {type DemTileHeader, getDemUnpackVector} from './hillshade-layer';
@@ -758,7 +759,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     if (!resolvedStyle || !params.changeFlags.viewportChanged) {
       return false;
     }
-    return this.getZoomKey(resolvedStyle, params.context.viewport) !== zoomKey;
+    const viewport = getUpdateViewport(this, params.context);
+    return this.getZoomKey(resolvedStyle, viewport) !== zoomKey;
   }
 
   /** Returns the key of what the sublayers depend on in `viewport`, for a resolved style. */

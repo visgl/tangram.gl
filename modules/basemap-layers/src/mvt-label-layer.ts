@@ -5,7 +5,7 @@
 import {CompositeLayer, WebMercatorViewport} from '@deck.gl/core';
 import {withShadowEnabled} from './shadow-props';
 import {isGlobeViewport} from './is-globe-viewport';
-import {isLayerDrawnIn} from './layer-visibility';
+import {getUpdateViewport, isLayerDrawnIn} from './layer-visibility';
 import {
   getProjectedPlaneAngle,
   getStyleZoom,
@@ -4343,14 +4343,15 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * updates when the bearing crosses a `BEARING_STEP`.
    */
   shouldUpdateState(params: UpdateParameters<this>): boolean {
+    const viewport = getUpdateViewport(this, params.context);
     return (
       super.shouldUpdateState(params) ||
       (params.changeFlags.viewportChanged &&
-        (isGeographicFirstPersonViewport(params.context.viewport) !== Boolean(this.state.firstPersonText) ||
-          (this.isTurnedWithLines() && this.getBearingStep(params.context.viewport) !== this.state.bearingStep) ||
+        (isGeographicFirstPersonViewport(viewport) !== Boolean(this.state.firstPersonText) ||
+          (this.isTurnedWithLines() && this.getBearingStep(viewport) !== this.state.bearingStep) ||
           (this.isOrderedByViewportY() &&
-            this.getOrderBearing(params.context.viewport) !== this.state.orderBearing) ||
-          this.shouldUpdateRowArea(params.context.viewport)))
+            this.getOrderBearing(viewport) !== this.state.orderBearing) ||
+          this.shouldUpdateRowArea(viewport)))
     );
   }
 

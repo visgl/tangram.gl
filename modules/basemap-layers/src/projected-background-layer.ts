@@ -13,6 +13,7 @@ import {
 import {DrapedPolygonLayer} from './draped-geometry';
 import type {FillPatternFadeProps} from './fill-style-extensions';
 import type {PaintTintExtensionProps} from './paint-tint-extension';
+import {getUpdateViewport} from './layer-visibility';
 import {getStyleZoom, MAX_MERCATOR_LATITUDE} from './projected-viewport';
 import {getZoomPaintZoom} from './style-accessor';
 import type {ZoomPaintExtensionProps} from './zoom-paint-extension';
@@ -179,10 +180,11 @@ export class ProjectedBackgroundLayer extends CompositeLayer<ProjectedBackground
     if (super.shouldUpdateState(params)) {
       return true;
     }
+    const viewport = getUpdateViewport(this, params.context);
     return (
       params.changeFlags.viewportChanged &&
-      (getBackgroundSquare(params.context.viewport, this.state.square) !== this.state.square ||
-        this.getOverlap(params.context.viewport) !== this.state.overlap)
+      (getBackgroundSquare(viewport, this.state.square) !== this.state.square ||
+        this.getOverlap(viewport) !== this.state.overlap)
     );
   }
 
