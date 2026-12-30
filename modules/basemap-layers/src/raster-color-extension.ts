@@ -194,7 +194,10 @@ fn rasterColor_adjust(color: vec3<f32>) -> vec3<f32> {
     saturationFactor: 'f32',
     contrastFactor: 'f32',
     spinWeights: 'vec3<f32>'
-  }
+  },
+  // Only the fragment shader uses this block (`GPUShaderStage.FRAGMENT`). A WebGPU device can have a
+  // limit of 12 blocks in each stage.
+  bindingLayout: [{name: 'rasterColor', group: 0, visibility: 2}]
 } as const;
 
 const glslInjection = {

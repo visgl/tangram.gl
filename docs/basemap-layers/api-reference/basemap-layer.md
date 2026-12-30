@@ -889,7 +889,7 @@ A deck.gl `Tileset2D` that selects tiles with `getProjectedTileIndices` in a pro
 
 ### `ProjectedBitmapLayer`
 
-A deck.gl `BitmapLayer` for one Web Mercator tile image. In a projected view it draws the image on the mesh described above. In a `GlobeView`, the image needs `_imageCoordinateSystem: 'cartesian'`. The mesh there is finer than that of `BitmapLayer`, and goes on to the pole from a tile at latitude 85.05°. In other views it draws as `BitmapLayer` does. Pass `bounds` as `[west, south, east, north]`.
+A deck.gl `BitmapLayer` for one Web Mercator tile image. In a projected view it draws the image on the mesh described above. In a `GlobeView`, the image needs `_imageCoordinateSystem: 'cartesian'`. The mesh there is finer than that of `BitmapLayer`, and goes on to the pole from a tile at latitude 85.05°. In other views it draws as `BitmapLayer` does. But while a map rests, it moves the image to the pixel grid, as MapLibre GL JS does. Pass `bounds` as `[west, south, east, north]`.
 
 ### `getMercatorZoom(viewport)`
 
