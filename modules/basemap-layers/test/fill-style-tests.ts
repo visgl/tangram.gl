@@ -942,7 +942,14 @@ export function defineFillStyleTests(options: BackendPaintTestOptions): void {
         viewState: {longitude: 0, latitude: 0, zoom: 5},
         effects: [shadows]
       };
-      await draw([terrain], view);
+      // The first layer with a `TerrainExtension` adds the plugin of the terrain, and all shaders change.
+      const draped = new SolidPolygonLayer({
+        id: 'draped',
+        data: [],
+        extensions: [new TerrainExtension()],
+        terrainDrawMode: 'drape'
+      } as any);
+      await draw([terrain, draped], view);
       const image = await draw([terrain.clone({}), fill], {...view, update: true});
       expectPatternColor(pixel(image, CENTER + 4, CENTER + 4), BLUE);
       expectPatternColor(pixel(image, CENTER + 12, CENTER + 4), RED);
