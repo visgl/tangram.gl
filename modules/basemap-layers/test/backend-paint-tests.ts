@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, MapView, OrthographicView, type Layer, type View} from '@deck.gl/core';
+import {Deck, MapView, OrthographicView, type DeckProps, type Layer, type View} from '@deck.gl/core';
 import type {Adapter} from '@luma.gl/core';
-import {afterEach, describe, expect, test, vi} from 'vitest';
+import {afterAll, afterEach, describe, expect, test, vi} from 'vitest';
 import {SolidPolygonLayer} from '@deck.gl/layers';
 import {BasemapLayer} from '../src/basemap-layer';
 import {getBasemapLayers} from '../src/index';
@@ -224,12 +224,12 @@ export type BackendTestResult = {
   name: string;
   /** Keeps the frame for inspection. */
   saveFrame?: (name: string, image: string) => Promise<void>;
-  /** Releases the Deck instance and its canvas. */
+  /** Releases the layers of the test, or its Deck. */
   release: () => void;
 };
 
 /**
- * Ends one backend paint test: keeps its last frame, releases its Deck instance, and then fails
+ * Ends one backend paint test: keeps its last frame, releases what it has drawn, and then fails
  * if deck.gl reported errors. A failed save does not skip the release, and it does not hide the
  * error assertion.
  */
@@ -259,6 +259,9 @@ export async function finishBackendTest({
 /**
  * Returns a function that draws layers on the backend of `options`, and registers the clean-up
  * of each test: the frame's errors must be empty, and the last frame is kept.
+ *
+ * One Deck draws the frames of all tests. A new Deck compiles its shaders again, and the software
+ * GPU of the test lanes needs some seconds for them, for a terrain more than ten.
  */
 export function createBackendRenderer({deviceType, adapters, saveFrame}: BackendPaintTestOptions) {
   let deck: Deck<any> | null = null;
@@ -267,6 +270,8 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
   let capture: ((image: string) => void) | null = null;
   let lastFrame: string | null = null;
   let errors: string[] = [];
+  /** Whether the current test has drawn a frame, which `update` can change. */
+  let hasDrawn = false;
 
   const release = () => {
     deck?.finalize();
@@ -275,19 +280,29 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
     canvas = null;
   };
 
-  afterEach(async () => {
+  /**
+   * Releases the layers of the Deck now: `setProps` does it at the next frame, and deck.gl then
+   * gives the state of a layer to a new layer with its id.
+   */
+  const releaseLayers = () => (deck as any)?.layerManager?.setLayers([]);
+
+  afterEach(async ({task}) => {
     const frame = lastFrame;
     const frameErrors = errors;
     lastFrame = null;
     errors = [];
+    hasDrawn = false;
+    // A test that failed can leave its Deck in a state that other tests do not expect.
+    const isFailed = task.result?.state === 'fail' || frameErrors.length > 0;
     await finishBackendTest({
       errors: frameErrors,
       frame,
       name: expect.getState().currentTestName ?? 'basemap-paint',
       saveFrame,
-      release
+      release: isFailed ? release : releaseLayers
     });
   });
+  afterAll(release);
 
   const wait = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -343,45 +358,19 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
     return context.getImageData(0, 0, copy.width, copy.height);
   }
 
-  /**
-   * Renders layers on a white page and returns the first stable frame after they load and, on
-   * WebGPU, after their pipelines compile. The layers of an earlier call are released, or with
-   * `update` replaced in the same Deck, as an application changes its layers.
-   */
-  return async function render(
-    layers: unknown[],
-    {
-      view = new OrthographicView({id: 'flat'}),
-      viewState = {target: [0, 0, 0], zoom: 0},
-      pixelRatio = 1,
-      update = false,
-      inspect
-    }: RenderView = {}
-  ): Promise<ImageData> {
-    if (update && deck) {
-      frames = 0;
-      deck.setProps({layers: layers as any});
-      const updated = await getStableFrame(deck);
-      await inspect?.(deck);
-      return updated;
-    }
-    release();
-    canvas = document.createElement('canvas');
-    canvas.style.cssText = `position: absolute; left: 0; top: 0; width: ${SIZE}px; height: ${SIZE}px;`;
-    document.body.append(canvas);
-    frames = 0;
+  function createDeck(props: Partial<DeckProps<any>>): Deck<any> {
+    const target = document.createElement('canvas');
+    target.style.cssText = `position: absolute; left: 0; top: 0; width: ${SIZE}px; height: ${SIZE}px;`;
+    document.body.append(target);
+    canvas = target;
     capture = null;
-    const target = canvas;
-    deck = new Deck({
-      canvas,
+    return new Deck<any>({
+      ...props,
+      canvas: target,
       width: SIZE,
       height: SIZE,
-      useDevicePixels: pixelRatio,
       deviceProps: {type: deviceType, adapters, webgl: {preserveDrawingBuffer: true}} as any,
       onDeviceInitialized: device => expect(device.type).toBe(deviceType),
-      views: view,
-      initialViewState: viewState as any,
-      layers: layers as any,
       onError: error => {
         errors.push(String(error?.message ?? error));
       },
@@ -394,6 +383,37 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
         }
       }
     });
+  }
+
+  /**
+   * Renders layers on a white page and returns the first stable frame after they load and, on
+   * WebGPU, after their pipelines compile. The layers of an earlier call are released, or with
+   * `update` replaced, as an application changes its layers.
+   */
+  return async function render(
+    layers: unknown[],
+    {
+      view = new OrthographicView({id: 'flat'}),
+      viewState = {target: [0, 0, 0], zoom: 0},
+      pixelRatio = 1,
+      update = false,
+      inspect
+    }: RenderView = {}
+  ): Promise<ImageData> {
+    const props: Partial<DeckProps<any>> = {layers: layers as any};
+    if (!update || !hasDrawn) {
+      releaseLayers();
+      props.views = view;
+      props.initialViewState = viewState as any;
+      props.useDevicePixels = pixelRatio;
+    }
+    hasDrawn = true;
+    frames = 0;
+    if (deck) {
+      deck.setProps(props);
+    } else {
+      deck = createDeck(props);
+    }
     const image = await getStableFrame(deck);
     await inspect?.(deck);
     return image;
