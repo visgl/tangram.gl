@@ -10,6 +10,13 @@ All notable changes to the Tangram layers packages are documented here.
 
 ## Unreleased
 
+- Use version 26 of `@maplibre/maplibre-gl-style-spec` in `BasemapLayer`, as
+  MapLibre GL JS 6.13 does. Styles can use `semiliteral`, and a legacy function
+  that fails at a feature gives the default value. Before, it stopped with an
+  error. A filter that mixes legacy and expression syntax is an expression.
+- Read an `icon-rotation-alignment` that depends on the data as `auto` in
+  `BasemapLayer`, as MapLibre GL JS does. `getStyleView` reads the default of a
+  `["global-state", name]` in `projection`.
 - Draw the `background` of a `BasemapLayer` map in the complete view at a high zoom
   with a pitch. Before, some GPUs did not draw it at the top of the view: for
   example, 19 of 512 rows were empty at zoom 17.3 on an NVIDIA GPU with WebGL.

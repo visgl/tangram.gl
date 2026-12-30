@@ -94,7 +94,6 @@ function getIconCenter(layer: any, viewport: any): [number, number] {
 }
 
 describe('the references of the symbol height properties', () => {
-  // The style-spec package of this module can be older than the properties.
   test('are layout properties with their defaults', () => {
     expect(getStylePropertyType('symbol-height-offset')).toBe('layout');
     expect(getStylePropertyType('symbol-height-anchor')).toBe('layout');

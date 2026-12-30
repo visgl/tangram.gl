@@ -46,16 +46,22 @@ export function getStyleProjection(
     return null;
   }
   const {type} = projection;
-  if (hasGlobeProjection(type)) {
+  if (hasGlobeProjection(type, style.state)) {
     return 'globe';
   }
   return type === 'mercator' || Array.isArray(type) ? 'mercator' : null;
 }
 
-function hasGlobeProjection(value: unknown): boolean {
-  return Array.isArray(value)
-    ? value.some(hasGlobeProjection)
-    : value === 'globe' || value === 'vertical-perspective';
+/** Whether `value` names a globe, also as the `default` of an entry of the style's `state`. */
+function hasGlobeProjection(value: unknown, state: unknown): boolean {
+  if (!Array.isArray(value)) {
+    return value === 'globe' || value === 'vertical-perspective';
+  }
+  if (value[0] === 'global-state') {
+    const entry = (state as Record<string, {default?: unknown}> | undefined)?.[value[1]];
+    return hasGlobeProjection(entry?.default, undefined);
+  }
+  return value.some(item => hasGlobeProjection(item, state));
 }
 
 function isFiniteNumber(value: unknown): value is number {

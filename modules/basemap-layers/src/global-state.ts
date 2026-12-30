@@ -73,7 +73,9 @@ function addGlobalStateNames(value: unknown, names: Set<string>): void {
       names.add(value[1]);
       return;
     }
-    for (const item of value) {
+    // The first item in the array of a `semiliteral` is a value, not an operator.
+    const items = value[0] === 'semiliteral' && Array.isArray(value[1]) ? value[1] : value;
+    for (const item of items) {
       addGlobalStateNames(item, names);
     }
   } else if (value && typeof value === 'object') {

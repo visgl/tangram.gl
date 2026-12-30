@@ -12,7 +12,8 @@ import {
   expression,
   latest,
   type FilterSpecification,
-  type ExpressionSpecification
+  type ExpressionSpecification,
+  type StylePropertySpecification
 } from '@maplibre/maplibre-gl-style-spec';
 import {BasemapLayer} from '../src/basemap-layer';
 import {colorToArray, filterFeatures, parseProperties} from '../src/mapbox-style';
@@ -215,7 +216,7 @@ describe('missing comparison properties', () => {
   test('keeps Liberty rows in order without a missing value warning', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const expected = featureFilter(liberty);
+      const expected = featureFilter(liberty, 'filter');
       const selected = rows.filter(row => expected.filter({zoom: 12}, row));
       expect(selected).toEqual([rows[0], rows[2], rows[6]]);
       warn.mockClear();
@@ -244,7 +245,8 @@ describe('missing comparison properties', () => {
       for (const input of inputs) {
         const oracle = expression.normalizePropertyExpression(
           input,
-          latest.paint_line['line-width']
+          'line-width',
+          latest.paint_line['line-width'] as StylePropertySpecification
         );
         const expected = rows.map(row => oracle.evaluate({zoom: 12}, row));
         warn.mockClear();
@@ -298,7 +300,7 @@ describe('missing comparison properties', () => {
         ['>=', ['coalesce', ['get', 'ref_length'], 8], 5]
       ];
       for (const filter of filters) {
-        const oracle = featureFilter(filter);
+        const oracle = featureFilter(filter, 'filter');
         const predicate = compileStyleFilter(filter);
         for (const row of features) {
           expect(predicate({zoom: 12}, row)).toBe(oracle.filter({zoom: 12}, row));
@@ -315,5 +317,74 @@ describe('missing comparison properties', () => {
     expect(compileStyleFilter(filter)({}, rows[2])).toBe(false);
     lookup[1] = 'ref_length';
     expect(compileStyleFilter(filter)({}, rows[2])).toBe(true);
+  });
+});
+
+describe('values of version 26 of the style specification', () => {
+  const evaluate = (name: string, value: unknown, properties = {}) =>
+    compileStylePropertyValue(name, value)?.evaluate(12, {type: 1, properties});
+
+  test('an array has the results of expressions with ["semiliteral", ...]', () => {
+    const offset = ['array', 'number', 2, ['semiliteral', [['get', 'x'], ['*', 2, ['get', 'y']]]]];
+    expect(evaluate('text-offset', offset, {x: 1, y: 3})).toEqual([1, 6]);
+    const fonts = ['array', 'string', ['semiliteral', [['get', 'font'], 'Noto Sans Regular']]];
+    expect(evaluate('text-font', fonts, {font: 'Noto Sans Bold'})).toEqual([
+      'Noto Sans Bold',
+      'Noto Sans Regular'
+    ]);
+  });
+
+  test('a function that fails at a feature gives the default value, with one warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const value = {
+        type: 'exponential',
+        property: 'x',
+        stops: [
+          [0, 'red'],
+          [10, 'no color']
+        ]
+      };
+      const color = compileStylePropertyValue('line-color', value)!;
+      expect(color.evaluate(12, {properties: {x: 0}})).toEqual([255, 0, 0, 1]);
+      expect(color.evaluate(12, {properties: {x: 5}})).toEqual([0, 0, 0, 1]);
+      expect(color.evaluate(12, {properties: {x: 6}})).toEqual([0, 0, 0, 1]);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('a warning about a value names its property, its place and the value that is used', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(evaluate('line-width', ['+', 1, ['number', ['get', 'width']]], {width: 'a'})).toBe(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toBe(
+        'line-width[2]: Expected value to be of type number, but found string instead. Falling back to 1.'
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('a filter in both syntaxes is an expression, with a warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const features = [1, 2].map(rank => ({type: 2, properties: {rank}}));
+      // The string "$type" is not "Point", so the first condition is true for all features.
+      const filter = ['all', ['!=', '$type', 'Point'], ['==', ['get', 'rank'], 1]];
+      expect(filterFeatures({features, filter})).toEqual([features[0]]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toMatch(/^filter\[1\]: Mixing deprecated filter syntax/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('a property that is undefined does not exist', () => {
+    const features = [{x: undefined}, {x: null}, {}].map(properties => ({type: 1, properties}));
+    expect(filterFeatures({features, filter: ['has', 'x']})).toEqual([features[1]]);
+    expect(filterFeatures({features, filter: ['!has', 'x']})).toEqual([features[0], features[2]]);
   });
 });

@@ -136,6 +136,9 @@ describe('the geometry of within and distance', () => {
     expect(isReadingGeometry(['match', ['get', 'a'], ['distance', 'x'], 1, 0])).toBe(false);
     expect(isReadingGeometry(['match', ['get', 'a'], 'x', 1, ['distance', AREA]])).toBe(true);
     expect(isReadingGeometry(['literal', ['distance']])).toBe(false);
+    // The first item in the array of a `semiliteral` is a value, not an operator.
+    expect(isReadingGeometry(['semiliteral', ['literal', ['distance', AREA]]])).toBe(true);
+    expect(isReadingGeometry(['semiliteral', ['distance', 1]])).toBe(false);
     expect(isReadingGeometry(['==', 'distance', 5])).toBe(false);
     expect(isReadingGeometry({property: 'kind', stops: [['distance', 10]]})).toBe(false);
   });
