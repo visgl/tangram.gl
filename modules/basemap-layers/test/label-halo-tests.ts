@@ -6,6 +6,7 @@ import {Deck, MapView, WebMercatorViewport} from '@deck.gl/core';
 import {afterEach, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import type {BackendPaintTestOptions} from './backend-paint-tests';
+import {getCoveredBox} from './covered-box';
 
 /**
  * The tests of labels with halos of their own, for one GPU backend. The browser suite of this
@@ -65,10 +66,10 @@ function getStyle(): any {
 }
 
 type CellMeasure = {
-  /** The width of all pixels that are not black. */
+  /** The width of the label with its halo, in pixels. */
   width: number;
-  /** The mean color of the pixels that show the halo alone, or null. */
-  haloColor: number[] | null;
+  /** The green part of the color of the halo, or null without a halo. */
+  haloGreen: number | null;
 };
 
 /** Measures the label in each cell of the grid. */
@@ -76,26 +77,20 @@ function measureCells({data, width}: ImageData): CellMeasure[] {
   return HALOS.map((_, index) => {
     const left = (index % COLUMNS) * CELL[0];
     const top = Math.floor(index / COLUMNS) * CELL[1];
-    let [min, max] = [Infinity, -Infinity];
-    const sum = [0, 0, 0];
-    let count = 0;
+    let [red, green] = [0, 0];
     for (let y = top; y < top + CELL[1]; y++) {
       for (let x = left; x < left + CELL[0]; x++) {
         const i = (y * width + x) * 4;
-        const [red, green, blue] = data.slice(i, i + 3);
-        if (Math.max(red, blue) > 127) {
-          min = Math.min(min, x);
-          max = Math.max(max, x + 1);
-        }
-        if (red > 250 && blue < 5) {
-          sum[0] += red;
-          sum[1] += green;
-          sum[2] += blue;
-          count++;
-        }
+        red += data[i];
+        green += data[i + 1];
       }
     }
-    return {width: max - min, haloColor: count ? sum.map(value => value / count) : null};
+    // The text is blue, and all halos are red, with more or less green.
+    const box = getCoveredBox(
+      (x, y) => (data[(y * width + x) * 4] + data[(y * width + x) * 4 + 2]) / 255,
+      [left + 1, top + 1, left + CELL[0] - 2, top + CELL[1] - 2]
+    );
+    return {width: box[2] - box[0], haloGreen: red ? (255 * green) / red : null};
   });
 }
 
@@ -160,25 +155,26 @@ export function defineLabelHaloTests({
       }
       cells = frame ? measureCells(frame) : [];
       const current = JSON.stringify(cells);
-      if (cells.length && cells.every(({width}) => Number.isFinite(width)) && current === last) {
+      if (cells.length && cells.every(({width}) => width > 0) && current === last) {
         break;
       }
       last = current;
     }
     await saveFrame?.('label-halos', (deck.getCanvas() as HTMLCanvasElement).toDataURL());
 
-    const textWidth = cells[0].width;
+    // The text without its halo. The browser can draw it a little wider when no halo is around it.
+    const textWidth = cells[1].width - 2 * HALOS[1].width;
     expect(textWidth).toBeGreaterThan(30);
-    cells.forEach(({width, haloColor}, index) => {
+    cells.forEach(({width, haloGreen}, index) => {
       const halo = HALOS[index];
-      const message = JSON.stringify({index, width, haloColor, halo, textWidth});
-      expect(Math.abs(width - textWidth - 2 * halo.width), message).toBeLessThanOrEqual(1);
-      if (halo.width > 1) {
-        haloColor!.forEach((value, channel) => {
-          expect(Math.abs(value - halo.color[channel]), message).toBeLessThan(3);
-        });
-      } else if (!halo.width) {
-        expect(haloColor, message).toBeNull();
+      const message = JSON.stringify({index, width, haloGreen, halo, textWidth});
+      const difference = Math.abs(width - textWidth - 2 * halo.width);
+      if (halo.width) {
+        expect(difference, message).toBeLessThan(0.5);
+        expect(Math.abs(haloGreen! - halo.color[1]), message).toBeLessThan(3);
+      } else {
+        expect(difference, message).toBeLessThan(1);
+        expect(haloGreen, message).toBeNull();
       }
     });
     // One pair of sublayers draws all labels: the glyphs, and the boxes that pick the labels.
