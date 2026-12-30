@@ -82,7 +82,7 @@ export const SKY_MODE_GLOBE = 1;
 export const SKY_MODE_ATMOSPHERE = 2;
 
 /** MapLibre GL JS's maximum angle of the horizon line on a map, in degrees from the vertical. */
-const MAX_MAP_HORIZON_ANGLE = 89.25;
+export const MAX_MAP_HORIZON_ANGLE = 89.25;
 /** The height of the atmosphere, as a fraction of the globe radius: 100 km on Earth. */
 const ATMOSPHERE_HEIGHT = 100000 / 6371000;
 
@@ -484,12 +484,12 @@ const SKY_PARAMETERS = {
 } as const;
 
 /** A color of an evaluated `sky`, premultiplied, in 0-1. */
-function premultiplyColor([r, g, b, a]: number[]): [number, number, number, number] {
+export function premultiplyColor([r, g, b, a]: number[]): [number, number, number, number] {
   return [(r / 255) * a, (g / 255) * a, (b / 255) * a, a];
 }
 
-/** A column-major 4x4 matrix times a point or a direction. */
-function transform(matrix: ArrayLike<number>, [x, y, z]: number[], w: number): number[] {
+/** A column-major 4x4 matrix times a point (`w` 1) or a direction (`w` 0). */
+export function transformVector(matrix: ArrayLike<number>, [x, y, z]: number[], w: number): number[] {
   return [0, 1, 2].map(
     row => matrix[row] * x + matrix[row + 4] * y + matrix[row + 8] * z + matrix[row + 12] * w
   );
@@ -516,7 +516,7 @@ export function getSunDirection(
   const x = -radius * Math.cos(azimuthal) * Math.sin(polar);
   const y = -radius * Math.sin(azimuthal) * Math.sin(polar);
   const z = -radius * Math.cos(polar);
-  const direction = light.anchor === 'map' ? transform(viewMatrix, [x, -z, y], 0) : [x, y, z];
+  const direction = light.anchor === 'map' ? transformVector(viewMatrix, [x, -z, y], 0) : [x, y, z];
   const size = getVectorLength(direction) || 1;
   return direction.map(value => value / size);
 }
@@ -529,6 +529,17 @@ export function getAtmosphereAltitudeBlend(altitude: number, globeRadius: number
   const height = globeRadius * ATMOSPHERE_HEIGHT;
   const x = Math.min(Math.max((altitude - height) / (9 * height), 0), 1);
   return x * x * (3 - 2 * x);
+}
+
+/**
+ * The height of MapLibre GL JS's horizon line above the center of a map with a pitch in radians, at
+ * a distance of 1 (its `getMercatorHorizon`).
+ */
+export function getMapHorizonSlope(pitch: number): number {
+  return Math.min(
+    Math.tan(Math.PI / 2 - pitch) * 0.85,
+    Math.tan((MAX_MAP_HORIZON_ANGLE * Math.PI) / 180 - pitch)
+  );
 }
 
 /**
@@ -566,28 +577,22 @@ export function getSkyUniforms(
 
   if (!isGlobe) {
     // MapLibre GL JS's horizon line, above the center of the view.
-    const pitchRadians = ((pitch as number) * Math.PI) / 180;
-    const horizon =
-      focalLength *
-      Math.min(
-        Math.tan(Math.PI / 2 - pitchRadians) * 0.85,
-        Math.tan((MAX_MAP_HORIZON_ANGLE * Math.PI) / 180 - pitchRadians)
-      );
+    const horizon = focalLength * getMapHorizonSlope(((pitch as number) * Math.PI) / 180);
     // The horizon is above the center of the projection. Top or bottom padding moves that center
     // by `-projectionMatrix[9]` in clip space, as it moves the ground.
     uniforms.screen[2] = (height / 2) * (1 - projectionMatrix[9]) + horizon;
-    const normal = transform(viewMatrix, [0, 0, 1], 0);
+    const normal = transformVector(viewMatrix, [0, 0, 1], 0);
     const normalLength = getVectorLength(normal);
     const [centerX, centerY] = viewport.center;
-    const point = transform(viewMatrix, [centerX, centerY, 0], 1);
+    const point = transformVector(viewMatrix, [centerX, centerY, 0], 1);
     const unit = normal.map(value => value / normalLength);
     uniforms.ground = [unit[0], unit[1], unit[2], unit[0] * point[0] + unit[1] * point[1] + unit[2] * point[2]];
     return uniforms;
   }
 
-  const center = transform(viewMatrix, [0, 0, 0], 1);
+  const center = transformVector(viewMatrix, [0, 0, 0], 1);
   const {longitude, latitude} = viewport as Viewport & {longitude: number; latitude: number};
-  const surface = transform(viewMatrix, viewport.projectPosition([longitude, latitude, 0]), 1);
+  const surface = transformVector(viewMatrix, viewport.projectPosition([longitude, latitude, 0]), 1);
   const radius = getVectorLength([surface[0] - center[0], surface[1] - center[1], surface[2] - center[2]]);
   const atmosphereBlend =
     sky['atmosphere-blend'] * getAtmosphereAltitudeBlend(getVectorLength(center) - radius, radius);

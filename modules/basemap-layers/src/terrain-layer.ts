@@ -29,6 +29,7 @@ import {getHeightScale, isTerrainTileInCullRect, WORLD_EDGE_LATITUDE} from './te
 import {isProjectedViewport, lngLatToMercatorWorld, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {isTileInBounds, type SourceTileBounds, WORLD_TILE_EXTENT} from './source-tiles';
 import type {BasemapSource, ResolvedBasemapStyle} from './style-resolver';
+import {TerrainFogExtension, type TerrainFogExtensionProps} from './terrain-fog-extension';
 import {NORTH_POLE_V, SOUTH_POLE_V, TerrainGlobeExtension} from './terrain-globe-extension';
 
 /**
@@ -38,7 +39,8 @@ import {NORTH_POLE_V, SOUTH_POLE_V, TerrainGlobeExtension} from './terrain-globe
  * The surface is a deck.gl `SimpleMeshLayer` per DEM tile, with `operation: 'terrain+draw'`. deck.gl's
  * `TerrainExtension` draws the other basemap layers into a texture of each tile (fills, lines,
  * rasters, hillshades) or moves them to the height of the surface (labels, circles, extrusions).
- * The surface takes its color only from that texture, as MapLibre's terrain has no color itself.
+ * The surface takes its color only from that texture, as MapLibre's terrain has no color itself, and
+ * the fog of the style's `sky` (see `TerrainFogExtension`).
  */
 
 /** The style's terrain, with its `raster-dem` source. */
@@ -297,11 +299,11 @@ export type TerrainTileLayerProps = DemTileLayerProps & {
   /** The `bounds` of the DEM source (see `getSourceTileBounds`): no tiles load outside them. */
   sourceBounds?: SourceTileBounds | null;
   /**
-   * Whether something can show through the draped layers (default `true`): then each mesh draws its
-   * depth first (see `renderMesh`).
+   * Whether something can show through the draped layers or the fog (default `true`): then each mesh
+   * draws its depth first (see `renderMesh`).
    */
   translucent?: boolean;
-};
+} & TerrainFogExtensionProps;
 
 const SINGLE_INSTANCE = [0];
 
@@ -397,7 +399,7 @@ function isWorldBounds(bounds: SourceTileBounds): boolean {
 }
 
 /** Shared by all meshes, so that deck.gl does not see their extensions change. */
-const SURFACE_EXTENSIONS = [new TerrainGlobeExtension()];
+const SURFACE_EXTENSIONS = [new TerrainFogExtension(), new TerrainGlobeExtension()];
 
 /**
  * Only the faces toward the camera, as in MapLibre: the far side of a globe does not show through
@@ -409,8 +411,11 @@ const SURFACE_PARAMETERS = {
   cullMode: 'back'
 } as const;
 
-/** The props of a mesh of the surface, which shows the draped layers and no color of its own. */
-function getSurfaceMeshProps(mesh: TerrainMesh) {
+/**
+ * The props of a mesh of the surface, which shows the draped layers and no color of its own, and
+ * the fog of a `sky`.
+ */
+function getSurfaceMeshProps(mesh: TerrainMesh, {sky, fogOnEmptyGround}: TerrainFogExtensionProps) {
   const {origin} = mesh;
   return {
     data: SINGLE_INSTANCE,
@@ -423,13 +428,16 @@ function getSurfaceMeshProps(mesh: TerrainMesh) {
       : {coordinateSystem: 'lnglat'}),
     getPosition: () => [0, 0, 0],
     // `terrain+draw` lays the draped layers over the color of the surface, which is transparent.
-    // With `terrain` alone, deck.gl applies their opacity two times on WebGL.
+    // With `terrain` alone, deck.gl applies their opacity two times on WebGL, and ends the shader
+    // before the fog on WebGPU.
     operation: 'terrain+draw',
     getColor: [0, 0, 0, 0],
     // The draped layers have their own shading, as in MapLibre, and their own opacity.
     material: {unlit: true},
     opacity: 1,
     extensions: SURFACE_EXTENSIONS,
+    sky,
+    fogOnEmptyGround,
     // The draped layers receive deck.gl shadows at sea level: the surface above would shade them all.
     shadowEnabled: false,
     // The surface has no features of its own: the draped layers are picked.
@@ -450,7 +458,8 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     ...DemTileLayer.defaultProps,
     exaggeration: {type: 'number', value: 1},
     sourceBounds: {type: 'array', value: null, optional: true, compare: true},
-    translucent: {type: 'boolean', value: true}
+    translucent: {type: 'boolean', value: true},
+    ...TerrainFogExtension.defaultProps
   };
 
   declare state: DemTileLayer['state'] & {
@@ -668,16 +677,16 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
   }
 
   /**
-   * The layer of a mesh. Where the draped layers are translucent, the surface behind would show through
-   * them: the far slope of a mountain, and the skirts of other tiles, which are inside a globe. There, a
-   * layer with the same mesh writes only the depth, before the colors of all meshes: only the closest
-   * surface of a pixel gets a color.
+   * The layer of a mesh. Where the draped layers or the fog are translucent, the surface behind would show
+   * through them: the far slope of a mountain, and the skirts of other tiles, which are inside a globe.
+   * There, a layer with the same mesh writes only the depth, before the colors of all meshes: only the
+   * closest surface of a pixel gets a color.
    *
    * deck.gl draws the copies of the world of a repeated map one after the other. So at the
    * antimeridian, a skirt of the copy behind can still show through.
    */
   private renderMesh(props: any, mesh: TerrainMesh): Layer[] {
-    const meshProps = {...props, ...getSurfaceMeshProps(mesh)};
+    const meshProps = {...props, ...getSurfaceMeshProps(mesh, this.props)};
     const layer = new SimpleMeshLayer(meshProps);
     if (!this.props.translucent) {
       return [layer];

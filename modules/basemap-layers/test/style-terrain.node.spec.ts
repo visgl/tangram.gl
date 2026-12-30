@@ -45,6 +45,11 @@ function getStyle(terrain: unknown): any {
   };
 }
 
+/** A black color that is opaque at the zoom `from` and transparent at the zoom `to`. */
+function getFadingColor(from: number, to: number): unknown {
+  return ['interpolate', ['linear'], ['zoom'], from, 'rgba(0, 0, 0, 1)', to, 'rgba(0, 0, 0, 0)'];
+}
+
 function demOf(dim: number, getElevation: (x: number, y: number) => number): DemTile {
   const elevations = new Float32Array(dim * dim);
   for (let y = 0; y < dim; y++) {
@@ -286,6 +291,23 @@ describe('TerrainTileLayer meshes', () => {
     expect(props.opacity).toBe(1);
     expect(props.shadowEnabled).toBe(false);
     expect(props.pickable).toBe(false);
+  });
+
+  test('another sky changes the fog, and keeps the mesh', () => {
+    const tile = demTileAt(26, 12, 6, demOf(4, () => 100));
+    const plain = renderTile(tile).props;
+    expect(plain.sky).toBeNull();
+    for (const sky of [{}, {'fog-ground-blend': 0.2}]) {
+      const {props} = renderTile(tile, {sky});
+      expect(props.sky).toBe(sky);
+      expect(props.mesh).toBe(plain.mesh);
+      // deck.gl compares the extensions: other ones would make the shaders again.
+      expect(props.extensions).toBe(plain.extensions);
+      expect(props.extensions.map((extension: any) => extension.constructor.extensionName)).toEqual([
+        'TerrainFogExtension',
+        'TerrainGlobeExtension'
+      ]);
+    }
   });
 });
 
@@ -665,6 +687,43 @@ describe('BasemapLayer terrain', () => {
     expect(layers.at(-1) === skyLayers.at(-1)).toBe(mode === 'globe');
   });
 
+  test('the surface has the fog of the sky with atmosphere: true', () => {
+    const style = {...getStyle({source: 'dem'}), sky: {'fog-ground-blend': 0.2}};
+    for (const atmosphere of [true, false]) {
+      const {layers} = renderBasemap(style, viewport, {atmosphere});
+      const surface: any = layers.find(layer => layer instanceof TerrainTileLayer);
+      expect(surface.props.sky).toBe(atmosphere ? style.sky : null);
+      expect(surface.props.fogOnEmptyGround).toBe(true);
+      rendered?.finalizeState();
+    }
+  });
+
+  test('an extension of the app can cut the basemap: the fog shows on its layers only', () => {
+    const style = {...getStyle({source: 'dem'}), sky: {}};
+    const {layers} = renderBasemap(style, viewport, {extensions: [new MaskExtension()]});
+    const surface: any = layers.find(layer => layer instanceof TerrainTileLayer);
+    expect(surface.props.fogOnEmptyGround).toBe(false);
+  });
+
+  test.each([
+    ['a translucent fog color', {'fog-color': 'rgba(0, 0, 0, 0.5)'}, true, [true, false]],
+    ['a translucent horizon color', {'horizon-color': 'rgba(0, 0, 0, 0.5)'}, true, [true, false]],
+    // The layers stay the same up to a zoom of 2.25, but the fog follows the zoom of each frame.
+    ['a fog color that fades from zoom 2', {'fog-color': getFadingColor(2, 2.2)}, true, [true, false]],
+    ['a fog color that appears up to zoom 2', {'fog-color': getFadingColor(1.8, 1.9)}, true, [true, false]],
+    ['a fog color that fades from zoom 3', {'fog-color': getFadingColor(3, 4)}, true, [false, false]],
+    ['opaque colors', {'fog-color': '#ff0000'}, true, [false, false]],
+    ['no fog', {'fog-color': 'rgba(0, 0, 0, 0.5)'}, false, [false, false]]
+  ])('the meshes draw their depth first for a translucent fog: %s', (_name, sky, atmosphere, expected) => {
+    const translucent = [viewport, new GlobeViewport({width: 128, height: 128, zoom: 2})].map(layerViewport => {
+      const {layers} = renderBasemap({...getStyle({source: 'dem'}), sky}, layerViewport, {atmosphere});
+      rendered?.finalizeState();
+      return layers.find(layer => layer instanceof TerrainTileLayer)!.props.translucent;
+    });
+    // A globe has no fog.
+    expect(translucent).toEqual(expected);
+  });
+
   test.each([
     ['an opaque background', {}, {}, [false, false]],
     ['a translucent color', {paint: {'background-color': 'rgba(0, 0, 0, 0.5)'}}, {}, [true, true]],
@@ -867,18 +926,18 @@ describe('the flat tiles around the DEM tiles', () => {
     expect(next.filter(layer => !layers.includes(layer)).map(({id}) => id)).toEqual([]);
   });
 
-  test('take other props, and keep their meshes and models', () => {
+  test('take another sky, and keep their meshes and models', () => {
     const view = getView(2);
     updateTerrain(view);
     const getMeshes = () => getDrawnLayers(view).map(({props}) => (props as any).mesh);
     const getModels = () => getDrawnLayers(view).map(({state}) => (state as any).model);
     const [meshes, models] = [getMeshes(), getModels()];
     expect(models.filter(Boolean)).toHaveLength(4);
+    const sky = {'fog-ground-blend': 0.2};
+    updateTerrain(view, {sky, fogOnEmptyGround: false});
     const layers = getDrawnLayers(view);
-    updateTerrain(view, {exaggeration: 2});
-    const nextLayers = getDrawnLayers(view);
-    expect(nextLayers).toHaveLength(4);
-    expect(nextLayers.filter(layer => layers.includes(layer)).map(({id}) => id)).toEqual([]);
+    expect(layers).toHaveLength(4);
+    for (const {props} of layers) expect(props).toMatchObject({sky, fogOnEmptyGround: false});
     expect(getMeshes().map(mesh => meshes.indexOf(mesh))).toEqual([0, 1, 2, 3]);
     expect(getModels().map(model => models.indexOf(model))).toEqual([0, 1, 2, 3]);
   });
