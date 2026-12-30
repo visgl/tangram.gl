@@ -82,6 +82,8 @@ All notable changes to the Tangram layers packages are documented here.
   must draw only points, filter its features by `["geometry-type"]`.
 - Move the heatmaps of a `BasemapLayer` to the height of the style's `terrain`, and
   read `["feature-state"]` in `heatmap-radius` and `heatmap-weight`.
+- Draw the tiles that deck.gl leaves out in some globe views of `BasemapLayer`.
+  Before, these views had a hole or were empty, most often at latitudes above 60°.
 - Hide the heatmap points behind the globe. Before, they were visible through it.
 - Pick a circle of a `BasemapLayer` also where it reaches over the edge of its
   tile.

@@ -855,7 +855,7 @@ import {ProjectedTileset2D} from '@tangram.gl/basemap-layers';
 new TileLayer({data: 'https://example.com/{z}/{x}/{y}.png', TilesetClass: ProjectedTileset2D});
 ```
 
-A deck.gl `Tileset2D` that selects tiles with `getProjectedTileIndices` in a projected view, and as `Tileset2D` does in other views. In a `GlobeView`, it also selects the tiles that show only between latitude 85.05° and a pole. `BasemapLayer` uses it for raster sources.
+A deck.gl `Tileset2D` that selects tiles with `getProjectedTileIndices` in a projected view, and as `Tileset2D` does in other views. In a `GlobeView`, it also selects the tiles that show and that `Tileset2D` leaves out, for example between latitude 85.05° and a pole. `BasemapLayer` uses it for raster sources.
 
 ### `ProjectedBitmapLayer`
 
