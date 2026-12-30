@@ -120,7 +120,7 @@ function drawGroupDepth(
         // While the opacity changes with the zoom, some tiles can still have an opacity of 0.
         .filter(layer => layer.props.opacity > 0 && isDrawnInViewport(layer, viewport)),
       options,
-      {...depthBias, colorMask: 0}
+      {parameters: {...depthBias, colorMask: 0}}
     );
   } finally {
     isDrawingDepth = false;

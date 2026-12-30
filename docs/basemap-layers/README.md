@@ -216,14 +216,15 @@ The module evaluates styles with [`@maplibre/maplibre-gl-style-spec`][maplibre-s
 - Evaluates paint expressions given the zoom level
 
 Tile sublayers are made again at each 0.25 zoom step (`STYLE_ZOOM_STEP`), and every visible
-tile uses the same step, so tiles agree at their seams. Between steps, on WebGL, the widths,
-colors and opacities of `fill`, `line` and `circle` layers follow the zoom continuously, as in
-MapLibre: paint that depends only on the zoom is evaluated at the exact zoom of each frame and
-sent to the GPU in a small texture or in uniforms, and paint that also depends on the feature is
-evaluated at the two steps around the zoom into vertex attributes and interpolated on the GPU.
-Zooming within a step writes no attributes and makes no sublayers. Other paint, layout values and
-WebGPU use the zoom rounded down to the step. Filters use the integer zoom, as the style spec
-specifies, and layer visibility uses the exact zoom.
+tile uses the same step, so tiles agree at their seams. Between steps, the widths, colors and
+opacities of `fill`, `line` and `circle` layers follow the zoom continuously, as in MapLibre:
+paint that depends only on the zoom is evaluated at the exact zoom of each frame and sent to the
+GPU in a small table or in uniforms, and paint that also depends on the feature is evaluated at
+the two steps around the zoom into vertex attributes and interpolated on the GPU. Zooming within
+a step writes no attributes and makes no sublayers. Other paint and the layout of `symbol` layers
+use the zoom rounded down to the step. Filters and the layout of `fill`, `line` and `circle`
+layers use the integer zoom, as the style spec specifies, and layer visibility uses the exact
+zoom.
 
 ### Label fonts
 
@@ -247,8 +248,17 @@ A cluster has at most 64 UTF-16 code units: a longer one is cut. The labels of a
 can have 131,070 different clusters and characters of a second font, and so can all the labels of a
 page in the browser's fonts. After that, a new cluster shows at most its first code point.
 
-Without `glyphs`, or with the [`fontFamily`](./api-reference/basemap-layer.md#fontfamily)
-prop set, labels are drawn with the browser's fonts. Each font name of `text-font`, or of the
+The font files of a style's `font-faces` come before its `glyphs`, as in MapLibre. A file loads when
+a label first needs one of its characters (`unicode-range`), through the same `fetch` and
+`transformRequest` as the glyphs, and the browser draws the characters with it. A file that fails to
+load is reported to `onError` and skipped: the next file of the font, or `glyphs`, draws the
+characters. The files get family names of their own in `document.fonts`, and leave it with the style
+or the layer. In a style with `font-faces` and no `glyphs`, the browser's fonts draw all other
+characters.
+
+Without `glyphs` and `font-faces`, or with the
+[`fontFamily`](./api-reference/basemap-layer.md#fontfamily) prop set, labels are drawn with the
+browser's fonts. Each font name of `text-font`, or of the
 style spec's default (`Open Sans Regular`, `Arial Unicode MS Regular`) when the layer does not set
 it, is split into a family and its trailing weight and style words (`Thin`, `Light`, `Regular`,
 `Medium`, `Semibold`, `Bold`, `ExtraBold`, `Black`, `Italic`, `Oblique`, and their variants), so
@@ -261,10 +271,10 @@ list or a function from the font names to a family list, weight and style. `getL
 exposes the default mapping. The baseline of each line of text is at the same place as in MapLibre,
 whatever the ascent and the descent of the font are.
 
-With `glyphs`, each label has its own `text-font`, and each section of a `format` expression can
-have another one. The mapping to CSS fonts has one font for each style layer and zoom step: the
-weight and style come from the first font of the stack, and a data-driven `text-font` uses the
-value of the first label of the layer.
+With `glyphs` or `font-faces`, each label has its own `text-font`, and each section of a `format`
+expression can have another one. The mapping to CSS fonts has one font for each style layer and zoom
+step: the weight and style come from the first font of the stack, and a data-driven `text-font` uses
+the value of the first label of the layer.
 
 ### Icons and sprites
 
@@ -308,9 +318,9 @@ through it. `fill-extrusion-pattern` draws a sprite image on the roofs and the w
 `light` and `fill-extrusion-vertical-gradient` shade the extrusions, or deck.gl lights with
 `extrusionLighting: 'deck'`.
 
-Extrusions are depth-tested against each other, and flat layers are depth-tested against them
-without writing depth, so flat layers keep drawing in style order but do not paint over a building
-from another tile. In a flat view, the roofs draw.
+Extrusions are depth-tested against each other. The other layers draw in style order, as in MapLibre:
+the buildings hide the layers before the `fill-extrusion` layer, and the layers after it draw over the
+buildings. On a `terrain`, the buildings hide these too. In a flat view, the roofs draw.
 
 `line-dasharray` dashes lines with deck.gl's `PathStyleExtension`. Lengths are in line widths, as
 in MapLibre, and the pattern runs continuously along each line. Zoom-dependent patterns are
@@ -318,6 +328,11 @@ evaluated at integer zooms, as the style specification says.
 
 `fill-outline-color` draws an outline of 1 device pixel around each polygon, multiplied by
 `fill-opacity`. As in MapLibre, no outline is drawn when `fill-antialias` is `false`.
+
+`fill-opacity` and `line-opacity` fade each feature, so features that overlap add up.
+`fill-layer-opacity` and `line-layer-opacity` fade the layer as one image, as in MapLibre: the layer
+draws into a texture as large as the view, which then draws on the map with the opacity. Each such
+layer adds this pass to the frame, except where its opacity is 0 or 1.
 
 Approximations:
 
@@ -329,8 +344,6 @@ Approximations:
   MapLibre's bevel on paths without offsets. On WebGPU, square caps draw as butt caps and
   bevel joins are cut flat at 1.05 half widths. The renderer uses deck.gl's round joins at every
   angle for `line-join: round`.
-- A flat layer that comes after a `fill-extrusion` layer in the style is hidden behind the
-  buildings; MapLibre draws it over them.
 - MapLibre cross-fades a zoom-dependent `line-dasharray` between integer zooms; here it switches
   at each integer zoom.
 

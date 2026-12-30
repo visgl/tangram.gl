@@ -125,12 +125,15 @@ function render(
   {
     mode = 'map',
     viewState = VIEW_STATE,
+    moveTo,
     layer,
     basemapProps,
     ignoreDemLoad = false
   }: {
     mode?: 'map' | 'globe';
     viewState?: object;
+    /** The view of the pixels, after a frame of `viewState`. */
+    moveTo?: object;
     layer?: BasemapLayer;
     /** More props of the `BasemapLayer`. */
     basemapProps?: object;
@@ -213,6 +216,12 @@ function render(
         // The terrain textures are drawn in the frame after the tiles load.
         if (settled++ < 3) {
           redrawWhenLoaded('settle');
+          return;
+        }
+        if (moveTo) {
+          settled = 0;
+          deck!.setProps({viewState: moveTo});
+          moveTo = undefined;
           return;
         }
         const copy = document.createElement('canvas');
@@ -422,6 +431,29 @@ describe('style terrain', () => {
     expect(getTerrainLayers()).toHaveLength(1);
     expect(changedShare(flat, terrain)).toBeGreaterThan(0.2);
     expectDrapedShapes(terrain);
+  }, 120_000);
+
+  test('draws a layer with `line-layer-opacity` in the textures of the surface', async () => {
+    const drawRoad = (paint: object, view: object = {viewState: PITCHED}) => {
+      const style = getStyle({source: 'dem', exaggeration: 1.5});
+      const road = style.layers.find(({id}: {id: string}) => id === 'road');
+      Object.assign(road.paint, {'line-width': 12, ...paint});
+      return render(style, view);
+    };
+    const without = await drawRoad({'line-opacity': 0});
+    const expected = await drawRoad({'line-opacity': 0.5});
+    const actual = await drawRoad({'line-layer-opacity': 0.5});
+    await writeOutput('layer-opacity', actual);
+    // The road crosses nothing: it is as a road whose features have the opacity.
+    const road = changedShare(without, expected);
+    expect(road).toBeGreaterThan(0.01);
+    expect(changedShare(actual, expected)).toBeLessThan(0.01 * road);
+    // The textures of the surface draw at another zoom than the screen. They take the opacity at
+    // the zoom of the tiles, which stays 10 here, and so does the screen.
+    const move = {viewState: {...PITCHED, zoom: 10}, moveTo: PITCHED};
+    const moved = await drawRoad({'line-opacity': 0.5}, move);
+    const step = await drawRoad({'line-layer-opacity': ['step', ['zoom'], 0.5, 10.1, 1]}, move);
+    expect(changedShare(step, moved), 'step to 1').toBeLessThan(0.01 * road);
   }, 120_000);
 
   test('a pickable terrain does not write a non-existent layer into the picking buffer', async () => {

@@ -176,7 +176,7 @@ type Vector2 = [number, number];
 type Vector3 = [number, number, number];
 
 /** The uniforms of `globePatternCoordinatesPlugin`. See `UNIFORMS`. */
-type GlobePatternUniforms = Omit<ScreenRays, 'depths'> & {up: Vector3; radius: number; start: Vector2};
+type GlobePatternUniforms = Omit<ScreenRays, 'depths' | 'isOrthographic'> & {up: Vector3; radius: number; start: Vector2};
 
 /** The reference point has a place on the Web Mercator map. */
 const MAX_REFERENCE_LATITUDE = 80;
@@ -189,7 +189,7 @@ export function getGlobePatternUniforms(
   viewport: Viewport & {longitude?: number; latitude?: number},
   frame?: Vector2 | null
 ): GlobePatternUniforms {
-  const {depths, ...rays} = getScreenRays(viewport);
+  const {depths, isOrthographic, ...rays} = getScreenRays(viewport);
   if (!isGlobeViewport(viewport)) {
     return {...rays, up: [0, 0, 1], radius: 0, start: [0, 0]};
   }

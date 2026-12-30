@@ -65,7 +65,8 @@ function isWhitespace(codePoint: number): boolean {
 
 /** Tests the blocks and scripts where MapLibre permits ideographic line breaks. */
 function canBreakIdeographicCharacter(codePoint: number): boolean {
-  if (codePoint < 0x2e80) return false;
+  // Before the CJK radicals, only two tone marks of Bopomofo.
+  if (codePoint < 0x2e80) return codePoint === 0x2ea || codePoint === 0x2eb;
   if (
     (codePoint >= 0xfe30 && codePoint <= 0xfe4f) ||
     (codePoint >= 0x3300 && codePoint <= 0x33ff) ||
@@ -74,7 +75,8 @@ function canBreakIdeographicCharacter(codePoint: number): boolean {
     (codePoint >= 0x3200 && codePoint <= 0x32ff) ||
     (codePoint >= 0xff00 && codePoint <= 0xffef) ||
     (codePoint >= 0x2ff0 && codePoint <= 0x2fff) ||
-    (codePoint >= 0xfe10 && codePoint <= 0xfe1f)
+    (codePoint >= 0xfe10 && codePoint <= 0xfe1f) ||
+    (codePoint >= 0x1f200 && codePoint <= 0x1f2ff)
   )
     return true;
   return IDEOGRAPHIC_BREAKING_REGEXP.test(String.fromCodePoint(codePoint));
@@ -258,7 +260,7 @@ export type WrapBudget = {steps: number};
  * line breaking, and returns the lines joined by '\n', each in the order it is drawn (see
  * {@link orderBidirectionalText}). `measure` gives the advance of a grapheme in ems; words without
  * break opportunities stay intact, even when they exceed the requested width. Text longer than
- * {@link MAX_WRAPPED_TEXT_LENGTH}, or whose cost exceeds `budget`, is not broken.
+ * {@link MAX_WRAPPED_TEXT_LENGTH}, or whose cost exceeds `budget`, is broken at its line breaks only.
  */
 export function wrapText(
   text: string,
@@ -275,8 +277,8 @@ export function wrapText(
 
 /**
  * Puts text that is not wrapped, such as a label along a line, into the order it is drawn: right-
- * to-left runs reversed, as MapLibre does. Text without right-to-left characters, or longer than
- * {@link MAX_ORDERED_TEXT_LENGTH}, is unchanged.
+ * to-left runs reversed, as MapLibre does. Text longer than {@link MAX_ORDERED_TEXT_LENGTH} keeps
+ * its order. Each line break ends a line.
  */
 export function orderBidirectionalText(text: string): string {
   return layOutLines(text, [], null);
@@ -336,7 +338,7 @@ export function layOutStyledText(
   const breaks =
     (maxWidth === null ? null : getLineBreaks(text, graphemes, maxWidth, measure, budget)) ||
     // CR and LF are one grapheme.
-    graphemes.flatMap((grapheme, index) => (grapheme.endsWith('\n') ? [index + 1] : []));
+    graphemes.flatMap((grapheme, index) => (/[\n\r]$/.test(grapheme) ? [index + 1] : []));
   if (breaks[breaks.length - 1] !== graphemes.length) {
     breaks.push(graphemes.length);
   }
@@ -408,15 +410,17 @@ function getCodeUnitOffsets(graphemes: string[], indexes: number[]): number[] {
 }
 
 /**
- * Breaks `text` at `breaks` (indexes of its graphemes, or null for none) into trimmed lines joined by
- * '\n'. As MapLibre's shaping, text with right-to-left characters is broken in logical order and
- * each line is then reordered by the Unicode Bidirectional Algorithm, with the embedding levels of
- * the whole label (see {@link processBidirectionalText}).
+ * Breaks `text` at `breaks` (indexes of its graphemes, or null for its line breaks only) into
+ * trimmed lines joined by '\n'. As MapLibre's shaping, text with right-to-left characters is broken
+ * in logical order and each line is then reordered by the Unicode Bidirectional Algorithm, with the
+ * embedding levels of the whole label (see {@link processBidirectionalText}).
  */
 function layOutLines(text: string, graphemes: string[], breaks: number[] | null): string {
   const rightToLeft = needsBidirectionalOrder(text);
   if (!breaks && !rightToLeft) {
-    return text;
+    // As in MapLibre, no line follows a line break at the end of the text.
+    const lines = text.replace(/(?:\r\n|[\n\r])$/, '').split(/\r\n|[\n\r]/);
+    return lines.map(line => line.trim()).join('\n');
   }
   if (rightToLeft) {
     const codeUnitBreaks = breaks ? getCodeUnitOffsets(graphemes, breaks) : [];

@@ -4,7 +4,7 @@
 
 import {_GlobeViewport as GlobeViewport, WebMercatorViewport, type Viewport} from '@deck.gl/core';
 import {describe, expect, test} from 'vitest';
-import {type GlobeTile, getGlobeTileClipUniforms} from '../src/globe-tile-clip-extension';
+import {type GlobeTile, GlobeTileClipExtension, getGlobeTileClipUniforms} from '../src/globe-tile-clip-extension';
 import {lngLatToMercatorWorld, MERCATOR_WORLD_SIZE} from '../src/projected-viewport';
 
 // The fragment shader keeps a pixel of a tile only if the point that the pixel shows is in the tile.
@@ -153,25 +153,34 @@ describe('the edges of a tile on a globe', () => {
     }
   });
 
-  test('the near side of the globe is in front of the limit for the depth, and the far side behind it', () => {
-    for (const viewport of [createGlobe({}), createGlobe({latitude: 40, zoom: 1, pitch: 50})]) {
+  test.each([
+    ['a view', {}],
+    ['a tilted view', {latitude: 40, zoom: 1, pitch: 50}],
+    ['an orthographic view', {orthographic: true}],
+    ['a tilted orthographic view', {orthographic: true, latitude: 40, zoom: 1, pitch: 50}]
+  ])('the limit for the depth in %s is between the near and the far side', (_title, viewState) => {
+    const viewport = createGlobe(viewState);
+    const matrix = viewport.viewProjectionMatrix;
+    for (const isStroke of [false, true]) {
       // The cells of a tile of level 3 are 4 degrees wide.
-      const uniforms = getGlobeTileClipUniforms({tile: [4, 3, 3], cellSize: 4, viewport});
-      const {depths} = uniforms;
-      const matrix = viewport.viewProjectionMatrix;
-      const getW = (point: number[]) =>
-        matrix[3] * point[0] + matrix[7] * point[1] + matrix[11] * point[2] + matrix[15];
+      const uniforms = getGlobeTileClipUniforms({tile: [4, 3, 3], cellSize: 4, isStroke, viewport});
+      const {depths, isOrthographic} = uniforms;
+      expect(isOrthographic).toBe('orthographic' in viewState ? 1 : 0);
+      // The depth is the w in clip space, and the z of an orthographic camera.
+      const row = isOrthographic ? 2 : 3;
+      const getDepth = (point: number[]) =>
+        dot([matrix[row], matrix[4 + row], matrix[8 + row], matrix[12 + row]], [...point, 1]);
       let hits = 0;
-      for (let row = 0; row < viewport.height; row += 9) {
-        for (let column = 0; column < viewport.width; column += 9) {
-          const {origin, ray} = getRay(uniforms, column, row);
-          const {isHit, near, far, middle} = getPoint(uniforms, column, row);
+      for (let y = 0; y < viewport.height; y += 9) {
+        for (let x = 0; x < viewport.width; x += 9) {
+          const {origin, ray} = getRay(uniforms, x, y);
+          const {isHit, near, far, middle} = getPoint(uniforms, x, y);
           const limit = depths[0] + depths[1] * middle;
           if (isHit) {
-            expect(getW(add(origin, ray, near))).toBeLessThan(limit);
-            // Near the limb, the two sides are too near to each other.
-            if (far - middle > 0.1 * uniforms.limits[3]) {
-              expect(getW(add(origin, ray, far))).toBeGreaterThan(limit);
+            expect(getDepth(add(origin, ray, near))).toBeLessThan(limit);
+            // Near the limb, the triangles of a polygon go on past the middle of the globe.
+            if (isStroke || far - middle > 0.1 * uniforms.limits[3]) {
+              expect(getDepth(add(origin, ray, far))).toBeGreaterThan(limit);
               hits++;
             }
           }
@@ -181,10 +190,35 @@ describe('the edges of a tile on a globe', () => {
     }
   });
 
-  test('an orthographic camera, whose depth is not known, rejects nothing by its depth', () => {
-    const {depths} = getGlobeTileClipUniforms({tile: [4, 3, 3], viewport: createGlobe({orthographic: true})});
-    expect(depths[0]).toBeGreaterThan(1.5);
-    expect(depths[1]).toBe(0);
+  test('a shadow map, which shows the layer from a light, keeps each pixel', () => {
+    const viewport = createGlobe({orthographic: true, zoom: 1});
+    const drawPass = (deckShadowMap?: {caster: number}): Uniforms => {
+      let uniforms: any;
+      const layer = {
+        context: {device: {type: 'webgl'}, viewport},
+        props: {globeTile: [4, 3, 3], globeCellSize: 4, hasGlobeTileBuffer: true},
+        setShaderModuleProps: ({globeTileClip}: any) => {
+          uniforms = globeTileClip;
+        }
+      };
+      new GlobeTileClipExtension().draw.call(layer as any, {shaderModuleProps: {deckShadowMap}});
+      return uniforms;
+    };
+    const countPixels = (uniforms: Uniforms) => {
+      let count = 0;
+      for (let row = 0; row < viewport.height; row++) {
+        for (let column = 0; column < viewport.width; column++) {
+          count += isInTile(uniforms, column, row) ? 1 : 0;
+        }
+      }
+      return count;
+    };
+    const all = viewport.width * viewport.height;
+    expect(countPixels(drawPass())).toBeLessThan(all / 2);
+    expect(countPixels(drawPass({caster: 0}))).toBeLessThan(all / 2);
+    const uniforms = drawPass({caster: 1});
+    expect(countPixels(uniforms)).toBe(all);
+    expect(uniforms.depths).toEqual([1e30, 0]);
   });
 
   test('a tile that is not cut has no edges', () => {

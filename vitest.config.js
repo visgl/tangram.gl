@@ -37,6 +37,8 @@ const config = getVitestConfig({
           replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/symbol/path_interpolator.ts', import.meta.url))},
         {find: '@maplibre-test/merge-lines',
           replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/symbol/merge_lines.ts', import.meta.url))},
+        {find: '@maplibre-test/unicode-properties',
+          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/util/unicode_properties.g.ts', import.meta.url))},
         // The cross-fade of `*-pattern` images: MapLibre's zoom history, evaluation and the
         // pattern positions a fill draws with.
         {find: '@maplibre-test/zoom-history',
@@ -53,6 +55,8 @@ const config = getVitestConfig({
       'sinon', '@luma.gl/engine/webxr', '@luma.gl/engine/text/fonts', '@deck.gl/mesh-layers',
       // Surface queries must not reload a browser test during lazy dependency discovery.
       '@math.gl/geometry/culling', '@math.gl/tasks', 'quickselect',
+      // The worker task of projected fills imports this package during the tests.
+      '@math.gl/geospatial/projection',
       // Archive/parser conformance imports must not reload unrelated tests mid-run.
       '@loaders.gl/tiles/pmtiles', '@loaders.gl/tiles/mvt-geojson-loader',
       '@loaders.gl/tiles',

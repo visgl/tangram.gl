@@ -723,25 +723,28 @@ describe('circle layers', () => {
     );
   });
 
-  test('circles are depth-tested, but on a globe only after an extrusion or on a terrain', () => {
+  test('circles are depth-tested, but not after an extrusion, and on a globe only on a terrain', () => {
     const extrusion = {id: 'buildings', type: 'fill-extrusion', source: 'tiles', 'source-layer': 'poi'};
     const getDepthCompare = (layers: any[], options: Parameters<typeof render>[3]) => {
       const {billboard, followsGlobe, parameters} = render(layers, [point()], 12, options).at(-1).props;
       expect(parameters.depthWriteEnabled).toBe(false);
       // In a depth test, the ground would hide the middle of a circle that follows the sphere.
-      expect(followsGlobe).toBe(!billboard && parameters.depthCompare === 'always');
+      const isOnGlobe = options?.mode === 'globe' && !billboard;
+      expect(followsGlobe).toBe(isOnGlobe && parameters.depthCompare === 'always');
       return parameters.depthCompare;
     };
     const onMap = circle({'circle-pitch-alignment': 'map'});
     for (const layer of [circle(), onMap]) {
       expect(getDepthCompare([layer], {mode: 'map'})).toBe('less-equal');
       expect(getDepthCompare([layer], {mode: 'globe'})).toBe('always');
-      expect(getDepthCompare([extrusion, layer], {mode: 'globe'})).toBe('less-equal');
+      // After an extrusion, they draw over the buildings.
+      expect(getDepthCompare([extrusion, layer], {mode: 'map'})).toBe('always');
+      expect(getDepthCompare([extrusion, layer], {mode: 'globe'})).toBe('always');
       const extensions = [new TerrainExtension()];
       expect(getDepthCompare([layer], {mode: 'globe', extensions})).toBe('less-equal');
       // The application changes the props of the first style layer.
-      const hidden = {mode: 'globe', styleProps: {visible: false}} as const;
-      expect(getDepthCompare([extrusion, layer], hidden)).toBe('always');
+      const hidden = {mode: 'map', styleProps: {visible: false}} as const;
+      expect(getDepthCompare([extrusion, layer], hidden)).toBe('less-equal');
       expect(getDepthCompare([layer], {mode: 'globe', styleProps: {extensions}})).toBe('less-equal');
       const parameters = {depthCompare: 'less-equal', depthWriteEnabled: false};
       expect(getDepthCompare([layer], {mode: 'globe', styleProps: {parameters}})).toBe('less-equal');

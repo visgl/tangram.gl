@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import montserratFile from '@fontsource/montserrat/files/montserrat-latin-400-normal.woff2?url';
+import devanagariFile from '@fontsource/noto-sans/files/noto-sans-devanagari-400-normal.woff2?url';
 import {Deck, MapView, _GlobeView as GlobeView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {webgpuAdapter} from '@luma.gl/core/webgpu';
@@ -16,6 +18,9 @@ declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
 const deviceType = typeof __TEST_DEVICE__ === 'undefined' ? 'webgl' : __TEST_DEVICE__;
 const SIZE = 256;
 const TEXT_SIZE = 24;
+const [MONTSERRAT_URL, DEVANAGARI_URL] = [montserratFile, devanagariFile].map(
+  file => new URL(file, location.href).href
+);
 const RANGE_URL = new URL(
   './reference-render/fixtures/tiles.openfreemap.org/fonts/Noto Sans Regular/0-255.pbf',
   import.meta.url
@@ -191,3 +196,117 @@ test.each([
     expect(sequence).toBeGreaterThan(2);
   }
 );
+
+/** The families of the fonts that basemap layers have on the page. */
+function getPageFonts(): string[] {
+  return [...document.fonts].map(font => font.family).filter(name => /tangram-font-face/.test(name));
+}
+
+/** The width of the ink of a text in a CSS font, in ems. */
+function getTextWidth(text: string, family: string): number {
+  const context = document.createElement('canvas').getContext('2d')!;
+  context.font = `100px ${family}`;
+  const {actualBoundingBoxLeft, actualBoundingBoxRight} = context.measureText(text);
+  return (actualBoundingBoxLeft + actualBoundingBoxRight) / 100;
+}
+
+/** The files of a font for Latin letters and for Devanagari, in a style with one label. */
+function getFontFaceStyle(text: string, placement: 'point' | 'line-center', latinUrl = MONTSERRAT_URL) {
+  return {
+    ...getStyle(text, placement),
+    'font-faces': {
+      'Noto Sans Regular': [
+        {url: latinUrl, 'unicode-range': ['U+0-FF']},
+        {url: DEVANAGARI_URL, 'unicode-range': ['U+900-97F']}
+      ]
+    }
+  };
+}
+
+/** The props of a layer whose server has the font files, but no glyph ranges. */
+function getFontFaceProps() {
+  const requests: string[] = [];
+  const errors: any[] = [];
+  const props = {
+    loadOptions: {
+      fetch: async (url: string) => {
+        requests.push(url);
+        return url.startsWith(location.origin) ? fetch(url) : new Response(null, {status: 404});
+      }
+    },
+    onError: (error: any) => {
+      errors.push(error);
+      return true;
+    }
+  };
+  return {requests, errors, props};
+}
+
+test.each(VIEWS)(
+  'draws labels with the font files of a style on a %s, with %s placement',
+  async (mode, placement) => {
+    const {requests, errors, props} = getFontFaceProps();
+    // A text that is wider in the font of the style than in that of the page.
+    const latin = 'WOMOW';
+    for (const [text, url] of [
+      [latin, MONTSERRAT_URL],
+      ['नेपाल', DEVANAGARI_URL]
+    ]) {
+      requests.length = 0;
+      const {width} = await render(mode, getFontFaceStyle(text, placement), props);
+      // Only the file that the label needs. The fonts of the layer before are not on the page.
+      expect(requests).toEqual([url]);
+      const families = getPageFonts();
+      expect(families).toHaveLength(1);
+      const expected = getTextWidth(text, families[0]);
+      expect(Math.abs(width - expected)).toBeLessThan(0.15);
+      if (text === latin) {
+        expect(expected - getTextWidth(text, '"Noto Sans Regular"')).toBeGreaterThan(0.2);
+      }
+    }
+    expect(errors).toEqual([]);
+    deck!.finalize();
+    deck = null;
+    expect(getPageFonts()).toEqual([]);
+  }
+);
+
+test('loads the font files of a new style, and removes the fonts of the style before', async () => {
+  const {requests, errors, props} = getFontFaceProps();
+  await render('map', getFontFaceStyle('WOMOW', 'point'), props);
+  const [family] = getPageFonts();
+  const update = async (style: any, isDone: () => boolean) => {
+    requests.length = 0;
+    deck!.setProps({layers: [new BasemapLayer({id: 'basemap', style, ...props})]});
+    for (let i = 0; i < 200 && !isDone(); i++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    expect(isDone(), JSON.stringify({requests, errors: errors.map(String)})).toBe(true);
+  };
+
+  // A change of a paint value keeps the fonts.
+  const recolored = getFontFaceStyle('WOMOW', 'point');
+  recolored.layers[1].paint = {'text-color': '#ff0000'};
+  await update(recolored, () => true);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  expect(getPageFonts()).toEqual([family]);
+  expect(requests).toEqual([]);
+
+  // Files that the server does not have: first the font file, then the glyph range.
+  const missing = 'https://fonts.example.com/missing.woff2';
+  await update(getFontFaceStyle('WOMOW', 'point', missing), () => errors.length === 2);
+  expect(getPageFonts()).toEqual([]);
+  expect(errors.map(({kind, status, url}) => [kind, status, url])).toEqual([
+    ['glyphs', 404, missing],
+    ['glyphs', 404, 'https://glyphs.example.com/Noto%20Sans%20Regular/0-255.pbf']
+  ]);
+
+  await update(getFontFaceStyle('WOMOW', 'point'), () => getPageFonts().length === 1);
+  expect(getPageFonts()).not.toEqual([family]);
+
+  // A style that does not load.
+  errors.length = 0;
+  await update('https://fonts.example.com/missing.json', () => errors.length === 1);
+  expect(errors[0].kind).toBe('style');
+  expect(getPageFonts()).toEqual([]);
+});

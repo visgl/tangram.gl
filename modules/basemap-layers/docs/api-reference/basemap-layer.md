@@ -260,7 +260,7 @@ The function receives the absolute URL, after relative URLs are resolved and aft
 | The style, when `style` is a URL | `'Style'` |
 | The TileJSON of a source `url`, and the `data` URL of a `geojson` source | `'Source'` |
 | Vector, raster and raster-dem tiles | `'Tile'` |
-| Glyph ranges of `glyphs` | `'Glyphs'` |
+| Glyph ranges of `glyphs`, and font files of `font-faces` | `'Glyphs'` |
 | The sprite index and the sprite image | `'SpriteJSON'`, `'SpriteImage'` |
 
 It returns the request to send: `url`, and optionally `headers`, `credentials`, `method`, `body` and `cache`. Return `undefined` or `null` to send the request as it is. `type` and `collectResourceTiming` are accepted, for MapLibre GL JS compatibility, and not used.
@@ -281,9 +281,9 @@ URLs with a custom scheme load with a registered handler instead (see [Custom pr
 
 Type: `string | ((fontStack: string[]) => string | Partial<LabelFont> | null) | null`
 
-Draws labels with the browser's fonts instead of the style's `glyphs`. By default, labels are
-drawn with the style's glyphs, and a style without `glyphs` maps each symbol layer's `text-font`
-to a CSS font (see [Label fonts](https://vis.gl/tangram.gl/docs/basemap-layers#label-fonts)). Defaults to `null`.
+Draws labels with the browser's fonts instead of the style's `glyphs` and `font-faces`. By default,
+labels are drawn with these, and a style without them maps each symbol layer's `text-font` to a CSS
+font (see [Label fonts](https://vis.gl/tangram.gl/docs/basemap-layers#label-fonts)). Defaults to `null`.
 
 - A string replaces the CSS family list for every label. The weight and style still come from
   `text-font`. `'Monaco, monospace'` restores the font used before `text-font` was read.
@@ -321,6 +321,7 @@ Draws deck.gl layers between the layers of the style, as MapLibre GL JS's [`addL
 - If `beforeId` names a style layer that draws nothing, such as a layer out of its zoom range or a layer type that is not drawn, the layers keep that place in the style order.
 - One basemap draws both parts of the style. A source's tiles load once and are shared by the tile layers on both sides of an insertion.
 - Each layer draws with its own `parameters`, so its depth test does not change the style order: the style layers after it still draw over it.
+- On a map, an inserted layer that is not flat, such as a layer of columns, hides the style layers after it where it is nearer to the camera. Without a `terrain`, the flat style layers after a drawn `fill-extrusion` layer draw over the buildings and over the inserted layers, as in MapLibre GL JS.
 - The inserted layers are picked as top-level layers. `info.layer` is the inserted layer, and its own `onHover` and `onClick` receive the events. The basemap's sublayers are picked as before.
 - A `beforeId` that names no layer of the style raises an `Error` to the layer's `onError` prop and then to the `onError` of the `Deck`, as `addLayer` fires an `error` event. Its layers are not drawn. The error is raised once for each style and set of unknown ids, not on every render.
 - Until the style resolves, and when it fails to load, the inserted layers draw in the order of the list.
@@ -367,14 +368,14 @@ The `onError` prop of every deck.gl layer. `BasemapLayer` calls it once for each
 
 A `BasemapLoadError` is an `Error` with these fields, which match those of the `error` event of MapLibre GL JS:
 
-- `kind`: what failed: `'style'`, `'source'` (a TileJSON or the GeoJSON `data` of a source), `'tile'`, `'sprite'`, `'glyphs'` (one glyph range), or `'image'` (an image source)
+- `kind`: what failed: `'style'`, `'source'` (a TileJSON or the GeoJSON `data` of a source), `'tile'`, `'sprite'`, `'glyphs'` (one glyph range, or one font file of `font-faces`), or `'image'` (an image source)
 - `sourceId`: the id of the style source, for a `source`, `tile` or `image`
 - `url`: the URL that failed, when it is known
 - `status`: the HTTP status of the response, when the server answered
 - `tile`: the `{x, y, z}` index of the tile, for a `tile`
 - `cause`: the error the load failed with. For a `raster-dem` tile, this can be a `DemPixelReadError` when the browser changes canvas reads and `VideoFrame` is missing or also changes the pixels. Import `DemPixelReadError` from `@tangram.gl/basemap-layers` to identify this case.
 
-The layer draws what it can without the failed resource: a source that fails has no layers, a tile that fails is not drawn, the icons of a sprite that fails are skipped, and the browser's fonts draw the characters of a glyph range that fails.
+The layer draws what it can without the failed resource: a source that fails has no layers, a tile that fails is not drawn, the icons of a sprite that fails are skipped, a font file that fails is skipped, and the browser's fonts draw the characters of a glyph range that fails.
 
 ```ts
 import {BasemapLayer, BasemapLoadError} from '@tangram.gl/basemap-layers';
@@ -443,7 +444,7 @@ Type: deck.gl `Color | null`
 
 Sets the fill color of the north-pole cap in globe mode. Pass RGB or RGBA with channels from 0 to 255. An omitted alpha defaults to 255.
 
-With the default `null`, the layer guesses the cap color from the `fill-color` and `fill-opacity` of the first `fill` layer whose `source-layer` contains `water`. If there is no such layer, it uses `[20, 40, 68, 255]`. MapLibre GL JS determines what appears at the poles by stretching its edge tiles to them.
+With the default `null`, the layer guesses the cap color from the `fill-color`, `fill-opacity` and `fill-layer-opacity` of the first `fill` layer whose `source-layer` contains `water`. If there is no such layer, it uses `[20, 40, 68, 255]`. MapLibre GL JS determines what appears at the poles by stretching its edge tiles to them.
 
 ### `extrusionLighting`
 
@@ -672,7 +673,7 @@ The layer calls the function one time for each style layer when the style or the
 
 The props go to the fill, line, circle, extrusion and label sublayers of each tile, and to the layer of a background, raster or hillshade style layer. A fill or line style layer with extra props draws in a sublayer of its own: it does not share a sublayer with its neighbors in the style. A style layer that the function gives props for can thus cost one more draw call for each tile.
 
-The basemap sets its own depth bias on its sublayers. Flat map layers share one bias, extrusions share another, and labels and the map background use none. On a globe, the flat layers below the first drawn extrusion use none, and circles, extrusions and the layers after them keep the deck.gl default bias. So most layers share render pipelines on WebGPU. An extension that reads the fragment depth (`@builtin(position).z` in WGSL, `gl_FragCoord.z` in GLSL) sees that bias, not the deck.gl default bias for the layer index. In a map view, the layers that draw after a layer of `insertLayers` keep the deck.gl default bias, so that they draw over the inserted layer.
+The basemap sets its own depth bias on its sublayers. Flat map layers share one bias, extrusions share another, and labels and the map background use none. The flat layers after a drawn extrusion have no depth test and no bias. Circles on a terrain keep the depth test there, with the deck.gl default bias. On a globe, the flat layers use none, and the extrusions and the circles before them keep the deck.gl default bias. So most layers share render pipelines on WebGPU. An extension that reads the fragment depth (`@builtin(position).z` in WGSL, `gl_FragCoord.z` in GLSL) sees that bias, not the deck.gl default bias for the layer index. In a map view, the layers that draw after a layer of `insertLayers`, and not after a drawn extrusion, keep the deck.gl default bias, so that they draw over the inserted layer.
 
 The function receives the resolved style layer. Select style layers by `id`, `type`, `source` or `source-layer`, not by the deck.gl ids of the sublayers: those change when the style changes. The deck.gl form of this prop for other composite layers is `_subLayerProps`, keyed by sublayer id.
 
@@ -938,11 +939,11 @@ Queries a caller-owned displayed terrain surface. See [Terrain queries](#terrain
 
 ### `getLabelFont(fontStack)`
 
-Returns the CSS font (`fontFamily`, `fontWeight` and `fontStyle`) that a `text-font` stack maps to, when the style has no `glyphs` (see [Label fonts](https://vis.gl/tangram.gl/docs/basemap-layers#label-fonts)).
+Returns the CSS font (`fontFamily`, `fontWeight` and `fontStyle`) that a `text-font` stack maps to, when the style has no `glyphs` and no `font-faces` (see [Label fonts](https://vis.gl/tangram.gl/docs/basemap-layers#label-fonts)).
 
 ### `GlyphStore`
 
-The glyphs of a style's `glyphs` URL, loaded per font stack and range as labels need them, as MapLibre GL JS loads them. `new GlyphStore({url, baseUrl?, fetch?, fetchOptions?})`. `BasemapLayer` creates one for each style. Pass one as the `glyphs` option of `getBasemapLayers` to draw labels with the style's glyphs.
+The glyphs of a style's `glyphs` URL, loaded per font stack and range as labels need them, as MapLibre GL JS loads them. `new GlyphStore({url, baseUrl?, fetch?, fetchOptions?})`. `BasemapLayer` creates one for each style, which also draws with the style's `font-faces`. Pass one as the `glyphs` option of `getBasemapLayers` to draw labels with the style's glyphs.
 
 ### `loadSpriteAtlases(sprite, options?)`
 

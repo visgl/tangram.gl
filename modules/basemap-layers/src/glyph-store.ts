@@ -14,6 +14,7 @@ import {
   getBasemapLoadError,
   type BasemapLoadErrorHandler
 } from './basemap-error';
+import {FontFaceManager} from './font-faces';
 import {canContainClusters, isCluster, toGraphemes} from './graphemes';
 import {isLocalGlyph, loadLocalGlyphFont} from './local-glyphs';
 
@@ -25,7 +26,7 @@ export type GlyphStoreOptions = {
   baseUrl?: string;
   fetch?: typeof fetch;
   fetchOptions?: RequestInit;
-  /** Called for each range that fails to load, in place of the warning logged without it. */
+  /** Called for each file that fails to load, in place of the warning logged without it. */
   onError?: BasemapLoadErrorHandler;
   /** Changes each glyph range request before it is sent (see `BasemapTransformRequest`). */
   transformRequest?: BasemapTransformRequest | null;
@@ -83,10 +84,17 @@ function iterateGraphemes(text: string): Iterable<string> {
   return canContainClusters(text) ? toGraphemes(text) : text;
 }
 
+/** Whether a server says that it does not have a file: to load it again gives the same answer. */
+function isMissingFile(error: unknown): boolean {
+  const status = error instanceof BasemapFetchError ? error.status : 0;
+  return status >= 400 && status < 500;
+}
+
 /**
  * The glyph ranges of a style's `glyphs` URL, loaded per font stack and range as labels need
  * them, as MapLibre GL JS loads them. The browser's fonts draw the characters of a range that fails
- * to load, as in MapLibre (see `getStyleGlyph`).
+ * to load, as in MapLibre (see `getStyleGlyph`). The files of the style's `font-faces` come before
+ * the ranges (see `setFontFaces`).
  */
 export class GlyphStore {
   /**
@@ -94,11 +102,19 @@ export class GlyphStore {
    * none of the glyphs this one loaded.
    */
   readonly id = ++lastStoreId;
+  /** The absolute `glyphs` URL, or '' for a style with only `font-faces`. */
   readonly url: string;
   /**
-   * Whether a glyph range failed to load that a new store for the same URL may load. Such a range
-   * is not loaded again. A file that the server does not have for a range past the basic plane,
-   * such as that of an emoji, does not count: most servers have none of them.
+   * Identifies the `font-faces` of the store, with the URL that theirs resolve against.
+   * @internal
+   */
+  fontFacesKey = '';
+  private fontFaces: FontFaceManager | null = null;
+  private readonly baseUrl?: string;
+  /**
+   * Whether a glyph range or a font file failed to load that a new store for the same style may load.
+   * It is not loaded again. A font file that the server does not have does not count, nor does one
+   * for a range past the basic plane, such as that of an emoji: most servers have none of them.
    */
   failed = false;
   private readonly fetch: typeof fetch;
@@ -114,10 +130,51 @@ export class GlyphStore {
 
   constructor({url, baseUrl, fetch: fetchFn, fetchOptions, transformRequest, onError}: GlyphStoreOptions) {
     stacksByStore.set(this, this.stacks);
-    this.url = resolveGlyphsUrl(url, baseUrl);
+    this.url = url && resolveGlyphsUrl(url, baseUrl);
+    this.baseUrl = baseUrl;
     this.fetch = getBasemapResourceFetch('Glyphs', 'arrayBuffer', {fetch: fetchFn, transformRequest});
     this.fetchOptions = fetchOptions;
     this.onError = onError;
+  }
+
+  /**
+   * Draws with the files of a style's `font-faces` (see `FontFaceManager`) before the glyph ranges.
+   * `finalize` removes their fonts from the page.
+   * @internal
+   */
+  setFontFaces(fontFaces: object): void {
+    this.fontFaces?.finalize();
+    this.fontFacesKey = JSON.stringify([this.baseUrl, fontFaces]);
+    const getUrl = (url: string) => resolveGlyphsUrl(url, this.baseUrl);
+    this.fontFaces = new FontFaceManager(
+      fontFaces,
+      async url => {
+        try {
+          return await (await this.fetchFile(getUrl(url))).arrayBuffer();
+        } catch (error) {
+          this.failed ||= !isMissingFile(error);
+          throw error;
+        }
+      },
+      (error, url) => this.reportError(error, getUrl(url))
+    );
+  }
+
+  /**
+   * The CSS family of the font file that draws a character: null when no file has it, and undefined
+   * while the file is not loaded.
+   * @internal
+   */
+  getFontFamily(fontStack: string, codePoint: number): string | null | undefined {
+    return this.fontFaces ? this.fontFaces.getFontFamily(fontStack, codePoint) : null;
+  }
+
+  /**
+   * Removes the fonts of `font-faces` from the page.
+   * @internal
+   */
+  finalize(): void {
+    this.fontFaces?.finalize();
   }
 
   /**
@@ -130,8 +187,9 @@ export class GlyphStore {
   }
 
   /**
-   * Whether the range of every character of `text` is loaded, or has failed, and the fonts of local
-   * glyphs are there. The browser's fonts draw the grapheme clusters, which need no range.
+   * Whether the font file or the range of every character of `text` is loaded, or has failed, and the
+   * fonts of local glyphs are there. The browser's fonts draw the grapheme clusters, which need no
+   * range.
    */
   hasGlyphs(fontStack: string, text: string): boolean {
     const stack = this.getStack(fontStack, false);
@@ -139,13 +197,20 @@ export class GlyphStore {
     let checkedRange = -1;
     for (const grapheme of iterateGraphemes(text)) {
       const codePoint = grapheme.codePointAt(0)!;
+      const fontFamily = this.getFontFamily(fontStack, codePoint);
+      if (fontFamily === undefined) {
+        return false;
+      }
       const range = isCluster(grapheme) ? null : getGlyphRange(codePoint);
-      if (range === checkedRange) {
+      if (fontFamily !== null || range === checkedRange) {
         continue;
       }
       if (range !== null && stack?.ranges.has(range)) {
         checkedRange = range;
-      } else if ((range !== null && !isLocalGlyph(codePoint)) || this.loadLocalFont(fontStack)) {
+      } else if (
+        (range !== null && !this.isLocalGlyph(codePoint)) ||
+        this.loadLocalFont(fontStack)
+      ) {
         return false;
       }
     }
@@ -153,21 +218,26 @@ export class GlyphStore {
   }
 
   /**
-   * Loads the ranges of the characters of `texts` that are not loaded yet. Resolves when they are,
-   * or have failed; returns null when there is nothing to load.
+   * Loads the font files and the ranges of the characters of `texts` that are not loaded yet.
+   * Resolves when they are, or have failed; returns null when there is nothing to load.
    */
   load(fontStack: string, texts: Iterable<string>): Promise<void> | null {
     const stack = this.getStack(fontStack, true)!;
     const pending = new Set<Promise<void>>();
+    const inFontFiles = new Set<string>();
     for (const text of texts) {
       for (const grapheme of iterateGraphemes(text)) {
         const codePoint = grapheme.codePointAt(0)!;
+        const fontFamily = this.getFontFamily(fontStack, codePoint);
+        if (fontFamily === undefined) {
+          inFontFiles.add(grapheme);
+        }
         const range = getGlyphRange(codePoint);
         const isDrawnAsCluster = isCluster(grapheme);
-        if (!isDrawnAsCluster && stack.ranges.has(range)) {
+        if (fontFamily !== null || (!isDrawnAsCluster && stack.ranges.has(range))) {
           continue;
         }
-        if (isDrawnAsCluster || isLocalGlyph(codePoint)) {
+        if (isDrawnAsCluster || this.isLocalGlyph(codePoint)) {
           const localFont = this.loadLocalFont(fontStack);
           if (localFont) {
             pending.add(localFont);
@@ -181,8 +251,7 @@ export class GlyphStore {
               await this.loadLocalFont(fontStack);
             }
             stack.ranges.set(range, glyphs);
-            stack.metricVersion = {};
-            metricVersions.set(this, stack.metricVersion);
+            this.updateMetricVersion(stack);
             stack.requests.delete(range);
           });
           stack.requests.set(range, request);
@@ -190,7 +259,23 @@ export class GlyphStore {
         pending.add(request);
       }
     }
+    // A layer that still has the store of the style before does not wait for files.
+    if (inFontFiles.size && !this.fontFaces!.isFinalized) {
+      pending.add(this.loadFontFiles(fontStack, inFontFiles));
+    }
     return pending.size ? Promise.all(pending).then(() => {}) : null;
+  }
+
+  /** Loads the font files of some characters, and then the ranges of those whose files fail. */
+  private async loadFontFiles(fontStack: string, characters: Set<string>): Promise<void> {
+    const fontFaces = this.fontFaces!;
+    await Promise.all(
+      Array.from(characters, character => fontFaces.load(fontStack, character.codePointAt(0)!))
+    );
+    if (!fontFaces.isFinalized) {
+      this.updateMetricVersion(this.getStack(fontStack, true)!);
+      await this.load(fontStack, characters);
+    }
   }
 
   /**
@@ -286,14 +371,27 @@ export class GlyphStore {
    */
   getRangeUrl(fontStack: string, range: number): string {
     const begin = range * GLYPH_RANGE_SIZE;
-    // `encodeURIComponent` keeps dots: a name of only dots would be a `.` or `..` path segment.
+    // `encodeURIComponent` keeps dots: a name of only dots would be a `.` or `..` path segment. It
+    // throws on one half of a surrogate pair, which a JSON string can have.
     const encoded = fontStack
+      .replace(/\p{Cs}/gu, '\ufffd')
       .split(',')
       .map(name => (/^\.+$/.test(name) ? name.replace(/\./g, '%2E') : encodeURIComponent(name)))
       .join(',');
     return this.url.replace(/\{(fontstack|range)\}/g, (_, name) =>
       name === 'range' ? `${begin}-${begin + GLYPH_RANGE_SIZE - 1}` : encoded
     );
+  }
+
+  /** Whether the browser's fonts draw a character: without a `glyphs` URL, they draw all of them. */
+  private isLocalGlyph(codePoint: number): boolean {
+    return !this.url || isLocalGlyph(codePoint);
+  }
+
+  /** Text of a font stack is measured again with its new glyphs. */
+  private updateMetricVersion(stack: StackEntry): void {
+    stack.metricVersion = {};
+    metricVersions.set(this, stack.metricVersion);
   }
 
   /** Loads the web fonts for the local glyphs of a font stack, or returns null when they are there. */
@@ -312,13 +410,10 @@ export class GlyphStore {
 
   /** The glyphs of a range, or null when it fails to load: the browser's fonts draw it then. */
   private async loadRange(fontStack: string, range: number): Promise<Map<number, Glyph> | null> {
+    const url = this.getRangeUrl(fontStack, range);
     try {
       const glyphs = new Map<number, Glyph>();
-      const url = this.getRangeUrl(fontStack, range);
-      const response = await this.fetch(url, this.fetchOptions);
-      if (!response.ok) {
-        throw new BasemapFetchError(`HTTP ${response.status}`, url, response.status);
-      }
+      const response = await this.fetchFile(url);
       for (const glyph of parseGlyphRange(await response.arrayBuffer())) {
         if (getGlyphRange(glyph.id) === range) {
           glyphs.set(glyph.id, glyph);
@@ -326,20 +421,26 @@ export class GlyphStore {
       }
       return glyphs;
     } catch (error) {
-      const status = error instanceof BasemapFetchError ? error.status : 0;
-      const isMissingFile = status >= 400 && status < 500;
-      if (range <= LAST_BASIC_RANGE || !isMissingFile) {
-        this.failed = true;
-      }
-      if (this.onError) {
-        this.onError(
-          getBasemapLoadError('glyphs', error, {url: this.getRangeUrl(fontStack, range)})
-        );
-      } else {
-        // biome-ignore lint/suspicious/noConsole: a missing range changes the font of its characters.
-        console.warn(`Failed to load glyphs ${this.getRangeUrl(fontStack, range)}`, error);
-      }
+      this.failed ||= range <= LAST_BASIC_RANGE || !isMissingFile(error);
+      this.reportError(error, url);
       return null;
+    }
+  }
+
+  private async fetchFile(url: string): Promise<Response> {
+    const response = await this.fetch(url, this.fetchOptions);
+    if (!response.ok) {
+      throw new BasemapFetchError(`HTTP ${response.status}`, url, response.status);
+    }
+    return response;
+  }
+
+  private reportError(error: unknown, url: string): void {
+    if (this.onError) {
+      this.onError(getBasemapLoadError('glyphs', error, {url}));
+    } else {
+      // biome-ignore lint/suspicious/noConsole: a file that is missing changes the font of its characters.
+      console.warn(`Failed to load glyphs ${url}`, error);
     }
   }
 

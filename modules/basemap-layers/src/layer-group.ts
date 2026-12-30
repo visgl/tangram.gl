@@ -10,11 +10,19 @@ import type {
   Viewport
 } from '@deck.gl/core';
 
+/** The filter context of a layer that another layer draws (see `isDrawnInViewport`). */
+export type LayerGroupFilterContext = FilterContext & {isLayerGroupDraw?: boolean};
+
+/** `layer` and all layers below it: each composite layer is before its sublayers. */
+export function getLayerTree(layer: Layer): Layer[] {
+  return layer.isComposite
+    ? [layer, ...(layer as CompositeLayer).getSubLayers().flatMap(getLayerTree)]
+    : [layer];
+}
+
 /** The layers with models that `layer` draws. */
 export function getDrawingLayers(layer: Layer): Layer[] {
-  return layer.isComposite
-    ? (layer as CompositeLayer).getSubLayers().flatMap(getDrawingLayers)
-    : [layer];
+  return getLayerTree(layer).filter(({isComposite}) => !isComposite);
 }
 
 /**
@@ -34,7 +42,13 @@ export function isDrawnInViewport(layer: Layer, viewport: Viewport): boolean {
   ) {
     return false;
   }
-  const context: FilterContext = {layer, viewport, isPicking: false, renderPass: 'screen'};
+  const context: LayerGroupFilterContext = {
+    layer,
+    viewport,
+    isPicking: false,
+    renderPass: 'screen',
+    isLayerGroupDraw: true
+  };
   for (let parent = layer.parent as CompositeLayer | null; parent; ) {
     if (
       !parent.isCoordinateSystemLoaded ||
@@ -52,18 +66,26 @@ export function isDrawnInViewport(layer: Layer, viewport: Viewport): boolean {
 /**
  * Draws `layers`, which have models, within the draw of another layer that `options` is for. They
  * take the options of that draw, and so the module props of the deck's effects, with their own
- * layer and projection props, as deck.gl's layers pass sets them. The GPU parameters of
- * `overrides` replace those of the layers.
+ * layer and projection props, as deck.gl's layers pass sets them.
  */
 export function drawLayers(
   layers: readonly Layer[],
   options: LayerDrawOptions,
-  overrides: Record<string, unknown>
+  overrides: {
+    /** Another render pass than that of `options`. */
+    renderPass?: LayerDrawOptions['renderPass'];
+    /** GPU parameters that replace those of the layers. */
+    parameters?: Record<string, unknown>;
+  }
 ): void {
-  const {renderPass, shaderModuleProps, uniforms, renderPassParameters} = options;
+  const {shaderModuleProps, uniforms, renderPassParameters, context} = options;
+  const renderPass = overrides.renderPass ?? options.renderPass;
   // Effects can keep a reference to the projection props, so these change in place.
   const {project, layer: ownProps} = shaderModuleProps;
   const ownProject = {...project};
+  const ownRenderPass = context.renderPass;
+  // deck.gl's layers read the render pass from the context.
+  context.renderPass = renderPass;
   try {
     for (const layer of layers) {
       const internalState = layer.internalState!;
@@ -74,7 +96,7 @@ export function drawLayers(
       project.sourceCrs = internalState.sourceCrs;
       project.coordinateOrigin = props.coordinateOrigin;
       project.autoWrapLongitude = layer.wrapLongitude;
-      const parameters = {...options.parameters, ...props.parameters, ...overrides};
+      const parameters = {...options.parameters, ...props.parameters, ...overrides.parameters};
       try {
         layer._drawLayer({
           renderPass,
@@ -89,6 +111,7 @@ export function drawLayers(
       }
     }
   } finally {
+    context.renderPass = ownRenderPass;
     shaderModuleProps.layer = ownProps;
     Object.assign(project, ownProject);
   }

@@ -206,7 +206,7 @@ describe('line-blur', () => {
     expect(features.map(feature => layers[0].props.getOffset(feature))).toEqual([0, 5 / 6]);
   });
 
-  test('blurred lines keep their style layer index and depth after an extrusion', () => {
+  test('blurred lines keep their style layer index, and draw over the buildings after an extrusion', () => {
     const vectorLayer: any = getBasemapLayers({
       idPrefix: 'test',
       mode: 'globe',
@@ -258,7 +258,7 @@ describe('line-blur', () => {
       expect(getBlurExtensions(layer)).toHaveLength(1);
       expect(layer.props.styleLayerIndex).toBe(1);
       expect(layer.props.parameters).toMatchObject({
-        depthCompare: 'less-equal',
+        depthCompare: 'always',
         depthWriteEnabled: false
       });
     }

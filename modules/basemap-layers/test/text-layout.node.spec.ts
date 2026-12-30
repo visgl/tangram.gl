@@ -7,7 +7,10 @@
 // Copyright (c) vis.gl contributors
 
 import {afterEach, describe, expect, test, vi} from 'vitest';
+// MapLibre GL JS's own function, from the source its package ships, to compare against.
+import {codePointAllowsIdeographicBreaking} from '@maplibre-test/unicode-properties';
 import {decodeFontText} from '../src/font-characters';
+import {toGraphemes} from '../src/graphemes';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
 import {
   FALLBACK_CHARACTER_WIDTH,
@@ -17,6 +20,8 @@ import {
   forgetCharacterWidths,
   getCharacterWidthMeasurer,
   getCharacterWidthsRevision,
+  layOutStyledText,
+  orderBidirectionalText,
   transformText,
   wrapText
 } from '../src/text-layout';
@@ -86,6 +91,17 @@ describe('wrapText', () => {
     expect(wrapText('alpha\n\nbeta', 100, measure)).toBe('alpha\n\nbeta');
   });
 
+  test('keeps empty lines at both ends, but starts no line after a line break at the end', () => {
+    expect(wrapText('\n alpha', 100, measure)).toBe('\nalpha');
+    expect(wrapText('alpha\n', 100, measure)).toBe('alpha');
+    expect(wrapText('alpha\r\n \n', 100, measure)).toBe('alpha\n');
+    // Text that is not wrapped ends its lines at the same places.
+    expect(orderBidirectionalText('\r\n alpha \rbeta\n\n')).toBe('\nalpha\nbeta\n');
+    expect(orderBidirectionalText(' alpha ')).toBe('alpha');
+    const {graphemes} = layOutStyledText('\r\nalpha\rbeta\n', null, measure);
+    expect(graphemes.join('')).toBe('\nalpha\nbeta');
+  });
+
   test('breaks after a hyphen and before an opening parenthesis', () => {
     expect(wrapText('abc-def', 4, measure)).toBe('abc-\ndef');
     expect(wrapText('abc(def)', 4, measure)).toBe('abc\n(def)');
@@ -94,6 +110,27 @@ describe('wrapText', () => {
   test('breaks between ideographs, including supplementary code points', () => {
     expect(wrapText('天地玄黄', 2, measure)).toBe('天地\n玄黄');
     expect(wrapText('𠀀𠀁𠀂𠀃', 2, measure)).toBe('𠀀𠀁\n𠀂𠀃');
+  });
+
+  test('breaks after each character where MapLibre permits an ideographic break', () => {
+    expect(wrapText('🈁🈂🈚', 1, measure)).toBe('🈁\n🈂\n🈚');
+    expect(wrapText('🌀🌀🌀', 1, measure)).toBe('🌀🌀🌀');
+    // So wide that the penalty of a break after a parenthesis is small.
+    const measureWide = () => 100;
+    const missing: string[] = [];
+    for (let codePoint = 0; codePoint <= 0x3ffff; codePoint++) {
+      const character = String.fromCodePoint(codePoint);
+      if (
+        codePointAllowsIdeographicBreaking(codePoint) &&
+        !/\p{Unassigned}/u.test(character) &&
+        // A mark is a part of the letter before it.
+        toGraphemes(`a${character}`).length > 1 &&
+        !wrapText(`a${character}a`, 100, measureWide).includes('\n')
+      ) {
+        missing.push(codePoint.toString(16));
+      }
+    }
+    expect(missing).toEqual([]);
   });
 
   test('prefers server-suggested breakpoints without dropping the zero-width space', () => {
@@ -217,6 +254,18 @@ describe('MVTLabelLayer text layout', () => {
     }
   });
 
+  test('keeps the empty lines of a label, which take room', () => {
+    const textField = ['concat', ['get', 'latin'], '\n', ['get', 'name']];
+    const layer = labelLayer({'text-field': textField, 'text-font': ['Bold'], 'text-size': 10});
+    const label = feature({name: 'Tokyo'});
+    expect(layer.getLabel(label)).toBe('\nTokyo');
+    expect(layer.measureLabel(label, () => 0.5, 1.2)).toEqual([25, 24]);
+    // A line break has no glyph to load.
+    expect([...layer.getLabelFontTexts(label)]).toEqual([['Bold', new Set(['Tokyo'])]]);
+    expect(layer.getLabel(feature({name: ' '}))).toBeUndefined();
+    expect(labelLayer({'text-field': '{latin}\n{name}'}).getLabel(label)).toBe('\nTokyo');
+  });
+
   test('resolves fonts only when measurement is needed and keeps empty labels undefined', () => {
     const layer = labelLayer({'text-field': ['get', 'name']});
     const font = vi.spyOn(layer, 'getFont');
@@ -284,7 +333,7 @@ describe('resource bounds on untrusted labels', () => {
     ]) {
       const counted = vi.fn(measure);
       const start = performance.now();
-      expect(wrapText(text, 10, counted)).toBe(text);
+      expect(wrapText(text, 10, counted)).toBe(text.trim());
       expect(performance.now() - start).toBeLessThan(1000);
       expect(counted).not.toHaveBeenCalled();
     }

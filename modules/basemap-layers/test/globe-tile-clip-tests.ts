@@ -80,7 +80,7 @@ async function createPng(size: number, getColor: (x: number, y: number) => numbe
 }
 
 /** A DEM tile of hills that are 2,000 meters high, encoded as terrarium. */
-const createDemTile = () =>
+export const createDemTile = () =>
   createPng(256, (x, y) => {
     const turn = (2 * Math.PI) / 256;
     const elevation = 1000 + 1000 * Math.sin(x * turn) * Math.sin(y * turn);
@@ -434,11 +434,15 @@ export function defineGlobeTileClipTests(options: BackendPaintTestOptions): void
       expect(Math.max(...colors)).toBeLessThan(200);
     });
 
-    test('nothing of the far side is drawn through a tile', async () => {
+    test.each([
+      ['a view', 11000, {zoom: 2}, {}],
+      ['an orthographic view', 8000, {zoom: 0}, {orthographic: true}]
+    ])('nothing of the far side is drawn through a tile in %s', async (_title, minimum, camera, view) => {
       const image = await draw('globe', FILL, box(-180, -84, 180, 84), {
-        camera: {longitude: 100, latitude: 30, zoom: 2, pitch: 60, bearing: 45}
+        camera: {longitude: 100, latitude: 30, pitch: 60, bearing: 45, ...camera},
+        view
       });
-      expect(countPixels(image, isTranslucentRed)).toBeGreaterThan(11000);
+      expect(countPixels(image, isTranslucentRed)).toBeGreaterThan(minimum);
       // Darker than one layer of the color. On WebGL, the horizon has pixels of part of a layer.
       expect(countPixels(image, ([, green]) => green < TRANSLUCENT_RED[1] - 3)).toBe(0);
     });

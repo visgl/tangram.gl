@@ -18,6 +18,7 @@ import {
   fillTranslateModuleWGSL
 } from './fill-style-extensions';
 import {createSquareGeometry} from './heatmap-layer';
+import {isGlobeViewport} from './is-globe-viewport';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {sortFeaturesByKey} from './sort-key';
 import type {FeatureStateLookup} from './feature-state';
@@ -543,10 +544,14 @@ class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleProps> {
     // As in the shaders: the middle of the stroke is on the radius of the layer. A paint that changes
     // with the zoom has the radius of the style, so its shader adds half of the stroke.
     const strokeRadius = circleZoomPaint ? radius + lineWidth / 2 : radius;
+    // On a globe, the pixels of a translation are those of a Web Mercator map: the longest at the equator.
+    const translateScale = isGlobeViewport(viewport)
+      ? 1 / Math.cos(((viewport as Viewport & {latitude: number}).latitude * Math.PI) / 180)
+      : 1;
     return (
       Math.max(strokeRadius * radiusScale, radiusMinPixels) +
       Math.max(lineWidth * lineWidthScale, lineWidthMinPixels) / 2 +
-      Math.hypot(...fillTranslate) +
+      Math.hypot(...fillTranslate) * translateScale +
       Math.hypot(...getMaximum('instancePixelOffset'))
     );
   }
@@ -959,7 +964,7 @@ export function createCircleSubLayer({
   styleProps?: Record<string, unknown>;
   /** `circle-translate` and its anchor, when the layer sets them, as `FillTranslateExtension` takes them. */
   translate?: FillTranslateExtensionProps | null;
-  /** Whether an object that was drawn before the layer, such as a building, can hide the circles. */
+  /** Whether an object that was drawn before the layer, such as a mountain, can hide the circles. */
   depthTested: boolean;
   /** Returns the deck.gl parameters of a layer that such an object can hide, or not. */
   getParameters: (depthTested: boolean) => {depthCompare?: string};

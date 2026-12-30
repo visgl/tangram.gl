@@ -16,6 +16,7 @@ import type {
 } from '@deck.gl/core';
 import {FillStyleExtension, type FillStyleExtensionProps} from '@deck.gl/extensions';
 import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
+import {isGlobeViewport} from './is-globe-viewport';
 import {
   DEFAULT_PATTERN_FADE_DURATION,
   type PatternFadeClock,
@@ -34,36 +35,59 @@ function isGLSLDevice(layer: Layer): boolean {
   return layer.context.device.type !== 'webgpu';
 }
 
+/** The parameters of `fillTranslate_getPosition` on a globe (see `getGlobeTranslate`). */
+type GlobeTranslate = [scaleChange: number, eastFactor: number, northFactor: number];
+
+/** Tells the shader of `FillOutlineLayer` that `fillTranslate_getPosition` is there. */
+const FILL_TRANSLATE_DEFINES = {FILL_TRANSLATE: true};
+
 /**
- * `fill-translate` in common space. The offset is in pixels on the ground plane, as MapLibre GL
- * JS applies it in tile units: x east and y south on a map, along the local east and south on a
- * globe. Only the clip-space position moves: a pattern is placed by the vertex's own position, so
- * it moves with the fill, as in MapLibre GL JS.
+ * The longest way of a translation to the north or south on a globe, in units of the radius of a Web
+ * Mercator map. It is from the equator to 0.1 degrees from a pole. For a longer way, the divisor of
+ * `fillTranslate_getPosition` can be 0 in 32 bits.
+ */
+const MAX_NORTH = 7;
+
+/**
+ * `fill-translate` in common space. The offset is in pixels of a Web Mercator map at the zoom of the
+ * view, x east and y south, as MapLibre GL JS applies it in tile units. On a globe, a position moves on
+ * the sphere and keeps its height, and a position at a pole stays there. `getGlobeTranslatedPosition`
+ * has the same formula. Only the clip-space position moves: a pattern is placed by the vertex's own
+ * position, so it moves with the fill, as in MapLibre GL JS.
  */
 const fillTranslateModule = createShaderInjectionPlugin({
   name: 'fillTranslate',
   dependencies: [project],
+  defines: FILL_TRANSLATE_DEFINES,
   vs: /* glsl */ `\
 layout(std140) uniform fillTranslateUniforms {
   vec2 offset;
+  vec3 globe;
 } fillTranslate;
 
 vec4 fillTranslate_getPosition(vec4 position) {
-  vec2 pixels = vec2(fillTranslate.offset.x, -fillTranslate.offset.y);
   if (project.projectionMode == PROJECTION_MODE_GLOBE) {
     // The globe is centred at the origin with its axis along z.
-    vec3 up = normalize(position.xyz);
-    vec3 east = vec3(-up.y, up.x, 0.0);
-    east = length(east) > 0.0 ? normalize(east) : vec3(1.0, 0.0, 0.0);
-    vec3 north = cross(up, east);
-    position.xyz += (east * pixels.x + north * pixels.y) / project.scale;
+    float radius = length(position.xyz);
+    vec3 up = position.xyz / radius;
+    float rise = up.z * fillTranslate.globe.z;
+    vec3 shift = vec3(
+      (fillTranslate.globe.x - rise) * up.xy + fillTranslate.globe.y * vec2(-up.y, up.x),
+      fillTranslate.globe.z * dot(up.xy, up.xy)
+    );
+    position.xyz += shift * radius / (1.0 + rise);
   } else {
-    position.xy += pixels / project.scale;
+    position.xy += vec2(fillTranslate.offset.x, -fillTranslate.offset.y) / project.scale;
   }
   return position;
 }
+
+// An offset at a common position of a globe, turned with the ground to another position.
+vec3 fillTranslate_turn(vec3 offset, vec3 start, vec3 end) {
+  return project_get_orientation_matrix(end) * (offset * project_get_orientation_matrix(start));
+}
 `,
-  uniformTypes: {offset: 'vec2<f32>'},
+  uniformTypes: {offset: 'vec2<f32>', globe: 'vec3<f32>'},
   inject: {
     'vs:DECKGL_FILTER_GL_POSITION': {
       order: -1,
@@ -80,28 +104,38 @@ vec4 fillTranslate_getPosition(vec4 position) {
 export const fillTranslateModuleWGSL: ShaderModule = {
   name: 'fillTranslate',
   dependencies: [project],
+  defines: FILL_TRANSLATE_DEFINES,
   source: /* wgsl */ `\
 struct FillTranslateUniforms {
   offset: vec2<f32>,
+  globe: vec3<f32>,
 };
 
 @group(0) @binding(auto) var<uniform> fillTranslate: FillTranslateUniforms;
 
 // The common position moved by the offset, as the GLSL injection moves it.
 fn fillTranslate_getPosition(position: vec4<f32>) -> vec4<f32> {
-  let pixels = vec2<f32>(fillTranslate.offset.x, -fillTranslate.offset.y);
   if (project.projectionMode == PROJECTION_MODE_GLOBE) {
     // The globe is centred at the origin with its axis along z.
-    let up = normalize(position.xyz);
-    var east = vec3<f32>(-up.y, up.x, 0.0);
-    east = select(vec3<f32>(1.0, 0.0, 0.0), normalize(east), length(east) > 0.0);
-    let north = cross(up, east);
-    return vec4<f32>(position.xyz + (east * pixels.x + north * pixels.y) / project.scale, position.w);
+    let radius = length(position.xyz);
+    let up = position.xyz / radius;
+    let rise = up.z * fillTranslate.globe.z;
+    let shift = vec3<f32>(
+      (fillTranslate.globe.x - rise) * up.xy + fillTranslate.globe.y * vec2<f32>(-up.y, up.x),
+      fillTranslate.globe.z * dot(up.xy, up.xy)
+    );
+    return vec4<f32>(position.xyz + shift * radius / (1.0 + rise), position.w);
   }
+  let pixels = vec2<f32>(fillTranslate.offset.x, -fillTranslate.offset.y);
   return vec4<f32>(position.xy + pixels / project.scale, position.zw);
 }
+
+// An offset at a common position of a globe, turned with the ground to another position.
+fn fillTranslate_turn(offset: vec3<f32>, start: vec3<f32>, end: vec3<f32>) -> vec3<f32> {
+  return project_get_orientation_matrix(end) * (offset * project_get_orientation_matrix(start));
+}
 `,
-  uniformTypes: {offset: 'vec2<f32>'}
+  uniformTypes: {offset: 'vec2<f32>', globe: 'vec3<f32>'}
 };
 
 /** The WGSL of `fillTranslateModule`. */
@@ -154,6 +188,44 @@ export function getFillTranslateOffset(
 }
 
 /**
+ * What `fillTranslate_getPosition` needs of an offset in pixels, x east and y south, on a globe at a
+ * zoom. A shader has 32 bits for a number: these values are exact for a small offset too, so the only
+ * error in the shader is the rounding of the position.
+ */
+function getGlobeTranslate([x, y]: readonly [number, number], zoom: number): GlobeTranslate {
+  // A Web Mercator map is 512 pixels wide at zoom 0, for the 2 pi radians around the globe.
+  const radiansPerPixel = (2 * Math.PI) / (512 * 2 ** zoom);
+  const east = x * radiansPerPixel;
+  const north = Math.max(-MAX_NORTH, Math.min(MAX_NORTH, -y * radiansPerPixel));
+  return [Math.cos(east) / Math.cosh(north) - 1, Math.sin(east) / Math.cosh(north), Math.tanh(north)];
+}
+
+/**
+ * The common-space position on a globe that the shaders move `position` to, for an offset in pixels, x
+ * east and y south, at a zoom.
+ *
+ * On a Web Mercator map, the offset adds `east` to the longitude and `north` to `atanh(sin(latitude))`.
+ * The addition theorem of `tanh` gives the sine and the cosine of the new latitude without an inverse
+ * function.
+ */
+export function getGlobeTranslatedPosition(
+  [x, y, z]: readonly number[],
+  offset: readonly [number, number],
+  zoom: number
+): [number, number, number] {
+  const [scaleChange, eastFactor, northFactor] = getGlobeTranslate(offset, zoom);
+  const radius = Math.hypot(x, y, z);
+  const rise = (z / radius) * northFactor;
+  const across = scaleChange - rise;
+  const factor = 1 / (1 + rise);
+  return [
+    x + (across * x - eastFactor * y) * factor,
+    y + (across * y + eastFactor * x) * factor,
+    z + ((northFactor * (x * x + y * y)) / radius) * factor
+  ];
+}
+
+/**
  * Offsets a fill and its outline by `fill-translate` pixels, anchored to the map or to the
  * viewport by `fill-translate-anchor`, on WebGL and WebGPU.
  *
@@ -172,23 +244,30 @@ export class FillTranslateExtension extends LayerExtension {
 
   draw(this: Layer<FillTranslateExtensionProps>) {
     const {fillTranslate = [0, 0], fillTranslateAnchor = 'map'} = this.props;
-    const bearing = (this.context.viewport as {bearing?: number}).bearing || 0;
-    this.setShaderModuleProps({
-      fillTranslate: {
-        offset: getFillTranslateOffset(fillTranslate, fillTranslateAnchor, bearing)
-      }
-    });
+    const {viewport} = this.context;
+    const {bearing = 0} = viewport as {bearing?: number};
+    const offset = getFillTranslateOffset(fillTranslate, fillTranslateAnchor, bearing);
+    const globe = isGlobeViewport(viewport) ? getGlobeTranslate(offset, viewport.zoom) : [0, 0, 0];
+    this.setShaderModuleProps({fillTranslate: {offset, globe}});
   }
 }
 
 /**
+ * Tells `GlobeHorizonExtension` and `withGlobeHorizonWGSL` to test the moved anchor of a symbol, and
+ * `GlobeLineAngleExtension` to turn a symbol by the direction there.
+ */
+const SYMBOL_TRANSLATE_DEFINES = {SYMBOL_TRANSLATE: true};
+
+/**
  * After `fillTranslateModule` (both `order: -1`, in that order, before the label placement and
  * globe horizon tests hide a quad): on a globe, applies deck.gl's billboard depth adjustment at the
- * translated anchor of a billboarded symbol, and hides it there when the globe occludes it.
+ * translated anchor of a billboarded symbol. The injections after it get the translated anchor: on a
+ * terrain, deck.gl calculates the clip-space position again, from `geometry.position`.
  */
 const symbolTranslateGlobeModule = createShaderInjectionPlugin({
   name: 'symbolTranslateGlobe',
   dependencies: [project],
+  defines: SYMBOL_TRANSLATE_DEFINES,
   vs: /* glsl */ `\
 layout(std140) uniform symbolTranslateGlobeUniforms {
   float billboard;
@@ -199,12 +278,10 @@ layout(std140) uniform symbolTranslateGlobeUniforms {
     'vs:DECKGL_FILTER_GL_POSITION': {
       order: -1,
       injection: /* glsl */ `
-  if (fillTranslate.offset != vec2(0.0) && symbolTranslateGlobe.billboard > 0.5) {
-    vec4 symbolTranslate_moved = fillTranslate_getPosition(geometry.position);
-    if (project_globe_is_occluded(symbolTranslate_moved.xyz)) {
-      position = vec4(0.0, 0.0, 2.0, 1.0);
-    } else {
-      position = project_globe_billboard_clipspace(position, symbolTranslate_moved.xyz);
+  if (fillTranslate.offset != vec2(0.0)) {
+    geometry.position = fillTranslate_getPosition(geometry.position);
+    if (symbolTranslateGlobe.billboard > 0.5) {
+      position = project_globe_billboard_clipspace(position, geometry.position.xyz);
     }
   }
 `
@@ -218,6 +295,7 @@ const symbolTranslatePluginWGSL: ShaderPlugin = {
   module: {
     name: 'symbolTranslateGlobe',
     dependencies: [fillTranslateModuleWGSL],
+    defines: SYMBOL_TRANSLATE_DEFINES,
     source: /* wgsl */ `struct SymbolTranslateGlobeUniforms {billboard: f32};
 @group(0) @binding(auto) var<uniform> symbolTranslateGlobe: SymbolTranslateGlobeUniforms;`,
     uniformTypes: {billboard: 'f32'}
@@ -227,7 +305,9 @@ const symbolTranslatePluginWGSL: ShaderPlugin = {
     target: 'DECKGL_FILTER_GL_POSITION',
     order: -1,
     wgsl: /* wgsl */ `
-  if (any(fillTranslate.offset != vec2<f32>(0.0)) && (*position).w != 0.0) {
+  // The vertices that the shader hid, of clipped glyphs or beyond the horizon, have these positions.
+  let symbolTranslate_isHidden = (*position).w == 0.0 || all(*position == vec4<f32>(0.0, 0.0, 2.0, 1.0));
+  if (any(fillTranslate.offset != vec2<f32>(0.0)) && !symbolTranslate_isHidden) {
     let anchor = geometry.position;
     let moved = fillTranslate_getPosition(anchor);
     var oldClip = project_common_position_to_clipspace(anchor);
@@ -236,13 +316,8 @@ const symbolTranslatePluginWGSL: ShaderPlugin = {
       oldClip = project_globe_billboard_clipspace(oldClip, anchor.xyz);
       newClip = project_globe_billboard_clipspace(newClip, moved.xyz);
     }
-    // Keep the offset of each corner and preserve the hidden vertices of clipped glyphs.
-    if (symbolTranslateGlobe.billboard > 0.5 &&
-        (project_globe_is_occluded(anchor.xyz) || project_globe_is_occluded(moved.xyz))) {
-      *position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
-    } else {
-      *position += newClip - oldClip;
-    }
+    // Keep the offset of each corner.
+    *position += newClip - oldClip;
   }
 `
   }]

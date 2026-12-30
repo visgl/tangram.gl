@@ -457,7 +457,7 @@ type BasemapLayerState = {
   sourceCacheOptions: BasemapLayerProps['loadOptions'] | undefined;
   /** The `loadOptions` that the sources, the sprites and the glyphs were loaded with. */
   styleLoadOptions: BasemapLayerProps['loadOptions'] | undefined;
-  /** The glyphs of the resolved style's `glyphs` URL, or null without one. */
+  /** The glyphs of the resolved style's `glyphs` and `font-faces`, or null without them. */
   glyphs: GlyphStore | null;
   /** Decoded data caches owned by this basemap, shared across style runs. */
   tilesets: Map<BasemapSource, Tileset2D<any, Viewport>>;
@@ -962,7 +962,11 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     } catch {
       return false;
     }
-    if (commands.some(({command}) => LOADING_DIFF_COMMANDS.has(command))) {
+    if (
+      commands.some(({command}) => LOADING_DIFF_COMMANDS.has(command)) ||
+      // The `diff` of version 24 of the style specification does not compare the font files.
+      JSON.stringify(styleSnapshot['font-faces']) !== JSON.stringify(snapshot['font-faces'])
+    ) {
       return false;
     }
     const updatedStyle = commands.length ? getUpdatedStyle(snapshot, resolvedStyle) : resolvedStyle;
@@ -1007,6 +1011,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       const loadToken = this.state.loadToken + 1;
       logBasemapLayerEvent('Clearing basemap style');
       this.clearSourceTilesets();
+      this.state.glyphs?.finalize();
       // A transition of the cleared style does not run on: `renderLayers` does not draw it.
       this.setState({
         resolvedStyle: null,
@@ -1071,13 +1076,15 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       .catch((error: Error) => {
         if (this.state.loadToken === loadToken) {
           this.clearSourceTilesets();
+          this.state.glyphs?.finalize();
           this.setState({
             resolvedStyle: null,
             paintTransitions: new PaintTransitions(),
             styleInput: null,
             styleSnapshot: null,
             loadError: error,
-            loadedToken: loadToken
+            loadedToken: loadToken,
+            glyphs: null
           });
           if (!(loadOptions as BasemapLoadOptions)?.fetchOptions?.signal?.aborted) {
             this.reportError(
@@ -1106,7 +1113,13 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       }
     });
     const keepGlyphs =
-      sameOptions && glyphs?.url === this.state.glyphs?.url && !this.state.glyphs?.failed;
+      sameOptions &&
+      glyphs?.url === this.state.glyphs?.url &&
+      glyphs?.fontFacesKey === this.state.glyphs?.fontFacesKey &&
+      !this.state.glyphs?.failed;
+    if (!keepGlyphs) {
+      this.state.glyphs?.finalize();
+    }
     this.setState({
       resolvedStyle,
       styleInput: style,
@@ -1211,6 +1224,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
   /** The basemap owns caches; style-run consumers only attach/detach. */
   finalizeState(): void {
     this.state.loadToken++;
+    this.state.glyphs?.finalize();
     // Loads of `sourceData` URLs that finish later find no entry.
     this.state.sourceData = new Map();
     this.clearSourceTilesets();
@@ -2109,8 +2123,8 @@ async function loadStyleUrl(
 }
 
 /**
- * The glyph store of a style's `glyphs` URL, or null without one. A relative URL resolves against
- * the style URL, as sprite URLs do.
+ * The glyph store of a style's `glyphs` URL and `font-faces`, or null without them. A relative URL
+ * resolves against the style URL, as sprite URLs do.
  */
 function getGlyphStore(
   resolvedStyle: ResolvedBasemapStyle,
@@ -2118,12 +2132,15 @@ function getGlyphStore(
   loadOptions: BasemapLayerProps['loadOptions'],
   onError: BasemapLoadErrorHandler
 ): GlyphStore | null {
-  const url = resolvedStyle.glyphs;
-  if (typeof url !== 'string' || !url) {
+  const url = typeof resolvedStyle.glyphs === 'string' ? resolvedStyle.glyphs : '';
+  const fontFaces = resolvedStyle['font-faces'];
+  const hasFontFaces =
+    Boolean(fontFaces) && typeof fontFaces === 'object' && Object.keys(fontFaces!).length > 0;
+  if (!url && !hasFontFaces) {
     return null;
   }
   const options = (loadOptions || {}) as NonNullable<BasemapLoadOptions>;
-  return new GlyphStore({
+  const store = new GlyphStore({
     url,
     baseUrl: getStyleBaseUrl(style, options.baseUrl),
     fetch: options.fetch,
@@ -2131,6 +2148,10 @@ function getGlyphStore(
     onError,
     transformRequest: options.transformRequest
   });
+  if (hasFontFaces) {
+    store.setFontFaces(fontFaces as object);
+  }
+  return store;
 }
 
 /**

@@ -652,12 +652,11 @@ describe('fill-pattern in the style draw order', () => {
       ['test-tiles-a-"roads"', 3],
       ['test-tiles-b-"roads"', 3]
     ]);
-    // After the extrusion, each sprite's sublayer is depth-tested against the buildings, without
-    // writing depth, as the other flat layers are.
+    // After the extrusion, each sprite's sublayer draws over the buildings, as the other flat layers.
     const patterned = layers.filter(layer => layer.id.includes('"landuse"'));
     for (const layer of patterned) {
       expect(layer.props.parameters).toMatchObject({
-        depthCompare: 'less-equal',
+        depthCompare: 'always',
         depthWriteEnabled: false,
         cullMode: 'back'
       });
@@ -677,7 +676,7 @@ describe('fill-pattern in the style draw order', () => {
     }
   });
 
-  test('a missing image keeps its outline, in style order and depth-tested', () => {
+  test('a missing image keeps its outline, in style order and over the buildings', () => {
     content.splice(4, 0, missing);
     let layers: any[];
     try {
@@ -704,7 +703,7 @@ describe('fill-pattern in the style draw order', () => {
       // The outlines of all features, after all fills, the missing image's included.
       expect(layer.props.data).toEqual([content[2], content[3], missing]);
       expect(layer.props.styleLayerIndex).toBe(2);
-      expect(layer.props.parameters).toMatchObject({depthCompare: 'less-equal', depthWriteEnabled: false});
+      expect(layer.props.parameters).toMatchObject({depthCompare: 'always', depthWriteEnabled: false});
       // No fill, only the outline.
       expect(layer.props.getFillColor).toEqual([0, 0, 0, 0]);
       expect(layer.props.stroked).toBe(true);
@@ -712,8 +711,8 @@ describe('fill-pattern in the style draw order', () => {
     }
   });
 
-  test('on a map, the per-sprite sublayers are depth-tested', () => {
-    const layers = renderTwoTiles('map', [WATER, BUILDINGS, LANDUSE, ROADS]);
+  test('on a map, the per-sprite sublayers before an extrusion are depth-tested', () => {
+    const layers = renderTwoTiles('map', [WATER, LANDUSE, BUILDINGS, ROADS]);
     const patterned = layers.filter(layer => layer.id.includes('"landuse"'));
     // The fills of two sprites, then their outlines, in each of two tiles.
     expect(patterned).toHaveLength(8);

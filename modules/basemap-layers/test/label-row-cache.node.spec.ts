@@ -191,6 +191,16 @@ describe('label layouts', () => {
     expect(second.transformParagraph(b, info).size[0]).toBeGreaterThan(layout.size[0]);
   });
 
+  test('give each empty line of a text the height of a line', () => {
+    const layer = textLayer({lineHeight: 1.5});
+    const [first, , second] = layer.transformParagraph({text: 'a\nb'}, info).y;
+    const lineHeight = second - first;
+    const {y, size} = layer.transformParagraph({text: '\na\n\nb\n'}, info);
+    expect(lineHeight).toBe(1.5 * 64);
+    expect([y[1], y[4]]).toEqual([first + lineHeight, first + 3 * lineHeight]);
+    expect(size[1]).toBe(5 * lineHeight);
+  });
+
   test('are kept while the text and layout inputs do not change', () => {
     const layer = textLayer();
     const row = {text: 'ab'};

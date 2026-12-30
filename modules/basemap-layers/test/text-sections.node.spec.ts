@@ -140,7 +140,7 @@ describe('format expressions in text-field', () => {
     });
     const feature = {...FEATURE, properties: {one: 1}};
     expect(lines.getLabel(feature)).toBe('\nA\n\nB');
-    expect(lines.getLabelSections(feature)!.scales).toHaveLength(5);
+    expect(lines.getLabelSections(feature)).toBeNull();
     const infinite = createLabelLayer({
       'text-field': ['format', 'A', {'font-scale': ['/', 1, ['get', 'zero']], 'text-color': 'red'}]
     });

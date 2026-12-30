@@ -123,8 +123,17 @@ describe('BasemapLayer north-pole cap', () => {
     expect(getCapColor(layerManager)).toEqual([18, 52, 86, 255]);
   });
 
+  const fadedWaterStyle: BasemapStyle = {
+    ...waterStyle,
+    layers: waterStyle.layers!.map(layer => ({
+      ...layer,
+      paint: {...layer.paint, 'fill-opacity': 0.5, 'fill-layer-opacity': 0.4}
+    }))
+  };
+
   test.each([
     {name: 'the water fill color', style: waterStyle, color: [18, 52, 86, 255]},
+    {name: 'the water fill opacity', style: fadedWaterStyle, color: [18, 52, 86, 51]},
     {name: 'dark blue without a water fill', style: emptyStyle, color: [20, 40, 68, 255]}
   ])('defaults to $name', async ({style, color}) => {
     const layerManager = mount(new BasemapLayer({id: 'basemap', mode: 'globe', style, fetch}), globe);

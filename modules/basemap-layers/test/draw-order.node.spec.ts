@@ -4,6 +4,7 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {Layer} from '@deck.gl/core';
+import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {describe, expect, test, vi} from 'vitest';
 import {getBasemapLayers, getStyleLayerRuns, sortTileSubLayers} from '../src/globe-layers';
 
@@ -463,13 +464,12 @@ describe('globe draw order', () => {
       })
       .flat(Infinity);
     const sublayer = (id: string) => tiles.find((l: any) => l.id === `tile-${JSON.stringify(id)}`);
-    const [roads] = layers
-      .find(layer => layer.id === 'test-tiles-"roads"')
-      .props.renderSubLayers({
-        id: 'tile',
-        data: [feature('road', 'LineString', path)],
-        tile: {index: {x: 0, y: 0, z: zoom}}
-      });
+    const roadsLayer = layers.find(layer => layer.id === 'test-tiles-"roads"');
+    const [roads] = roadsLayer.props.renderSubLayers({
+      id: 'tile',
+      data: [feature('road', 'LineString', path)],
+      tile: {index: {x: 0, y: 0, z: zoom}}
+    });
     return {
       water: sublayer('water').props.parameters,
       building: sublayer('building-3d')?.props.parameters,
@@ -483,25 +483,111 @@ describe('globe draw order', () => {
           tile: {bbox: {west: 0, south: 0, east: 1, north: 1}}
         }).props.parameters,
       roads: roads.props.parameters,
-      roadsTrigger: layers.find(layer => layer.id === 'test-tiles-"roads"').props.updateTriggers
-        .renderSubLayers
+      roadsLayer: roadsLayer.props.parameters,
+      roadsTrigger: roadsLayer.props.updateTriggers.renderSubLayers
     };
   }
 
-  test('flat layers after a drawn extrusion are depth-tested against the buildings', () => {
-    const {water, building, boundary, relief, reliefTile, roads} = getExtrusionLayers('globe', 15);
+  test.each([
+    ['map', 'none'],
+    ['globe', 'back']
+  ] as const)('flat layers after a drawn extrusion draw over the buildings, on a %s', (mode, cullMode) => {
+    const {building, boundary, relief, reliefTile, roads} = getExtrusionLayers(mode, 15);
     expect(building).toMatchObject({depthCompare: 'less-equal', depthWriteEnabled: true});
-    // Before the buildings, flat layers draw without depth.
-    expect(water).toMatchObject({depthCompare: 'always', depthWriteEnabled: false});
-    // After them, the buildings hide them; they still write no depth, so they cannot hide each
-    // other. This holds for the extrusion's own run, a raster, and a later run.
+    // As in MapLibre, they have no depth test: in the run of the extrusion, in a raster, and in a
+    // later run. One bias lets them share a WebGPU pipeline.
     for (const parameters of [boundary, relief, reliefTile, roads]) {
-      expect(parameters).toMatchObject({
-        depthCompare: 'less-equal',
-        depthWriteEnabled: false,
-        cullMode: 'back'
-      });
+      expect(parameters).toEqual({depthCompare: 'always', depthWriteEnabled: false, cullMode, depthBias: 0});
     }
+  });
+
+  test.each(['map', 'globe'] as const)('an image, a hillshade and a color relief draw over the buildings: %s', mode => {
+    const ramp = ['interpolate', ['linear'], ['elevation'], 0, '#000000', 100, '#ffffff'];
+    const coordinates = [[0, 1], [1, 1], [1, 0], [0, 0]];
+    const layers: any[] = getBasemapLayers({
+      idPrefix: 'test',
+      mode,
+      zoom: 15,
+      styleDefinition: {
+        version: 8,
+        sources: {
+          ...SOURCES,
+          dem: {type: 'raster-dem', tiles: ['https://dem.example.com/{z}/{x}/{y}.png']},
+          photo: {type: 'image', url: 'https://example.com/photo.png', coordinates}
+        },
+        layers: [
+          EXTRUSION_LAYERS[1],
+          {id: 'photo', type: 'raster', source: 'photo'},
+          {id: 'hills', type: 'hillshade', source: 'dem'},
+          {id: 'heights', type: 'color-relief', source: 'dem', paint: {'color-relief-color': ramp}}
+        ]
+      } as any
+    });
+    const getProps = (id: string) => layers.find(layer => layer.id === `test-${id}`).props;
+    for (const {parameters} of [
+      getProps('photo'),
+      getProps('hills').hillshadeSubLayerProps,
+      getProps('heights').colorReliefSubLayerProps
+    ]) {
+      expect(parameters).toMatchObject({depthCompare: 'always', depthWriteEnabled: false, depthBias: 0});
+    }
+  });
+
+  test('an extrusion that the application hides does not change the layers after it', () => {
+    const styleLayers = [EXTRUSION_LAYERS[1], EXTRUSION_LAYERS[3]];
+    const getReliefParameters = (visible?: boolean) => {
+      const layers: any[] = getBasemapLayers({
+        idPrefix: 'test',
+        mode: 'map',
+        zoom: 15,
+        styleDefinition: {version: 8, sources: SOURCES, layers: styleLayers} as any,
+        styleLayerProps: new Map([[styleLayers[0], {visible}]]) as any
+      });
+      return layers.find(layer => layer.id === 'test-relief').props.parameters;
+    };
+    expect(getReliefParameters(false)).toMatchObject({depthCompare: 'less-equal', depthBias: -100});
+    expect(getReliefParameters(true)).toMatchObject({depthCompare: 'always'});
+    expect(getReliefParameters()).toMatchObject({depthCompare: 'always'});
+  });
+
+  test('an extrusion after a flat layer after an extrusion is depth-tested', () => {
+    const layers: any[] = getBasemapLayers({
+      idPrefix: 'test',
+      mode: 'map',
+      zoom: 15,
+      styleDefinition: {
+        version: 8,
+        sources: SOURCES,
+        layers: ['building', 'boundary', 'tower'].map(id => ({
+          id,
+          type: id === 'boundary' ? 'line' : 'fill-extrusion',
+          source: 'tiles',
+          'source-layer': id
+        }))
+      } as any
+    });
+    const feature = (layerName: string, type: string, coordinates: unknown) => ({
+      type: 'Feature',
+      geometry: {type, coordinates},
+      properties: {layerName}
+    });
+    const ring = [[0, 0], [0.001, 0], [0.001, 0.001], [0, 0]];
+    const parameters = layers[0].props
+      .renderSubLayers({
+        id: 'tile',
+        data: [
+          feature('building', 'Polygon', [ring]),
+          feature('boundary', 'LineString', ring.slice(0, 2)),
+          feature('tower', 'Polygon', [ring])
+        ],
+        tile: {index: {x: 0, y: 0, z: 15}}
+      })
+      .map((layer: any) => layer.props.parameters);
+    expect(parameters).toEqual([
+      expect.objectContaining({depthCompare: 'less-equal', depthWriteEnabled: true, depthBias: 0}),
+      expect.objectContaining({depthCompare: 'always', depthWriteEnabled: false}),
+      expect.objectContaining({depthCompare: 'less-equal', depthWriteEnabled: true, depthBias: 0})
+    ]);
   });
 
   test.each([
@@ -530,71 +616,94 @@ describe('globe draw order', () => {
 
   test('a run without the extrusion regenerates its tiles when the extrusion starts to draw', () => {
     // Both zooms are in one style zoom step, and the roads' run has no zoom limits of its own.
-    const before = getExtrusionLayers('globe', 14.05, 14.1);
-    const after = getExtrusionLayers('globe', 14.15, 14.1);
-    expect(before.roads).toMatchObject({depthCompare: 'always'});
-    expect(after.roads).toMatchObject({depthCompare: 'less-equal'});
-    expect(after.roadsTrigger).not.toEqual(before.roadsTrigger);
+    const before = getExtrusionLayers('map', 14.05, 14.1);
+    const after = getExtrusionLayers('map', 14.15, 14.1);
+    expect(before.roads).toMatchObject({depthCompare: 'less-equal'});
+    expect(after.roads).toMatchObject({depthCompare: 'always'});
+    // Only the trigger of the zoom step changes, so that the tiles can take several frames.
+    expect(after.roadsTrigger[0]).not.toEqual(before.roadsTrigger[0]);
+    expect(after.roadsTrigger.slice(1)).toEqual(before.roadsTrigger.slice(1));
+    expect(after.roadsLayer).toEqual(before.roadsLayer);
   });
 
-  test('on a map, every flat layer is depth-tested', () => {
-    const {water, boundary, relief, roads} = getExtrusionLayers('map', 15);
-    for (const parameters of [water, boundary, relief, roads]) {
-      expect(parameters).toMatchObject({depthCompare: 'less-equal', depthWriteEnabled: false});
-    }
-  });
-
-  test('on a map, flat layers share one depth bias nearer than the shared extrusion bias', () => {
+  test('on a map, flat layers are depth-tested while no extrusion draws', () => {
+    const {water, boundary, relief, reliefTile, roads} = getExtrusionLayers('map', 13);
     // On WebGPU the bias is part of the render pipeline. A bias for each layer index gave each
     // flat layer its own pipeline and shader compile.
-    const map = getExtrusionLayers('map', 15);
-    for (const parameters of [map.water, map.boundary, map.relief, map.reliefTile, map.roads]) {
-      expect(parameters).toMatchObject({depthBias: -100});
+    for (const parameters of [water, boundary, relief, reliefTile, roads]) {
+      expect(parameters).toMatchObject({
+        depthCompare: 'less-equal',
+        depthWriteEnabled: false,
+        depthBias: -100
+      });
     }
-    // One step farther than the flat layers, so a later road draws over a zero-height roof.
-    expect(map.building).toMatchObject({depthBias: 0});
+    // The layer before the extrusion does not change when the extrusion draws.
+    expect(getExtrusionLayers('map', 15).water).toEqual(water);
   });
 
-  test('on a globe, flat layers without a depth test share one depth bias; the others keep the deck.gl bias', () => {
-    // The bias of a layer without a depth test or a depth write changes no pixel.
-    const flat = getExtrusionLayers('globe', 13);
-    for (const parameters of [flat.water, flat.boundary, flat.relief, flat.reliefTile, flat.roads]) {
-      expect(parameters).toMatchObject({depthCompare: 'always', depthBias: 0});
-    }
-    const {water, building, boundary, relief, reliefTile, roads} = getExtrusionLayers('globe', 15);
-    expect(water).toMatchObject({depthCompare: 'always', depthBias: 0});
-    // These are tested against the depth of the globe background and the buildings, whose bias
-    // follows the draw order.
-    for (const parameters of [building, boundary, relief, reliefTile, roads]) {
-      expect(parameters).toMatchObject({depthCompare: 'less-equal'});
-      expect(parameters).not.toHaveProperty('depthBias');
-    }
+  test('extrusions share one depth bias on a map, and keep the deck.gl bias on a globe', () => {
+    expect(getExtrusionLayers('map', 15).building).toMatchObject({depthBias: 0});
+    // They are tested against the depth of the globe background, whose bias follows the draw order.
+    expect(getExtrusionLayers('globe', 15).building).not.toHaveProperty('depthBias');
   });
 
-  test('circles on a globe draw over the ground, as the flat layers do', () => {
-    const getCircleParameters = (mode: 'map' | 'globe') => {
+  test('a background after an extrusion draws over the buildings of a globe, if another one is its ground', () => {
+    const haze = {id: 'haze', type: 'background', paint: {'background-opacity': 0.2}};
+    const getHazeParameters = (layers: unknown[]) =>
+      (
+        getBasemapLayers({
+          idPrefix: 'test',
+          mode: 'globe',
+          zoom: 15,
+          styleDefinition: {version: 8, sources: SOURCES, layers: [...layers, haze]} as any
+        }) as any[]
+      ).find(layer => layer.id === 'test-haze').props.parameters;
+    const [ground, building] = [RASTER_FIRST_LAYERS[0], EXTRUSION_LAYERS[1]];
+    expect(getHazeParameters([ground, building])).toMatchObject({
+      depthCompare: 'always',
+      depthWriteEnabled: false,
+      cullMode: 'back'
+    });
+    // The only background writes the depth of the globe, which hides what is behind the globe.
+    expect(getHazeParameters([building])).toMatchObject({depthCompare: 'less-equal', depthWriteEnabled: true});
+  });
+
+  describe('circles', () => {
+    const TOWNS = {id: 'towns', type: 'circle', source: 'tiles', 'source-layer': 'place'};
+
+    function getCircleParameters(mode: 'map' | 'globe', styleLayers: unknown[], extensions: unknown[] = []) {
       const layers: any[] = getBasemapLayers({
         idPrefix: 'test',
         mode,
-        zoom: 4,
-        styleDefinition: {
-          version: 8,
-          sources: SOURCES,
-          layers: [{id: 'towns', type: 'circle', source: 'tiles', 'source-layer': 'place'}]
-        } as any
+        zoom: 15,
+        styleDefinition: {version: 8, sources: SOURCES, layers: styleLayers} as any
       });
       const [circles] = layers
         .find(layer => layer.id === 'test-tiles')
         .props.renderSubLayers({
           id: 'tile',
+          extensions,
           data: [{type: 'Feature', geometry: {type: 'Point', coordinates: [1, 1]}, properties: {layerName: 'place'}}],
           tile: {index: {x: 8, y: 7, z: 4}, bbox: {west: 0, south: 0, east: 22.5, north: 21.9}}
         })
         .flat(Infinity);
       return circles.props.parameters;
-    };
-    expect(getCircleParameters('map')).toMatchObject({depthCompare: 'less-equal', depthBias: -100});
-    expect(getCircleParameters('globe')).toMatchObject({depthCompare: 'always', depthBias: 0});
+    }
+
+    test('on a globe, they draw over the ground, as the flat layers do', () => {
+      expect(getCircleParameters('map', [TOWNS])).toMatchObject({depthCompare: 'less-equal', depthBias: -100});
+      expect(getCircleParameters('globe', [TOWNS])).toMatchObject({depthCompare: 'always', depthBias: 0});
+    });
+
+    test.each(['map', 'globe'] as const)('after an extrusion, they draw over the buildings: %s', mode => {
+      const layers = [EXTRUSION_LAYERS[1], TOWNS];
+      expect(getCircleParameters(mode, layers)).toMatchObject({depthCompare: 'always', depthWriteEnabled: false});
+      // The mountains of a terrain hide the circles behind them. The deck.gl bias draws the circles over
+      // an inserted layer.
+      const parameters = getCircleParameters(mode, layers, [new TerrainExtension()]);
+      expect(parameters).toMatchObject({depthCompare: 'less-equal', depthWriteEnabled: false});
+      expect(parameters).not.toHaveProperty('depthBias');
+    });
   });
 });
 
@@ -614,6 +723,36 @@ describe('insertLayers', () => {
       styleDefinition: {version: 8, sources: SOURCES, layers} as any,
       insertLayers: insertLayers as any
     }).map((layer: any) => layer.id);
+
+  test('a layer after an inserted layer is tested against its depth, but not after an extrusion', () => {
+    const road = {type: 'Feature', geometry: {type: 'LineString', coordinates: [[0, 0], [1, 1]]}, properties: {layerName: 'road'}};
+    const getRoadParameters = (layers: unknown[], hasInsertion: boolean) =>
+      getBasemapLayers({
+        idPrefix: 'test',
+        mode: 'map',
+        zoom: 4,
+        styleDefinition: {version: 8, sources: SOURCES, layers} as any,
+        insertLayers: hasInsertion ? [{beforeId: 'roads', layers: [data('data')]}] : null
+      })
+        .filter((layer: any) => layer.id.startsWith('test-tiles'))
+        .map((layer: any) =>
+          layer.props.renderSubLayers({id: 'tile', data: [road], tile: {index: {x: 0, y: 0, z: 4}}})
+        )
+        .flat(Infinity)
+        .map((layer: any) => layer.props.parameters);
+    const building = {id: 'building', type: 'fill-extrusion', source: 'tiles', 'source-layer': 'building'};
+    // The deck.gl default bias follows the draw order, so the roads draw over a flat inserted layer.
+    const [ordered] = getRoadParameters(LAYERS.slice(0, 3), true);
+    expect(ordered).toMatchObject({depthCompare: 'less-equal', depthWriteEnabled: false});
+    expect(ordered).not.toHaveProperty('depthBias');
+    expect(getRoadParameters(LAYERS.slice(0, 3), false)).toEqual([expect.objectContaining({depthBias: -100})]);
+    // After an extrusion, the roads draw over all layers before them.
+    for (const hasInsertion of [true, false]) {
+      expect(getRoadParameters([building, ...LAYERS.slice(1, 3)], hasInsertion)).toEqual([
+        expect.objectContaining({depthCompare: 'always', depthWriteEnabled: false, depthBias: 0})
+      ]);
+    }
+  });
 
   test('a beforeId inside a vector run splits the run around the inserted layers', () => {
     expect(getIds([{beforeId: 'roads', layers: [data('data')]}])).toEqual([
