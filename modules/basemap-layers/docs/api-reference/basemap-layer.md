@@ -607,6 +607,8 @@ the style runs, as MapLibre GL JS's `loaded()`. A style, a sprite, a tile, an im
 failed to load counts as loaded, and also a video that the browser does not play or load now, for
 example to save power.
 
+`isLoaded` is `false` too while a raster tile or an image fades (`raster-fade-duration`).
+
 ## Draping on terrain (experimental)
 
 A style with a root [`terrain`](https://maplibre.org/maplibre-style-spec/terrain/) draws on a 3D surface, as in MapLibre GL JS. The surface is made from the tiles of the `raster-dem` source that `terrain.source` names, with the elevations multiplied by `terrain.exaggeration`. `BasemapLayer` adds deck.gl's `_TerrainExtension` to its sublayers: fills, lines, rasters, hillshades and color reliefs are drawn into textures of the surface, and labels, icons, circles, heatmaps and extrusions move to the height of the surface. The ground hides a circle when it is in front of the center of the circle, and does not hide labels and icons. The textures have the size and the bearing of the view, as in MapLibre: a line has its `line-width` in pixels of the screen. They are drawn again at each style zoom step, and 200 ms after the map stops. Each frame then draws some of them, from the center of the view outward. No prop is necessary. To draw the style flat, remove its `terrain`.

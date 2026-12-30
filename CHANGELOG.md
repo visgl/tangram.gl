@@ -381,7 +381,10 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw each pixel of a translucent raster layer of `BasemapLayer` from one tile.
   Before, a tile of a lower zoom showed through the new tiles while they loaded.
 - Report a hidden `BasemapLayer` with a raster layer as loaded when its tiles are
-  loaded. Before, `isLoaded` stayed `false` while `visible` was `false`.
+  loaded. Before, `isLoaded` stayed `false` while `visible` was `false`, or while
+  the `layerFilter` of the deck hid the layer.
+- Fade the image of an `image` source of `BasemapLayer` in when it loads, over
+  `raster-fade-duration`, as MapLibre does. Before, the image appeared at once.
 - Take the layout of the lines, fills and circles of a `BasemapLayer` at the
   integer zoom, as the style specification says and MapLibre does. This is for
   zoom expressions in `line-cap`, `line-join`, `line-miter-limit` and the sort

@@ -5,7 +5,7 @@
 /* eslint-disable import/no-extraneous-dependencies */
 import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {NullDevice} from '@luma.gl/core/test-utils';
-import {describe, expect, test} from 'vitest';
+import {describe, expect, test, vi} from 'vitest';
 import {getBasemapLayers} from '../src/index.ts';
 import {RasterFadeExtension, RasterFadeTileLayer, getRasterFadeValues} from '../src/raster-fade.ts';
 import type {RasterFade} from '../src/raster-tile-refinement.ts';
@@ -199,6 +199,7 @@ describe('RasterFadeTileLayer', () => {
       renderSubLayers: () => null,
       ...props
     });
+    layer.context = {deck: {props: {}, getViewports: () => [{id: 'view'}]}};
     layer.initializeState();
     Object.assign(layer.state, {
       normalizedTileColors: false,
@@ -299,6 +300,11 @@ describe('RasterFadeTileLayer', () => {
     layer.parent = {props: {visible: false}} as any;
     expect(layer.isLoaded).toBe(true);
     layer.parent = null;
+    expect(layer.isLoaded).toBe(false);
+    // The deck has no view, for example while its canvas is hidden.
+    const getViewports = vi.spyOn(layer.context.deck!, 'getViewports').mockReturnValue([]);
+    expect(layer.isLoaded).toBe(true);
+    getViewports.mockRestore();
     expect(layer.isLoaded).toBe(false);
     // Below the lowest zoom level of the source, the tiles have no layers.
     tiles.forEach(tile => {

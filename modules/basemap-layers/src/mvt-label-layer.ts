@@ -5,6 +5,7 @@
 import {CompositeLayer, WebMercatorViewport} from '@deck.gl/core';
 import {withShadowEnabled} from './shadow-props';
 import {isGlobeViewport} from './is-globe-viewport';
+import {isLayerDrawnIn} from './layer-visibility';
 import {
   getProjectedPlaneAngle,
   getStyleZoom,
@@ -5564,26 +5565,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     return this.getRows().length;
   }
 
-  /**
-   * `PlacementLayer.isDrawnIn`: whether deck.gl draws this layer in `viewport`, as its layers pass
-   * decides: the layer and its parents are visible, and each parent's `filterSubLayer` keeps it.
-   */
+  /** `PlacementLayer.isDrawnIn`: whether deck.gl draws this layer in `viewport`. */
   isDrawnIn(viewport: Viewport): boolean {
-    if (!this.props.visible) {
-      return false;
-    }
-    // As deck.gl's screen pass asks.
-    const context = {layer: this as Layer, viewport, isPicking: false, renderPass: 'screen'};
-    for (let parent = this.parent; parent; parent = parent.parent) {
-      if (!parent.props.visible || !(parent as CompositeLayer).filterSubLayer(context)) {
-        return false;
-      }
-      context.layer = parent;
-    }
-    // The deck's `layerFilter`, which deck.gl asks of the topmost parent.
-    const layerFilter = (this.context as {deck?: {props?: {layerFilter?: unknown}}})?.deck?.props
-      ?.layerFilter;
-    return typeof layerFilter === 'function' ? Boolean(layerFilter(context)) : true;
+    return isLayerDrawnIn(this, viewport);
   }
 
   /**

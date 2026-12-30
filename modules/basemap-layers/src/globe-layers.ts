@@ -1177,6 +1177,11 @@ function getRasterPaintValue(paint: Record<string, any>, propertyName: string): 
   return paint[propertyName] ?? getStylePropertyDefault(propertyName);
 }
 
+/** `raster-fade-duration` in milliseconds, or 0 if it is not a positive number. */
+function getRasterFadeDuration(paint: Record<string, any>): number {
+  return Math.max(0, Number(getRasterPaintValue(paint, 'raster-fade-duration')) || 0);
+}
+
 function getRasterColorAdjustments(paint: Record<string, any>): RasterColorAdjustments {
   return {
     brightnessMin: getRasterPaintValue(paint, 'raster-brightness-min'),
@@ -1312,9 +1317,6 @@ function createRasterLayer({
   // The tiles of a PMTiles archive load with a `fetch` that reads them from the archive.
   const tileLoadOptions = getTileLoadOptions(source, withTransformRequest(loadOptions, transformRequest));
 
-  // MapLibre fades raster tiles into each other over `raster-fade-duration` when the zoom changes.
-  const fadeDuration = Math.max(0, Number(getRasterPaintValue(paint, 'raster-fade-duration')) || 0);
-
   // Also selects tiles in a projected view.
   return new RasterFadeTileLayer({
     id: `${idPrefix}-${layer.id}`,
@@ -1346,7 +1348,8 @@ function createRasterLayer({
     // The color adjustments and texture filter are passed down to each tile's bitmap layer.
     ...(isColorAdjusted ? {extensions: [RASTER_COLOR_EXTENSION], rasterColorAdjustments} : {}),
     textureParameters: isNearest ? NEAREST_TEXTURE_PARAMETERS : null,
-    rasterFadeDuration: fadeDuration,
+    // MapLibre fades raster tiles into each other when the zoom changes.
+    rasterFadeDuration: getRasterFadeDuration(paint),
     renderSubLayers: props => {
       const {west, south, east, north} = (props.tile?.bbox || {}) as {
         west: number;
@@ -1441,6 +1444,7 @@ function createImageLayer({
     opacity: getRasterPaintValue(paint, 'raster-opacity') ** 2.2,
     ...(isColorAdjusted ? {extensions: [RASTER_COLOR_EXTENSION], rasterColorAdjustments} : {}),
     textureParameters: isNearest ? NEAREST_TEXTURE_PARAMETERS : null,
+    rasterFadeDuration: getRasterFadeDuration(paint),
     onError: (error: Error) => {
       if (onError) {
         const details = {sourceId: layer.source, url: urls[0]};
