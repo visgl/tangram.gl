@@ -64,6 +64,8 @@ All notable changes to the Tangram layers packages are documented here.
   MapLibre does. Before, the key ordered the circles within a tile only.
 - Fix labels of `BasemapLayer` that stayed hidden. This occurred when the zoom
   left a text or a font before its glyphs loaded.
+- Read `["global-state", name]` in the colors of `color-relief-color` of
+  `BasemapLayer`. Before, a basemap with such a layer stopped with an error.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
 - Read `text-writing-mode` in `BasemapLayer`: labels at points in Chinese,

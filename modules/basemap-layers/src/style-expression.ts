@@ -525,18 +525,24 @@ export type ColorRampStops = {
  * The stops of a color ramp property, such as `color-relief-color`, as MapLibre GL JS reads them:
  * the inputs of an `interpolate` (or `interpolate-hcl`, `interpolate-lab`) expression, and the
  * colors it evaluates to at each. `null` for any other value, such as a `step` expression or a
- * constant color, which MapLibre draws transparent. An invalid value logs a warning once.
+ * constant color, which MapLibre draws transparent. An invalid value logs a warning once. The colors
+ * read `["global-state", key]` from `globalState`. A color that has no value is transparent.
  */
 export function getColorRampStops(
   propertyName: string,
   value: unknown,
-  inputName: string
+  inputName: string,
+  globalState?: Readonly<Record<string, unknown>>
 ): ColorRampStops | null {
   if (value === undefined) {
     return null;
   }
   const reference = getStylePropertyReference(propertyName);
-  const compiled = expression.createPropertyExpression(value as any, reference as any);
+  const compiled = expression.createPropertyExpression(
+    value as any,
+    reference as any,
+    globalState as Record<string, unknown> | undefined
+  );
   if (compiled.result !== 'success') {
     warnInvalidValue(propertyName, value, compiled.value.map(error => error.message).join(', '));
     return null;
@@ -547,8 +553,22 @@ export function getColorRampStops(
     return null;
   }
   const inputs = [...interpolate.labels];
-  const colors = inputs.map(input => {
-    const color = ramp.evaluate({[inputName]: input}) as Color;
+  // An interpolation has no value at a stop when the color of the next stop has none. The
+  // expression with this one stop then gives its color.
+  const evaluateStop = (index: number): Color | null => {
+    const [operator, type, input, ...stops] = value as unknown[];
+    const stop = expression.createPropertyExpression(
+      [operator, type, input, ...stops.slice(2 * index, 2 * index + 2)] as any,
+      reference as any,
+      globalState as Record<string, unknown> | undefined
+    );
+    return stop.result === 'success'
+      ? ((stop.value as any).evaluate({[inputName]: inputs[index]}) as Color | null)
+      : null;
+  };
+  const colors = inputs.map((input, index) => {
+    const color =
+      (ramp.evaluate({[inputName]: input}) as Color | null) ?? evaluateStop(index) ?? Color.transparent;
     return [color.r, color.g, color.b, color.a] as [number, number, number, number];
   });
   return {inputs, colors};

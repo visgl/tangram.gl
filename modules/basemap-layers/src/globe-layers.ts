@@ -175,6 +175,7 @@ import {
 } from './style-accessor';
 import {
   evaluateStyleLight,
+  getBoundGlobalState,
   getCompiledStyleProperty,
   getStylePropertyDefault,
   getZoomInterpolationFactor
@@ -1558,6 +1559,7 @@ function createColorReliefLayer({
   const paint = getPaint(layer, zoom);
   const opacity = (paint['color-relief-opacity'] as number | undefined) ?? 1;
   const colorReliefColor = layer.paint?.['color-relief-color'];
+  const globalState = getBoundGlobalState(layer);
   const isNearest = getRasterPaintValue(paint, 'resampling') === 'nearest';
   const filter = isNearest ? 'nearest' : 'linear';
 
@@ -1567,8 +1569,10 @@ function createColorReliefLayer({
     demTilesetOwner,
     ...getTilePyramidProps(source),
     tileSize: source.tileSize || 512,
-    visible: opacity > 0 && isColorRampVisible(createColorRamp(colorReliefColor, Infinity)),
+    visible:
+      opacity > 0 && isColorRampVisible(createColorRamp(colorReliefColor, Infinity, globalState)),
     colorReliefColor,
+    colorReliefGlobalState: globalState,
     colorReliefOpacity: opacity,
     colorReliefUnpack: getDemUnpackVector(source),
     colorReliefSubLayerProps: {
