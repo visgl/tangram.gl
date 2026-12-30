@@ -362,10 +362,11 @@ type DensityTarget = {framebuffer: Framebuffer; texture: Texture};
 /**
  * The square of a kernel or a circle, from -1 to 1. On a globe, where its corners lie on the sphere,
  * it is divided into three by three parts, as MapLibre GL JS divides it (`CircleBucket.addFeature`):
- * the middle of a large square would be below the sphere otherwise.
+ * the middle of a large square would be below the sphere otherwise. A square with `hasCenter` has a
+ * vertex in its middle, for a depth that changes there.
  */
-export function createSquareGeometry(isOnGlobe: boolean): Geometry {
-  const steps = isOnGlobe ? [-1, -3 / 7, 3 / 7, 1] : [-1, 1];
+export function createSquareGeometry(isOnGlobe: boolean, hasCenter = false): Geometry {
+  const steps = isOnGlobe ? [-1, -3 / 7, 3 / 7, 1] : hasCenter ? [-1, 0, 1] : [-1, 1];
   const positions: number[][] = [];
   for (let column = 0; column < steps.length - 1; column++) {
     const strip = steps.flatMap(y => [[steps[column], y, 0], [steps[column + 1], y, 0]]);

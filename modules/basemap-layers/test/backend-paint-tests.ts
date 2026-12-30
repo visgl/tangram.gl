@@ -5,6 +5,7 @@
 import {Deck, MapView, OrthographicView, type Layer, type View} from '@deck.gl/core';
 import type {Adapter} from '@luma.gl/core';
 import {afterEach, describe, expect, test, vi} from 'vitest';
+import {CollisionFilterExtension, DataFilterExtension} from '@deck.gl/extensions';
 import {SolidPolygonLayer} from '@deck.gl/layers';
 import {BasemapLayer} from '../src/basemap-layer';
 import {getBasemapLayers} from '../src/index';
@@ -727,6 +728,76 @@ export function defineBackendPaintTests(options: BackendPaintTestOptions): void 
       expectCircle(await render(circle(sharp)), sharp);
       expectCircle(await render(circle(blurred), {update: true}), blurred);
       expectCircle(await render(circle(sharp), {update: true}), sharp);
+    });
+
+    test.each(['a circle', 'a translucent fill and stroke', 'a blur of the fill and the stroke'])(
+      'a highlight of %s has the same edges',
+      async name => {
+        const color = [0, 255, 0, 255];
+        const paint = PAINTS[name];
+        const highlighted = await render(
+          circle(paint).map(layer =>
+            layer.clone({highlightedObjectIndex: 0, highlightColor: color})
+          )
+        );
+        // An opaque highlight is a circle with its color.
+        const expected = await render(
+          circle({...paint, opacity: 1, strokeOpacity: 1}).map(layer =>
+            layer.clone({getFillColor: color, getLineColor: color})
+          ),
+          {update: true}
+        );
+        const center = SIZE / 2;
+        expectColor(pixel(highlighted, center, center), color);
+        for (let offset = 0; offset < center; offset++) {
+          expectColor(
+            pixel(highlighted, center + offset, center),
+            pixel(expected, center + offset, center)
+          );
+        }
+      }
+    );
+
+    test.each([
+      ['for the layer', 28.4, 0.5],
+      ['of each feature', ['get', 'radius'], ['get', 'blur']]
+    ])('a blur and a radius %s, which changes with the zoom, with two filters', async (_, radius, blur) => {
+      const paint: CirclePaint = {radius: 28.4, stroke: 12.3, blur: 0.5};
+      const [layer] = vectorTile(
+        {
+          type: 'circle',
+          paint: {
+            'circle-color': `rgb(${FILL})`,
+            'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, radius, 6, 50],
+            'circle-stroke-color': `rgb(${STROKE})`,
+            'circle-stroke-width': paint.stroke,
+            'circle-blur': blur
+          }
+        },
+        // The second circle is not in the view. Two circles of a feature have an attribute for their picks.
+        [
+          {
+            type: 'Feature',
+            geometry: {type: 'MultiPoint', coordinates: [[0, 0], [300, 0]]},
+            properties: paint
+          }
+        ],
+        deviceType
+      );
+      expectCircle(await render([layer]), paint);
+      const filtered = layer.clone({
+        id: 'filtered',
+        extensions: [
+          ...layer.props.extensions,
+          new DataFilterExtension({filterSize: 1, fp64: true, categorySize: 1}),
+          new CollisionFilterExtension()
+        ],
+        getFilterValue: 1,
+        filterRange: [0, 2],
+        getFilterCategory: 'shown',
+        filterCategories: ['shown']
+      });
+      expectCircle(await render([filtered], {update: true}), paint);
     });
 
     test('an app can turn off the fill', async () => {

@@ -153,7 +153,7 @@ describe('circle layers', () => {
     expect(lineColor[3]).toBeCloseTo(0.1);
     expect(blend).toEqual([0, 0, 0, 0]);
     expect(layer.props.stroked).toBe(true);
-    expect(layer.props.getNextCircleSize).toEqual([0, 0]);
+    expect(layer.props.getNextCircleSize).toEqual([0, 0, 0]);
 
     const [webgpu] = render(layers, [point()], 15.1, {webgpu: true});
     expect(webgpu.props.circleZoomPaint(15.1)).toEqual({size, fillColor, lineColor, blend});
@@ -203,7 +203,8 @@ describe('circle layers', () => {
     const [inside] = render(layers, [datum], 15.2);
     const [next] = render(layers, [datum], 15.25);
     expect(first.props.getRadius(datum)).toBe(4);
-    expect(first.props.getNextCircleSize(datum)).toEqual([9, 5]);
+    // The third value is the blur, which has no attribute of its own here.
+    expect(first.props.getNextCircleSize(datum)).toEqual([9, 5, 0.5]);
     expect(first.props.getFillColor(datum)).toEqual([0, 0, 0, 51]);
     expect(first.props.getNextCircleFillColor(datum)).toEqual([0, 0, 0, 102]);
     expect(first.props.circleZoomPaint(15.1).size[1]).toBeCloseTo(2);
@@ -216,7 +217,7 @@ describe('circle layers', () => {
     expect(next.props.updateTriggers.getNextCircleSize).not.toBe(first.props.updateTriggers.getNextCircleSize);
     expect(next.props.updateTriggers.getNextCircleFillColor).not.toBe(first.props.updateTriggers.getNextCircleFillColor);
     expect(next.props.getRadius(datum)).toBe(9);
-    expect(next.props.getNextCircleSize(datum)).toEqual([14, 10]);
+    expect(next.props.getNextCircleSize(datum)).toEqual([14, 10, 0.5]);
     expect(first.props.hasBlur).toBe(true);
     expect(first.props.extensions.some((extension: unknown) => extension instanceof CircleTranslateExtension)).toBe(true);
   });
@@ -558,13 +559,24 @@ describe('circle layers', () => {
       'circle-radius': expression,
       'circle-stroke-width': expression,
       'circle-opacity': expression,
-      'circle-stroke-opacity': expression,
-      'circle-blur': expression
+      'circle-stroke-opacity': expression
     });
-    for (const name of ['getRadius', 'getLineWidth', 'getFillColor', 'getLineColor', 'getBlur']) {
+    for (const name of ['getRadius', 'getLineWidth', 'getFillColor', 'getLineColor']) {
       // The zoom step, then the style values of the properties.
       expect(p.updateTriggers[name]).toMatch(/^12\|/);
     }
+    const blur = props({'circle-blur': expression}).updateTriggers;
+    expect(blur.getBlur).toMatch(/^12\|/);
+    expect(blur.getNextCircleSize).toBeUndefined();
+    // With a radius for the layer that changes with the zoom, the next size has the blur.
+    const zoomRadius = {'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 2, 14, 10]};
+    const both = props({...zoomRadius, 'circle-blur': expression}).updateTriggers;
+    expect(both.getBlur).toBeUndefined();
+    expect(both.getNextCircleSize).toContain(blur.getBlur);
+    const [first, second] = [0.5, 0.7].map(
+      value => props({'circle-radius': expression, 'circle-blur': value}).updateTriggers
+    );
+    expect(second.getNextCircleSize).not.toBe(first.getNextCircleSize);
   });
 
   test.each(['webgl', 'webgpu'])('adds its plugins to the shaders of the tile extensions on %s', type => {
@@ -592,18 +604,26 @@ describe('circle layers', () => {
     expect(getShaders(onMap, 'globe')).toEqual(['extension', 'circleEdge', 'circleGlobe']);
   });
 
-  test('a living layer gets and loses the blur with a change of the style', () => {
+  test.each([
+    ['a constant radius', 'instanceCircleBlur', {}],
+    [
+      'a radius that changes with the zoom',
+      'instanceNextCircleSize',
+      {'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 1, 20, 9]}
+    ]
+  ])('a living layer with %s gets and loses the blur with a change of the style', (_, attribute, paint) => {
     /** The layer that a style with this paint draws, always with the same id. */
-    const getProps = (paint: Record<string, unknown>) => ({
-      ...props(paint),
+    const getProps = (blur: Record<string, unknown>) => ({
+      ...props({...paint, ...blur}),
       id: 'living',
       data: [point()]
     });
     const states: {attribute: boolean; shader: boolean}[] = [];
     const onAfterUpdate = ({layer}: any) => {
+      const {vs} = layer.getModels()[0];
       states.push({
-        attribute: 'instanceCircleBlur' in layer.getAttributeManager().getAttributes(),
-        shader: layer.getModels()[0].vs.includes('in float instanceCircleBlur;')
+        attribute: attribute in layer.getAttributeManager().getAttributes(),
+        shader: vs.includes(`circleEdge_blur = max(circleEdge_blur, ${attribute}`)
       });
     };
     testLayer({
@@ -617,18 +637,29 @@ describe('circle layers', () => {
         {title: 'without a blur again', updateProps: getProps({}), onAfterUpdate}
       ]
     });
-    const [without, withBlur] = [false, true].map(value => ({attribute: value, shader: value}));
+    // The attribute of the next size is there with and without a blur.
+    const hasAttribute = attribute === 'instanceNextCircleSize';
+    const [without, withBlur] = [false, true].map(value => ({
+      attribute: hasAttribute || value,
+      shader: value
+    }));
     expect(states).toEqual([without, withBlur, without]);
   });
 
-  test('a living layer changes between its style and the columns of an app', () => {
+  // Each paint adds one attribute, which a layer with columns does not have. With a radius that changes
+  // with the zoom, the attribute of the next size has the blur.
+  test.each([
+    ['instanceCircleBlur', {'circle-blur': 0.5}],
+    [
+      'instanceNextCircleSize',
+      {
+        'circle-blur': 0.5,
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 1, 20, ['get', 'size']]
+      }
+    ]
+  ])('a living layer with %s changes between its style and the columns of an app', (attribute, paint) => {
     // deck.gl recognizes an Arrow vector by these members, and draws it without attributes.
     const radii = {length: 1, type: {typeId: 3}, data: [], get: () => 4};
-    // Both add attributes, which a layer with columns does not have.
-    const paint = {
-      'circle-blur': 0.5,
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 1, 20, ['get', 'size']]
-    };
     const getProps = (styleProps?: Record<string, unknown>) => ({
       ...render([circle(paint)], [point({size: 9})], 12, {styleProps})[0].props,
       id: 'living',
@@ -654,11 +685,7 @@ describe('circle layers', () => {
         {title: 'style again', updateProps: getProps(), onAfterUpdate}
       ]
     });
-    expect(states).toEqual([
-      ['instanceCircleBlur', 'instanceNextCircleSize'],
-      null,
-      ['instanceCircleBlur', 'instanceNextCircleSize']
-    ]);
+    expect(states).toEqual([[attribute], null, [attribute]]);
   });
 
   test('the translate extension adds the fill and globe GLSL plugins on WebGL', () => {

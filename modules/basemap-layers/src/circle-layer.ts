@@ -25,6 +25,7 @@ import {getStyleZoom} from './projected-viewport';
 import {
   type PaintProperty,
   STYLE_ZOOM_STEP,
+  type StyleAccessor,
   compileZoomPaintProperty,
   getStyleAccessor,
   getZoomBucket,
@@ -89,8 +90,8 @@ type CircleZoomPaint = {
 type CircleZoomPaintProps = {
   /** The uniform values at the current zoom, or null for ordinary stepped attributes. */
   circleZoomPaint?: ((zoom: number) => CircleZoomPaint) | null;
-  /** Inner radius and stroke width at the next style zoom step. */
-  getNextCircleSize?: Accessor<any, [number, number]>;
+  /** Inner radius and stroke width at the next style zoom step, and the blur of the circle. */
+  getNextCircleSize?: Accessor<any, [number, number, number]>;
   /** Fill RGBA at the next style zoom step. */
   getNextCircleFillColor?: Accessor<any, number[]>;
   /** Stroke RGBA at the next style zoom step. */
@@ -123,7 +124,7 @@ layout(std140) uniform circleZoomPaintUniforms {
   uniformTypes: circleZoomPaintUniformTypes,
   inject: {
     'vs:#decl': /* glsl */ `
-in vec2 instanceNextCircleSize;
+in vec3 instanceNextCircleSize;
 in vec4 instanceNextCircleFillColors;
 in vec4 instanceNextCircleLineColors;
 
@@ -134,7 +135,7 @@ vec4 circleZoomPaint_color(vec4 currentColor, vec4 nextColor, vec4 uniformColor,
     'vs:#main-start': /* glsl */ `
   // Locals shadow the input attributes for the rest of main. The size is in pixels.
   vec2 circleZoomPaint_size = mix(
-    vec2(instanceRadius, instanceLineWidths), instanceNextCircleSize, circleZoomPaint.blend.xy
+    vec2(instanceRadius, instanceLineWidths), instanceNextCircleSize.xy, circleZoomPaint.blend.xy
   );
   vec4 circleZoomPaint_fill = circleZoomPaint_color(
     instanceFillColors, instanceNextCircleFillColors, circleZoomPaint.fillColor, circleZoomPaint.blend.z
@@ -177,7 +178,7 @@ fn circleZoomPaint_color(current: vec4<f32>, next: vec4<f32>, constant: vec4<f32
     uniformTypes: circleZoomPaintUniformTypes
   },
   vertexInputs: {
-    instanceNextCircleSize: 'vec2<f32>',
+    instanceNextCircleSize: 'vec3<f32>',
     instanceNextCircleFillColors: 'vec4<f32>',
     instanceNextCircleLineColors: 'vec4<f32>'
   }
@@ -192,7 +193,7 @@ function applyCircleZoomPaint(source: string): string {
 fn vertexMain(input: Attributes) -> Varyings {
   var attributes = input;
   let endpoints = mix(vec2<f32>(input.instanceRadius, input.instanceLineWidths),
-    instanceNextCircleSize, circleZoomPaint.blend.xy);
+    instanceNextCircleSize.xy, circleZoomPaint.blend.xy);
   let resolved = select(endpoints, circleZoomPaint.size, circleZoomPaint.size >= vec2<f32>(0.0));
   attributes.instanceRadius = resolved.x + 0.5 * resolved.y;
   attributes.instanceLineWidths = resolved.y;
@@ -208,13 +209,16 @@ fn vertexMain(input: Attributes) -> Varyings {
 }
 
 /**
- * The upper zoom endpoints read by the circle paint shader. They share one buffer: WebGPU guarantees
- * 8 vertex buffers, and the row indexes of the circles and the extensions need theirs.
+ * The upper zoom endpoints read by the circle paint shader, and the blur. They share one buffer: WebGPU
+ * guarantees 8 vertex buffers, and the row indexes of the circles and the extensions need theirs. The
+ * blur is a part of the size for the same reason: WebGL and WebGPU guarantee 16 vertex attributes, and
+ * the circles with two filters of an application (`DataFilterExtension` and `CollisionFilterExtension`)
+ * use all of them.
  */
 const CIRCLE_ZOOM_BUFFER_GROUP = 'circle-zoom-paint';
 const CIRCLE_ZOOM_ATTRIBUTES = {
   instanceNextCircleSize: {
-    size: 2,
+    size: 3,
     accessor: 'getNextCircleSize',
     bufferGroup: CIRCLE_ZOOM_BUFFER_GROUP
   },
@@ -243,7 +247,7 @@ type CircleBlurProps = {
   getBlur?: Accessor<any, number>;
 };
 
-/** The attribute read by the circle blur shader. */
+/** The attribute read by the circle blur shader. With a zoom paint, `instanceNextCircleSize` has the blur. */
 const CIRCLE_BLUR_ATTRIBUTES = {
   instanceCircleBlur: {size: 1, accessor: 'getBlur'}
 } as const;
@@ -263,20 +267,29 @@ const MIN_STROKE_WIDTH = '0.0099';
  * half of it outside the edge.
  *
  * The layer's varyings are visible only in the main function. So the color is calculated at the
- * start of the fragment shader, and replaces the color of the layer before all other changes of it.
+ * start of the fragment shader, and replaces the color of the layer before all other changes of it. The
+ * edge fades after all of them: a highlight of deck.gl (order 99) also colors translucent pixels.
  */
-const circleEdgePlugin = createShaderInjectionPlugin({
+const circleEdgePlugin: ShaderPlugin = {
   name: 'circleEdge',
-  vs: 'flat out float circleEdge_blur;\n',
-  fs: 'flat in float circleEdge_blur;\nvec4 circleEdge_color;\n',
-  inject: {
-    'vs:#main-end': {
+  module: {
+    name: 'circleEdge',
+    vs: 'flat out float circleEdge_blur;\n',
+    fs: 'flat in float circleEdge_blur;\nvec4 circleEdge_color;\nfloat circleEdge_coverage;\n'
+  },
+  injections: [
+    {
+      stage: 'vertex',
+      target: '#main-end',
       order: -1,
-      injection: /* glsl */ `
+      glsl: /* glsl */ `
   circleEdge_blur = 1.0 / (project.devicePixelRatio * outerRadiusPixels);
 `
     },
-    'fs:#main-start': /* glsl */ `
+    {
+      stage: 'fragment',
+      target: '#main-start',
+      glsl: /* glsl */ `
   float circleEdge_distance = length(unitPosition);
   float circleEdge_stroke = (1.0 - innerUnitRadius) * outerRadiusPixels < ${MIN_STROKE_WIDTH} ? 0.0 :
     smoothstep(-circleEdge_blur, 0.0, circleEdge_distance - innerUnitRadius);
@@ -285,21 +298,36 @@ const circleEdgePlugin = createShaderInjectionPlugin({
   float circleEdge_alpha = circleEdge_fillAlpha + circleEdge_strokeAlpha;
   circleEdge_color.rgb = (vFillColor.rgb * circleEdge_fillAlpha + vLineColor.rgb * circleEdge_strokeAlpha) /
     max(circleEdge_alpha, 1e-6);
-  circleEdge_color.a = circleEdge_alpha * smoothstep(0.0, circleEdge_blur, 1.0 - circleEdge_distance);
-`,
-    'fs:DECKGL_FILTER_COLOR': {
+  circleEdge_color.a = circleEdge_alpha;
+  circleEdge_coverage = smoothstep(0.0, circleEdge_blur, 1.0 - circleEdge_distance);
+`
+    },
+    {
+      stage: 'fragment',
+      target: 'DECKGL_FILTER_COLOR',
       order: -100,
-      injection: /* glsl */ `
+      glsl: /* glsl */ `
   if (length(geometry.uv) > 1.0) {
     discard;
   }
   color = circleEdge_color;
 `
-    }
+    },
+    {
+      stage: 'fragment',
+      target: 'DECKGL_FILTER_COLOR',
+      order: 100,
+      glsl: /* glsl */ `
+  // The alpha of a picking color is not an opacity.
+  if (picking.isActive < 0.5) {
+    color.a *= circleEdge_coverage;
   }
-});
+`
+    }
+  ]
+};
 
-/** The WGSL of `circleEdgePlugin`. */
+/** The WGSL of `circleEdgePlugin`, for the source of `applyCircleEdgeCoverage`. */
 const circleEdgePluginWGSL: ShaderPlugin = {
   name: 'circleEdge',
   module: {
@@ -307,6 +335,7 @@ const circleEdgePluginWGSL: ShaderPlugin = {
     source: /* wgsl */ `
 var<private> circleEdge_blur: f32;
 var<private> circleEdge_color: vec4<f32>;
+var<private> circleEdge_coverage: f32;
 
 fn circleEdge_getColor(
   fillColor: vec4<f32>, strokeColor: vec4<f32>, centerDistance: f32, innerRadius: f32, strokeWidth: f32
@@ -318,8 +347,7 @@ fn circleEdge_getColor(
   let fillAlpha = scatterplot.filled * fillColor.a * (1.0 - stroke);
   let strokeAlpha = strokeColor.a * stroke;
   let alpha = fillAlpha + strokeAlpha;
-  let color = (fillColor.rgb * fillAlpha + strokeColor.rgb * strokeAlpha) / max(alpha, 1e-6);
-  return vec4<f32>(color, alpha * smoothstep(0.0, circleEdge_blur, 1.0 - centerDistance));
+  return vec4<f32>((fillColor.rgb * fillAlpha + strokeColor.rgb * strokeAlpha) / max(alpha, 1e-6), alpha);
 }
 `
   },
@@ -344,6 +372,7 @@ fn circleEdge_getColor(
     varyings.innerUnitRadius,
     (1.0 - varyings.innerUnitRadius) * varyings.outerRadiusPixels
   );
+  circleEdge_coverage = smoothstep(0.0, circleEdge_blur, 1.0 - length(varyings.unitPosition));
 `
     },
     {
@@ -360,37 +389,53 @@ fn circleEdge_getColor(
   ]
 };
 
-/** Raises the blur of `circleEdgePlugin` to the blur of the circle. */
-const circleBlurPlugin: ShaderPlugin = {
-  name: 'circleBlur',
-  vertexInputs: {instanceCircleBlur: 'f32'},
-  injections: [
-    {
-      stage: 'vertex',
-      target: '#main-end',
-      glsl: '  circleEdge_blur = max(circleEdge_blur, instanceCircleBlur);\n'
-    }
-  ]
-};
+/**
+ * Fades the edges of a circle at the end of the fragment shader. In the WGSL of ScatterplotLayer, the
+ * highlight comes after the last hook.
+ */
+function applyCircleEdgeCoverage(source: string): string {
+  const lastChange = 'fragColor = deckgl_premultiplied_alpha(fragColor);';
+  return source.replace(lastChange, `fragColor.a *= circleEdge_coverage;\n  ${lastChange}`);
+}
 
-/** Raises the blur of `circleEdgePluginWGSL` to the blur of the circle. */
-const circleBlurPluginWGSL: ShaderPlugin = {
-  name: 'circleBlur',
-  vertexInputs: {instanceCircleBlur: 'f32'},
-  interStageVariables: {circleBlur_blur: {type: 'f32', interpolation: 'flat'}},
-  injections: [
-    {
-      stage: 'vertex',
-      target: 'DECKGL_FILTER_GL_POSITION',
-      wgsl: '  circleBlur_blur = instanceCircleBlur;\n'
-    },
-    {
-      stage: 'fragment',
-      target: '#main-start',
-      wgsl: '  circleEdge_blur = max(circleEdge_blur, circleBlur_blur);\n'
-    }
-  ]
-};
+/**
+ * Raises the blur of `circleEdgePlugin` to the blur of the circle, which `blur` reads from an attribute
+ * of `vertexInputs` or of another plugin.
+ */
+function createCircleBlurPlugins(blur: string, vertexInputs?: ShaderPlugin['vertexInputs']) {
+  const glsl: ShaderPlugin = {
+    name: 'circleBlur',
+    vertexInputs,
+    injections: [
+      {
+        stage: 'vertex',
+        target: '#main-end',
+        glsl: `  circleEdge_blur = max(circleEdge_blur, ${blur});\n`
+      }
+    ]
+  };
+  const wgsl: ShaderPlugin = {
+    name: 'circleBlur',
+    vertexInputs,
+    interStageVariables: {circleBlur_blur: {type: 'f32', interpolation: 'flat'}},
+    injections: [
+      {
+        stage: 'vertex',
+        target: 'DECKGL_FILTER_GL_POSITION',
+        wgsl: `  circleBlur_blur = ${blur};\n`
+      },
+      {
+        stage: 'fragment',
+        target: '#main-start',
+        wgsl: '  circleEdge_blur = max(circleEdge_blur, circleBlur_blur);\n'
+      }
+    ]
+  };
+  return {glsl, wgsl};
+}
+
+const CIRCLE_BLUR_PLUGINS = createCircleBlurPlugins('instanceCircleBlur', {instanceCircleBlur: 'f32'});
+const CIRCLE_ZOOM_PAINT_BLUR_PLUGINS = createCircleBlurPlugins('instanceNextCircleSize.z');
 
 /** The place of the circles of a style layer on a globe. */
 type CircleGlobeProps = {
@@ -431,8 +476,157 @@ const circleGlobePlugin: ShaderPlugin = {
   ]
 };
 
+/** What can hide the circles of a style layer on a terrain (see `createCircleTerrainPlugin`). */
+type CircleTerrainProps = {
+  /**
+   * `ground` where only the terrain can hide the circles, `objects` where objects that stand on it, such
+   * as buildings, can hide them too, and `none` without a terrain.
+   */
+  hiddenOnTerrainBy?: 'none' | 'ground' | 'objects';
+};
+
+/**
+ * The depth of a circle on a terrain. MapLibre GL JS draws the complete circle where its center is
+ * visible, and fades it where the ground is in front of the center (`calculate_visibility`). It reads
+ * the depth of the ground from a texture. This plugin needs no texture: the depth test compares each
+ * pixel of the circle with the ground, which is about horizontal around the center. So a pixel gets the
+ * nearer of two depths: that of the center, and that of the horizontal plane through the center at this
+ * pixel. With only the first, the ground hides the lower half of a circle that faces the viewer. With
+ * only the second, a slope hides a part of a circle that lies on the map.
+ *
+ * The depths are linear functions of the position on the screen on each side of the center. So the square
+ * of a circle needs a vertex at its center (see `_getModel`).
+ *
+ * @param slope - Multiplies the distance between the two depths. More than 1 is for ground with a slope.
+ * @param tolerance - The part of its distance from the camera by which the ground can be in front of a
+ * circle and not hide it. In the middle of a view, MapLibre GL JS starts to fade a circle at 0.004, and
+ * draws half of its opacity at 0.04.
+ */
+function createCircleTerrainPlugin(slope: string, tolerance: string): ShaderPlugin {
+  // The same expressions in GLSL and WGSL. All points are in clip space.
+  const centerDepth = 'center.z * position.w / center.w';
+  // The point of the plane that has the `xyw` of the vertex (Cramer's rule).
+  const planeDepth = /* glsl */ `dot(
+    position.xyw,
+    center.z * normal + east.z * cross(north.xyw, center.xyw) + north.z * cross(center.xyw, east.xyw)
+  ) / centerPlane`;
+  const depth = `centerDepth + min(0.0, ${slope} * (planeDepth - centerDepth))`;
+  // The `w` of the camera is 0 in a perspective view, and 1 in an orthographic view.
+  const nearerDepth = `depth + ${tolerance} * (camera.z - camera.w * depth)`;
+  return {
+    name: 'circleTerrain',
+    module: {
+      name: 'circleTerrain',
+      dependencies: [project],
+      vs: /* glsl */ `
+vec3 circleTerrain_offset;
+
+float circleTerrain_getDepth(vec4 position, vec4 center, vec4 east, vec4 north, vec4 camera) {
+  vec3 normal = cross(east.xyw, north.xyw);
+  // This is 0 where the camera is in the plane.
+  float centerPlane = dot(normal, center.xyw);
+  if (center.w <= 0.0 || centerPlane == 0.0) {
+    return position.z;
+  }
+  float centerDepth = ${centerDepth};
+  float planeDepth = ${planeDepth};
+  float depth = ${depth};
+  return ${nearerDepth};
+}
+`,
+      source: /* wgsl */ `
+var<private> circleTerrain_offset: vec3<f32>;
+
+fn circleTerrain_getDepth(
+  position: vec4<f32>, center: vec4<f32>, east: vec4<f32>, north: vec4<f32>, camera: vec4<f32>
+) -> f32 {
+  let normal = cross(east.xyw, north.xyw);
+  // This is 0 where the camera is in the plane.
+  let centerPlane = dot(normal, center.xyw);
+  if (center.w <= 0.0 || centerPlane == 0.0) {
+    return position.z;
+  }
+  let centerDepth = ${centerDepth};
+  let planeDepth = ${planeDepth};
+  let depth = ${depth};
+  return ${nearerDepth};
+}
+`
+    },
+    injections: [
+      {
+        // After all other changes of the size.
+        stage: 'vertex',
+        target: 'DECKGL_FILTER_SIZE',
+        order: 200,
+        glsl: '  circleTerrain_offset = size;\n',
+        wgsl: '  circleTerrain_offset = *size;\n'
+      },
+      {
+        stage: 'vertex',
+        target: '#main-end',
+        glsl: /* glsl */ `
+  // A vertex outside of the clip volume stays there: a circle can be hidden, or too near.
+  if (abs(gl_Position.z) < gl_Position.w) {
+    vec4 circlePosition = gl_Position;
+    // The directions of the horizontal plane.
+    mat3x4 axes = mat3x4(project.viewProjectionMatrix);
+    if (project.projectionMode == PROJECTION_MODE_GLOBE) {
+      axes = axes * project_get_orientation_matrix(geometry.position.xyz);
+    }
+    vec4 center = circlePosition - (scatterplot.billboard
+      ? vec4(project_pixel_size_to_clipspace(circleTerrain_offset.xy), 0.0, 0.0)
+      : axes * circleTerrain_offset);
+    vec4 camera = project_common_position_to_clipspace(vec4(project.cameraPosition, 1.0));
+    float depth = circleTerrain_getDepth(circlePosition, center, axes[0], axes[1], camera);
+    gl_Position.z = max(-circlePosition.w, depth);
+  }
+`
+      },
+      {
+        // The last change of the position: the shader of ScatterplotLayer calls this hook at its end.
+        stage: 'vertex',
+        target: 'DECKGL_FILTER_GL_POSITION',
+        order: 100,
+        wgsl: /* wgsl */ `
+  // As in the GLSL shader.
+  if ((*position).z < (*position).w) {
+    var circlePosition = *position;
+    let camera = project_common_position_to_clipspace(vec4<f32>(project.cameraPosition, 1.0));
+    var axes = mat3x4<f32>(
+      project.viewProjectionMatrix[0], project.viewProjectionMatrix[1], project.viewProjectionMatrix[2]
+    );
+    if (project.projectionMode == PROJECTION_MODE_GLOBE) {
+      axes = axes * project_get_orientation_matrix(geometry.position.xyz);
+      // project_globe_billboard_clipspace moved the circle in front of a globe without a terrain.
+      let reference = project_common_position_to_clipspace(geometry.position);
+      circlePosition.z = camera.z + (reference.z - camera.z) * circlePosition.w / reference.w;
+    }
+    if (circlePosition.z > 0.0) {
+      let offset = select(
+        axes * circleTerrain_offset,
+        vec4<f32>(project_pixel_size_to_clipspace(circleTerrain_offset.xy), 0.0, 0.0),
+        scatterplot.billboard != 0
+      );
+      let center = circlePosition - offset;
+      let depth = circleTerrain_getDepth(circlePosition, center, axes[0], axes[1], camera);
+      (*position).z = max(0.0, depth);
+    }
+  }
+`
+      }
+    ]
+  };
+}
+
+/** The plugins by what can hide the circles: with an exact depth, a building hides a circle close to it. */
+const CIRCLE_TERRAIN_PLUGINS = {
+  ground: createCircleTerrainPlugin('2.0', '0.04'),
+  objects: createCircleTerrainPlugin('1.0', '0.004')
+};
+
 /** The props that `ZoomPaintScatterplotLayer` adds to those of deck.gl's layer. */
-type CircleProps = CircleZoomPaintProps & CircleBlurProps & CircleGlobeProps;
+type CircleProps = CircleZoomPaintProps & CircleBlurProps & CircleGlobeProps & CircleTerrainProps;
 
 /** Draws circles with the edges of MapLibre GL JS, and with continuous paint when the style needs it. */
 class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleProps> {
@@ -440,42 +634,48 @@ class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleProps> {
   static defaultProps: DefaultProps<ScatterplotLayerProps & CircleProps> = {
     ...ScatterplotLayer.defaultProps,
     circleZoomPaint: {type: 'function', value: null, optional: true, ignore: false},
-    getNextCircleSize: {type: 'accessor', value: [0, 0]},
+    getNextCircleSize: {type: 'accessor', value: [0, 0, 0]},
     getNextCircleFillColor: {type: 'accessor', value: [0, 0, 0, 0]},
     getNextCircleLineColor: {type: 'accessor', value: [0, 0, 0, 0]},
     hasBlur: false,
     getBlur: {type: 'accessor', value: 0},
-    followsGlobe: false
+    followsGlobe: false,
+    hiddenOnTerrainBy: 'none'
   };
 
-  /** Adds the edge, blur, globe and paint plugins alongside all of the inherited extension shaders. */
+  /** Adds the edge, blur, globe, terrain and paint plugins alongside all of the inherited extension shaders. */
   getShaders() {
     const shaders = super.getShaders();
-    const {circleZoomPaint} = this.props;
+    const {circleZoomPaint, hiddenOnTerrainBy = 'none'} = this.props;
     // A layer that draws the columns of an application has no attribute for the blur, and draws the
     // flat square of ScatterplotLayer.
     const hasColumns = Boolean(this.state?.columns);
     const hasBlur = this.props.hasBlur && !hasColumns;
     const followsGlobe = this.props.followsGlobe && !hasColumns;
     const webgpu = this.context.device.type === 'webgpu';
-    if (webgpu && circleZoomPaint) {
-      shaders.source = applyCircleZoomPaint(shaders.source);
+    if (webgpu) {
+      shaders.source = applyCircleEdgeCoverage(shaders.source);
+      if (circleZoomPaint) shaders.source = applyCircleZoomPaint(shaders.source);
     }
+    const blurPlugins = circleZoomPaint ? CIRCLE_ZOOM_PAINT_BLUR_PLUGINS : CIRCLE_BLUR_PLUGINS;
     shaders.plugins = [
       ...(shaders.plugins || []),
       webgpu ? circleEdgePluginWGSL : circleEdgePlugin,
-      ...(hasBlur ? [webgpu ? circleBlurPluginWGSL : circleBlurPlugin] : []),
+      ...(hasBlur ? [webgpu ? blurPlugins.wgsl : blurPlugins.glsl] : []),
       ...(followsGlobe ? [circleGlobePlugin] : []),
+      ...(hiddenOnTerrainBy === 'none' ? [] : [CIRCLE_TERRAIN_PLUGINS[hiddenOnTerrainBy]]),
       ...(circleZoomPaint ? [webgpu ? circleZoomPaintPluginWGSL : circleZoomPaintPlugin] : [])
     ];
     return shaders;
   }
 
-  /** Divides the square of a circle that follows the sphere of a globe. */
+  /** Divides the square of a circle that follows the sphere of a globe, or that is on a terrain. */
   protected _getModel() {
     const model = super._getModel();
-    if (this.props.followsGlobe && !this.state.columns) {
-      (model as Model).setGeometry(createSquareGeometry(true));
+    const followsGlobe = Boolean(this.props.followsGlobe);
+    const isOnTerrain = this.props.hiddenOnTerrainBy !== 'none';
+    if ((followsGlobe || isOnTerrain) && !this.state.columns) {
+      (model as Model).setGeometry(createSquareGeometry(followsGlobe, isOnTerrain));
     }
     return model;
   }
@@ -489,11 +689,15 @@ class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleProps> {
       if (this.getAttributeManager()) this.updateState(params);
       return;
     }
-    const {circleZoomPaint, hasBlur, followsGlobe} = params.props;
-    let modelChanged = followsGlobe !== params.oldProps.followsGlobe;
+    const {circleZoomPaint, hasBlur, followsGlobe, hiddenOnTerrainBy} = params.props;
+    // With a zoom paint, a blur changes the shader and no attribute.
+    let modelChanged =
+      hasBlur !== params.oldProps.hasBlur ||
+      followsGlobe !== params.oldProps.followsGlobe ||
+      hiddenOnTerrainBy !== params.oldProps.hiddenOnTerrainBy;
     for (const [attributes, enabled] of [
       [CIRCLE_ZOOM_ATTRIBUTES, Boolean(circleZoomPaint)],
-      [CIRCLE_BLUR_ATTRIBUTES, Boolean(hasBlur)]
+      [CIRCLE_BLUR_ATTRIBUTES, Boolean(hasBlur && !circleZoomPaint)]
     ] as const) {
       const names = Object.keys(attributes);
       if (enabled !== names[0] in manager.getAttributes()) {
@@ -618,6 +822,28 @@ function getCircleZoomPaint(
       : null,
     fill: composite(fill) ? next(CIRCLE_FILL_COLOR) : null,
     line: composite(line) ? next(CIRCLE_STROKE_COLOR) : null
+  };
+}
+
+/** Joins the accessor of the next sizes and that of the blur, which share one attribute. */
+function getCircleSizeAndBlur(
+  size: StyleAccessor<[number, number]> | null,
+  blur: StyleAccessor<number> | null
+): StyleAccessor<[number, number, number]> | null {
+  if (!size && !blur) {
+    return null;
+  }
+  const {value: sizes} = size ?? {value: [0, 0] as [number, number]};
+  const {value: part} = blur ?? {value: 0};
+  if (typeof sizes !== 'function' && typeof part !== 'function') {
+    return {value: [...sizes, part]};
+  }
+  return {
+    value: row => [
+      ...(typeof sizes === 'function' ? sizes(row) : sizes),
+      typeof part === 'function' ? part(row) : part
+    ],
+    updateTrigger: `${size?.updateTrigger ?? ''}|${typeof part === 'function' ? blur?.updateTrigger : part}`
   };
 }
 
@@ -930,6 +1156,7 @@ export function createCircleSubLayer({
   featureState,
   styleProps,
   translate = null,
+  hiddenOnTerrainBy = 'none',
   depthTested,
   getParameters
 }: {
@@ -953,7 +1180,7 @@ export function createCircleSubLayer({
   depthTested: boolean;
   /** Returns the deck.gl parameters of a layer that such an object can hide, or not. */
   getParameters: (depthTested: boolean) => {depthCompare?: string};
-}) {
+} & CircleTerrainProps) {
   const expanded = getPointFeatures(features, tileFeatures);
   const points = globeBounds ? getGlobePoints(expanded, globeBounds, wrapped) : expanded;
   if (points.length === 0) {
@@ -976,6 +1203,7 @@ export function createCircleSubLayer({
   const lineWidth = accessor(CIRCLE_STROKE_WIDTH);
   const fillColor = accessor(CIRCLE_FILL_COLOR);
   const lineColor = accessor(CIRCLE_STROKE_COLOR);
+  const hasBlur = styleLayer.paint?.['circle-blur'] !== undefined;
   const blur = getStyleAccessor(
     styleLayer,
     ['circle-blur'],
@@ -983,6 +1211,7 @@ export function createCircleSubLayer({
     ([value]) => Math.max(0, Number(value ?? DEFAULT_BLUR) || 0),
     featureState
   );
+  const nextSize = zoomPaint && getCircleSizeAndBlur(zoomPaint.size, hasBlur ? blur : null);
   const alignment = getStyleAccessor(styleLayer, ['circle-pitch-alignment'], zoom, ([v]) => v);
   const pitchScale = getStyleAccessor(styleLayer, ['circle-pitch-scale'], zoom, ([v]) => v);
   const billboard = (styleProps?.billboard as boolean | undefined) ?? alignment.value !== 'map';
@@ -992,7 +1221,6 @@ export function createCircleSubLayer({
   const isMoved = Boolean(translate?.fillTranslate?.some(offset => offset !== 0));
   const parameters = getParameters(depthTested || (isOnGlobe && isMoved));
   const {depthCompare} = (styleProps?.parameters as typeof parameters | undefined) ?? parameters;
-  const hasBlur = styleLayer.paint?.['circle-blur'] !== undefined;
 
   return new ZoomPaintScatterplotLayer({
     ...baseProps,
@@ -1004,7 +1232,7 @@ export function createCircleSubLayer({
     getFillColor: fillColor.value,
     getLineColor: lineColor.value,
     circleZoomPaint: zoomPaint?.evaluate ?? null,
-    ...(zoomPaint?.size ? {getNextCircleSize: zoomPaint.size.value} : {}),
+    ...(nextSize ? {getNextCircleSize: nextSize.value} : {}),
     ...(zoomPaint?.fill ? {getNextCircleFillColor: zoomPaint.fill.value} : {}),
     ...(zoomPaint?.line ? {getNextCircleLineColor: zoomPaint.line.value} : {}),
     extensions: [
@@ -1019,12 +1247,13 @@ export function createCircleSubLayer({
         : [])
     ],
     hasBlur,
-    ...(hasBlur ? {getBlur: blur.value} : {}),
+    ...(hasBlur && !zoomPaint ? {getBlur: blur.value} : {}),
     ...translate,
     billboard,
     // The middle of a circle that follows the sphere is a little below the ground, which hides it in a
     // depth test. So a circle with this test stays flat, in front of the ground.
     followsGlobe: isOnGlobe && depthCompare === 'always',
+    hiddenOnTerrainBy,
     stroked: styleLayer.paint?.['circle-stroke-width'] !== undefined &&
       (lineWidth.value !== 0 || Boolean(zoomPaint?.widthChangesWithZoom)),
     updateTriggers: {
@@ -1032,10 +1261,10 @@ export function createCircleSubLayer({
       getLineWidth: lineWidth.updateTrigger,
       getFillColor: fillColor.updateTrigger,
       getLineColor: lineColor.updateTrigger,
-      getNextCircleSize: zoomPaint?.size?.updateTrigger,
+      getNextCircleSize: nextSize?.updateTrigger,
       getNextCircleFillColor: zoomPaint?.fill?.updateTrigger,
       getNextCircleLineColor: zoomPaint?.line?.updateTrigger,
-      getBlur: hasBlur ? blur.updateTrigger : undefined
+      getBlur: hasBlur && !zoomPaint ? blur.updateTrigger : undefined
     },
     radiusUnits: 'pixels',
     lineWidthUnits: 'pixels',

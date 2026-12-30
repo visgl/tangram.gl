@@ -3198,6 +3198,7 @@ function createStyledVectorSubLayer({
   config,
   mode,
   depthTested,
+  isAfterExtrusion,
   collisionPriorityRange,
   spriteAtlases,
   loadOptions,
@@ -3221,6 +3222,8 @@ function createStyledVectorSubLayer({
   mode: BasemapMode;
   /** Drawn after an extrusion, see `getTileParameters`. */
   depthTested?: boolean;
+  /** Whether an extrusion of the style is drawn before a circle layer, on a globe or a map. */
+  isAfterExtrusion?: boolean;
   collisionPriorityRange?: [number, number];
   spriteAtlases?: SpriteAtlas[] | null;
   loadOptions?: BasemapLoadOptions;
@@ -3289,6 +3292,7 @@ function createStyledVectorSubLayer({
       // Back-face culling hides the circles that lie on the globe past its horizon, and the shader of
       // ScatterplotLayer those that face the viewer. A terrain hides the circles behind it.
       depthTested: depthTested || (isGlobe && isOnTerrain),
+      hiddenOnTerrainBy: isOnTerrain ? (depthTested || isAfterExtrusion ? 'objects' : 'ground') : 'none',
       getParameters: isDepthTested => getTileParameters(mode, isDepthTested)
     });
   }
@@ -3391,6 +3395,7 @@ function createVectorLayerGroup({
   mode,
   sourceTilesetOwner,
   depthTestedFrom = -1,
+  circlesAfterExtrusionFrom = -1,
   labelPriorityRanges,
   styleDefinition,
   spriteAtlases,
@@ -3419,6 +3424,8 @@ function createVectorLayerGroup({
   mode: BasemapMode;
   /** The first of `styleLayers` drawn after an extrusion, if any; see `getTileParameters`. */
   depthTestedFrom?: number;
+  /** The first circle layer of `styleLayers` drawn after an extrusion, if any, on a globe or a map. */
+  circlesAfterExtrusionFrom?: number;
   labelPriorityRanges?: Map<BasemapStyleLayer, [number, number]>;
   /** The resolved style, compared by identity to regenerate tiles when the style changes. */
   styleDefinition?: ResolvedBasemapStyle;
@@ -3500,8 +3507,9 @@ function createVectorLayerGroup({
     updateTriggers: {
       renderSubLayers: [
         getStyleZoomKey(zoom, getStyleZoomLimits(styleLayers)),
-        // Changes when an extrusion in another run crosses its zoom limits.
+        // These change when an extrusion in another run crosses its zoom limits.
         depthTestedFrom,
+        circlesAfterExtrusionFrom,
         styleDefinition,
         spriteAtlases,
         fontFamily,
@@ -3730,6 +3738,7 @@ function createVectorLayerGroup({
           config,
           mode,
           depthTested,
+          isAfterExtrusion: circlesAfterExtrusionFrom >= 0 && styleLayerIndex >= circlesAfterExtrusionFrom,
           collisionPriorityRange: labelPriorityRanges?.get(styleLayer),
           spriteAtlases,
           loadOptions,
@@ -6210,20 +6219,17 @@ function getStyleLayers({
   // On a globe, flat layers drawn after an extrusion are depth-tested against the buildings. On a
   // map, layers drawn after an inserted deck.gl layer are depth-tested against it with the deck.gl
   // default bias (see `getTileParameters`).
-  const extrusionIndex =
+  const extrusionIndex = styleLayers.findIndex(
+    layer =>
+      layer.type === 'fill-extrusion' &&
+      isStyleLayerVisibleAtZoom(layer, zoom) &&
+      styleLayerProps?.get(layer)?.visible !== false
+  );
+  const afterExtrusion = new Set(extrusionIndex >= 0 ? styleLayers.slice(extrusionIndex + 1) : []);
+  const depthTested =
     mode === 'globe'
-      ? styleLayers.findIndex(
-          layer =>
-            layer.type === 'fill-extrusion' &&
-            isStyleLayerVisibleAtZoom(layer, zoom) &&
-            styleLayerProps?.get(layer)?.visible !== false
-        )
-      : -1;
-  const depthTestedFrom =
-    mode === 'globe'
-      ? extrusionIndex >= 0 ? extrusionIndex + 1 : -1
-      : insertions.length > 0 ? insertions[0].index : -1;
-  const depthTested = new Set(depthTestedFrom >= 0 ? styleLayers.slice(depthTestedFrom) : []);
+      ? afterExtrusion
+      : new Set(insertions.length > 0 ? styleLayers.slice(insertions[0].index) : []);
 
   const ownedTilesets = new Map<BasemapSource, SourceTilesetOwner>();
   const ownedDemTilesets = new Map<BasemapSource, DemTilesetOwner>();
@@ -6346,6 +6352,9 @@ function getStyleLayers({
       sourceTilesetOwner: owner,
       styleLayers: run.styleLayers,
       depthTestedFrom: run.styleLayers.findIndex(styleLayer => depthTested.has(styleLayer)),
+      circlesAfterExtrusionFrom: run.styleLayers.findIndex(
+        styleLayer => styleLayer.type === 'circle' && afterExtrusion.has(styleLayer)
+      ),
       zoom,
       config,
       loadOptions,
