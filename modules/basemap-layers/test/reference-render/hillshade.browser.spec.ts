@@ -79,6 +79,17 @@ const CASES: HillshadeCase[] = [
       'hillshade-shadow-color': ['#000000', '#331100', '#001133']
     }
   },
+  // More light sources than the four of a common style. Without the last two, the colors are different.
+  {
+    id: 'multidirectional, six lights',
+    paint: {
+      'hillshade-method': 'multidirectional',
+      'hillshade-illumination-direction': [270, 315, 0, 45, 90, 180],
+      'hillshade-illumination-altitude': [30, 45, 60, 30, 20, 20],
+      'hillshade-highlight-color': ['#ffffff', '#ffeecc', '#ccddff', '#ffffff', '#ff4020', '#ffc000'],
+      'hillshade-shadow-color': ['#000000', '#331100', '#001133', '#000000', '#0030ff', '#006040']
+    }
+  },
   {id: 'nearest resampling', paint: {resampling: 'nearest'}},
   // The same tiles, decoded with the `custom` factors of the terrarium encoding.
   {

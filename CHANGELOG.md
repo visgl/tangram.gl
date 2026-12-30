@@ -476,6 +476,8 @@ All notable changes to the Tangram layers packages are documented here.
   map, the tiles follow the globe. Before, they were flat there at low zooms.
 - Keep the characters of the absolute `url` of an `image` source. Before, `%25`
   became `%`, which can be the URL of another file.
+- Draw up to 32 light sources of a `hillshade` layer with the `multidirectional`
+  method in `BasemapLayer`. Before, only the first four were drawn.
 - Draw the images of the `raster`, `hillshade` and `color-relief` layers of a
   `BasemapLayer` on the pixel grid while a map rests, as MapLibre does. Before, a
   raster basemap was blurred at an integer zoom.

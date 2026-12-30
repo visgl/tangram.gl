@@ -262,8 +262,14 @@ const HILLSHADE_METHODS: Record<string, number> = {
   basic: 4
 };
 
-/** The most light sources the shader takes. MapLibre takes any number. */
-export const MAX_HILLSHADE_LIGHTS = 4;
+/**
+ * The most light sources the shader takes. MapLibre GL JS has no fixed limit: the shader must fit in the
+ * uniforms of the GPU.
+ */
+export const MAX_HILLSHADE_LIGHTS = 32;
+/** The uniforms have the light sources in groups of four, in the elements of a `vec4` or the columns of a `mat4`. */
+const LIGHT_GROUP_SIZE = 4;
+const LIGHT_GROUPS = MAX_HILLSHADE_LIGHTS / LIGHT_GROUP_SIZE;
 
 /** A hillshade layer's paint, evaluated and ready for the shader (but for the map's bearing). */
 export type HillshadeParameters = {
@@ -343,18 +349,60 @@ export function getHillshadeParameters(paint: Record<string, unknown>): Hillshad
   };
 }
 
+/** The uniforms of the light sources, in groups (see `LIGHT_GROUP_SIZE`). The shader does not read other groups. */
+type HillshadeLightUniforms = {
+  /** The altitudes and the azimuths, clockwise from the top of the map, in radians. */
+  altitudes: number[][];
+  azimuths: number[][];
+  /** Premultiplied RGBA in 0-1, four numbers for each light source. */
+  shadows: number[][];
+  highlights: number[][];
+  lightCount: number;
+};
+
 /** The `hillshade` shader module's uniforms. */
-export type HillshadeUniforms = {
+export type HillshadeUniforms = HillshadeLightUniforms & {
   accent: number[];
-  altitudes: number[];
-  azimuths: number[];
-  shadows: number[];
-  highlights: number[];
   latRange: [number, number];
   exaggeration: number;
   method: number;
-  lightCount: number;
 };
+
+/** The last uniforms of the light sources. All tiles of a layer have the same ones in a frame. */
+const lightUniformsCache = new WeakMap<
+  HillshadeParameters,
+  {rotation: number; uniforms: HillshadeLightUniforms}
+>();
+
+/** Splits a list into groups, and repeats its last item to fill the last group. */
+function getLightGroups<T>(list: T[]): T[][] {
+  const count = Math.ceil(list.length / LIGHT_GROUP_SIZE);
+  const padded = padList(list, count * LIGHT_GROUP_SIZE);
+  return Array.from({length: count}, (_, index) =>
+    padded.slice(index * LIGHT_GROUP_SIZE, (index + 1) * LIGHT_GROUP_SIZE)
+  );
+}
+
+/** The uniforms of the light sources, with their azimuths turned by `rotation` radians. */
+function getLightUniforms(parameters: HillshadeParameters, rotation: number): HillshadeLightUniforms {
+  const cached = lightUniformsCache.get(parameters);
+  if (cached?.rotation === rotation) {
+    return cached.uniforms;
+  }
+  const uniforms = {
+    altitudes: getLightGroups(parameters.altitudes.map(toRadians)),
+    azimuths: getLightGroups(parameters.directions.map(direction => toRadians(direction) + rotation)),
+    shadows: getLightGroups(parameters.shadows).map(colors => colors.flat()),
+    highlights: getLightGroups(parameters.highlights).map(colors => colors.flat()),
+    lightCount: parameters.highlights.length
+  };
+  lightUniformsCache.set(parameters, {rotation, uniforms});
+  return uniforms;
+}
+
+function toRadians(degrees: number): number {
+  return (degrees * Math.PI) / 180;
+}
 
 /**
  * The shader uniforms of a tile: its parameters, at the map's `bearing` (degrees) for a light
@@ -365,24 +413,15 @@ export function getHillshadeUniforms(
   bearing: number,
   latRange: [number, number]
 ): HillshadeUniforms {
-  const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
   // MapLibre wraps its bearing to [-180, 180].
   const wrappedBearing = ((((bearing + 180) % 360) + 360) % 360) - 180;
   const rotation = parameters.viewportAnchored ? toRadians(wrappedBearing) : 0;
-  const lightCount = parameters.highlights.length;
-  const toVec4 = (values: number[]) => padList(values, 4).slice(0, 4);
-  // Columns of a mat4: one color per light.
-  const toMat4 = (colors: number[][]) => padList(colors, 4).slice(0, 4).flat();
   return {
+    ...getLightUniforms(parameters, rotation),
     accent: parameters.accent,
-    altitudes: toVec4(parameters.altitudes.map(toRadians)),
-    azimuths: toVec4(parameters.directions.map(direction => toRadians(direction) + rotation)),
-    shadows: toMat4(parameters.shadows),
-    highlights: toMat4(parameters.highlights),
     latRange,
     exaggeration: parameters.exaggeration,
-    method: parameters.method,
-    lightCount
+    method: parameters.method
   };
 }
 
@@ -391,17 +430,17 @@ const hillshadeModule = {
   fs: /* glsl */ `\
 layout(std140) uniform hillshadeUniforms {
   vec4 accent;
-  vec4 altitudes;
-  vec4 azimuths;
-  mat4 shadows;
-  mat4 highlights;
+  vec4 altitudes[${LIGHT_GROUPS}];
+  vec4 azimuths[${LIGHT_GROUPS}];
+  mat4 shadows[${LIGHT_GROUPS}];
+  mat4 highlights[${LIGHT_GROUPS}];
   vec2 latRange;
   float exaggeration;
   float method;
   float lightCount;
 } hillshade;
 
-// MapLibre GL JS's hillshade fragment shader, for up to four light sources.
+// MapLibre GL JS's hillshade fragment shader, for up to ${MAX_HILLSHADE_LIGHTS} light sources.
 const float HILLSHADE_PI = 3.141592653589793;
 
 float hillshade_getAspect(vec2 deriv) {
@@ -411,16 +450,16 @@ float hillshade_getAspect(vec2 deriv) {
 vec4 hillshade_igor(vec2 deriv) {
   deriv = deriv * hillshade.exaggeration * 2.0;
   float aspect = hillshade_getAspect(deriv);
-  float azimuth = hillshade.azimuths[0] + HILLSHADE_PI;
+  float azimuth = hillshade.azimuths[0][0] + HILLSHADE_PI;
   float slopeStrength = atan(length(deriv)) * 2.0 / HILLSHADE_PI;
   float aspectStrength = 1.0 - abs(mod((aspect + azimuth) / HILLSHADE_PI + 0.5, 2.0) - 1.0);
   float shadowStrength = slopeStrength * aspectStrength;
   float highlightStrength = slopeStrength * (1.0 - aspectStrength);
-  return hillshade.shadows[0] * shadowStrength + hillshade.highlights[0] * highlightStrength;
+  return hillshade.shadows[0][0] * shadowStrength + hillshade.highlights[0][0] * highlightStrength;
 }
 
 vec4 hillshade_standard(vec2 deriv) {
-  float azimuth = hillshade.azimuths[0] + HILLSHADE_PI;
+  float azimuth = hillshade.azimuths[0][0] + HILLSHADE_PI;
   float slope = atan(0.625 * length(deriv));
   float aspect = hillshade_getAspect(deriv);
   float intensity = hillshade.exaggeration;
@@ -432,60 +471,60 @@ vec4 hillshade_standard(vec2 deriv) {
   float accent = cos(scaledSlope);
   vec4 accentColor = (1.0 - accent) * hillshade.accent * clamp(intensity * 2.0, 0.0, 1.0);
   float shade = abs(mod((aspect + azimuth) / HILLSHADE_PI + 0.5, 2.0) - 1.0);
-  vec4 shadeColor = mix(hillshade.shadows[0], hillshade.highlights[0], shade) *
+  vec4 shadeColor = mix(hillshade.shadows[0][0], hillshade.highlights[0][0], shade) *
     sin(scaledSlope) * clamp(intensity * 2.0, 0.0, 1.0);
   return accentColor * (1.0 - shadeColor.a) + shadeColor;
 }
 
 vec4 hillshade_basic(vec2 deriv) {
   deriv = deriv * hillshade.exaggeration * 2.0;
-  float azimuth = hillshade.azimuths[0] + HILLSHADE_PI;
+  float azimuth = hillshade.azimuths[0][0] + HILLSHADE_PI;
   float cosAz = cos(azimuth);
   float sinAz = sin(azimuth);
-  float cosAlt = cos(hillshade.altitudes[0]);
-  float sinAlt = sin(hillshade.altitudes[0]);
+  float cosAlt = cos(hillshade.altitudes[0][0]);
+  float sinAlt = sin(hillshade.altitudes[0][0]);
   float cang = (sinAlt - (deriv.y * cosAz * cosAlt - deriv.x * sinAz * cosAlt)) /
     sqrt(1.0 + dot(deriv, deriv));
   float shade = clamp(cang, 0.0, 1.0);
   return shade > 0.5
-    ? hillshade.highlights[0] * (2.0 * shade - 1.0)
-    : hillshade.shadows[0] * (1.0 - 2.0 * shade);
+    ? hillshade.highlights[0][0] * (2.0 * shade - 1.0)
+    : hillshade.shadows[0][0] * (1.0 - 2.0 * shade);
 }
 
 vec4 hillshade_multidirectional(vec2 deriv) {
   deriv = deriv * hillshade.exaggeration * 2.0;
   vec4 color = vec4(0.0);
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < ${MAX_HILLSHADE_LIGHTS}; i++) {
     if (float(i) >= hillshade.lightCount) {
       break;
     }
-    float cosAlt = cos(hillshade.altitudes[i]);
-    float sinAlt = sin(hillshade.altitudes[i]);
-    float cosAz = -cos(hillshade.azimuths[i]);
-    float sinAz = -sin(hillshade.azimuths[i]);
+    float cosAlt = cos(hillshade.altitudes[i / ${LIGHT_GROUP_SIZE}][i % ${LIGHT_GROUP_SIZE}]);
+    float sinAlt = sin(hillshade.altitudes[i / ${LIGHT_GROUP_SIZE}][i % ${LIGHT_GROUP_SIZE}]);
+    float cosAz = -cos(hillshade.azimuths[i / ${LIGHT_GROUP_SIZE}][i % ${LIGHT_GROUP_SIZE}]);
+    float sinAz = -sin(hillshade.azimuths[i / ${LIGHT_GROUP_SIZE}][i % ${LIGHT_GROUP_SIZE}]);
     float cang = (sinAlt - (deriv.y * cosAz * cosAlt - deriv.x * sinAz * cosAlt)) /
       sqrt(1.0 + dot(deriv, deriv));
     float shade = clamp(cang, 0.0, 1.0);
     color += (shade > 0.5
-      ? hillshade.highlights[i] * (2.0 * shade - 1.0)
-      : hillshade.shadows[i] * (1.0 - 2.0 * shade)) / hillshade.lightCount;
+      ? hillshade.highlights[i / ${LIGHT_GROUP_SIZE}][i % ${LIGHT_GROUP_SIZE}] * (2.0 * shade - 1.0)
+      : hillshade.shadows[i / ${LIGHT_GROUP_SIZE}][i % ${LIGHT_GROUP_SIZE}] * (1.0 - 2.0 * shade)) / hillshade.lightCount;
   }
   return color;
 }
 
 vec4 hillshade_combined(vec2 deriv) {
   deriv = deriv * hillshade.exaggeration * 2.0;
-  float azimuth = hillshade.azimuths[0] + HILLSHADE_PI;
+  float azimuth = hillshade.azimuths[0][0] + HILLSHADE_PI;
   float cosAz = cos(azimuth);
   float sinAz = sin(azimuth);
-  float cosAlt = cos(hillshade.altitudes[0]);
-  float sinAlt = sin(hillshade.altitudes[0]);
+  float cosAlt = cos(hillshade.altitudes[0][0]);
+  float sinAlt = sin(hillshade.altitudes[0][0]);
   float cang = acos((sinAlt - (deriv.y * cosAz * cosAlt - deriv.x * sinAz * cosAlt)) /
     sqrt(1.0 + dot(deriv, deriv)));
   cang = clamp(cang, 0.0, HILLSHADE_PI / 2.0);
   float shade = cang * atan(length(deriv)) * 4.0 / HILLSHADE_PI / HILLSHADE_PI;
   float highlight = (HILLSHADE_PI / 2.0 - cang) * atan(length(deriv)) * 4.0 / HILLSHADE_PI / HILLSHADE_PI;
-  return hillshade.shadows[0] * shade + hillshade.highlights[0] * highlight;
+  return hillshade.shadows[0][0] * shade + hillshade.highlights[0][0] * highlight;
 }
 
 // The premultiplied color of a pixel of the slope texture, at \`uv\` in the tile.
@@ -516,10 +555,10 @@ vec4 hillshade_getColor(sampler2D slopes, vec2 uv) {
   source: /* wgsl */ `\
 struct HillshadeUniforms {
   accent: vec4<f32>,
-  altitudes: vec4<f32>,
-  azimuths: vec4<f32>,
-  shadows: mat4x4<f32>,
-  highlights: mat4x4<f32>,
+  altitudes: array<vec4<f32>, ${LIGHT_GROUPS}>,
+  azimuths: array<vec4<f32>, ${LIGHT_GROUPS}>,
+  shadows: array<mat4x4<f32>, ${LIGHT_GROUPS}>,
+  highlights: array<mat4x4<f32>, ${LIGHT_GROUPS}>,
   latRange: vec2<f32>,
   exaggeration: f32,
   method: f32,
@@ -546,16 +585,16 @@ fn hillshade_getAspect(deriv: vec2<f32>) -> f32 {
 fn hillshade_igor(derivIn: vec2<f32>) -> vec4<f32> {
   let deriv = derivIn * hillshade.exaggeration * 2.0;
   let aspect = hillshade_getAspect(deriv);
-  let azimuth = hillshade.azimuths[0] + HILLSHADE_PI;
+  let azimuth = hillshade.azimuths[0][0] + HILLSHADE_PI;
   let slopeStrength = atan(length(deriv)) * 2.0 / HILLSHADE_PI;
   let aspectStrength = 1.0 - abs(hillshade_mod((aspect + azimuth) / HILLSHADE_PI + 0.5, 2.0) - 1.0);
   let shadowStrength = slopeStrength * aspectStrength;
   let highlightStrength = slopeStrength * (1.0 - aspectStrength);
-  return hillshade.shadows[0] * shadowStrength + hillshade.highlights[0] * highlightStrength;
+  return hillshade.shadows[0][0] * shadowStrength + hillshade.highlights[0][0] * highlightStrength;
 }
 
 fn hillshade_standard(deriv: vec2<f32>) -> vec4<f32> {
-  let azimuth = hillshade.azimuths[0] + HILLSHADE_PI;
+  let azimuth = hillshade.azimuths[0][0] + HILLSHADE_PI;
   let slope = atan(0.625 * length(deriv));
   let aspect = hillshade_getAspect(deriv);
   let intensity = hillshade.exaggeration;
@@ -568,44 +607,44 @@ fn hillshade_standard(deriv: vec2<f32>) -> vec4<f32> {
   let accent = cos(scaledSlope);
   let accentColor = (1.0 - accent) * hillshade.accent * clamp(intensity * 2.0, 0.0, 1.0);
   let shade = abs(hillshade_mod((aspect + azimuth) / HILLSHADE_PI + 0.5, 2.0) - 1.0);
-  let shadeColor = mix(hillshade.shadows[0], hillshade.highlights[0], shade) *
+  let shadeColor = mix(hillshade.shadows[0][0], hillshade.highlights[0][0], shade) *
     sin(scaledSlope) * clamp(intensity * 2.0, 0.0, 1.0);
   return accentColor * (1.0 - shadeColor.a) + shadeColor;
 }
 
 fn hillshade_basic(derivIn: vec2<f32>) -> vec4<f32> {
   let deriv = derivIn * hillshade.exaggeration * 2.0;
-  let azimuth = hillshade.azimuths[0] + HILLSHADE_PI;
+  let azimuth = hillshade.azimuths[0][0] + HILLSHADE_PI;
   let cosAz = cos(azimuth);
   let sinAz = sin(azimuth);
-  let cosAlt = cos(hillshade.altitudes[0]);
-  let sinAlt = sin(hillshade.altitudes[0]);
+  let cosAlt = cos(hillshade.altitudes[0][0]);
+  let sinAlt = sin(hillshade.altitudes[0][0]);
   let cang = (sinAlt - (deriv.y * cosAz * cosAlt - deriv.x * sinAz * cosAlt)) /
     sqrt(1.0 + dot(deriv, deriv));
   let shade = clamp(cang, 0.0, 1.0);
   if (shade > 0.5) {
-    return hillshade.highlights[0] * (2.0 * shade - 1.0);
+    return hillshade.highlights[0][0] * (2.0 * shade - 1.0);
   }
-  return hillshade.shadows[0] * (1.0 - 2.0 * shade);
+  return hillshade.shadows[0][0] * (1.0 - 2.0 * shade);
 }
 
 fn hillshade_multidirectional(derivIn: vec2<f32>) -> vec4<f32> {
   let deriv = derivIn * hillshade.exaggeration * 2.0;
   var color = vec4<f32>(0.0);
-  for (var i = 0; i < 4; i++) {
+  for (var i = 0; i < ${MAX_HILLSHADE_LIGHTS}; i++) {
     if (f32(i) >= hillshade.lightCount) {
       break;
     }
-    let cosAlt = cos(hillshade.altitudes[i]);
-    let sinAlt = sin(hillshade.altitudes[i]);
-    let cosAz = -cos(hillshade.azimuths[i]);
-    let sinAz = -sin(hillshade.azimuths[i]);
+    let cosAlt = cos(hillshade.altitudes[i / ${LIGHT_GROUP_SIZE}][i % ${LIGHT_GROUP_SIZE}]);
+    let sinAlt = sin(hillshade.altitudes[i / ${LIGHT_GROUP_SIZE}][i % ${LIGHT_GROUP_SIZE}]);
+    let cosAz = -cos(hillshade.azimuths[i / ${LIGHT_GROUP_SIZE}][i % ${LIGHT_GROUP_SIZE}]);
+    let sinAz = -sin(hillshade.azimuths[i / ${LIGHT_GROUP_SIZE}][i % ${LIGHT_GROUP_SIZE}]);
     let cang = (sinAlt - (deriv.y * cosAz * cosAlt - deriv.x * sinAz * cosAlt)) /
       sqrt(1.0 + dot(deriv, deriv));
     let shade = clamp(cang, 0.0, 1.0);
-    var lightColor = hillshade.shadows[i] * (1.0 - 2.0 * shade);
+    var lightColor = hillshade.shadows[i / ${LIGHT_GROUP_SIZE}][i % ${LIGHT_GROUP_SIZE}] * (1.0 - 2.0 * shade);
     if (shade > 0.5) {
-      lightColor = hillshade.highlights[i] * (2.0 * shade - 1.0);
+      lightColor = hillshade.highlights[i / ${LIGHT_GROUP_SIZE}][i % ${LIGHT_GROUP_SIZE}] * (2.0 * shade - 1.0);
     }
     color += lightColor / hillshade.lightCount;
   }
@@ -614,11 +653,11 @@ fn hillshade_multidirectional(derivIn: vec2<f32>) -> vec4<f32> {
 
 fn hillshade_combined(derivIn: vec2<f32>) -> vec4<f32> {
   let deriv = derivIn * hillshade.exaggeration * 2.0;
-  let azimuth = hillshade.azimuths[0] + HILLSHADE_PI;
+  let azimuth = hillshade.azimuths[0][0] + HILLSHADE_PI;
   let cosAz = cos(azimuth);
   let sinAz = sin(azimuth);
-  let cosAlt = cos(hillshade.altitudes[0]);
-  let sinAlt = sin(hillshade.altitudes[0]);
+  let cosAlt = cos(hillshade.altitudes[0][0]);
+  let sinAlt = sin(hillshade.altitudes[0][0]);
   let cang = clamp(
     acos((sinAlt - (deriv.y * cosAz * cosAlt - deriv.x * sinAz * cosAlt)) /
       sqrt(1.0 + dot(deriv, deriv))),
@@ -627,7 +666,7 @@ fn hillshade_combined(derivIn: vec2<f32>) -> vec4<f32> {
   );
   let shade = cang * atan(length(deriv)) * 4.0 / HILLSHADE_PI / HILLSHADE_PI;
   let highlight = (HILLSHADE_PI / 2.0 - cang) * atan(length(deriv)) * 4.0 / HILLSHADE_PI / HILLSHADE_PI;
-  return hillshade.shadows[0] * shade + hillshade.highlights[0] * highlight;
+  return hillshade.shadows[0][0] * shade + hillshade.highlights[0][0] * highlight;
 }
 
 // The premultiplied color of a pixel of the slope texture, at \`uv\` in the tile. The slopes are
@@ -656,10 +695,10 @@ fn hillshade_getColor(slopes: texture_2d<f32>, slopesSampler: sampler, uv: vec2<
 `,
   uniformTypes: {
     accent: 'vec4<f32>',
-    altitudes: 'vec4<f32>',
-    azimuths: 'vec4<f32>',
-    shadows: 'mat4x4<f32>',
-    highlights: 'mat4x4<f32>',
+    altitudes: ['vec4<f32>', LIGHT_GROUPS],
+    azimuths: ['vec4<f32>', LIGHT_GROUPS],
+    shadows: ['mat4x4<f32>', LIGHT_GROUPS],
+    highlights: ['mat4x4<f32>', LIGHT_GROUPS],
     latRange: 'vec2<f32>',
     exaggeration: 'f32',
     method: 'f32',

@@ -285,13 +285,13 @@ describe('hillshade paint', () => {
       'hillshade-illumination-anchor': 'map'
     });
     const rad = (degrees: number) => (degrees * Math.PI) / 180;
-    expect(getHillshadeUniforms(viewport, 30, [1, 0]).azimuths[0]).toBeCloseTo(rad(120));
+    expect(getHillshadeUniforms(viewport, 30, [1, 0]).azimuths[0][0]).toBeCloseTo(rad(120));
     // MapLibre wraps the bearing to [-180, 180].
-    expect(getHillshadeUniforms(viewport, 270, [1, 0]).azimuths[0]).toBeCloseTo(rad(0));
-    expect(getHillshadeUniforms(map, 30, [1, 0]).azimuths[0]).toBeCloseTo(rad(90));
+    expect(getHillshadeUniforms(viewport, 270, [1, 0]).azimuths[0][0]).toBeCloseTo(rad(0));
+    expect(getHillshadeUniforms(map, 30, [1, 0]).azimuths[0][0]).toBeCloseTo(rad(90));
   });
 
-  test('uniforms hold up to four lights, colors as matrix columns', () => {
+  test('the uniforms hold only the groups with lights of the style', () => {
     const parameters = evaluate({
       'hillshade-method': 'multidirectional',
       'hillshade-highlight-color': ['#ff0000', '#00ff00'],
@@ -299,11 +299,35 @@ describe('hillshade paint', () => {
     });
     const uniforms = getHillshadeUniforms(parameters, 0, [47, 46]);
     expect(uniforms.lightCount).toBe(2);
-    expect(uniforms.highlights.slice(0, 8)).toEqual([1, 0, 0, 1, 0, 1, 0, 1]);
-    expect(uniforms.altitudes.map(value => Math.round((value * 180) / Math.PI))).toEqual([
-      10, 20, 20, 20
-    ]);
+    // One group of four.
+    expect(uniforms.highlights).toEqual([[1, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]]);
+    const altitudes = uniforms.altitudes.flat().map(altitude => Math.round((altitude * 180) / Math.PI));
+    expect(altitudes).toEqual([10, 20, 20, 20]);
     expect(uniforms.latRange).toEqual([47, 46]);
+  });
+
+  test('the tiles of a frame share the uniforms of the lights, and a turned map gets new ones', () => {
+    const parameters = evaluate({'hillshade-illumination-direction': 90});
+    const {azimuths} = getHillshadeUniforms(parameters, 10, [47, 46]);
+    expect(getHillshadeUniforms(parameters, 10, [46, 45]).azimuths).toBe(azimuths);
+    const turned = getHillshadeUniforms(parameters, 30, [47, 46]).azimuths;
+    expect(turned[0][0] - azimuths[0][0]).toBeCloseTo((20 * Math.PI) / 180);
+  });
+
+  test.each([
+    [6, 6],
+    [32, 32],
+    [33, 32]
+  ])('%i highlight colors give %i lights', (colorCount, lightCount) => {
+    const parameters = evaluate({
+      'hillshade-method': 'multidirectional',
+      'hillshade-highlight-color': Array(colorCount).fill('#ffffff')
+    });
+    const uniforms = getHillshadeUniforms(parameters, 0, [47, 46]);
+    expect(uniforms.lightCount).toBe(lightCount);
+    for (const name of ['altitudes', 'azimuths', 'shadows', 'highlights'] as const) {
+      expect(uniforms[name]).toHaveLength(Math.ceil(lightCount / 4));
+    }
   });
 });
 
