@@ -3,10 +3,12 @@
 // Copyright (c) vis.gl contributors
 
 import type {
+  Effect,
   FilterContext,
   Layer,
   LayerExtension,
   LayersList,
+  PreRenderOptions,
   UpdateParameters,
   Viewport
 } from '@deck.gl/core';
@@ -722,3 +724,38 @@ export function addTerrainExtension(layer: Layer): Layer {
     ? layer
     : layer.clone({extensions: [...extensions, TERRAIN_EXTENSION]});
 }
+
+/**
+ * Draws the layers that lost their `TerrainExtension` as on a flat map. deck.gl keeps the way that a
+ * layer draws on a terrain in the state of the layer, and does not tell an extension that a layer
+ * loses it. With this state, a layer stays at the height of the last terrain, or does not draw. Each
+ * frame looks for it, because a layer can lose its extension later than the map: a tile keeps its
+ * sublayers while it is hidden, or while it loads new data.
+ */
+class LostTerrainEffect implements Effect {
+  id = 'basemap-lost-terrain';
+  props = null;
+  useInPicking = true;
+  /** Before deck.gl's `TerrainEffect`, which reads the state. */
+  order = -1;
+
+  setup(): void {}
+
+  cleanup(): void {}
+
+  preRender({layers}: PreRenderOptions): void {
+    for (const layer of layers) {
+      const state = layer.state as {terrainDrawMode?: string} | undefined;
+      // A pick that waits for the GPU can have an old instance, with the state of the current one.
+      const {extensions} = (layer.getCurrentLayer() ?? layer).props;
+      if (state?.terrainDrawMode && !hasTerrainExtension(extensions)) {
+        delete state.terrainDrawMode;
+        // The effects of the application ran before this one, and can have drawn a shadow.
+        layer.setNeedsRedraw();
+      }
+    }
+  }
+}
+
+/** The effect of each deck that has a basemap on a terrain. */
+export const LOST_TERRAIN_EFFECT: Effect = new LostTerrainEffect();
