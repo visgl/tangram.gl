@@ -65,6 +65,14 @@ describe('layOutStyledText', () => {
     }
   });
 
+  test.each(['A \n B', 'A\n\n B'])('ends a line of %j at CR and LF too, also without wrapping', text => {
+    const getLines = (label: string, maxWidth: number | null) =>
+      layOutStyledText(label, maxWidth, measure).graphemes.join('');
+    for (const maxWidth of [null, 10]) {
+      expect(getLines(text.replaceAll('\n', '\r\n'), maxWidth)).toBe(getLines(text, maxWidth));
+    }
+  });
+
   test('tells the source of each grapheme, also of reordered text and past the first plane', () => {
     expect(layOutStyledText('ab cd', 1, measure)).toEqual({
       graphemes: ['a', 'b', '\n', 'c', 'd'],
