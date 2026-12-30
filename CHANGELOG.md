@@ -96,6 +96,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Give the point on the `terrain` of `BasemapLayer` for each pick. Before, the
   point was at sea level in a copy of a repeated world. It was on the far slope of
   a mountain above the horizon. At high latitudes, it was some pixels away.
+- End a line of a `BasemapLayer` label after each ideographic character where
+  MapLibre GL JS can end it. Before, a line did not end after the Japanese
+  symbols in squares and circles, such as 🈁 and 🉐.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.

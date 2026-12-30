@@ -65,7 +65,8 @@ function isWhitespace(codePoint: number): boolean {
 
 /** Tests the blocks and scripts where MapLibre permits ideographic line breaks. */
 function canBreakIdeographicCharacter(codePoint: number): boolean {
-  if (codePoint < 0x2e80) return false;
+  // Before the CJK radicals, only two tone marks of Bopomofo.
+  if (codePoint < 0x2e80) return codePoint === 0x2ea || codePoint === 0x2eb;
   if (
     (codePoint >= 0xfe30 && codePoint <= 0xfe4f) ||
     (codePoint >= 0x3300 && codePoint <= 0x33ff) ||
@@ -74,7 +75,8 @@ function canBreakIdeographicCharacter(codePoint: number): boolean {
     (codePoint >= 0x3200 && codePoint <= 0x32ff) ||
     (codePoint >= 0xff00 && codePoint <= 0xffef) ||
     (codePoint >= 0x2ff0 && codePoint <= 0x2fff) ||
-    (codePoint >= 0xfe10 && codePoint <= 0xfe1f)
+    (codePoint >= 0xfe10 && codePoint <= 0xfe1f) ||
+    (codePoint >= 0x1f200 && codePoint <= 0x1f2ff)
   )
     return true;
   return IDEOGRAPHIC_BREAKING_REGEXP.test(String.fromCodePoint(codePoint));
