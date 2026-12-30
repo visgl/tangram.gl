@@ -56,11 +56,12 @@ function getFogStyle(sky: Record<string, unknown>): any {
     sources: {
       dem: {
         type: 'raster-dem',
-        // One tile for the complete world.
+        // One image for all tiles. The low `maxzoom` keeps the count of terrain tiles small: with
+        // software rendering, a view of 42 tiles needs more than one minute.
         tiles: [`${location.origin}/${FIXTURE_ROOT}/terrain/sea-level.png`],
         encoding: 'terrarium',
         tileSize: 256,
-        maxzoom: 11
+        maxzoom: 1
       }
     },
     terrain: {source: 'dem'},
