@@ -947,6 +947,33 @@ describe('MVTLabelLayer placement symbols', () => {
     expect(layer.getRows().map(accessor)).toEqual([10, 11]);
   });
 
+  test('rows that change places in the source take other slots, in the same draw order', () => {
+    const layer = labelLayer(
+      {'text-field': ['get', 'name'], 'symbol-sort-key': ['get', 'key'], 'text-allow-overlap': true},
+      [
+        {properties: {name: 'a', key: 1}, x: 0},
+        {properties: {name: 'b', key: 2}, x: 100}
+      ],
+      {labelPlacement: new LabelPlacement()}
+    );
+    layer.updatePlacement();
+    const base = layer.state.placementSlotBase;
+    const getTrigger = () => layer.getLabelUpdateTriggers().getPlacementSlot;
+    const [a, b] = layer.state.labelData;
+    const rows = layer.getRows();
+    const trigger = getTrigger();
+    expect([a, b].map(layer.getPlacementSlotAccessor())).toEqual([base + 1, base]);
+    layer.updatePlacement();
+    expect(getTrigger()).toBe(trigger);
+
+    layer.state.labelData = [b, a];
+    layer.updatePlacement();
+    // The draw order is the same, so the sublayers keep their data. The trigger gives them the slots.
+    expect(layer.getRows()).toBe(rows);
+    expect([a, b].map(layer.getPlacementSlotAccessor())).toEqual([base, base + 1]);
+    expect(getTrigger()).not.toBe(trigger);
+  });
+
   test('the text box: the label at its size, placed by text-anchor and text-offset, padded', () => {
     // Without a canvas every character is half an em: 'abcd' is 2 ems wide, one line 1.2 ems high.
     const box = (layout: Record<string, unknown>) => {

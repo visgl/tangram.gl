@@ -46,6 +46,7 @@ import {
   resolveSpriteIcon,
   warnMissingIcon
 } from './sprite';
+import {getScreenHeights, getSymbolOrder, type SymbolOrder} from './symbol-order';
 import {
   fitIconToText,
   getFittedIconCollisionBox,
@@ -665,6 +666,17 @@ type PlacementGeometry = {
 /** MapLibre GL JS's `perspectiveRatioCutoff`: symbols drawn smaller than this are not placed. */
 const PERSPECTIVE_CUTOFF = 0.6;
 
+/** The index of the feature of each row of `labelData`, in which the rows of a feature adjoin. */
+function getFeatureRanks(labelData: readonly LabelRow[]): Uint32Array {
+  const ranks = new Uint32Array(labelData.length);
+  for (let i = 1; i < labelData.length; i++) {
+    const feature = (labelData[i] as any).__source?.object;
+    const isSame = feature && feature === (labelData[i - 1] as any).__source?.object;
+    ranks[i] = ranks[i - 1] + (isSame ? 0 : 1);
+  }
+  return ranks;
+}
+
 /** A tile's place in MapLibre's placement order: deeper tiles first, then by x, then y. */
 function compareTiles(a: any, b: any): number {
   const ia = a?.index;
@@ -784,7 +796,7 @@ type MVTLabelLayerState = {
   sharedPlacementKey?: object | null;
   /** The shared placement of `sharedPlacementKey`. */
   sharedPlacement?: LabelPlacement | null;
-  /** The first of this layer's placement slots, one per row in `getRows` order. */
+  /** The first of this layer's placement slots (see `getPlacementSlotAccessor`). */
   placementSlotBase?: number;
   /** Changes with every update, so a placement made before it is made again. */
   placementRevision?: number;
@@ -803,12 +815,21 @@ type MVTLabelLayerState = {
   /** The data of each fitted icon layer, by its id (see `getFittedIconPieces`). */
   fittedIconPieces?: Map<string, {key: unknown[]; pieces: FittedIconPiece[]}>;
   placementCommons?: {kind: string; positions: WeakMap<LabelRow, number[]>};
-  /** The slot accessor of `getRows` from `placementSlotBase` (see `getPlacementSlotAccessor`). */
+  /** The slot accessor of the rows of `labelData`, here `rows`, from `placementSlotBase`. */
   placementSlots?: {rows: LabelRow[]; base: number; accessor: (row: LabelRow) => number};
   /** Flattened label rows generated from the current tile data. */
   labelData?: LabelRow[];
-  /** `labelData` in reverse, the order every text and icon sublayer holds it in (see `getRows`). */
-  textRows?: {source: LabelRow[]; rows: LabelRow[]};
+  /** `labelData` in draw order, the order every text and icon sublayer holds it in (see `getRows`). */
+  textRows?: {
+    source: LabelRow[];
+    /** The values the order depends on (see `getDrawOrder`). */
+    key: unknown[];
+    rows: LabelRow[];
+    /** The index in `rows` of each row of `labelData`. */
+    indices: Uint32Array;
+  };
+  /** The bearing step the rows are ordered for, of a layer ordered by height on the screen. */
+  orderBearing?: number;
   /** The non-data inputs `labelData` was computed with; a change recomputes it. */
   anchorKey?: string;
   /** The text and font `labelData`'s glyphs were loaded for (see `getGlyphKey`). */
@@ -834,7 +855,7 @@ type MVTLabelLayerState = {
   lineGlyphs?: Map<string, WeakMap<LabelRow, {key: string; placements: RowGlyphPlacements | null}>>;
   /** The halos of the label rows. */
   halos?: LabelHalos;
-  /** The `labelData`, style inputs and font atlas `halos` was computed with. */
+  /** The rows in draw order, style inputs and font atlas `halos` was computed with. */
   haloKey?: [LabelRow[] | undefined, string];
   /**
    * Label text for the current text update trigger and label rows, per feature, and the wrap
@@ -850,6 +871,8 @@ type MVTLabelLayerState = {
     sections: WeakMap<FeatureLike, TextSections>;
     /** Per label row, whether it has text (see `getRowsWithText`). */
     rowsWithText?: boolean[];
+    /** The rows, in draw order, of `rowsWithText`. */
+    rowsWithTextSource?: LabelRow[];
   };
   /** The sprite textures of the icon layers, shared with other label layers. */
   iconTextures?: SharedTextureSet;
@@ -1786,7 +1809,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     };
   }
 
-  /** Combine tile columns in draw order. Keep placement slots dynamic. */
+  /** Combine tile columns in draw order (see `getRows`). Keep placement slots dynamic. */
   private getIconData(
     atlas: SpriteAtlas,
     trigger: string,
@@ -1798,6 +1821,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (iconData?.rows === rows && iconData.trigger === trigger && iconData.atlas === atlas) {
       return iconData.data;
     }
+    // The columns of the tiles are in the reverse of `labelData`.
+    const isReversed = this.getSymbolOrder() === 'none';
+    const reversed = isReversed ? rows : [...this.state.labelData!].reverse();
     const blocks: {block: LabelBlock; source: LabelRow[]}[] = [];
     let length = 0;
     for (let i = rowTiles.length - 1; i >= 0; i--) {
@@ -1848,7 +1874,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         // and anchors at a tile edge keep their own offsets and picking slots.
         const columns = block.columns;
         for (let i = 0; i < count; i++) {
-          if (source[count - i - 1] !== rows[start]) continue;
+          if (source[count - i - 1] !== reversed[start]) continue;
           sizes[start] = columns.sizes[i];
           angles[start] = columns.angles[i];
           offsets[2 * start] = columns.offsets[2 * i];
@@ -1863,11 +1889,22 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       start += count;
     }
     if (start !== length) return rows;
+    const drawIndices = isReversed ? null : this.getDrawIndices();
+    const toDrawOrder = (values: Float32Array, size: number) => {
+      if (!drawIndices) return values;
+      const sorted = new Float32Array(values.length);
+      for (let i = 0; i < length; i++) {
+        for (let k = 0; k < size; k++) {
+          sorted[drawIndices[length - 1 - i] * size + k] = values[i * size + k];
+        }
+      }
+      return sorted;
+    };
     const data = Object.assign(rows.slice(), {
       attributes: {
-        getSize: {value: sizes, size: 1},
-        getAngle: {value: angles, size: 1},
-        getPixelOffset: {value: offsets, size: 2}
+        getSize: {value: toDrawOrder(sizes, 1), size: 1},
+        getAngle: {value: toDrawOrder(angles, 1), size: 1},
+        getPixelOffset: {value: toDrawOrder(offsets, 2), size: 2}
       }
     });
     this.state.iconData = {rows, trigger, atlas, data};
@@ -1966,7 +2003,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         const iconTriggers = this.getIconUpdateTriggers();
         const updateTriggers = {
           ...iconTriggers,
-          getPlacementSlot: this.state.placementSlotBase,
+          getPlacementSlot: this.getLabelUpdateTriggers().getPlacementSlot,
           // The sprite list decides which rows `icon-image` resolves into this sprite, and which
           // rows have text decides the group's rows. The latter's change between split and
           // unsplit groups also refreshes the rows masked out before.
@@ -2090,20 +2127,140 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The label rows in the order every text and icon sublayer holds them: `labelData` in reverse.
-   * A symbol's placement slot follows its index here, so an icon and its label share it; every
-   * per-row array that these sublayers index (row icons, rows with text) is in this order.
-   * Placement walks `labelData`, in feature order (see `getPlacementSymbols`).
+   * The label rows in the order every text and icon sublayer holds them: `labelData` in reverse,
+   * or for symbols that can overlap, the order of `symbol-z-order` (see `getSymbolOrder`).
+   * Every per-row array that these sublayers index (row icons, rows with text, halos) is in this
+   * order. The placement has its own order (see `getPlacementGeometry`), and a row keeps its
+   * placement slot in each draw order (see `getPlacementSlotAccessor`).
    */
   getRows(): LabelRow[] {
-    const {labelData, textRows} = this.state;
+    const {labelData} = this.state;
     if (!labelData) {
       return [];
     }
-    if (textRows?.source !== labelData) {
-      this.state.textRows = {source: labelData, rows: [...labelData].reverse()};
+    return this.getDrawOrder(labelData).rows;
+  }
+
+  /** The index in `getRows()` of each row of `labelData`. */
+  getDrawIndices(): Uint32Array {
+    return this.getDrawOrder(this.state.labelData || []).indices;
+  }
+
+  /** The rows in draw order, kept while the rows and what orders them are the same. */
+  private getDrawOrder(labelData: LabelRow[]): {rows: LabelRow[]; indices: Uint32Array} {
+    const {textRows} = this.state;
+    const symbolOrder = this.getSymbolOrder();
+    const key = [
+      symbolOrder,
+      symbolOrder === 'viewport-y' ? this.getViewportYKey() : null,
+      symbolOrder === 'sort-key' ? this.getStyleUpdateTrigger('symbol-sort-key') : null
+    ];
+    if (textRows?.source === labelData && isSameList(textRows.key, key)) {
+      return textRows;
     }
-    return this.state.textRows!.rows;
+    const order = this.getSortedRowIndices(labelData, symbolOrder);
+    const indices = new Uint32Array(order.length);
+    order.forEach((index, drawIndex) => {
+      indices[index] = drawIndex;
+    });
+    let rows = order.map(index => labelData[index]);
+    if (textRows && isSameList(textRows.rows, rows)) {
+      // The same array keeps the sublayers' data.
+      rows = textRows.rows;
+    }
+    this.state.textRows = {source: labelData, key, rows, indices};
+    return this.state.textRows;
+  }
+
+  /** The indices of `labelData` in draw order, for symbols ordered by `symbolOrder`. */
+  private getSortedRowIndices(labelData: LabelRow[], symbolOrder: SymbolOrder): number[] {
+    const order = labelData.map((_, index) => index);
+    if (symbolOrder === 'none') {
+      return order.reverse();
+    }
+    if (symbolOrder === 'viewport-y') {
+      const screenHeights = this.getRowScreenHeights(labelData);
+      const features = getFeatureRanks(labelData);
+      return order.sort(
+        (a, b) => screenHeights[a] - screenHeights[b] || features[b] - features[a] || a - b
+      );
+    }
+    const keys = symbolOrder === 'sort-key' ? this.getSortKeys(labelData) : null;
+    const tiles = labelData.map(row => (row as any).__tile);
+    return order.sort(
+      (a, b) => (keys ? keys[a] - keys[b] : 0) || compareTiles(tiles[b], tiles[a]) || a - b
+    );
+  }
+
+  /** What `getRowScreenHeights` depends on besides the rows. */
+  private getViewportYKey(): string {
+    const viewport: any = this.context?.viewport;
+    const projection = isProjectedViewport(viewport) ? viewport.crs?.signature : '';
+    return `${this.state.orderBearing}|${Math.floor(this.props.zoom || 0)}|${projection}`;
+  }
+
+  /** The height on the screen of each row, for the bearing step (see `getScreenHeights`). */
+  private getRowScreenHeights(labelData: LabelRow[]): Float64Array {
+    const {tiles, zoom} = this.props;
+    const viewport: any = this.context?.viewport;
+    const isLocal = !tiles && !isGeographicViewport(viewport);
+    const positions = labelData.map(row => {
+      if (isLocal) {
+        return row.position;
+      }
+      if (isProjectedViewport(viewport)) {
+        // Common space is 512 units wide, with y up.
+        const [x, y] = viewport.projectPosition([row.position[0], row.position[1], 0]);
+        return [x / 512, 1 - y / 512];
+      }
+      return (row as {world?: number[]}).world ?? lngLatToWorld(row.position);
+    });
+    return getScreenHeights(positions, this.state.orderBearing || 0, isLocal ? 0 : zoom || 0);
+  }
+
+  /** The `symbol-sort-key` of each row. */
+  private getSortKeys(labelData: LabelRow[]): Float64Array {
+    return Float64Array.from(
+      labelData,
+      row =>
+        Number(
+          this.evaluateStyleProperty('symbol-sort-key', (row as any).__source?.object ?? row)
+        ) || 0
+    );
+  }
+
+  /** How the layer's symbols are ordered where they can overlap. */
+  getSymbolOrder(): SymbolOrder {
+    const evaluate = (name: string) =>
+      this.getStyleProperty(name)?.evaluate(getZoomBucket(this.props.zoom || 0));
+    const canOverlap =
+      getOverlapMode(evaluate('text-overlap'), evaluate('text-allow-overlap')) !== 'never' ||
+      getOverlapMode(evaluate('icon-overlap'), evaluate('icon-allow-overlap')) !== 'never' ||
+      Boolean(evaluate('text-ignore-placement')) ||
+      Boolean(evaluate('icon-ignore-placement'));
+    return getSymbolOrder(
+      evaluate('symbol-z-order'),
+      Boolean(this.getStyleProperty('symbol-sort-key')?.isFeatureDependent),
+      canOverlap
+    );
+  }
+
+  /** Whether `symbol-z-order` places the lowest symbols on the screen first. */
+  private isPlacedByViewportY(): boolean {
+    return (
+      this.getStyleProperty('symbol-z-order')?.evaluate(getZoomBucket(this.props.zoom || 0)) ===
+      'viewport-y'
+    );
+  }
+
+  /** Whether the order of the symbols depends on the bearing. */
+  private isOrderedByViewportY(): boolean {
+    return this.isPlacedByViewportY() || this.getSymbolOrder() === 'viewport-y';
+  }
+
+  /** The bearing in the steps at which symbols are ordered again. */
+  private getOrderBearing(viewport: any = this.context?.viewport): number {
+    return Math.round((viewport?.bearing || 0) / BEARING_STEP) * BEARING_STEP;
   }
 
   /**
@@ -2113,7 +2270,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   getRowsWithText(): boolean[] {
     const rows = this.getRows();
     const labelText = this.state.labelText;
-    if (labelText?.rowsWithText) {
+    if (labelText?.rowsWithText && labelText.rowsWithTextSource === rows) {
       return labelText.rowsWithText;
     }
     const rowsWithText = rows.map(
@@ -2121,6 +2278,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     );
     if (labelText) {
       labelText.rowsWithText = rowsWithText;
+      labelText.rowsWithTextSource = rows;
     }
     return rowsWithText;
   }
@@ -2778,8 +2936,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The halos of the label rows: one for all of them or, when they are not the same, the halo of
-   * each. A label without a halo never gets one: a hidden label stays hidden.
+   * The halos of label rows in draw order (see `getRows`): one for all of them or, when they are not
+   * the same, the halo of each. A label without a halo never gets one: a hidden label stays hidden.
    */
   getLabelHalos(rows: LabelRow[]): LabelHalos {
     const halos = rows.map(row => this.getLabelHalo((row as any).__source?.object ?? row));
@@ -2788,8 +2946,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return {halo, table: null};
     }
     const {radius} = this.getFontSettings();
-    // The layers draw the rows in the reverse order (see `getRows`).
-    const drawnHalos = halos.reverse().map(
+    const drawnHalos = halos.map(
       rowHalo =>
         rowHalo && {
           color: rowHalo.outlineColor,
@@ -2843,8 +3000,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       getColor: this.hasFormattedText()
         ? getTrigger('text-color', 'text-opacity', 'text-field')
         : getTrigger('text-color', 'text-opacity'),
-      // A layer's slots move when it needs more of them.
-      getPlacementSlot: String(this.state?.placementSlotBase ?? -1),
+      // A layer's slots move when it needs more of them, and its rows take other slots when they
+      // change places in `labelData`.
+      getPlacementSlot: `${this.state?.placementSlotBase ?? -1}|${this.state?.placementSlotRevision ?? 0}`,
       // Text along a line turns its offset by the line (see `withLineDirection`).
       getPixelOffset: getTrigger(
         'text-offset',
@@ -3535,6 +3693,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       (params.changeFlags.viewportChanged &&
         (isGeographicFirstPersonViewport(params.context.viewport) !== Boolean(this.state.firstPersonText) ||
           (this.isTurnedWithLines() && this.getBearingStep(params.context.viewport) !== this.state.bearingStep) ||
+          (this.isOrderedByViewportY() &&
+            this.getOrderBearing(params.context.viewport) !== this.state.orderBearing) ||
           this.shouldUpdateRowArea(params.context.viewport)))
     );
   }
@@ -4142,6 +4302,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (!data && !tiles) {
       return;
     }
+    const orderBearing = this.getOrderBearing();
+    if (orderBearing !== this.state.orderBearing) {
+      this.state.orderBearing = orderBearing;
+      this.renderAfterUpdate(this.isOrderedByViewportY());
+    }
     const geographic = isGeographicViewport(this.context?.viewport);
     const textTrigger = this.getLabelUpdateTriggers().getText;
     if (textTrigger !== this.state.labelText?.key[0]) {
@@ -4163,17 +4328,20 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     );
     // The halos are in the units of the font atlas.
     const {fontSize, radius} = this.getFontSettings();
+    const drawnRows = this.state.labelData && this.getRows();
     const haloKey: [LabelRow[] | undefined, string] = [
-      this.state.labelData,
+      drawnRows,
       `${haloStyle}|${fontSize}|${radius}`
     ];
     if (haloKey[0] !== this.state.haloKey?.[0] || haloKey[1] !== this.state.haloKey?.[1]) {
-      this.setState({halos: this.getLabelHalos(this.state.labelData || []), haloKey});
+      this.setState({halos: this.getLabelHalos(drawnRows || []), haloKey});
     }
     if (this.isTurnedWithLines()) {
       // The bearing the labels are turned for, so that `shouldUpdateState` updates the layer only
       // when it crosses a step, whichever of the text and icons turn.
-      this.state.bearingStep = this.getBearingStep();
+      const bearingStep = this.getBearingStep();
+      this.renderAfterUpdate(bearingStep !== this.state.bearingStep);
+      this.state.bearingStep = bearingStep;
     }
     // deck.gl re-evaluates every label's text when the rows or the text trigger change; each
     // evaluation starts a new text cache with a fresh wrap budget.
@@ -4202,6 +4370,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       });
     }
     this.updatePlacement();
+  }
+
+  /**
+   * Draws the sublayers again after this update. deck.gl asks `shouldUpdateState` a second time
+   * after `updateState`, when a bearing step that caused the update is no longer a change.
+   */
+  private renderAfterUpdate(isChanged: boolean): void {
+    if (isChanged && this.internalState?.subLayers) {
+      this.setNeedsUpdate();
+    }
   }
 
   /** The rows of a layer of one tile's `data`. */
@@ -4567,10 +4745,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     this.state.placement = placement;
     this.state.placementSlotBase = placement.register(handle);
     this.state.placementRevision = (this.state.placementRevision || 0) + 1;
-    // Each row's slot is the slot base plus its index (see `getPlacementSlotAccessor`); the base
-    // is the placement's to follow.
-    if (this.state.labelData !== this.state.placementSlotRows) {
-      this.state.placementSlotRows = this.state.labelData;
+    // Each row's slot follows from the slot base and its place in `labelData` (see
+    // `getPlacementSlotAccessor`); the base is the placement's to follow.
+    const rows = this.state.labelData || [];
+    if (!this.state.placementSlotRows || !isSameList(this.state.placementSlotRows, rows)) {
+      this.state.placementSlotRows = rows;
       this.state.placementSlotRevision = (this.state.placementSlotRevision || 0) + 1;
     }
   }
@@ -4623,12 +4802,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (base < 0) {
       return -1;
     }
-    const rows = this.getRows();
+    // By place in `labelData`, so that rows drawn in another order keep their slots.
+    const labelData = this.state.labelData!;
     const cached = this.state.placementSlots;
-    if (cached?.rows !== rows || cached.base !== base) {
+    if (cached?.rows !== labelData || cached.base !== base) {
       const slots = new Map<LabelRow, number>();
-      rows.forEach((row, index) => slots.set(row, base + index));
-      this.state.placementSlots = {rows, base, accessor: (row: LabelRow) => slots.get(row) ?? -1};
+      labelData.forEach((row, index) => slots.set(row, base + labelData.length - 1 - index));
+      this.state.placementSlots = {rows: labelData, base, accessor: (row: LabelRow) => slots.get(row) ?? -1};
     }
     return this.state.placementSlots!.accessor;
   }
@@ -4718,7 +4898,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       zoom,
       ...layout
     ];
-    const key = [labelData, this.state.labelText, ...shared];
+    // The rows in draw order, whose icons and texts are read by index, and the placement order.
+    const viewportYKey = this.isPlacedByViewportY() ? this.getViewportYKey() : null;
+    const key = [labelData, this.getRows(), viewportYKey, this.state.labelText, ...shared];
     const cached = this.state.placementGeometry;
     if (cached && isSameList(cached.key, key)) {
       return cached;
@@ -4751,6 +4933,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       hasIconData
     };
     const count = labelData.length;
+    const drawIndices = this.getDrawIndices();
     const rowsWithText = hasTextData ? this.getRowsWithText() : null;
     const icons = hasIconData ? this.getRowIcons() : null;
     const measure = this.getCharacterMeasurer();
@@ -4769,17 +4952,15 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       )
         ? new Map<ResolvedSpriteIcon['entry'], number>()
         : null;
-    const sortKey = this.getStyleProperty('symbol-sort-key');
-    const keys = sortKey ? new Float64Array(count) : null;
+    const byViewportY = this.isPlacedByViewportY();
+    const keys =
+      this.getStyleProperty('symbol-sort-key') && !byViewportY ? this.getSortKeys(labelData) : null;
     const textPadding = this.getTextPadding();
     const getTextRotate = this.getTextRotateAngle();
     for (let i = 0; i < count; i++) {
       const row = labelData[i];
-      const rowIndex = count - 1 - i;
+      const rowIndex = drawIndices[i];
       const feature = (row as any).__source?.object ?? row;
-      if (keys) {
-        keys[i] = Number(this.evaluateStyleProperty('symbol-sort-key', feature)) || 0;
-      }
       const kept = rowBoxes.boxes.get(row);
       if (kept) {
         textBoxes.set(kept.subarray(0, 4), i * 4);
@@ -4852,6 +5033,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       boxes.set(textOffsets.subarray(i * 2, i * 2 + 2), 8);
       rowBoxes.boxes.set(row, boxes);
     }
+    const screenHeights = byViewportY ? this.getRowScreenHeights(labelData) : null;
+    const features = byViewportY ? getFeatureRanks(labelData) : null;
     // `labelData` order is feature order within each tile. The other anchors of a label with
     // variable anchors are placed with its first.
     const order: number[] = [];
@@ -4862,7 +5045,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     }
     const tiles = labelData.map(row => (row as any).__tile);
     order.sort(
-      (a, b) => (keys ? keys[a] - keys[b] : 0) || compareTiles(tiles[a], tiles[b]) || a - b
+      (a, b) =>
+        (keys ? keys[a] - keys[b] : 0) ||
+        compareTiles(tiles[a], tiles[b]) ||
+        (screenHeights
+          ? screenHeights[b] - screenHeights[a] || features![a] - features![b] || b - a
+          : a - b)
     );
     const geometry: PlacementGeometry = {
       key,
@@ -4890,6 +5078,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const labelData = this.state.labelData!;
     const {rules, order, textBoxes, textOffsets, iconBoxes, textPadding} = geometry;
     const count = labelData.length;
+    // As `getPlacementSlotAccessor`.
+    const getSlot = (index: number) => slotBase + count - 1 - index;
     const linePlacement = isLinePlacement(this.getSymbolPlacement());
     const lineProps = (linePlacement ? this.getLineLabelProps() : {}) as {
       billboard?: boolean;
@@ -5154,14 +5344,14 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             // The label's text at each of its anchors, from the rows that follow (see
             // `getLabelData`), and the slot each is drawn from.
             const shapes: PlacementShape[] = [text];
-            const slots = [slotBase + count - 1 - i];
+            const slots = [getSlot(i)];
             for (let k = 1; k < textAnchorCount; k++) {
               const j = i + k;
               if (labelData[j]?.textAnchorIndex !== k || Number.isNaN(textBoxes[j * 4 + 2])) {
                 break;
               }
               shapes.push(getTextBox(j, textX, textY, textScale));
-              slots.push(slotBase + count - 1 - j);
+              slots.push(getSlot(j));
             }
             // A tile's rows are kept while it is drawn, so the first row names the label across
             // placements.
@@ -5226,7 +5416,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         spritesLoading && Boolean(this.getIconImageName((row as any).__source?.object ?? row));
       if (text || icon || iconPending) {
         out.push({
-          slot: slotBase + count - 1 - i,
+          slot: getSlot(i),
           text,
           icon,
           iconPending,
