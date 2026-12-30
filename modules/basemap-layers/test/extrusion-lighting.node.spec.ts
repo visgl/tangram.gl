@@ -50,7 +50,8 @@ const BUILDING = {
 function renderExtrusion(
   style: {light?: unknown; paint?: Record<string, unknown>} = {},
   zoom = 15.6,
-  options: Record<string, unknown> = {}
+  options: Record<string, unknown> = {},
+  ownProps?: object
 ): any {
   const styleDefinition = {
     version: 8,
@@ -66,14 +67,24 @@ function renderExtrusion(
       }
     ]
   };
-  const layers = getBasemapLayers({idPrefix: 'test', mode: 'map', zoom, styleDefinition, ...options} as any);
+  const styleLayerProps = ownProps && new Map([[styleDefinition.layers[0], ownProps]]);
+  const layers = getBasemapLayers({
+    idPrefix: 'test',
+    mode: 'map',
+    zoom,
+    styleDefinition,
+    styleLayerProps,
+    ...options
+  } as any);
   const vectorLayer: any = layers.find(layer => layer.id === 'test-tiles');
-  const [sublayer] = vectorLayer.props.renderSubLayers({
-    ...vectorLayer.props,
-    id: 'test-tiles-tile',
-    data: [BUILDING],
-    tile: {index: {x: 0, y: 0, z: Math.floor(zoom)}}
-  });
+  const [sublayer] = vectorLayer.props
+    .renderSubLayers({
+      ...vectorLayer.props,
+      id: 'test-tiles-tile',
+      data: [BUILDING],
+      tile: {index: {x: 0, y: 0, z: Math.floor(zoom)}}
+    })
+    .flat();
   return sublayer;
 }
 
@@ -87,6 +98,22 @@ describe('fill-extrusion lighting', () => {
     ).toBe(true);
     expect(sublayer.props.fillExtrusionLight).toBe(DEFAULT_FILL_EXTRUSION_LIGHT);
     expect(sublayer.props.fillExtrusionVerticalGradient).toBe(true);
+  });
+
+  test('takes the color at the zoom of the frame, but not in place of a color of the application', () => {
+    const paint = {'fill-extrusion-color': ['interpolate', ['linear'], ['zoom'], 15, '#000000', 16, '#ffffff']};
+    const getColor = (ownProps?: object) =>
+      renderExtrusion({paint}, 15.6, {}, ownProps).props.fillExtrusionColorAtZoom;
+    const getFillColor = [255, 0, 0];
+    expect(getColor()(15.5)[0]).toBeCloseTo(0.5, 2);
+    expect(getColor({_subLayerProps: {linestrings: {getFillColor}}})).toBeTypeOf('function');
+    expect(getColor({getFillColor})).toBeNull();
+    expect(getColor({_subLayerProps: {'polygons-fill': {getFillColor}}})).toBeNull();
+    // Without the light, or with lines of another color, the color stays that of the step.
+    const {props} = renderExtrusion({paint}, 15.6, {}, {extruded: false});
+    expect(props.fillExtrusionColorAtZoom).toBeNull();
+    expect(props.getFillColor).not.toEqual([255, 255, 255, 255]);
+    expect(getColor({wireframe: true})).toBeNull();
   });
 
   test('passes fill-extrusion-vertical-gradient', () => {

@@ -432,13 +432,21 @@ export function defineSymbolHeightTerrainTests(options: BackendPaintTestOptions)
     });
 
     test('draws a symbol below the surface of a terrain that is high enough', async () => {
-      // The view reaches a few meters below sea level, and not 35.
-      const viewCase = {
-        ...VIEWS[0],
-        viewState: {longitude: 0.0007, latitude: 45.0007, zoom: 15}
-      };
       const layout = {...ICON, 'symbol-height-offset': -35};
-      await expectSymbolAt(GROUND - 35, {layout, viewCase, hasTerrain: true});
+      const getViewCase = (zoom: number) => ({
+        ...VIEWS[0],
+        viewState: {longitude: 0.0007, latitude: 45.0007, zoom}
+      });
+      const draw = async (zoom: number, hasTerrain: boolean) => {
+        const {position, view, viewState} = getViewCase(zoom);
+        const symbol = createSymbol(position, layout, {hasTerrain});
+        return getCenter(await render([symbol], {view: view(), viewState}));
+      };
+      // The view reaches less than 35 meters below sea level.
+      expect(await draw(12, false), 'below sea level').toBeNull();
+      await expectSymbolAt(GROUND - 35, {layout, viewCase: getViewCase(12), hasTerrain: true});
+      // Near the ground, the same symbol is too far behind it. MapLibre GL JS hides it too.
+      expect(await draw(15, true), 'far behind the ground').toBeNull();
     });
 
     test.each(['ground', 'absolute'])(

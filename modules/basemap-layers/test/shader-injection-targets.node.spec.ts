@@ -618,8 +618,8 @@ describe('shader injection targets in the installed deck.gl', () => {
     }
   );
 
-  test('FillPatternExtension: DECKGL_FILTER_GL_POSITION of SolidPolygonLayer', () => {
-    const extension = new FillPatternExtension();
+  test('FillPatternExtension: DECKGL_FILTER_GL_POSITION and main of SolidPolygonLayer', () => {
+    const extension = new FillPatternExtension({perPixel: true});
     const props = {getPolygon: (d: any) => d.polygon};
     const shaderSets = getModelShaders(
       SolidPolygonLayer,
@@ -630,7 +630,7 @@ describe('shader injection targets in the installed deck.gl', () => {
       ...props,
       extensions: [new FillStyleExtension({pattern: true})]
     });
-    // Only the module added to FillStyleExtension's; deck.gl tests its own.
+    // Only the plugin added to FillStyleExtension's; deck.gl tests its own.
     const injections = shaderSets.injections.filter(({code}) => code.includes('globePattern_'));
     shaderSets.forEach((shaders, index) => {
       expectInjectionsApplied({
@@ -647,11 +647,10 @@ describe('shader injection targets in the installed deck.gl', () => {
           'fillPatternOffsets',
           'fill.patternUnitScale',
           'fill.patternEnabled',
-          'fill.procedural',
-          'geometry.worldPosition'
+          'fill.procedural'
         ]
       });
-      // Replaces the pattern coordinates that FillStyleExtension sets in the same hook.
+      // Reads the pattern coordinates that FillStyleExtension sets in the same hook.
       const body = getHookBody(shaders.vs, 'DECKGL_FILTER_GL_POSITION');
       const fillAt = body.indexOf('fill_uv =');
       expect(
@@ -663,6 +662,14 @@ describe('shader injection targets in the installed deck.gl', () => {
         fillAt,
         "FillPatternExtension's globe pattern must run after FillStyleExtension"
       ).toBeLessThan(body.indexOf('globePattern_'));
+      // Sets the coordinates of each pixel before FillStyleExtension and the cross-fade read them.
+      const main = shaders.fs.slice(shaders.fs.indexOf('void main('));
+      const setAt = main.indexOf('fill_uv = globePattern_to.zw');
+      expect(setAt).toBeGreaterThan(0);
+      // FillStyleExtension reads them in the hook, and the cross-fade in `main`.
+      for (const read of ['DECKGL_FILTER_COLOR(', 'fract(fill_uv)', 'fract(fillFade_uv)']) {
+        expect(setAt, read).toBeLessThan(main.indexOf(read));
+      }
     });
   });
 
@@ -817,10 +824,10 @@ describe('shader injection targets in the installed deck.gl', () => {
           'fill.patternEnabled'
         ]
       });
-      // The walls' pattern replaces the one FillStyleExtension and the globe placement set.
+      // The walls' pattern replaces the one FillStyleExtension sets.
       const position = getHookBody(shaders.vs, 'DECKGL_FILTER_GL_POSITION');
-      expect(position.indexOf('globePattern_')).toBeGreaterThanOrEqual(0);
-      expect(position.indexOf('globePattern_')).toBeLessThan(
+      expect(position.indexOf('fill_uv =')).toBeGreaterThanOrEqual(0);
+      expect(position.indexOf('fill_uv =')).toBeLessThan(
         position.indexOf('fillExtrusionPattern_distance')
       );
       // The light is kept before the pattern replaces the color, and multiplies it after.

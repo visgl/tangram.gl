@@ -453,10 +453,10 @@ describe('fills and lines take zoom-dependent paint from a texture', () => {
       [shape], 12, true, undefined, {webgpuDevice: true}
     );
     expect(webgpu.props.fillTranslateAtZoom?.(12.1)).toEqual([expect.closeTo(4.2, 5), expect.closeTo(-2.1, 5)]);
-    // The CPU path has the offset of the step, and an offset without a zoom is a value.
+    // Also if the other paint is in attributes. An offset without a zoom is a value.
     const [cpu] = renderTile(style, [shape], 12.1, false);
-    expect(cpu.props.fillTranslateAtZoom).toBeNull();
-    expect(cpu.props.fillTranslate).toEqual([4, -2]);
+    expect(cpu.props.zoomPaint).toBeUndefined();
+    expect(cpu.props.fillTranslateAtZoom).toBe(layer.props.fillTranslateAtZoom);
     const [constant] = renderTile(createStyle([1, 2]), [shape], 12);
     expect(constant.props.fillTranslateAtZoom).toBeNull();
     expect(constant.props.fillTranslate).toEqual([1, 2]);

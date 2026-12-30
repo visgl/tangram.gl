@@ -3,6 +3,8 @@
 // Copyright (c) vis.gl contributors
 
 import {MapView, _GlobeView as GlobeView, type Layer, type View} from '@deck.gl/core';
+import {ClipExtension, _TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
+import {SolidPolygonLayer} from '@deck.gl/layers';
 import {describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
@@ -11,7 +13,8 @@ import {
   type BackendPaintTestOptions,
   createBackendRenderer,
   SIZE,
-  vectorTile
+  vectorTile,
+  pixel
 } from './backend-paint-tests';
 
 /**
@@ -237,6 +240,157 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
       expect(Math.abs(translated.height - reference.height)).toBeLessThanOrEqual(1);
     });
 
+    test.each([
+      {name: 'a map', mode: 'map' as const, alignment: 'viewport'},
+      {name: 'a map, on the ground', mode: 'map' as const, alignment: 'map'},
+      {name: 'a globe', mode: 'globe' as const, alignment: 'viewport'}
+    ])('circle-translate moves a circle to the height of the ground at its new place on $name', async ({
+      mode,
+      alignment
+    }) => {
+      const zoom = 10;
+      const degreesPerPixel = 360 / (512 * 2 ** zoom);
+      const metersPerPixel = 40_075_017 / (512 * 2 ** zoom);
+      const radius = 10;
+      /** The ground between two places in the east, in pixels from the center, with its height in pixels. */
+      const getGround = (west: number, east: number, height: number) =>
+        [[west, -200], [east, -200], [east, 200], [west, 200], [west, -200]].map(([x, y]) => [
+          x * degreesPerPixel,
+          y * degreesPerPixel,
+          height * metersPerPixel
+        ]);
+      const terrain = new SolidPolygonLayer({
+        id: 'terrain',
+        operation: 'terrain+draw',
+        getFillColor: [255, 255, 255],
+        data: [getGround(-200, 0, 10), getGround(0, 200, 48)],
+        getPolygon: (d: any) => d
+      });
+      const drawCircle = async (x: number, translate: number[]) => {
+        const layers = vectorTile(
+          {
+            type: 'circle',
+            paint: {
+              'circle-color': '#000000',
+              'circle-radius': radius,
+              'circle-pitch-alignment': alignment,
+              'circle-pitch-scale': 'viewport',
+              'circle-translate': translate
+            }
+          },
+          [feature({type: 'Point', coordinates: [x * degreesPerPixel, 0]})],
+          deviceType,
+          zoom,
+          mode
+        ).map(layer =>
+          layer.clone({
+            extensions: [...layer.props.extensions, new TerrainExtension()],
+            hiddenOnTerrainBy: 'ground',
+            parameters: {depthCompare: 'less-equal', depthWriteEnabled: false}
+          })
+        );
+        const view = mode === 'map' ? new MapView({id: 'ground-map'}) : new GlobeView({id: 'ground-globe'});
+        return getFootprint(
+          await draw([terrain, layers], {view, viewState: {longitude: 0, latitude: 0, zoom, pitch: 40}})
+        );
+      };
+      // The place in the east is 48 pixels high, and the camera is 192 pixels away from the ground.
+      const reference = await drawCircle(20, [0, 0]);
+      const seaLevel = SIZE / 2;
+      expect(seaLevel - reference.centroid[1], 'height on the screen').toBeGreaterThan(30);
+      expect(Math.abs(reference.width - 2 * radius), `width ${reference.width}`).toBeLessThanOrEqual(2);
+      const expectSame = (translated: typeof reference, expected: typeof reference) => {
+        expectMoved(translated.centroid, expected.centroid, [0, 0]);
+        expect(Math.abs(translated.width - expected.width)).toBeLessThanOrEqual(1);
+        expect(Math.abs(translated.height - expected.height)).toBeLessThanOrEqual(1);
+      };
+      expectSame(await drawCircle(-20, [40, 0]), reference);
+      expectSame(await drawCircle(20, [-40, 0]), await drawCircle(-20, [0, 0]));
+    });
+
+    test.each([
+      {mode: 'map' as const, view: new MapView({id: 'translate-terrain-map'})},
+      {mode: 'globe' as const, view: new GlobeView({id: 'translate-terrain-globe'})}
+    ])('fill-extrusion-translate moves a building on a terrain of a $mode', async ({mode, view}) => {
+      const zoom = 10;
+      const degreesPerPixel = 360 / (512 * 2 ** zoom);
+      const metersPerPixel = 40_075_017 / (512 * 2 ** zoom);
+      const [groundHeight, buildingHeight] = [20 * metersPerPixel, 10 * metersPerPixel];
+      /** A square around a place in pixels, x east and y south of the center. */
+      const getRing = ([x, y]: number[], halfSize: number, height = 0) =>
+        [[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]].map(([east, north]) => [
+          (x + east * halfSize) * degreesPerPixel,
+          (north * halfSize - y) * degreesPerPixel,
+          height
+        ]);
+      // The ground is lower at the place that the first building moves to.
+      const terrain = new SolidPolygonLayer({
+        id: 'terrain',
+        operation: 'terrain',
+        data: [getRing([-115, 0], 100, groundHeight / 4), getRing([85, 0], 100, groundHeight)],
+        getPolygon: (d: any) => d
+      });
+      // The first building fills its tile. On WebGPU, deck.gl's clip reads the moved position.
+      const clipBounds = [-11, -11, 11, 11].map(pixels => pixels * degreesPerPixel);
+      const getBuilding = (id: string, place: number[], translate: number[]) =>
+        vectorTile(
+          {
+            type: 'fill-extrusion',
+            paint: {
+              'fill-extrusion-color': '#000000',
+              'fill-extrusion-height': buildingHeight,
+              'fill-extrusion-translate': translate
+            }
+          },
+          [feature({type: 'Polygon', coordinates: [getRing(place, 10)]})],
+          deviceType,
+          zoom,
+          mode
+        ).map(layer =>
+          layer.clone({
+            id: `${id}-${layer.id}`,
+            pickable: true,
+            extensions: [
+              ...(id === 'moved' && deviceType === 'webgl' ? [new ClipExtension()] : []),
+              ...layer.props.extensions,
+              new TerrainExtension()
+            ],
+            clipBounds
+          })
+        );
+      const viewState = {longitude: 0, latitude: 0, zoom, pitch: 50, bearing: 0};
+      const viewport = view.makeViewport({width: SIZE, height: SIZE, viewState})!;
+      const picks: boolean[] = [];
+      // The second building is at the mirror image of the place that the first one moves to.
+      const image = await draw(
+        [terrain, getBuilding('moved', [0, 0], [-30, 12]), getBuilding('reference', [30, 12], [0, 0])],
+        {
+          view,
+          viewState,
+          inspect: async deck => {
+            for (const place of [[-30, 12], [0, 0]]) {
+              const [longitude, latitude] = getRing(place, 0)[0];
+              const [x, y] = viewport.project([longitude, latitude, groundHeight + buildingHeight]);
+              picks.push(Boolean(await deck.pickObjectAsync({x, y})));
+            }
+          }
+        }
+      );
+      const isDrawn = (x: number, y: number) => pixel(image, x, y)[0] < 128;
+      let drawn = 0;
+      let different = 0;
+      for (let y = 0; y < SIZE; y++) {
+        for (let x = 0; x < CENTER; x++) {
+          const isReference = isDrawn(SIZE - 1 - x, y);
+          drawn += Number(isReference);
+          different += Number(isReference !== isDrawn(x, y));
+        }
+      }
+      expect(drawn, 'pixels of the reference').toBeGreaterThan(200);
+      expect(different / drawn, 'part of the pixels that are different').toBeLessThan(0.05);
+      expect(picks, 'the building is at the new place, and not at the original one').toEqual([true, false]);
+    });
+
     test('circle-translate hides a billboard moved behind the globe', async () => {
       const view = new GlobeView({id: 'translate-globe-limb'});
       const viewState = {longitude: 0, latitude: 0, zoom: -1, minZoom: -1};
@@ -323,8 +477,18 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
         {view, viewState}
       );
 
-    test('a fill and a circle move on the sphere, and a fill moves over the horizon and back', async () => {
+    test('fills and circles move on the sphere, over the horizon and back', async () => {
       const offset = getPixels(BACK - FRONT, FAR_CAMERA.zoom);
+      const getCircle = (color: Color, place: number[], x: number, alignment: string) => ({
+        type: 'circle',
+        paint: {
+          'circle-color': color,
+          'circle-radius': 5,
+          'circle-pitch-alignment': alignment,
+          'circle-translate': [x, 0]
+        },
+        geometry: {type: 'Point', coordinates: place}
+      });
       const getFill = (color: Color, longitude: number, x: number) => ({
         type: 'fill',
         paint: {'fill-color': color, 'fill-translate': [x, 0]},
@@ -339,6 +503,10 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
         [
           getFill('red', FRONT, offset),
           getFill('lime', BACK, -offset),
+          getCircle('red', [FRONT, -25], offset, 'viewport'),
+          getCircle('red', [FRONT, 0], offset, 'map'),
+          getCircle('lime', [BACK, -25], -offset, 'viewport'),
+          getCircle('lime', [BACK, 0], -offset, 'map'),
           {
             type: 'circle',
             paint: {'circle-color': 'lime', 'circle-radius': 3, 'circle-translate': [0, 40]},
@@ -350,6 +518,10 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
       expect(getColorCenter(image, 'red', [CENTER, CENTER], SIZE).coverage, 'behind the horizon').toBe(0);
       const fill = getColorOffset(image, 'lime', project([FRONT, 25], FAR_CAMERA));
       expect(Math.hypot(...fill), `offset of the fill ${fill}`).toBeLessThan(1);
+      for (const latitude of [-25, 0]) {
+        const moved = getColorOffset(image, 'lime', project([FRONT, latitude], FAR_CAMERA), 7);
+        expect(Math.hypot(...moved), `offset of the circle at ${latitude}: ${moved}`).toBeLessThan(1);
+      }
       const circlePlace = getMovedPlace([0, 0], [0, 40], FAR_CAMERA.zoom);
       const circle = getColorOffset(image, 'lime', project(circlePlace, FAR_CAMERA));
       // The ground can hide the inner half of a circle.
@@ -425,6 +597,34 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
       expect(difference, `offsets of the texts ${text}; ${reference}`).toBeLessThan(1);
     });
 
+    test('a circle on the ground keeps its size when it moves to the north', async () => {
+      const camera = {longitude: 0, latitude: 58, zoom: 2};
+      const offset = [0, -80];
+      const getCircle = (color: Color, coordinates: number[], translate: number[]) => ({
+        type: 'circle',
+        paint: {
+          'circle-color': color,
+          'circle-radius': 14,
+          'circle-pitch-alignment': 'map',
+          'circle-translate': translate
+        },
+        geometry: {type: 'Point', coordinates}
+      });
+      const image = await drawOnGlobe(
+        [
+          getCircle('red', [-6, 50], offset),
+          getCircle('lime', getMovedPlace([6, 50], offset, camera.zoom), [0, 0])
+        ],
+        camera
+      );
+      const [moved, reference] = (['red', 'lime'] as const).map(
+        color => getColorCenter(image, color, [CENTER, CENTER], SIZE).coverage
+      );
+      // The two places are on a circle of latitude. A shape of the map has 0.68 times its area there.
+      expect(moved / reference, `areas ${moved}; ${reference}`).toBeGreaterThan(0.97);
+      expect(moved / reference, `areas ${moved}; ${reference}`).toBeLessThan(1.03);
+    });
+
     test('just below zoom 12, a circle moves exactly', async () => {
       // A pixel is 1.6e-6 radii of the globe here, and a 32-bit number of the size 1 has steps of 6e-8. On a
       // software renderer, the errors of the sine and the cosine move all features by more than 10 pixels. So the
@@ -454,8 +654,8 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
       expect(difference, `offsets ${ring}; ${reference}`).toBeLessThan(0.25);
     });
 
-    // On WebGL, deck.gl calculates the position of a symbol on a terrain a second time.
-    test.skipIf(deviceType === 'webgpu')('a terrain keeps the translation of a text', async () => {
+    // On WebGL, deck.gl calculates the position of a circle or a symbol on a terrain a second time.
+    test.skipIf(deviceType === 'webgpu')('a terrain keeps the translation of a text and of a circle', async () => {
       const camera = {longitude: 45, latitude: 52, zoom: 1};
       const offset = [0, 40];
       const canvas = new OffscreenCanvas(32, 32);
@@ -471,6 +671,11 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
             paint: {'text-color': 'red', 'text-translate': offset},
             layout: {'text-field': 'X', 'text-size': 14, 'text-allow-overlap': true},
             geometry: {type: 'Point', coordinates: [45, 52]}
+          },
+          {
+            type: 'circle',
+            paint: {'circle-color': 'lime', 'circle-radius': 5, 'circle-translate': offset},
+            geometry: {type: 'Point', coordinates: [30, 52]}
           }
         ],
         camera,
@@ -483,9 +688,13 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
           }
         }
       );
-      const place = project(getMovedPlace([45, 52], offset, camera.zoom), camera);
-      const text = getColorOffset(image, 'red', place, SIZE);
+      const [textPlace, circlePlace] = [45, 30].map(longitude =>
+        project(getMovedPlace([longitude, 52], offset, camera.zoom), camera)
+      );
+      const text = getColorOffset(image, 'red', textPlace, SIZE);
       expect(Math.hypot(...text), `offset of the text ${text}`).toBeLessThan(3);
+      const circle = getColorOffset(image, 'lime', circlePlace, SIZE);
+      expect(Math.hypot(...circle), `offset of the circle ${circle}`).toBeLessThan(2);
     });
   });
 }

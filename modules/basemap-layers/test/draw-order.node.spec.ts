@@ -7,6 +7,7 @@ import {Layer} from '@deck.gl/core';
 import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {describe, expect, test, vi} from 'vitest';
 import {getBasemapLayers, getStyleLayerRuns, sortTileSubLayers} from '../src/globe-layers';
+import {TERRAIN_VISIBILITY_EXTENSION} from '../src/terrain-visibility-extension';
 
 const SOURCES = {
   tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']},
@@ -699,6 +700,14 @@ describe('globe draw order', () => {
       expect(parameters).toMatchObject({depthCompare: 'less-equal', depthWriteEnabled: false});
       expect(parameters).not.toHaveProperty('depthBias');
     });
+
+    test.each(['map', 'globe'] as const)("on a style's terrain, they fade and have no depth test: %s", mode => {
+      const extensions = [new TerrainExtension(), TERRAIN_VISIBILITY_EXTENSION];
+      for (const layers of [[TOWNS], [EXTRUSION_LAYERS[1], TOWNS]]) {
+        const parameters = getCircleParameters(mode, layers, extensions);
+        expect(parameters).toMatchObject({depthCompare: 'always', depthWriteEnabled: false});
+      }
+    });
   });
 });
 
@@ -719,6 +728,25 @@ describe('insertLayers', () => {
       poleColor: [10, 20, 30],
       insertLayers: insertLayers as any
     }).map((layer: any) => layer.id);
+
+  test('an inserted layer regenerates the tiles of the layers after it, but not an empty insertion', () => {
+    const [before, empty, after] = [null, [null, []], [data('data')]].map(inserted => {
+      const insertLayers = inserted && [{beforeId: 'roads', layers: inserted}];
+      const layers: any[] = getBasemapLayers({
+        idPrefix: 'test',
+        mode: 'map',
+        zoom: 4,
+        styleDefinition: {version: 8, sources: SOURCES, layers: [LAYERS[2]]} as any,
+        insertLayers
+      });
+      return layers.find(layer => layer.id.startsWith('test-tiles')).props;
+    });
+    expect(after.id).toBe(before.id);
+    expect(empty.updateTriggers.renderSubLayers).toEqual(before.updateTriggers.renderSubLayers);
+    // Only a change of the first trigger can take several frames.
+    expect(after.updateTriggers.renderSubLayers[0]).toEqual(before.updateTriggers.renderSubLayers[0]);
+    expect(after.updateTriggers.renderSubLayers).not.toEqual(before.updateTriggers.renderSubLayers);
+  });
 
   test('a layer after an inserted layer is tested against its depth, but not after an extrusion', () => {
     const road = {type: 'Feature', geometry: {type: 'LineString', coordinates: [[0, 0], [1, 1]]}, properties: {layerName: 'road'}};

@@ -408,11 +408,15 @@ export class StyleTransitions {
     }
     const {applied} = this;
     const keys = [...this.steps.keys()];
-    if (!isNewStyle && keys.every(key => key === 'sky')) {
-      // While only the sky changes, the drawn style stays the same object: for a new one, the tile
-      // sublayers, which do not draw the sky, are made again.
-      if (keys.length) {
+    if (!isNewStyle && keys.every(key => key === 'sky' || key === 'light')) {
+      // While only the sky or the light changes, the drawn style stays the same object: for a new
+      // one, the tile sublayers are made again. They do not draw the sky, and they read the light at
+      // each draw (see `BasemapLayer.updateExtrusionLight`).
+      if (this.steps.has('sky')) {
         applied.drawn.sky = this.getValues('sky', zoom, now) ?? style.sky;
+      }
+      if (this.steps.has('light')) {
+        applied.drawn.light = this.getValues('light', zoom, now) ?? style.light;
       }
       return applied.drawn;
     }

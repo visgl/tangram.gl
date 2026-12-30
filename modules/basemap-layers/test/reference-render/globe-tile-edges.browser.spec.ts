@@ -26,10 +26,10 @@ const renderGlobe = createGlobeRenderer();
 
 const {width: WIDTH, height: HEIGHT} = VIEWPORT;
 
-const polygon = (ring: number[][]) => ({
+const polygon = (...rings: number[][][]) => ({
   type: 'Feature',
   properties: {},
-  geometry: {type: 'Polygon', coordinates: [ring]}
+  geometry: {type: 'Polygon', coordinates: rings}
 });
 const lines = (...coordinates: number[][][]) => ({
   type: 'Feature',
@@ -102,6 +102,18 @@ const SCENES: Scene[] = [
       paint: {'fill-color': 'rgba(0, 255, 0, 0.2)', 'fill-outline-color': '#ff0000'}
     },
     limit: 150
+  },
+  {
+    // Four tiles meet in the hole, and their buffers end in it.
+    title: 'a fill with a hole',
+    view: {pitch: 45, bearing: 25},
+    data: polygon(
+      [[-14, -12], [14, -12], [14, 12], [-14, 12], [-14, -12]],
+      [[-9, -7], [9, -7], [9, 7], [-9, 7], [-9, -7]]
+    ),
+    source: {buffer: 16},
+    layer: {type: 'fill', paint: {'fill-color': '#336699'}},
+    limit: 300
   },
   {
     title: 'a polygon that is narrower than a pixel',

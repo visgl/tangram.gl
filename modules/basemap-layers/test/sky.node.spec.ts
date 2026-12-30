@@ -136,6 +136,15 @@ describe('the sky layers of getBasemapLayers', () => {
     expect(globeColor([background({'background-color': 'rgba(0, 0, 0, 0.5)'})])).toBeNull();
   });
 
+  test('give the sky the color of a background at the zoom of the frame', () => {
+    const opacity = ['step', ['zoom'], 1, 4.1, 0.5];
+    const layers = [{id: 'background', type: 'background', paint: {'background-opacity': opacity}}];
+    const [{props}] = getLayers({mode: 'globe', styleDefinition: {...STYLE, layers}});
+    expect(props.globeColorAtZoom(4)).toEqual([0, 0, 0, 1]);
+    expect(props.globeColorAtZoom(4.2)[3]).toBeCloseTo(0.5, 2);
+    expect(getLayers({mode: 'globe'})[0].props.globeColorAtZoom).toBeNull();
+  });
+
   test('draw no sky for a style without sky, as MapLibre GL JS', () => {
     const style = {...STYLE, sky: undefined};
     expect(skyLayers(getLayers({mode: 'globe', styleDefinition: style}))).toEqual([]);

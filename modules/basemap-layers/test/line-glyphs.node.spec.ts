@@ -161,6 +161,15 @@ describe('placeLineGlyphs, as MapLibre GL JS places glyphs along a line', () => 
     expectSameGlyphs({points: BEND, segment: 2, t: 0}, 1, false, 0, -5);
   });
 
+  test('places glyphs moved by text-offset on a line with two equal vertices', () => {
+    const options = {offsets: OFFSETS, scale: 1, flip: false, lineOffsetY: 10};
+    const place = (points: number[]) => placeLineGlyphs({points, segment: 0, t: 0.75}, options)!;
+    const expected = place([-150, 0, 50, 0, 200, 0]);
+    const {glyphs, path} = place([-150, 0, 50, 0, 50, 0, 200, 0]);
+    expect(glyphs).toEqual(expected.glyphs);
+    expect(path.slice(-2)).toEqual(expected.path.slice(-2));
+  });
+
   test('places nothing when a glyph falls off the line, as MapLibre then hides the label', () => {
     const nearStart = {points: BEND, segment: 0, t: 0.3};
     expect(mapLibreGlyphs(nearStart, OFFSETS, 1, false)[0]).toBeNull();
@@ -819,11 +828,6 @@ describe('MVTLabelLayer glyphs along lines', () => {
     (layer.context as any).device = {type: 'webgpu'};
     expect(layer.shouldCurveLineText({zoom: 14})).toBe(true);
     expect(layer.shouldCurveLineText(globe)).toBe(true);
-    // Text that faces the viewer is straight on a globe.
-    const facing = lineLayer({'text-pitch-alignment': 'viewport'});
-    rowsOf(facing, EAST);
-    expect(facing.shouldCurveLineText({zoom: 14})).toBe(true);
-    expect(facing.shouldCurveLineText(globe)).toBe(false);
     const viewport = lineLayer({'text-rotation-alignment': 'viewport'});
     rowsOf(viewport, EAST);
     expect(viewport.shouldCurveLineText({zoom: 14})).toBe(false);
@@ -831,8 +835,8 @@ describe('MVTLabelLayer glyphs along lines', () => {
     expect(point.shouldCurveLineText({zoom: 14})).toBe(false);
   });
 
-  test('viewport-pitched line text keeps the default curved glyph placement in MapView', () => {
-    const viewport = new WebMercatorViewport({width: 400, height: 200, zoom: 14, pitch: 45});
+  test('on a map without a pitch, text that faces the viewer has the places of other text', () => {
+    const viewport = new WebMercatorViewport({width: 400, height: 200, zoom: 14});
     const glyphs = (layout: Record<string, unknown>) => {
       const layer = lineLayer(layout);
       const [row] = rowsOf(layer, EAST);
@@ -840,9 +844,9 @@ describe('MVTLabelLayer glyphs along lines', () => {
       layer.projectPosition = position => viewport.projectPosition(position as number[]);
       return layer.getLineGlyphProps().getLineGlyphs?.(row, viewport);
     };
-    const expected = glyphs({});
-    expect(expected?.length).toBeGreaterThan(0);
-    expect(glyphs({'text-pitch-alignment': 'viewport'})).toEqual(expected);
+    const expected = Array.from(glyphs({})!, value => expect.closeTo(value, 3));
+    expect(expected.length).toBeGreaterThan(0);
+    expect(Array.from(glyphs({'text-pitch-alignment': 'viewport'})!)).toEqual(expected);
   });
 });
 
@@ -938,6 +942,7 @@ describe('LabelCharactersLayer glyphs along lines', () => {
     expect(vs).toContain('in vec4 instanceLineGlyphs;');
     expect(vs).toContain('pixelOffset.x -= instanceGlyphCenters.x;');
     expect(vs).toContain('rotate_by_angle(pixelOffset, instanceLineGlyphs.z)');
+    expect(vs).toContain('if (instanceLineGlyphs.w > 0.0)');
     expect(vs).toContain('if (instanceLineGlyphs.w < -0.5)');
     const webgpu = new (LabelCharactersLayer as any)({id: 'characters'});
     webgpu.context = {viewport: {zoom: 14}, device: {type: 'webgpu'}, defaultShaderModules: []};

@@ -211,8 +211,10 @@ Approximations:
   are placed again at every 1/128 zoom step; a label turns upright at 5° bearing steps, by its
   first and last glyph. On a globe, each glyph lies on the sphere: the glyphs are placed again at
   every 1/32 zoom step of the scale at the label, and a label turns when it reads from right to left
-  on the screen. Text that faces the viewer on a globe, and text in a projected view, is drawn
-  straight, turned to the line at its anchor.
+  on the screen. Text that faces the viewer has its glyphs on the line as the view draws the line.
+  They are placed again when the map turns, tilts or changes its zoom. On a pitched map and on a
+  globe, they are placed again at each movement. Text in a projected view is drawn straight, turned to
+  the line at its anchor.
 - `icon-text-fit` is not applied.
 
 [maplibre-style-spec-js]: https://github.com/maplibre/maplibre-style-spec

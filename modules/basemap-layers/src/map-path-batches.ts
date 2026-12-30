@@ -48,7 +48,9 @@ const allowed = new Set(['ClipExtension', 'LineShapeExtension', 'LineRoundLimitE
 const invisible = [0, 0, 0, 0];
 const getRowDash = (row: Row) => row.dash;
 
-// Local experiment. A fill with an explicit outline never gets mapFill.
+// The style layers of fills that draw the outlines of several tiles together. #397 measured a shorter
+// frame for these ids. The other fills keep one outline for each tile. A fill that draws an
+// outline with an explicit color never gets `mapFill`.
 const outlineStyles = new Set(['landuse_pitch', 'landuse_school', 'water']);
 const getTileLimit = (layer: Input) => layer.props.mapFill ? 16 : PATH_TILE_LIMIT;
 

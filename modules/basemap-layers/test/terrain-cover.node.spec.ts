@@ -29,7 +29,7 @@ import {
   TerrainCoverUpdater,
   TerrainSurfaceExtension
 } from '../src/terrain-cover';
-import {addTerrainExtension} from '../src/terrain-layer';
+import {addTerrainExtensions} from '../src/terrain-layer';
 
 const getView = (zoom: number, props: object = {}) =>
   new WebMercatorViewport({id: 'main', width: 256, height: 256, longitude: 10, latitude: 45, zoom, ...props});
@@ -59,6 +59,7 @@ let isUpdateNeeded: boolean;
 function createLayer(terrainDrawMode: string, prototype: object = Object.prototype, id = 'layer'): Layer {
   return Object.assign(Object.create(prototype), {
     id,
+    props: {},
     state: {terrainDrawMode},
     context,
     setShaderModuleProps: () => {}
@@ -226,6 +227,16 @@ describe('TerrainCoverUpdater', () => {
     await drawFrame(getView(12.8));
     await wait(1000);
     expect(takeFrames()).toEqual([[]]);
+  });
+
+  test('covers that hold an image whose paint depends on the zoom are drawn again when the map stops', async () => {
+    const image = Object.create(layers[2], {props: {value: {getRasterOpacity: () => 1}}});
+    layers.splice(0, layers.length, image);
+    await drawFrame();
+    takeFrames();
+    await drawFrame(getView(12.4));
+    await wait(1000);
+    expect(takeFrames()).toEqual([[], ['0/0'], ['1/0']]);
   });
 
   // For example, a line whose width is 0 at the first zoom.
@@ -550,7 +561,10 @@ describe.each([
   ] as [string, new (props: object) => Layer, object][])(
     'keeps the geometry of its covers when it is draped on a terrain: %s',
     (_type, LayerClass, props) => {
-      const draped = addTerrainExtension(new LayerClass({id: 'draped', ...props}));
+      const draped = addTerrainExtensions(new LayerClass({id: 'draped', ...props}), {
+        type: 'webgpu',
+        isTextureFormatRenderable: () => true
+      });
       expect(needsNextFrames(draped)).toEqual([false, false, false]);
       expect(needsNextFrames(new LayerClass({id: 'flat', ...props})).slice(1)).toEqual([true, true]);
     }

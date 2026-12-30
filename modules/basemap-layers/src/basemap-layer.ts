@@ -28,6 +28,10 @@ import {
   type BasemapGlobalState,
   type GlobalStateCache
 } from './global-state';
+import {
+  DEFAULT_FILL_EXTRUSION_LIGHT,
+  type FillExtrusionLight
+} from './fill-extrusion-lighting-extension';
 import {bindStyleGlobalState} from './style-expression';
 import {
   CompositeLayer,
@@ -46,8 +50,10 @@ import {diff, type StyleSpecification} from '@maplibre/maplibre-gl-style-spec';
 import {getBasemapTileFetch, type BasemapTransformRequest} from './basemap-request';
 import {
   createDemTileset,
+  EXTRUSION_LIGHT,
   StyledMVTLayer,
   getBasemapLayers,
+  getFillExtrusionLight,
   getFillSourceLayers,
   getPathSourceLayers,
   getInsertionError,
@@ -61,6 +67,7 @@ import {
   getVectorTileLoader,
   isDrawnStyleLayer,
   isOpaqueBackground,
+  isSameProps,
   isVectorTileSource,
   reportTileError,
   VECTOR_TILE_ZOOM_OFFSET,
@@ -76,17 +83,19 @@ import {
   LabelPlacement,
   releaseSharedLabelPlacement
 } from './label-placement';
+import {getUpdateViewport} from './layer-visibility';
 import {MapStyleLoader, type MapStyleLoaderOptions} from './map-style-loader';
 import {BasemapStyleSchema, ResolvedBasemapStyleSchema} from './map-style-schema';
 import {type DemTileHeader, getDemUnpackVector} from './hillshade-layer';
 import {
-  addTerrainExtension,
+  addTerrainExtensions,
   getStyleTerrain,
   hasTerrainExtension,
   LOST_TERRAIN_EFFECT,
   TerrainTileLayer
 } from './terrain-layer';
 import {hasTranslucentFog} from './terrain-fog-extension';
+import {TerrainVisibilityEffect} from './terrain-visibility-extension';
 import {getTileLoadOptions} from './pmtiles-source';
 import {getStyleZoomKey} from './style-accessor';
 import {StyleTransitions} from './style-transition';
@@ -539,6 +548,8 @@ type BasemapLayerState = {
   tileTransformRequest: BasemapTransformRequest | null;
   /** The transitions of the style since it loaded (see `StyleTransitions`). */
   styleTransitions: StyleTransitions;
+  /** The `light` of the last frame. Its values change in place (see `updateExtrusionLight`). */
+  extrusionLight: FillExtrusionLight;
   /** The config `getStyleConfig` last returned, kept while its inputs do not change. */
   styleConfig: {
     labels: unknown;
@@ -659,6 +670,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       insertionError: null,
       reportedErrors: new WeakSet(),
       styleTransitions: new StyleTransitions(),
+      extrusionLight: {...DEFAULT_FILL_EXTRUSION_LIGHT},
       styleConfig: null
     };
   }
@@ -748,7 +760,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     if (!resolvedStyle || !params.changeFlags.viewportChanged) {
       return false;
     }
-    return this.getZoomKey(resolvedStyle, params.context.viewport) !== zoomKey;
+    const viewport = getUpdateViewport(this, params.context);
+    return this.getZoomKey(resolvedStyle, viewport) !== zoomKey;
   }
 
   /** Returns the key of what the sublayers depend on in `viewport`, for a resolved style. */
@@ -1665,6 +1678,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       featureState: this.props.featureState,
       pickable: this.props.pickable,
       extrusionLighting: this.props.extrusionLighting,
+      [EXTRUSION_LIGHT]: this.updateExtrusionLight(resolvedStyle, zoom),
       mode: this.getDrawMode(viewport),
       globe: styleConfig,
       poleColor: styleConfig.poleColor,
@@ -1695,6 +1709,10 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       // For the layers that lose the terrain later. A deck adds the same effect only once.
       this.context.deck?._addDefaultEffect(LOST_TERRAIN_EFFECT);
     }
+    if (terrainLayer) {
+      // A deck keeps the first effect with this id, and the state of its views.
+      this.context.deck?._addDefaultEffect(new TerrainVisibilityEffect());
+    }
     // The inserted layers are the app's: they do not take the extensions of the basemap, and stay
     // the same objects, which picking finds (see `getPickingInfo`).
     const basemapLayers = layers.map(layer => {
@@ -1702,7 +1720,9 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       const separate = this.getSeparateLayer(layer);
       const extended = extensions.length ? this.addExtensions(separate) : separate;
       // The sky is not on the ground.
-      return !terrainLayer || layer instanceof BasemapSkyLayer ? extended : addTerrainExtension(extended);
+      return !terrainLayer || layer instanceof BasemapSkyLayer
+        ? extended
+        : addTerrainExtensions(extended, this.context.device);
     });
     if (terrainLayer) {
       // The surface is drawn over the sky, which is the first layer of a style that has one, and
@@ -1803,6 +1823,27 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         (layer): layer is Layer => Boolean(layer)
       )
     );
+  }
+
+  /**
+   * Evaluates the `light` of `style` for this frame. All extrusions have the same object, and take its
+   * values at each draw. So a transition of the light makes no tile sublayers again.
+   */
+  private updateExtrusionLight(style: ResolvedBasemapStyle, zoom: number): FillExtrusionLight {
+    const {extrusionLight} = this.state;
+    const light = getFillExtrusionLight(style, zoom);
+    if (!isSameProps(light, extrusionLight)) {
+      Object.assign(extrusionLight, light);
+      this.setNeedsRedraw();
+      // A texture of a terrain is drawn again only for a layer in it that needs it.
+      for (const layer of this.context.layerManager.getLayers()) {
+        const {fillExtrusionLight} = layer.props as {fillExtrusionLight?: unknown};
+        if (fillExtrusionLight === extrusionLight && layer.state?.terrainDrawMode === 'drape') {
+          layer.setNeedsRedraw();
+        }
+      }
+    }
+    return extrusionLight;
   }
 
   /**

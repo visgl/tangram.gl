@@ -14,6 +14,7 @@ function createExtrusion(opacity: number) {
   const layer = {
     props: {opacity, extrusionGroup: 'building', operation: 'draw', visible: true},
     internalState: {},
+    state: {},
     isCoordinateSystemLoaded: true,
     parent: null,
     _drawLayer: vi.fn()
@@ -22,11 +23,11 @@ function createExtrusion(opacity: number) {
 }
 
 /** Draws the colors of an extrusion, and returns the GPU parameters that the extension sets. */
-function draw(layer: Layer, renderPass: object, viewport: object, parameters = {}) {
+function draw(layer: Layer, renderPass: object, viewport: object, parameters = {}, modules = {}) {
   const options = {
     renderPass,
     context: {viewport},
-    shaderModuleProps: {project: {viewport}},
+    shaderModuleProps: {project: {viewport}, ...modules},
     parameters
   } as unknown as LayerDrawOptions;
   new ExtrusionDepthExtension().draw.call(layer as any, options);
@@ -58,6 +59,26 @@ describe('the depth pass of translucent extrusions', () => {
     draw(visible, renderPass, viewport);
     expect(visible._drawLayer).toHaveBeenCalledTimes(1);
     expect(invisible._drawLayer).not.toHaveBeenCalled();
+  });
+
+  test('takes the opacity at the zoom of the view', () => {
+    const layer = createExtrusion(1);
+    Object.assign(layer.props, {extrusionOpacityAtZoom: (zoom: number) => zoom - 4});
+    const setShaderModuleProps = vi.fn();
+    Object.assign(layer, {setShaderModuleProps});
+    groupExtrusions([layer]);
+    expect(draw(layer, {}, {zoom: 4})).toEqual({depthWriteEnabled: false});
+    expect(layer._drawLayer).not.toHaveBeenCalled();
+    expect(draw(layer, {}, {zoom: 4.5})).toMatchObject({depthBias: -4});
+    expect(setShaderModuleProps).toHaveBeenLastCalledWith({layer: {opacity: 0.5 ** 2.2}});
+    // An invisible extrusion has no shadow.
+    const shadow = {deckShadowMap: {caster: 1}};
+    const parameters = {blend: false};
+    expect(draw(layer, {}, {zoom: 4}, parameters, shadow)).toMatchObject({depthCompare: 'never'});
+    expect(draw(layer, {}, {zoom: 4.5}, parameters, shadow)).toBeUndefined();
+    // A view in another zoom step takes the zoom of the layers.
+    Object.assign(layer.props, {zoomPaintGeneration: {zoom: 4}});
+    expect(draw(layer, {}, {zoom: 4.5})).toEqual({depthWriteEnabled: false});
   });
 
   test('moves the extrusions of the next view in the same render pass closer', () => {

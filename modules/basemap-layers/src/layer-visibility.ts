@@ -30,3 +30,17 @@ export function isLayerDrawn(layer: Layer): boolean {
   const {deck, viewport} = layer.context;
   return (deck?.getViewports() ?? [viewport]).some(view => isLayerDrawnIn(layer, view));
 }
+
+/**
+ * The viewport to use in `shouldUpdateState`. deck.gl asks `shouldUpdateState` before `_update` puts
+ * the viewport of the layer in the context. After a change of the views, the context then has the
+ * first view of the deck, also for a layer that a `layerFilter` draws only in another view.
+ *
+ * deck.gl sets `internalState.viewport` before the first update, also for sublayers: it is the first
+ * view that the `layerFilter` keeps for the topmost parent. deck.gl replaces it when this view
+ * changes, and sets it again when a pass draws the layer in its first view. It is not set when the
+ * filter keeps no view. `_update` then uses the viewport of the context too.
+ */
+export function getUpdateViewport(layer: Layer, context: {viewport: Viewport}): Viewport {
+  return layer.internalState?.viewport ?? context.viewport;
+}

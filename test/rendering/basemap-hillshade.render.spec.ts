@@ -82,6 +82,18 @@ type HillshadeCase = {
   unlike?: Record<string, unknown>;
 };
 
+/** 31 gray light sources, and a red one after them, or a transparent one. */
+const getLastLightPaint = (lastColor: string) => {
+  const colors = [...Array(31).fill('#404040'), lastColor];
+  return {
+    'hillshade-method': 'multidirectional',
+    'hillshade-exaggeration': 1,
+    'hillshade-illumination-altitude': 10,
+    'hillshade-highlight-color': colors,
+    'hillshade-shadow-color': colors
+  };
+};
+
 const CASES: HillshadeCase[] = [
   {id: 'default paint'},
   {
@@ -107,6 +119,29 @@ const CASES: HillshadeCase[] = [
       'hillshade-highlight-color': ['#ffffff', '#ffeecc', '#ccddff'],
       'hillshade-shadow-color': ['#000000', '#331100', '#001133']
     }
+  },
+  // More light sources than the four of a common style. Without the last two, the colors are different.
+  {
+    id: 'multidirectional, six lights',
+    paint: {
+      'hillshade-method': 'multidirectional',
+      'hillshade-illumination-direction': [270, 315, 0, 45, 90, 180],
+      'hillshade-illumination-altitude': [30, 45, 60, 30, 20, 20],
+      'hillshade-highlight-color': ['#ffffff', '#ffeecc', '#ccddff', '#ffffff', '#ff4020', '#ffc000'],
+      'hillshade-shadow-color': ['#000000', '#331100', '#001133', '#000000', '#0030ff', '#006040']
+    },
+    unlike: {
+      'hillshade-method': 'multidirectional',
+      'hillshade-illumination-direction': [270, 315, 0, 45],
+      'hillshade-illumination-altitude': [30, 45, 60, 30],
+      'hillshade-highlight-color': ['#ffffff', '#ffeecc', '#ccddff', '#ffffff'],
+      'hillshade-shadow-color': ['#000000', '#331100', '#001133', '#000000']
+    }
+  },
+  {
+    id: 'multidirectional, the last of 32 lights',
+    paint: getLastLightPaint('#ff0000'),
+    unlike: getLastLightPaint('rgba(0, 0, 0, 0)')
   },
   // Four screen pixels per DEM pixel, so that most samples fall between texel centers, where
   // nearest and linear filtering differ.

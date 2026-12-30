@@ -61,10 +61,12 @@ import {
   defaultRasterFadeClock,
   getRasterFadeValues,
   isOnTerrain,
+  type GetRasterOpacity,
   type RasterFadeClock
 } from './raster-fade';
 import type {BasemapLoadOptions, BasemapSource} from './style-resolver';
 import {VideoTexture} from './video-texture';
+import {getLayerPaintZoom} from './zoom-paint-extension';
 
 /** A longitude and a latitude, in degrees. */
 export type ImageSourceCorner = [number, number];
@@ -336,7 +338,11 @@ export function hasFlippedWinding([topLeft, topRight, bottomRight]: ImageSourceC
 }
 
 /** A `BitmapLayer` that draws an image warped onto four corners (see `createImageMesh`). */
-class ImageQuadLayer extends ProjectedBitmapLayer<{corners: ImageSourceCorners}> {
+class ImageQuadLayer extends ProjectedBitmapLayer<{
+  corners: ImageSourceCorners;
+  getRasterOpacity?: GetRasterOpacity | null;
+  zoomPaintGeneration?: {zoom: number} | null;
+}> {
   static layerName = 'ImageQuadLayer';
 
   protected _createMesh() {
@@ -355,9 +361,12 @@ class ImageQuadLayer extends ProjectedBitmapLayer<{corners: ImageSourceCorners}>
   draw(options: any): void {
     // deck.gl also draws the layer before its image loads.
     if (this.props.image) {
-      const fadeOpacity = (this.parent as ImageSourceLayer).updateFade();
+      const parent = this.parent as ImageSourceLayer;
+      const fadeOpacity = parent.updateFade();
+      const paintOpacity = this.props.getRasterOpacity?.(getLayerPaintZoom(this, options)[0]) ?? 1;
       // The shader draws with `opacity ** (1 / 2.2)`.
-      this.setShaderModuleProps({layer: {opacity: this.props.opacity * fadeOpacity ** 2.2}});
+      const opacity = this.props.opacity * (fadeOpacity * paintOpacity) ** 2.2;
+      this.setShaderModuleProps({layer: {opacity}});
       if (fadeOpacity < 1) {
         this.setNeedsRedraw();
       }
@@ -384,6 +393,10 @@ export type ImageSourceLayerProps = CompositeLayerProps & {
   rasterFadeDuration?: number;
   /** The clock of the fade. Default: `performance.now`. */
   rasterFadeClock?: RasterFadeClock;
+  /** Gives `raster-opacity` at the zoom of each frame. `opacity` is then not that of the paint. */
+  getRasterOpacity?: GetRasterOpacity | null;
+  /** The zoom of the paint for a view in another zoom step (see `getZoomPaintZoom`). */
+  zoomPaintGeneration?: {zoom: number} | null;
 };
 
 const defaultProps: DefaultProps<ImageSourceLayerProps> = {
@@ -403,6 +416,8 @@ const defaultProps: DefaultProps<ImageSourceLayerProps> = {
   },
   rasterFadeDuration: 0,
   rasterFadeClock: {type: 'function', value: defaultRasterFadeClock},
+  getRasterOpacity: {type: 'function', value: null, ignore: false, optional: true},
+  zoomPaintGeneration: {type: 'object', value: null, compare: 1},
   textureParameters: {type: 'object', value: null, compare: true},
   // Another object loads an image that failed again.
   loadOptions: {type: 'object', value: null, compare: false}
@@ -419,6 +434,8 @@ export class ImageSourceLayer extends CompositeLayer<Required<ImageSourceLayerPr
   static defaultProps: DefaultProps = defaultProps;
 
   declare state: {
+    /** The bounds of the last bitmap. */
+    bounds?: BitmapBoundingBox;
     /** The video of the source, or null for an image and for a layer that is not shown. */
     video: VideoTexture | null;
     /** Whether the layer was shown at its last update. */
@@ -495,7 +512,7 @@ export class ImageSourceLayer extends CompositeLayer<Required<ImageSourceLayerPr
   }
 
   renderLayers(): Layer | null {
-    const {corners, textureParameters, loadOptions} = this.props;
+    const {corners, getRasterOpacity, zoomPaintGeneration, textureParameters, loadOptions} = this.props;
     const {video, isImageFailed, imageFailureCount} = this.state;
     const image = video ? video.texture : this.props.image;
     // A bitmap whose image failed would count as loading, and another filter would load it again.
@@ -509,6 +526,11 @@ export class ImageSourceLayer extends CompositeLayer<Required<ImageSourceLayerPr
     const subLayerProps = this.getSubLayerProps({id: video ? 'video' : imageId});
     // Set by `RasterColorExtension` where its shader runs, which outputs premultiplied colors.
     const blendParameters = subLayerProps.rasterColorBlendParameters as object | null | undefined;
+    // New bounds build the mesh of the bitmap again, so equal bounds stay the same array.
+    const bounds = getImageSourceBounds(corners);
+    if (JSON.stringify(bounds) !== JSON.stringify(this.state.bounds)) {
+      this.state.bounds = bounds;
+    }
     return new ImageQuadLayer({
       ...subLayerProps,
       // A texture keeps the filter it was created with, so a filter change needs a new layer.
@@ -516,7 +538,9 @@ export class ImageSourceLayer extends CompositeLayer<Required<ImageSourceLayerPr
       ...(loadOptions ? {loadOptions} : {}),
       image,
       corners,
-      bounds: getImageSourceBounds(corners),
+      getRasterOpacity,
+      zoomPaintGeneration,
+      bounds: this.state.bounds,
       textureParameters,
       // The bitmap loads the image. Its other errors, such as one of a draw, go to the deck.
       onError: (error: Error) => {

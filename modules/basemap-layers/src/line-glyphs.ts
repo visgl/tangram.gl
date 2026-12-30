@@ -9,13 +9,15 @@
 /**
  * Glyphs of a label along a line, each placed on the line and turned to the segment it lands on,
  * as MapLibre GL JS's `placeGlyphsAlongLine`, `placeFirstAndLastGlyph` and `placeGlyphAlongLine`
- * (symbol/projection.ts) place them in the label plane. Here the label plane is the map plane at
- * the current zoom: the line, measured in pixels at the placement zoom, is scaled about the anchor.
+ * (symbol/projection.ts) place them in the label plane. For `placeLineGlyphs`, the label plane is the
+ * map plane at the current zoom: the line, measured in pixels at the placement zoom, is scaled about
+ * the anchor. For `placeLineGlyphsOnScreen`, it is the screen.
  *
  * Coordinates are pixels with y pointing down. Angles returned are counter-clockwise on screen, in
  * degrees, as deck.gl's `getAngle` takes them.
  */
 
+import {isPointingLeft} from './globe-line-angle-extension';
 import {clipLine} from './line-placement';
 
 /** A line a label is placed along, and where on it the label's anchor lies. */
@@ -28,7 +30,8 @@ export type LabelLine = {
   t: number;
 };
 
-export type LineGlyphOptions = {
+/** What the placement of the glyphs of a label needs of its text. */
+export type LineGlyphText = {
   /**
    * Each glyph's advance centre along the label, in pixels at the current zoom, from the anchor
    * (MapLibre's `glyphOffsetArray` times the font scale).
@@ -37,10 +40,22 @@ export type LineGlyphOptions = {
   /** The label's `text-offset` in pixels: along the line, and across it (MapLibre's `lineOffset`). */
   lineOffsetX?: number;
   lineOffsetY?: number;
+};
+
+export type LineGlyphOptions = LineGlyphText & {
   /** Pixels at the current zoom per pixel of `line.points`. */
   scale: number;
   /** Whether the label reads against the line's direction (turned upright). */
   flip: boolean;
+};
+
+export type ScreenGlyphOptions = LineGlyphText & {
+  /** The size of the text on the screen, against its own size. */
+  textScale: number;
+  /** Whether the label turns around where it would read from the right to the left. */
+  keepUpright: boolean;
+  /** Whether the text is written down the line. It turns around where it would run up the screen. */
+  isVertical?: boolean;
 };
 
 /** Where each glyph of a label is drawn, from the anchor, and the path its collision follows. */
@@ -54,22 +69,126 @@ export type LineGlyphs = {
   path: number[];
 };
 
-type PlacedGlyph = {x: number; y: number; angle: number; path: number[]};
+/** The glyphs of a label on the screen. */
+export type ScreenGlyphs = {
+  /** As `LineGlyphs.path`. Null for a single glyph that fits on the line only turned around. */
+  path: number[] | null;
+  /** From the first glyph of the label to its last, or along its segment for a single glyph. */
+  direction: [number, number];
+  /**
+   * Places the glyphs, as `LineGlyphs.glyphs`. Call it one time. It gives null for a label that must
+   * turn around and then does not fit on the line.
+   */
+  getGlyphs: () => Float32Array | null;
+};
 
-/** The anchor's position and the projected line, relative to the anchor and scaled. */
-type Projection = {
-  vertex: (index: number) => [number, number];
+type PlacedGlyph = {x: number; y: number; angle: number};
+
+/**
+ * Places a glyph `offset` pixels along the label, or gives null where the line is too short. Adds the
+ * points of the line from the anchor to the glyph to `path`.
+ */
+type GlyphPlacer = (offset: number, flip: boolean, path?: number[]) => PlacedGlyph | null;
+
+/** The first and the last glyph of a label, with the path from the anchor to each. */
+type LineEnds = {first: PlacedGlyph; last: PlacedGlyph; firstPath: number[]; lastPath: number[]};
+
+/** How far the walk along a line to a glyph is, when it needs a vertex. */
+type LineWalk = {
+  /** 1 along the line, -1 against it. */
+  direction: number;
+  /** The distance from the anchor to the glyph. */
+  length: number;
+  /** The distance from the anchor to the previous vertex, and the place of that vertex. */
+  distance: number;
+  previous: [number, number];
+};
+
+/** A line in the plane where the glyphs are placed, in pixels from the anchor with y down. */
+type LineProjection = {
+  vertex: (index: number, walk: LineWalk) => [number, number];
   count: number;
 };
 
-function getProjection(line: LabelLine, scale: number): Projection {
-  const {points, segment, t} = line;
-  const ax = points[segment * 2] + (points[segment * 2 + 2] - points[segment * 2]) * t;
-  const ay = points[segment * 2 + 1] + (points[segment * 2 + 3] - points[segment * 2 + 1]) * t;
+/** A point on the screen, in pixels from the anchor of a label with y down. */
+export type ScreenPoint = {
+  x: number;
+  y: number;
+  /** The depth of the point, 0 or less behind the camera. */
+  depth: number;
+  /** Whether the point is beyond the horizon of a globe. */
+  occluded: boolean;
+};
+
+/** The place of the anchor of a label from itself. */
+const ANCHOR: [number, number] = [0, 0];
+
+/** An anchor this close to an end of its segment, as a part of the segment, is this vertex. */
+const VERTEX_TOLERANCE = 1e-9;
+
+/** The place of the anchor on a line, in pixels at the placement zoom. */
+function getLineAnchor({points, segment, t}: LabelLine): [number, number] {
+  // The direction to a vertex that is the anchor would be that of a rounding error.
+  if (t < VERTEX_TOLERANCE || t > 1 - VERTEX_TOLERANCE) {
+    const vertex = segment + Math.round(t);
+    return [points[vertex * 2], points[vertex * 2 + 1]];
+  }
+  return [
+    points[segment * 2] + (points[segment * 2 + 2] - points[segment * 2]) * t,
+    points[segment * 2 + 1] + (points[segment * 2 + 3] - points[segment * 2 + 1]) * t
+  ];
+}
+
+function getProjection(line: LabelLine, scale: number): LineProjection {
+  const {points} = line;
+  const [ax, ay] = getLineAnchor(line);
   return {
     vertex: index => [(points[index * 2] - ax) * scale, (points[index * 2 + 1] - ay) * scale],
     count: points.length / 2
   };
+}
+
+/**
+ * The line of a label on the screen, as MapLibre GL JS's `projectLineVertexToLabelPlane` takes it there.
+ * `isOccluded` is true once a glyph needed a vertex beyond the horizon of a globe.
+ */
+function getScreenProjection(
+  line: LabelLine,
+  project: (x: number, y: number) => ScreenPoint
+): LineProjection & {isOccluded: boolean} {
+  const {points} = line;
+  const [ax, ay] = getLineAnchor(line);
+  const vertices: [number, number][] = [];
+  const projection = {
+    count: points.length / 2,
+    isOccluded: false,
+    vertex: (index: number, {direction, length, distance, previous}: LineWalk): [number, number] => {
+      if (vertices[index]) {
+        return vertices[index];
+      }
+      const x = points[index * 2] - ax;
+      const y = points[index * 2 + 1] - ay;
+      const point = project(x, y);
+      if (point.depth > 0) {
+        const vertex: [number, number] = x === 0 && y === 0 ? [0, 0] : [point.x, point.y];
+        vertices[index] = vertex;
+        projection.isOccluded ||= point.occluded;
+        return vertex;
+      }
+      // The vertex is behind the camera. As `projectTruncatedLineSegmentToLabelPlane`, a point of the
+      // segment replaces it, just far enough for the glyph. A point before the segment gives its
+      // direction on the screen.
+      const before = index - direction;
+      const px = distance === 0 ? 0 : points[before * 2] - ax;
+      const py = distance === 0 ? 0 : points[before * 2 + 1] - ay;
+      const unit = 1 / Math.hypot(px - x, py - y);
+      const start = project(px + (px - x) * unit, py + (py - y) * unit);
+      const [dx, dy] = [previous[0] - start.x, previous[1] - start.y];
+      const reach = (length - distance + 1) / Math.hypot(dx, dy);
+      return [previous[0] + dx * reach, previous[1] + dy * reach];
+    }
+  };
+  return projection;
 }
 
 /** `transformToOffsetNormal`: the segment's normal, of length `offset * direction`. */
@@ -80,6 +199,10 @@ function getOffsetNormal(
   direction: number
 ): [number, number] {
   const length = Math.hypot(dx, dy);
+  if (!(length > 0)) {
+    // Two equal vertices. The line goes on in the direction of the segment before them.
+    return [0, 0];
+  }
   const k = (offset * direction) / length;
   // `Point.perp()` is (-y, x).
   return [-dy * k, dx * k];
@@ -106,17 +229,18 @@ function intersectLines(
 
 /**
  * `placeGlyphAlongLine`: walks the line from the anchor until the distance travelled equals the
- * glyph's offset, on the line moved `lineOffsetY` across it when that is set. Returns null when the
- * glyph does not fit on the line.
+ * glyph's offset, on the line moved `lineOffsetY` across it when that is set. Adds the points of its
+ * way to `path`. Returns null when the glyph does not fit on the line.
  */
 function placeGlyph(
-  projection: Projection,
+  projection: LineProjection,
   anchorSegment: number,
   offsetX: number,
   lineOffsetX: number,
   lineOffsetY: number,
   flip: boolean,
-  offsets: Map<number, [number, number]>
+  offsets: Map<number, [number, number]>,
+  path?: number[]
 ): PlacedGlyph | null {
   const combinedOffsetX = flip ? offsetX - lineOffsetX : offsetX + lineOffsetX;
   let direction = combinedOffsetX > 0 ? 1 : -1;
@@ -129,15 +253,14 @@ function placeGlyph(
     angle += Math.PI;
   }
   let currentIndex = direction > 0 ? anchorSegment : anchorSegment + 1;
-  const anchor: [number, number] = [0, 0];
-  let currentVertex = anchor;
-  let previousVertex = anchor;
+  let currentVertex = ANCHOR;
+  let previousVertex = ANCHOR;
   let offsetIntersectionPoint: [number, number] | undefined;
   let offsetPreviousVertex: [number, number] | undefined;
   let distanceFromAnchor = 0;
   let currentSegmentDistance = 0;
   const absOffsetX = Math.abs(combinedOffsetX);
-  const path: number[] = [];
+  const walk: LineWalk = {direction, length: absOffsetX, distance: 0, previous: ANCHOR};
   let segmentX = 0;
   let segmentY = 0;
 
@@ -149,9 +272,11 @@ function placeGlyph(
     distanceFromAnchor += currentSegmentDistance;
     previousVertex = currentVertex;
     offsetPreviousVertex = offsetIntersectionPoint;
-    currentVertex = projection.vertex(currentIndex);
+    walk.distance = distanceFromAnchor;
+    walk.previous = previousVertex;
+    currentVertex = projection.vertex(currentIndex, walk);
     if (lineOffsetY === 0) {
-      path.push(previousVertex[0], previousVertex[1]);
+      path?.push(previousVertex[0], previousVertex[1]);
       segmentX = currentVertex[0] - previousVertex[0];
       segmentY = currentVertex[1] - previousVertex[1];
     } else {
@@ -160,7 +285,7 @@ function placeGlyph(
       const dy = currentVertex[1] - previousVertex[1];
       if (dx === 0 && dy === 0) {
         // The anchor lies on a vertex: the next segment gives the normal.
-        const next = projection.vertex(currentIndex + direction);
+        const next = projection.vertex(currentIndex + direction, walk);
         normal = getOffsetNormal(
           next[0] - currentVertex[0],
           next[1] - currentVertex[1],
@@ -178,42 +303,42 @@ function placeGlyph(
         currentVertex,
         offsetPreviousVertex,
         lineOffsetY,
-        direction,
+        walk,
         offsets
       );
-      path.push(offsetPreviousVertex[0], offsetPreviousVertex[1]);
+      path?.push(offsetPreviousVertex[0], offsetPreviousVertex[1]);
       segmentX = offsetIntersectionPoint[0] - offsetPreviousVertex[0];
       segmentY = offsetIntersectionPoint[1] - offsetPreviousVertex[1];
     }
-    currentSegmentDistance = Math.hypot(segmentX, segmentY);
+    currentSegmentDistance = Math.sqrt(segmentX * segmentX + segmentY * segmentY);
   }
 
   const k = (absOffsetX - distanceFromAnchor) / currentSegmentDistance;
   const start = offsetPreviousVertex || previousVertex;
   const x = start[0] + segmentX * k;
   const y = start[1] + segmentY * k;
-  path.push(x, y);
+  path?.push(x, y);
   return {
     x,
     y,
     angle:
       angle +
-      Math.atan2(currentVertex[1] - previousVertex[1], currentVertex[0] - previousVertex[0]),
-    path
+      Math.atan2(currentVertex[1] - previousVertex[1], currentVertex[0] - previousVertex[0])
   };
 }
 
 /** `findOffsetIntersectionPoint`, with MapLibre's per-vertex cache of offset vertices. */
 function getOffsetIntersection(
-  projection: Projection,
+  projection: LineProjection,
   index: number,
   normal: [number, number],
   currentVertex: [number, number],
   offsetPreviousVertex: [number, number],
   lineOffsetY: number,
-  direction: number,
+  walk: LineWalk,
   offsets: Map<number, [number, number]>
 ): [number, number] {
+  const {direction} = walk;
   const cached = offsets.get(index);
   if (cached) {
     return cached;
@@ -225,7 +350,7 @@ function getOffsetIntersection(
   let result = offsetCurrentVertex;
   const nextIndex = index + direction;
   if (nextIndex >= 0 && nextIndex < projection.count) {
-    const next = projection.vertex(nextIndex);
+    const next = projection.vertex(nextIndex, walk);
     const nextNormal = getOffsetNormal(
       next[0] - currentVertex[0],
       next[1] - currentVertex[1],
@@ -245,6 +370,85 @@ function toDeckAngle(radians: number): number {
   return (-radians * 180) / Math.PI;
 }
 
+/** Whether the anchor of a label lies on a segment of its line. */
+function isOnLine({points, segment, t}: LabelLine): boolean {
+  return segment >= 0 && segment * 2 + 3 < points.length && t >= 0 && t <= 1;
+}
+
+function getGlyphPlacer(
+  projection: LineProjection,
+  segment: number,
+  {lineOffsetX = 0, lineOffsetY = 0}: LineGlyphText,
+  textScale = 1
+): GlyphPlacer {
+  // MapLibre keeps one cache of offset vertices per label, whichever way a glyph walks: either way
+  // the offset vertex is where the same two offset segments meet.
+  const offsetVertices = new Map<number, [number, number]>();
+  return (offset, flip, path) =>
+    placeGlyph(
+      projection,
+      segment,
+      offset * textScale,
+      lineOffsetX * textScale,
+      lineOffsetY * textScale,
+      flip,
+      offsetVertices,
+      path
+    );
+}
+
+/** The first and the last glyph of a label, or null when one of them does not fit on the line. */
+function placeEnds(
+  place: GlyphPlacer,
+  offsets: ArrayLike<number>,
+  flip: boolean
+): LineEnds | null {
+  const firstPath: number[] = [];
+  const first = place(offsets[0], flip, firstPath);
+  if (!first || offsets.length === 1) {
+    return first && {first, last: first, firstPath, lastPath: firstPath};
+  }
+  const lastPath: number[] = [];
+  const last = place(offsets[offsets.length - 1], flip, lastPath);
+  return last && {first, last, firstPath, lastPath};
+}
+
+/** `x, y, angle` of all glyphs of a label, with its first and its last glyph. */
+function placeAll(
+  place: GlyphPlacer,
+  offsets: ArrayLike<number>,
+  flip: boolean,
+  {first, last}: LineEnds
+): Float32Array | null {
+  const end = offsets.length - 1;
+  const glyphs = new Float32Array(offsets.length * 3);
+  for (let i = 0; i <= end; i++) {
+    const glyph = i === 0 ? first : i === end ? last : place(offsets[i], flip);
+    if (!glyph) {
+      return null;
+    }
+    glyphs[i * 3] = glyph.x;
+    glyphs[i * 3 + 1] = glyph.y;
+    glyphs[i * 3 + 2] = toDeckAngle(glyph.angle);
+  }
+  return glyphs;
+}
+
+/**
+ * The collision path of a label: the path of its first glyph reversed, then that of its last glyph,
+ * without the anchor each starts from (MapLibre's `placeCollisionCircles`).
+ */
+function getCollisionPath({firstPath, lastPath}: LineEnds): number[] {
+  const path: number[] = [];
+  for (let i = firstPath.length - 2; i >= 2; i -= 2) {
+    path.push(firstPath[i], firstPath[i + 1]);
+  }
+  for (let i = 2; i < lastPath.length; i += 2) {
+    path.push(lastPath[i], lastPath[i + 1]);
+  }
+  return path;
+}
+
 /**
  * Places each glyph of a label along `line`, as MapLibre GL JS draws text along a line. Returns
  * null when the first or the last glyph does not fit on the line: MapLibre then hides the label.
@@ -252,55 +456,64 @@ function toDeckAngle(radians: number): number {
  */
 export function placeLineGlyphs(line: LabelLine, options: LineGlyphOptions): LineGlyphs | null {
   const {offsets, flip, scale} = options;
-  const lineOffsetX = options.lineOffsetX || 0;
-  const lineOffsetY = options.lineOffsetY || 0;
-  const count = offsets.length;
+  if (!offsets.length || !(scale > 0) || !isOnLine(line)) {
+    return null;
+  }
+  const place = getGlyphPlacer(getProjection(line, scale), line.segment, options);
+  const ends = placeEnds(place, offsets, flip);
+  const glyphs = ends && placeAll(place, offsets, flip, ends);
+  return ends && glyphs && {glyphs, path: getCollisionPath(ends)};
+}
+
+/**
+ * Places the glyphs of a label along `line` as the view draws the line, as MapLibre GL JS places text
+ * with `text-pitch-alignment: viewport`. `project` gives the place on the screen of a point of the map,
+ * in pixels at the placement zoom from the anchor of the label. All places are from this anchor.
+ *
+ * Returns null for a label that MapLibre does not draw: its first or its last glyph does not fit on
+ * the line, or a vertex under the label is beyond the horizon of a globe.
+ */
+export function placeLineGlyphsOnScreen(
+  line: LabelLine,
+  options: ScreenGlyphOptions,
+  project: (x: number, y: number) => ScreenPoint
+): ScreenGlyphs | null {
+  const {offsets, textScale, keepUpright, isVertical} = options;
+  if (!offsets.length || !isOnLine(line)) {
+    return null;
+  }
   const {segment} = line;
-  if (
-    !count ||
-    !(scale > 0) ||
-    !(segment >= 0) ||
-    segment * 2 + 3 >= line.points.length ||
-    !(line.t >= 0 && line.t <= 1)
-  ) {
-    return null;
-  }
-  const projection = getProjection(line, scale);
-  // MapLibre keeps one cache of offset vertices per label, whichever way a glyph walks: either way
-  // the offset vertex is where the same two offset segments meet.
-  const offsetVertices = new Map<number, [number, number]>();
-  const place = (offsetX: number) =>
-    placeGlyph(projection, segment, offsetX, lineOffsetX, lineOffsetY, flip, offsetVertices);
-  const first = place(offsets[0]);
-  const last = count > 1 ? place(offsets[count - 1]) : first;
-  if (!first || !last) {
-    return null;
-  }
-  const glyphs = new Float32Array(count * 3);
-  const write = (i: number, glyph: PlacedGlyph) => {
-    glyphs[i * 3] = glyph.x;
-    glyphs[i * 3 + 1] = glyph.y;
-    glyphs[i * 3 + 2] = toDeckAngle(glyph.angle);
+  const start = () => {
+    const projection = getScreenProjection(line, project);
+    return {projection, place: getGlyphPlacer(projection, segment, options, textScale)};
   };
-  write(0, first);
-  for (let i = 1; i < count - 1; i++) {
-    const glyph = place(offsets[i]);
-    if (!glyph) {
-      return null;
+  const unturned = start();
+  const ends = placeEnds(unturned.place, offsets, false);
+  const path = ends && !unturned.projection.isOccluded ? getCollisionPath(ends) : null;
+  let drawn = unturned;
+  let direction: [number, number];
+  if (offsets.length === 1) {
+    // MapLibre turns a single glyph around before it places it: a vertex on the other side does not
+    // hide it. The end of its segment decides, also beyond the horizon.
+    const walk: LineWalk = {direction: 1, length: 0, distance: 0, previous: ANCHOR};
+    direction = getScreenProjection(line, project).vertex(segment + 1, walk);
+    drawn = start();
+  } else if (ends && path) {
+    direction = [ends.last.x - ends.first.x, ends.last.y - ends.first.y];
+  } else {
+    return null;
+  }
+  const flip = keepUpright && (isVertical ? direction[1] < 0 : isPointingLeft(...direction));
+  return {
+    path,
+    direction,
+    getGlyphs: () => {
+      const {projection, place} = drawn;
+      const drawnEnds = drawn === unturned && !flip ? ends : placeEnds(place, offsets, flip);
+      // As in MapLibre GL JS, only a vertex under the first or the last glyph hides the label.
+      return drawnEnds && !projection.isOccluded ? placeAll(place, offsets, flip, drawnEnds) : null;
     }
-    write(i, glyph);
-  }
-  write(count - 1, last);
-  // The collision path: the first glyph's path reversed, then the last glyph's, without the anchor
-  // each starts from (MapLibre's `placeCollisionCircles`).
-  const path: number[] = [];
-  for (let i = first.path.length - 2; i >= 2; i -= 2) {
-    path.push(first.path[i], first.path[i + 1]);
-  }
-  for (let i = 2; i < last.path.length; i += 2) {
-    path.push(last.path[i], last.path[i + 1]);
-  }
-  return {glyphs, path};
+  };
 }
 
 /** A direction of the map, x right and y down, on the screen of a flat map turned by `bearing`. */

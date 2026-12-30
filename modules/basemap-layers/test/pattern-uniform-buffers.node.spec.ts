@@ -95,6 +95,7 @@ test.each([
   ['fill-pattern', 'map', 'a mask'],
   ['fill-pattern', 'globe', 'shadows'],
   ['fill-pattern', 'globe', 'a mask'],
+  ['fill-pattern', 'globe', 'shadows and a mask'],
   ['fill-extrusion-pattern', 'map', 'shadows'],
   ['fill-extrusion-pattern', 'map', 'a mask'],
   ['fill-extrusion-pattern', 'globe', 'shadows'],
@@ -105,18 +106,18 @@ test.each([
     const models = createTileModels(
       STYLE_LAYERS[property],
       mode,
-      addition === 'a mask' ? [new MaskExtension()] : [],
-      [getTerrainPlugin(), ...(addition === 'shadows' ? getShadowPlugins() : [])]
+      addition.includes('mask') ? [new MaskExtension()] : [],
+      [getTerrainPlugin(), ...(addition.includes('shadows') ? getShadowPlugins() : [])]
     );
     expect(models.length).toBeGreaterThan(1);
     const hasCovers = property === 'fill-pattern' && mode === 'globe';
     for (const model of models) {
-      const block = addition === 'a mask' ? 'mask' : 'shadow';
       expectUniformBuffersInLimit(model, [
         'fill',
         'fillTranslate',
         'terrain',
-        block,
+        ...(addition.includes('mask') ? ['mask'] : []),
+        ...(addition.includes('shadows') ? ['shadow'] : []),
         ...(hasCovers ? ['globeTileCovers'] : [])
       ]);
     }

@@ -121,13 +121,13 @@ Type: `'auto' | 'map' | 'globe'`
 
 Selects whether the sublayers draw as a flat map or on a globe. Defaults to `'auto'`.
 
-- `'auto'`: the layer reads the mode from the viewport. It draws globe sublayers in a deck.gl `GlobeView` and map sublayers in other views. A layer that draws in two views (for example a `MapView` and a `GlobeView` in one deck) uses the mode of each view.
+- `'auto'`: the layer reads the mode from the viewport. It draws globe sublayers in a deck.gl `GlobeView` and map sublayers in other views. A layer that draws in several views uses the mode of the first one for all of them. For a `MapView` and a `GlobeView` in one deck, use one layer for each view (see [Several views](#several-views)).
 - `'map'`: always draw map sublayers.
 - `'globe'`: draw globe sublayers. Above zoom 12, `GlobeView` uses a Web Mercator viewport, and the layer draws map sublayers there, as with `'auto'`.
 
 This matches MapLibre GL JS, where the projection of the map selects how the style draws. Here, the deck.gl view is the projection, so most apps do not set `mode`.
 
-On a globe, `circle-translate` hides a circle when the globe occludes either its original center or its translated center. This applies on WebGL and WebGPU.
+On a globe, the `*-translate` properties move a feature on the sphere, as MapLibre GL JS does: a pixel of the offset is a pixel of a map at the same zoom. The globe hides a circle, a text or an icon by its moved place. This applies on WebGL and WebGPU.
 
 With `'auto'`, the layer logs one warning if the style declares a projection that differs from the view. Use [`getStyleView`](#getstyleviewstyle) to choose a matching view.
 
@@ -332,7 +332,7 @@ Draws deck.gl layers between the layers of the style, as MapLibre GL JS's [`addL
 - If `beforeId` names a style layer that draws nothing, such as a layer out of its zoom range or a layer type that is not drawn, the layers keep that place in the style order.
 - One basemap draws both parts of the style. A source's tiles load once and are shared by the tile layers on both sides of an insertion.
 - Each layer draws with its own `parameters`, so its depth test does not change the style order: the style layers after it still draw over it.
-- On a map, an inserted layer that is not flat, such as a layer of columns, hides the style layers after it where it is nearer to the camera. Without a `terrain`, the flat style layers after a drawn `fill-extrusion` layer draw over the buildings and over the inserted layers, as in MapLibre GL JS.
+- On a map, an inserted layer that is not flat, such as a layer of columns, hides the style layers after it where it is nearer to the camera. Without a `terrain`, the flat style layers after a drawn `fill-extrusion` layer draw over the buildings and over the inserted layers, as in MapLibre GL JS. With a `terrain`, only the circles after it do this.
 - The inserted layers are picked as top-level layers. `info.layer` is the inserted layer, and its own `onHover` and `onClick` receive the events. The basemap's sublayers are picked as before.
 - A `beforeId` that names no layer of the style raises an `Error` to the layer's `onError` prop and then to the `onError` of the `Deck`, as `addLayer` fires an `error` event. Its layers are not drawn. The error is raised once for each style and set of unknown ids, not on every render.
 - Until the style resolves, and when it fails to load, the inserted layers draw in the order of the list.
@@ -620,7 +620,7 @@ example to save power.
 
 ## Draping on terrain (experimental)
 
-A style with a root [`terrain`](https://maplibre.org/maplibre-style-spec/terrain/) draws on a 3D surface, as in MapLibre GL JS. The surface is made from the tiles of the `raster-dem` source that `terrain.source` names, with the elevations multiplied by `terrain.exaggeration`. `BasemapLayer` adds deck.gl's `_TerrainExtension` to its sublayers: fills, lines, rasters, hillshades and color reliefs are drawn into textures of the surface, and labels, icons, circles, heatmaps and extrusions move to the height of the surface. The ground hides a circle when it is in front of the center of the circle, and does not hide labels and icons. The textures have the size and the bearing of the view, as in MapLibre: a line has its `line-width` in pixels of the screen. They are drawn again at each style zoom step, and 200 ms after the map stops. Each frame then draws some of them, from the center of the view outward. No prop is necessary. To draw the style flat, remove its `terrain`.
+A style with a root [`terrain`](https://maplibre.org/maplibre-style-spec/terrain/) draws on a 3D surface, as in MapLibre GL JS. The surface is made from the tiles of the `raster-dem` source that `terrain.source` names, with the elevations multiplied by `terrain.exaggeration`. `BasemapLayer` adds deck.gl's `_TerrainExtension` to its sublayers: fills, lines, rasters, hillshades and color reliefs are drawn into textures of the surface, and labels, icons, circles, heatmaps and extrusions move to the height of the surface. Labels, icons and circles fade behind the ground and then disappear. A symbol that disappeared is not picked, but it keeps its place in the collision of labels. The textures have the size and the bearing of the view, as in MapLibre: a line has its `line-width` in pixels of the screen. They are drawn again at each style zoom step, and 200 ms after the map stops. Each frame then draws some of them, from the center of the view outward. No prop is necessary. To draw the style flat, remove its `terrain`.
 
 ```ts
 const style = {
@@ -699,15 +699,16 @@ The layer calls the function one time for each style layer when the style or the
 
 The props go to the fill, line, circle, extrusion and label sublayers of each tile, and to the layer of a background, raster or hillshade style layer. A fill or line style layer with extra props draws in a sublayer of its own: it does not share a sublayer with its neighbors in the style. A style layer that the function gives props for can thus cost one more draw call for each tile.
 
-The basemap sets its own depth bias on its sublayers. Flat map layers share one bias, extrusions share another, and labels and the map background use none. The flat layers after a drawn extrusion have no depth test and no bias. Circles on a terrain keep the depth test there, with the deck.gl default bias. On a globe, the flat layers use none, and the extrusions and the circles before them keep the deck.gl default bias. So most layers share render pipelines on WebGPU. An extension that reads the fragment depth (`@builtin(position).z` in WGSL, `gl_FragCoord.z` in GLSL) sees that bias, not the deck.gl default bias for the layer index. In a map view, the layers that draw after a layer of `insertLayers`, and not after a drawn extrusion, keep the deck.gl default bias, so that they draw over the inserted layer.
+The basemap sets its own depth bias on its sublayers. Flat map layers share one bias, extrusions share another, and labels and the map background use none. The flat layers after a drawn extrusion have no depth test and no bias. This applies also to the circles on the style's `terrain`, except those after a layer of `insertLayers` in a map view and not after a drawn extrusion. On a globe, the flat layers use none, and the extrusions and the circles before them keep the deck.gl default bias. So most layers share render pipelines on WebGPU. An extension that reads the fragment depth (`@builtin(position).z` in WGSL, `gl_FragCoord.z` in GLSL) sees that bias, not the deck.gl default bias for the layer index. In a map view, the layers that draw after a layer of `insertLayers`, and not after a drawn extrusion, keep the deck.gl default bias, so that they draw over the inserted layer.
 
 The function receives the resolved style layer. Select style layers by `id`, `type`, `source` or `source-layer`, not by the deck.gl ids of the sublayers: those change when the style changes. The deck.gl form of this prop for other composite layers is `_subLayerProps`, keyed by sublayer id.
 
 ## First-person views
 
 In a geospatial `FirstPersonView`, map-aligned line text with `text-pitch-alignment` set to
-`viewport` faces the camera and follows the line's screen direction. In a `MapView` or a `GlobeView`,
-pixel-sized, map-aligned text follows the line glyph by glyph wherever it fits.
+`viewport` faces the camera. It is straight and follows the line's screen direction. In a `MapView` or a
+`GlobeView`, pixel-sized, map-aligned text follows the line glyph by glyph wherever it fits, also when it
+faces the viewer.
 
 The size of billboard symbols changes with their distance when `labelSizeUnits` is `'pixels'`
 (the default), as in a `MapView` with pitch: a symbol is drawn at its own size at the distance of
@@ -755,6 +756,45 @@ Limits:
 - A view can zoom out past the area that its projection draws well. Where the projection stretches a tile to more than four times the scale at the view center, or the tile lies on a seam of the projection, the tile is divided into smaller tiles, up to four times. The parts that are still stretched are not drawn.
 - A tile can keep its buffer, which covers a part of the next tiles, if the projection draws only a part of the tile or bends its edges too much, as at zoom levels 0 and 1. Translucent lines and polygons can be darker there. While tiles load, this can also occur where more than seven groups of new tiles are above one tile of a lower zoom level.
 - Web Mercator tiles end at 85.051129 degrees north and south. A projected view, such as a polar stereographic one, can show latitudes past that limit, and so can a globe (`mode: 'globe'`). Raster, hillshade and vector tiles have no data past the limit. `geojson` sources are cut at the limit in these views: points past it are not drawn, and lines and polygons end where they cross it. geojson-vt, and MapLibre GL JS, move positions past the limit onto it, so a point at -89.5 degrees would otherwise draw on the -85.05 degree parallel, 135 km away on the Moon. The layer logs one warning per source that has features past the limit. A `MapView` does not show latitudes past the limit, and draws such features as MapLibre GL JS does. To draw data near the poles in full, a tile path that is not Web Mercator is necessary. That work is tracked in [#287](https://github.com/visgl/tangram.gl/issues/287).
+
+## Several views
+
+One `BasemapLayer` can draw in several views of a deck. It selects the style layers and makes most of their sublayers for the zoom and the mode of the first view that draws it. So, in a view with a different zoom, these parts of the style can be those of the first view:
+
+- the style layers that the zoom shows (`minzoom` and `maxzoom`)
+- the colors and the sizes that change with the zoom. Some of them, for example a symbol color that depends only on the zoom, follow the zoom of each view.
+
+Each view draws the tiles for its own place and zoom. A `background-pattern` on a map covers only the area around the first view. One layer is a good choice for views with the same mode, zoom and place.
+
+For views with different zooms, for example a map with an overview map, or for a map and a globe, use one `BasemapLayer` for each view. The `layerFilter` of the deck selects the view of each layer:
+
+```ts
+import {Deck, MapView} from '@deck.gl/core';
+import {BasemapLayer} from '@tangram.gl/basemap-layers';
+
+const style = 'https://example.com/style.json';
+
+new Deck({
+  views: [
+    new MapView({id: 'main', controller: true}),
+    new MapView({id: 'overview', x: '75%', y: '75%', width: '25%', height: '25%', clear: true})
+  ],
+  initialViewState: {
+    main: {longitude: 11.58, latitude: 48.14, zoom: 12},
+    overview: {longitude: 11.58, latitude: 48.14, zoom: 4}
+  },
+  layers: [
+    new BasemapLayer({id: 'basemap-main', style}),
+    new BasemapLayer({id: 'basemap-overview', style})
+  ],
+  layerFilter: ({layer, viewport}) =>
+    !layer.id.startsWith('basemap-') || layer.id === `basemap-${viewport.id}`
+});
+```
+
+Each view then draws the style for its own zoom and mode. An overview map that lies on another map needs `clear: true`, so that the other map does not show through it. The labels of one view do not hide the labels of the other view. An exception is a style with a `terrain`: deck.gl drapes layers on a terrain only for the first view of the deck.
+
+This form usually uses more memory and more time for each frame than one layer. `layerFilter` selects what a view draws, not the tiles that a layer loads. So each layer loads the tiles of all the views, makes sublayers for them, and keeps its own copy. For example, OpenFreeMap Liberty on a map at zoom 12 with a map at zoom 4 made 26 requests for tiles with two layers, and 18 with one. It used 141 MB of GPU memory, and 76 MB with one layer. The HTTP cache of the browser can answer the second request for a tile.
 
 ## Custom protocols
 
@@ -912,7 +952,7 @@ Returns the zoom at which a Web Mercator map has the scale of a projected viewpo
 
 Generates the deck.gl sublayers for an already-resolved style definition. Use this when you want the sublayers without creating a `BasemapLayer` instance.
 
-The `zoom` option defaults to 0 and controls style evaluation. Supported fill, line and circle paint follows the viewport zoom within the same 0.25 zoom step as the supplied zoom. Outside that step, the paint uses the supplied zoom. The color, the opacity and the halo of text and icons are those at the viewport zoom when they depend on the zoom only. Text and icons have their size at the viewport zoom while it is in the same integer zoom level as the supplied zoom.
+The `zoom` option defaults to 0 and controls style evaluation. Supported fill, line, circle, raster, background, extrusion and heatmap paint follows the viewport zoom within the same 0.25 zoom step as the supplied zoom. Outside that step, the paint uses the supplied zoom. Raster paint uses this zoom rounded down to a 0.25 step. The color, the opacity and the halo of text and icons are those at the viewport zoom when they depend on the zoom only. The same is true for the translation of circles, text and icons. Text and icons have their size at the viewport zoom while it is in the same integer zoom level as the supplied zoom.
 
 The `poleColor` option sets the north-pole cap color in globe mode and takes the same values as the [`poleColor` prop](#polecolor).
 

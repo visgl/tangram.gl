@@ -192,18 +192,19 @@ describe('fill-extrusion', () => {
     expect(sublayer.props.opacity ** (1 / 2.2)).toBeCloseTo(0.6 * 0.5 ** (1 / 2.2), 6);
   });
 
-  test('evaluates a zoom-dependent fill-extrusion-opacity at the zoom step', () => {
-    const sublayer = renderStyleLayer(
-      {
-        id: 'building-3d',
-        type: 'fill-extrusion',
-        paint: {'fill-extrusion-opacity': ['interpolate', ['linear'], ['zoom'], 15, 0, 16, 1]}
-      },
-      [polygon()],
-      15.6
-    );
-    // Evaluated at 15.5.
-    expect(sublayer.props.opacity ** (1 / 2.2)).toBeCloseTo(0.5, 6);
+  test('evaluates a zoom-dependent fill-extrusion-opacity at each zoom of the step', () => {
+    const style = {
+      id: 'building-3d',
+      type: 'fill-extrusion',
+      paint: {'fill-extrusion-opacity': ['interpolate', ['linear'], ['zoom'], 15, 0, 16, 1]}
+    };
+    const sublayer = renderStyleLayer(style, [polygon()], 15.6);
+    expect(sublayer.props.opacity).toBe(1);
+    expect(sublayer.props.extrusionOpacityAtZoom(15.6)).toBeCloseTo(0.6, 6);
+    // Opaque extrusions need no depth pass. Before the first stop, nothing is visible.
+    const opaque = renderStyleLayer(style, [polygon()], 16.1);
+    expect(opaque.props).toMatchObject({opacity: 1, extrusionOpacityAtZoom: null});
+    expect(renderStyleLayer(style, [polygon()], 14.6).props.opacity).toBe(0);
   });
 
   test('raises the walls from fill-extrusion-base to fill-extrusion-height', () => {

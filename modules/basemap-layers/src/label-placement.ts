@@ -274,11 +274,15 @@ export interface PlacementLayer {
    * in what is placed there.
    */
   isDrawnIn(viewport: Viewport): boolean;
-  /** Appends the layer's symbols in its placement order, for `viewport`, to `out`. */
+  /**
+   * Appends the layer's symbols in its placement order, for `viewport`, to `out`. `ground` is that of
+   * the terrains of the deck, or null without one.
+   */
   getPlacementSymbols(
     viewport: Viewport,
     slotBase: number,
-    out: PlacementSymbol[]
+    out: PlacementSymbol[],
+    ground?: PlacementGround | null
   ): SymbolPlacementRules | null;
   /** Requests a frame, for a placement that waited until the view rests. */
   setNeedsRedraw(): void;
@@ -295,6 +299,51 @@ export interface PlacementLayer {
 
 /** What placement reads of a deck's layers (see `PlacementLayer.getPlacementRoot`). */
 export type PlacementDeckLayer = {id: string; parent?: unknown};
+
+/** The ground of the terrains of a deck in one viewport. */
+export type PlacementGround = {
+  /** Another value whenever the elevations change. */
+  revision: string;
+  /** The exaggerated elevation in meters at a longitude and latitude, or null where no terrain is. */
+  getElevation: (longitude: number, latitude: number) => number | null;
+};
+
+/** A deck layer that raises the labels (`TerrainTileLayer`). */
+type PlacementTerrainLayer = PlacementDeckLayer & {
+  getPlacementGround: (viewport: Viewport) => PlacementGround;
+};
+
+function isTerrainLayer(layer: PlacementDeckLayer): layer is PlacementTerrainLayer {
+  return 'getPlacementGround' in layer;
+}
+
+/** Whether a layer and all its parents are visible: deck.gl draws only these layers. */
+function isVisible(layer: PlacementDeckLayer): boolean {
+  let current: any = layer;
+  while (current?.props.visible) {
+    current = current.parent;
+  }
+  return !current;
+}
+
+/** The ground of all visible terrains of a deck. As in deck.gl's height map, the highest one counts. */
+function getGround(terrainLayers: PlacementTerrainLayer[], viewport: Viewport): PlacementGround | null {
+  const grounds = terrainLayers
+    .filter(isVisible)
+    .map(layer => layer.getPlacementGround(viewport));
+  if (grounds.length < 2) {
+    return grounds[0] ?? null;
+  }
+  return {
+    revision: grounds.map(ground => ground.revision).join(),
+    getElevation: (longitude, latitude) => {
+      const elevations = grounds
+        .map(ground => ground.getElevation(longitude, latitude))
+        .filter(elevation => elevation !== null);
+      return elevations.length ? Math.max(...elevations) : null;
+    }
+  };
+}
 
 /** What a placement reads of a registered layer at a frame, for one viewport. */
 type PlacementLayerState = {
@@ -587,6 +636,10 @@ export class LabelPlacement {
     layers: null,
     byId: new Map()
   };
+  /** The terrains among the deck's layers last read. */
+  private terrainLayers: PlacementTerrainLayer[] = [];
+  /** The ground at the frame being placed (see `getRevision`). */
+  private ground: PlacementGround | null = null;
 
   /**
    * Adds a layer, or updates its slot count; returns its slot base. A layer that needs more slots
@@ -766,7 +819,8 @@ export class LabelPlacement {
   /**
    * A value that changes whenever what would be placed in `viewport` changes, other than the view:
    * a layer joins or leaves, its symbols change, it is drawn in the viewport or no longer is, or
-   * its deck layer moves among the deck's layers. Reads each layer's state for `place`.
+   * its deck layer moves among the deck's layers, or the ground of a terrain changes. Reads each
+   * layer's state and the ground for `place`.
    */
   private getRevision(viewport: Viewport): string {
     let revision = `${this.version}`;
@@ -777,6 +831,10 @@ export class LabelPlacement {
       const rootIndex = this.getRootIndex(layer);
       states.push({layer, base, drawn, rootIndex});
       revision += `|${layer.getPlacementRevision()}:${drawn ? rootIndex : 'hidden'}`;
+    }
+    this.ground = getGround(this.terrainLayers, viewport);
+    if (this.ground) {
+      revision += `|ground:${this.ground.revision}`;
     }
     return revision;
   }
@@ -796,6 +854,7 @@ export class LabelPlacement {
         }
       });
       this.rootIndices = {layers: placementRoot.layers, byId};
+      this.terrainLayers = placementRoot.layers.filter(isTerrainLayer);
     }
     return this.rootIndices.byId.get(placementRoot.root.id) ?? -1;
   }
@@ -883,7 +942,7 @@ export class LabelPlacement {
       let rules: SymbolPlacementRules | null = null;
       for (let copy = 0; copy < copies.length; copy++) {
         symbols[copy].length = 0;
-        rules = layer.getPlacementSymbols(viewports[copy], base, symbols[copy]);
+        rules = layer.getPlacementSymbols(viewports[copy], base, symbols[copy], this.ground);
       }
       if (!rules) {
         continue;
@@ -962,6 +1021,8 @@ export class LabelPlacement {
       }
     }
     this.views.clear();
+    this.terrainLayers = [];
+    this.ground = null;
     this.states.length = 0;
     this.rootIndices = {layers: null, byId: new Map()};
   }

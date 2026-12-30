@@ -14,6 +14,10 @@ import {FILL_PATTERN_BUFFER_GROUP} from './fill-style-extensions';
 import {getFlatPositionProjector} from './flat-positions';
 import {type CornerRounding, getTileWallPlane, getWallTurns} from './rounded-corners';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
+import {getLayerPaintZoom} from './zoom-paint-extension';
+
+/** The tint of extrusions without `fillExtrusionColorAtZoom`. */
+const NO_TINT = [1, 1, 1, 1];
 
 /** A style's `light`, evaluated at one zoom. */
 export type FillExtrusionLight = {
@@ -40,6 +44,8 @@ type FillExtrusionLightingProps = {
   lightDirectionIntensity: [number, number, number, number];
   /** The light's color, and 1 when the walls darken toward the ground, else 0. */
   lightColorGradient: [number, number, number, number];
+  /** Multiplies the color of the extrusions. The alpha is not used. */
+  colorTint: number[];
 };
 
 /**
@@ -71,10 +77,17 @@ export function getFillExtrusionLightDirection(
   return [-x, y, z];
 }
 
+const UNIFORM_TYPES = {
+  lightDirectionIntensity: 'vec4<f32>',
+  lightColorGradient: 'vec4<f32>',
+  colorTint: 'vec4<f32>'
+} as const;
+
 const UNIFORMS = /* glsl */ `\
 layout(std140) uniform fillExtrusionLightingUniforms {
   vec4 lightDirectionIntensity;
   vec4 lightColorGradient;
+  vec4 colorTint;
 } fillExtrusionLighting;
 `;
 
@@ -182,7 +195,7 @@ float fillExtrusionLighting_turn;
   }
 #endif
   color.rgb = fillExtrusionLighting_shade(
-    color.rgb,
+    color.rgb * fillExtrusionLighting.colorTint.rgb,
     fillExtrusionLighting_normal,
     fillExtrusionLighting_isWall,
     fillExtrusionLighting_t,
@@ -191,7 +204,7 @@ float fillExtrusionLighting_turn;
   );
 `
   },
-  uniformTypes: {lightDirectionIntensity: 'vec4<f32>', lightColorGradient: 'vec4<f32>'}
+  uniformTypes: UNIFORM_TYPES
 });
 
 /**
@@ -225,6 +238,7 @@ function createLightingWGSL(smoothWalls: boolean): ShaderPlugin {
 struct FillExtrusionLightingUniforms {
   lightDirectionIntensity: vec4<f32>,
   lightColorGradient: vec4<f32>,
+  colorTint: vec4<f32>,
 };
 
 @group(0) @binding(auto) var<uniform> fillExtrusionLighting: FillExtrusionLightingUniforms;
@@ -319,7 +333,7 @@ fn fillExtrusionLighting_shadeFace(
 }
 #endif
 `,
-      uniformTypes: {lightDirectionIntensity: 'vec4<f32>', lightColorGradient: 'vec4<f32>'}
+      uniformTypes: UNIFORM_TYPES
     },
     interStageVariables: {
       // The light's angle to the face. With smooth walls, at the two sides of the face (x and y), and
@@ -397,7 +411,7 @@ fn fillExtrusionLighting_shadeFace(
         wgsl: /* wgsl */ `
   *color = vec4<f32>(
     fillExtrusionLighting_shadeFace(
-      (*color).rgb,
+      (*color).rgb * fillExtrusionLighting.colorTint.rgb,
       fillExtrusionLighting_directional,
       fillExtrusionLighting_gradients
     ),
@@ -470,6 +484,8 @@ export class FillExtrusionLightingExtension extends LayerExtension<LightingOptio
   static defaultProps = {
     fillExtrusionLight: {type: 'object', value: DEFAULT_FILL_EXTRUSION_LIGHT},
     fillExtrusionVerticalGradient: true,
+    fillExtrusionColorAtZoom: {type: 'function', value: null, ignore: false, optional: true},
+    zoomPaintGeneration: {type: 'object', value: null, compare: 1},
     fillExtrusionCornerRounding: {type: 'object', value: null, optional: true}
   };
 
@@ -522,7 +538,8 @@ export class FillExtrusionLightingExtension extends LayerExtension<LightingOptio
     const [x, y, z] = getFillExtrusionLightDirection(light, bearing);
     const fillExtrusionLightingProps: FillExtrusionLightingProps = {
       lightDirectionIntensity: [x, y, z, light.intensity],
-      lightColorGradient: [...light.color, this.props.fillExtrusionVerticalGradient ? 1 : 0]
+      lightColorGradient: [...light.color, this.props.fillExtrusionVerticalGradient ? 1 : 0],
+      colorTint: this.props.fillExtrusionColorAtZoom?.(getLayerPaintZoom(this, params)[0]) ?? NO_TINT
     };
     // After the lighting effect has set the layer's material (see `LayersPass`).
     this.setShaderModuleProps({

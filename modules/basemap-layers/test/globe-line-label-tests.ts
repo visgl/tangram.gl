@@ -29,9 +29,9 @@ import {getColorBox} from './covered-box';
 /** The whole globe is in the picture, with a radius of about 50 pixels. */
 const VIEW_STATE = {longitude: 0, latitude: 0, zoom: -0.7};
 /** The ends of a label near the edge of the globe are thin. */
-const PIXEL_RATIO = 4;
+export const PIXEL_RATIO = 4;
 
-type Label = {
+export type Label = {
   color: string;
   /** The place of the label, in the middle of its line. */
   position: [number, number];
@@ -39,6 +39,8 @@ type Label = {
   translate: [number, number];
   /** The line, when it does not go to the east. */
   line?: [number, number][];
+  /** More layout properties. */
+  layout?: Record<string, unknown>;
 };
 /** The place of a label in the list is that of its color in red, green and blue. */
 const LABELS: Label[] = [
@@ -49,6 +51,8 @@ const LABELS: Label[] = [
   // The place is behind the globe, and an end of the label is before the horizon.
   {color: '#0000ff', position: [-88, 0], translate: [0, 0]}
 ];
+
+const LETTERS = 'HHHHHHHH';
 
 /** The height of the ground in the DEM tiles, in meters. */
 const GROUND = 1000;
@@ -64,7 +68,7 @@ async function fetchGround(): Promise<Response> {
 }
 
 /** A style with a wide halo that fills the spaces between the letters. */
-function getStyle(labels: Label[]): any {
+export function getStyle(labels: Label[]): any {
   return {
     version: 8,
     sources: Object.fromEntries(
@@ -85,17 +89,18 @@ function getStyle(labels: Label[]): any {
     ),
     layers: [
       {id: 'background', type: 'background', paint: {'background-color': '#000000'}},
-      ...labels.map(({color, translate}) => ({
+      ...labels.map(({color, translate, layout}) => ({
         id: color,
         type: 'symbol',
         source: color,
         layout: {
           'symbol-placement': 'line-center',
-          'text-field': 'HHHHHHHH',
+          'text-field': LETTERS,
           'text-size': 7,
           // On the screen, the end of a label behind the globe can be right of its start.
           'text-keep-upright': false,
-          'text-allow-overlap': true
+          'text-allow-overlap': true,
+          ...layout
         },
         paint: {
           'text-color': color,
@@ -124,7 +129,7 @@ function getCoveredPoints({data, width}: ImageData): [number, number][] {
  * The box on the screen of the part of a globe that a label covers. `points` are the points of the
  * map that it covers, in pixels from its place. `height` is that of the ground, in meters.
  */
-function getBoxOnGlobe(
+export function getBoxOnGlobe(
   viewport: any,
   {position, translate}: Label,
   points: [number, number][],
@@ -160,8 +165,34 @@ function getBoxOnGlobe(
   return result;
 }
 
+/**
+ * The part of the map that a label with `size` covers along a line to the north. `points` are the part
+ * that it covers along a line to the east. As in MapLibre GL JS, the distances between the letters are
+ * those of a map, and each letter has the same size on the sphere.
+ */
+function turnLettersNorth(
+  viewport: any,
+  {position}: Label,
+  points: [number, number][],
+  size: number
+): [number, number][] {
+  const place: number[] = viewport.projectPosition([...position, 0]);
+  const zoom = getGlobePlaneZoom(place, viewport.scale);
+  const x = points.map(point => point[0]);
+  const [left, right] = [Math.min(...x), Math.max(...x)];
+  const advance = (right - left) / LETTERS.length;
+  return points.map(([along, down]) => {
+    const letter = Math.min(LETTERS.length - 1, Math.floor((along - left) / advance));
+    const center = left + (letter + 0.5) * advance;
+    const [px, py] = getGlobePlanePoint(place, [0, -center * size], zoom);
+    // A pixel of the map covers more of the sphere nearer to the equator.
+    const scale = Math.hypot(px, py) / Math.hypot(place[0], place[1]);
+    return [(down * size) / scale, -(center + (along - center) / scale) * size];
+  });
+}
+
 /** Compares the box of the label with a color of a picture to `expected`, and returns it. */
-function expectBox(image: ImageData, channel: number, expected: number[]): number[] {
+export function expectBox(image: ImageData, channel: number, expected: number[]): number[] {
   const drawn = getColorBox(image, channel).map(value => value / PIXEL_RATIO);
   const message = JSON.stringify({channel, drawn, expected});
   for (const [k, value] of expected.entries()) {
@@ -174,7 +205,7 @@ function expectBox(image: ImageData, channel: number, expected: number[]): numbe
  * Picks the label in the middle of a box. Returns its color, and the distance of the picked place from
  * the center of the globe, in units of the radius of the globe.
  */
-async function pickLabel(
+export async function pickLabel(
   deck: Deck<any>,
   box: number[]
 ): Promise<{color: string; distance: number}> {
@@ -186,12 +217,18 @@ async function pickLabel(
   return {color: info.object.properties.color, distance: Math.hypot(...place) / 256};
 }
 
+type StyleRenderOptions = {
+  view?: View | null;
+  viewState?: Record<string, number>;
+  props?: Record<string, unknown>;
+};
+
 /** Returns a function that draws a style, on a map in the default view. */
-function createStyleRenderer(options: BackendPaintTestOptions) {
+export function createStyleRenderer(options: BackendPaintTestOptions) {
   const render = createBackendRenderer(options);
   return async (
     style: any,
-    {view = null, props = {}}: {view?: View | null; props?: Record<string, unknown>} = {}
+    {view = null, viewState = VIEW_STATE, props = {}}: StyleRenderOptions = {}
   ) => {
     const layer = new BasemapLayer({
       id: 'basemap',
@@ -204,7 +241,7 @@ function createStyleRenderer(options: BackendPaintTestOptions) {
     let deck: Deck<any> | null = null;
     const image = await render([layer], {
       view: view ?? new MapView({id: 'map'}),
-      viewState: VIEW_STATE,
+      viewState,
       pixelRatio: PIXEL_RATIO,
       inspect: current => {
         deck = current;
@@ -214,11 +251,28 @@ function createStyleRenderer(options: BackendPaintTestOptions) {
   };
 }
 
+/** Draws a style on a terrain with a flat ground. Also returns the height of the ground, in meters. */
+export async function drawOnTerrain(
+  draw: ReturnType<typeof createStyleRenderer>,
+  style: any,
+  exaggeration: number,
+  options: StyleRenderOptions
+) {
+  const dem = {type: 'raster-dem', tiles: ['https://dem.test'], encoding: 'terrarium', maxzoom: 0};
+  const terrain = {source: 'dem', exaggeration};
+  const {image, deck} = await draw(
+    {...style, sources: {...style.sources, dem}, terrain},
+    {...options, props: {loadOptions: {fetch: fetchGround}}}
+  );
+  return {image, deck, height: GROUND * exaggeration};
+}
+
 /** Draws the text of the labels on a map, where it goes to the east. Returns what it covers. */
-async function drawFlatLabel(
-  draw: ReturnType<typeof createStyleRenderer>
+export async function drawFlatLabel(
+  draw: ReturnType<typeof createStyleRenderer>,
+  layout?: Label['layout']
 ): Promise<[number, number][]> {
-  const {image} = await draw(getStyle([{...LABELS[1], translate: [0, 0]}]));
+  const {image} = await draw(getStyle([{...LABELS[1], translate: [0, 0], layout}]));
   return getCoveredPoints(image);
 }
 
@@ -282,8 +336,9 @@ export function defineGlobeLineLabelTests(options: BackendPaintTestOptions): voi
         line: [[0, 20], [0, 80]]
       };
       const {image, deck} = await draw(getStyle([label]), {view: globeView, props});
-      const northPoints = points.map(([x, y]) => [y / 2, -x / 2] as [number, number]);
-      expectBox(image, 1, getBoxOnGlobe(deck.getViewports()[0], label, northPoints));
+      const viewport = deck.getViewports()[0];
+      const northPoints = turnLettersNorth(viewport, label, points, 0.5);
+      expectBox(image, 1, getBoxOnGlobe(viewport, label, northPoints));
     });
 
     test('hide each other by the priorities of a CollisionFilterExtension', async () => {
@@ -322,18 +377,10 @@ export function defineGlobeLineLabelTerrainTests(options: BackendPaintTestOption
   test(`${options.deviceType}: labels along lines lie on the terrain of a globe`, async () => {
     const points = await drawFlatLabel(draw);
     const label: Label = {color: '#00ff00', position: [20, 30], translate: [0, 0]};
-    const style = getStyle([label]);
-    const dem = {type: 'raster-dem', tiles: ['https://dem.test'], encoding: 'terrarium', maxzoom: 0};
-    style.sources = {...style.sources, dem};
     // The ground is about 10% of the radius of the globe above it.
-    const exaggeration = 640;
-    style.terrain = {source: 'dem', exaggeration};
-    const {image, deck} = await draw(style, {
-      view: new GlobeView({id: 'globe'}),
-      props: {loadOptions: {fetch: fetchGround}}
-    });
+    const view = new GlobeView({id: 'globe'});
+    const {image, deck, height} = await drawOnTerrain(draw, getStyle([label]), 640, {view});
     const viewport = deck.getViewports()[0];
-    const height = GROUND * exaggeration;
     const drawn = expectBox(image, 1, getBoxOnGlobe(viewport, label, points, height));
     // `BasemapLayer` takes a picked place to the surface. Without this, it is where the shader drew it.
     const surface = vi.spyOn(TerrainTileLayer.prototype, 'unprojectOnSurface').mockReturnValue(null);

@@ -989,7 +989,7 @@ describe('MVTLabelLayer line label rendering', () => {
     }
   });
 
-  test('turns line labels that face the viewer to their lines on a globe in the shader', () => {
+  test('turns the box of a line label that faces the viewer in the shader, and not its glyphs', () => {
     const facingLayer = (layout: Record<string, unknown> = {}) =>
       lineLayer({}, {'text-pitch-alignment': 'viewport', ...layout});
     const getLineAngle = (text: any) => findExtension(text, GlobeLineAngleExtension);
@@ -998,10 +998,25 @@ describe('MVTLabelLayer line label rendering', () => {
     // The angle is taken from north up, whatever the bearing: the shader turns it on screen, and
     // keeps it upright there, without turning its text-offset around.
     expect(text.props.getAngle({angle: 170})).toBe(350);
-    expect(getLineAngle(text)?.opts).toEqual({keepUpright: true, keepOffsetSide: true});
+    const extension = getLineAngle(text);
+    expect(extension?.opts).toEqual({keepUpright: true, keepOffsetSide: true, isBoxOnly: true});
     const free = onGlobe(facingLayer({'text-keep-upright': false}), 120);
-    expect(getLineAngle(free)?.opts).toEqual({keepUpright: false});
-    expect(getLineAngle(renderText(facingLayer(), 120))).toBeUndefined();
+    expect(getLineAngle(free)?.opts).toEqual({keepUpright: false, isBoxOnly: true});
+    for (const type of ['webgl', 'webgpu']) {
+      const getShaders = (attributes: Record<string, unknown>) =>
+        extension.getShaders.call(
+          {props: {extensions: []}, context: {device: {type}}, getAttributeManager: () => ({attributes})},
+          extension
+        );
+      expect(getShaders({instanceLineGlyphs: {}, instancePixelOffset: {}})).toBeNull();
+      expect(getShaders({instancePixelOffsets: {}}).plugins).toHaveLength(1);
+    }
+    expect(getLineAngle(renderText(facingLayer(), 120))?.opts).toEqual({
+      mercator: true,
+      keepUpright: true,
+      keepOffsetSide: true,
+      isBoxOnly: true
+    });
     expect(
       getLineAngle(onGlobe(facingLayer({'symbol-placement': 'point'}), 120))
     ).toBeUndefined();

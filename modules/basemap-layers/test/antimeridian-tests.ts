@@ -415,11 +415,15 @@ export function defineAntimeridianTests(options: BackendPaintTestOptions): void 
       expect(reds[SIZE - 1]).toBeLessThan(135);
     });
 
-    test('draws a tile below its loaded children one time', async () => {
-      // Tile 4/0/7 does not load, so its parent 3/0/3 draws below tile 4/0/6 also.
-      const waiting = '4/0/7';
+    /** Draws a translucent fill in all tiles but `waiting`. Tile `parent` was loaded at an earlier zoom. */
+    const drawTranslatedTiles = (
+      x: number,
+      tiles: {waiting: string; parent: string; loaded: string[]},
+      view: {longitude: number; latitude: number},
+      [previousZoom, zoom]: [number, number]
+    ): Promise<ImageData> => {
       const fetchTile = async (url: string) => {
-        if (url.includes(`/${waiting}.mvt`)) {
+        if (url.includes(`/${tiles.waiting}.mvt`)) {
           await new Promise(() => {});
         }
         return [
@@ -436,18 +440,20 @@ export function defineAntimeridianTests(options: BackendPaintTestOptions): void 
         sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
         layers: [
           {id: 'background', type: 'background', paint: {'background-color': '#000000'}},
-          {id: 'fill', source: 'tiles', ...TRANSLUCENT_FILL}
+          {
+            id: 'fill',
+            source: 'tiles',
+            type: 'fill',
+            paint: {...TRANSLUCENT_FILL.paint, 'fill-translate': [x, 0]}
+          }
         ]
       } as any;
-      // The corner of tiles 4/15/6, 4/15/7, 4/0/6 and 4/0/7.
-      const latitude = (180 / Math.PI) * Math.atan(Math.sinh(Math.PI / 8));
-      const view = {longitude: 180 - 1e-3, latitude};
-      const image = await render(
+      return render(
         [new BasemapLayer({id: 'basemap', mode: 'map', style, fetch: fetchTile as any})],
         {
           view: new MapView({id: 'map', repeat: true}),
-          viewState: {...view, zoom: 4},
-          previousViewStates: [{...view, zoom: 3}],
+          viewState: {...view, zoom},
+          previousViewStates: [{...view, zoom: previousZoom}],
           isLayerReady: (layer: any) => {
             if (!layer.state?.tilesetViews) {
               return true;
@@ -455,13 +461,104 @@ export function defineAntimeridianTests(options: BackendPaintTestOptions): void 
             const names = [...layer.state.tilesetViews.values()].flatMap(tileView =>
               tileView.visibleTiles.map(({index: {x, y, z}}: any) => `${z}/${x}/${y}`)
             );
-            return ['3/0/3', '4/0/6', '4/15/6', '4/15/7'].every(name => names.includes(name));
+            return [tiles.parent, ...tiles.loaded].every(name => names.includes(name));
           }
         }
       );
+    };
+
+    test.each([0, 10])('draws a tile below its loaded children one time, moved by %d pixels', async x => {
+      // Tile 4/0/7 does not load, so its parent 3/0/3 draws below tile 4/0/6 also.
+      const tiles = {waiting: '4/0/7', parent: '3/0/3', loaded: ['4/0/6', '4/15/6', '4/15/7']};
+      // The corner of tiles 4/15/6, 4/15/7, 4/0/6 and 4/0/7.
+      const latitude = (180 / Math.PI) * Math.atan(Math.sinh(Math.PI / 8));
+      const image = await drawTranslatedTiles(x, tiles, {longitude: 180 - 1e-3, latitude}, [3, 4]);
       for (const y of [SIZE / 4, (3 * SIZE) / 4]) {
-        const row = Array.from({length: SIZE}, (_, x) => pixel(image, x, y));
+        const row = Array.from({length: SIZE}, (_, column) => pixel(image, column, y));
         expect(getOtherColumns(row, DARK_RED), `row ${y}`).toEqual([]);
+      }
+    });
+
+    test('draws a tile below a loaded child of a much higher zoom level that is near longitude 180', async () => {
+      // The view is between tile 11/0/1023, which does not load, and tile 11/1/1023.
+      const tiles = {waiting: '11/0/1023', parent: '1/0/0', loaded: ['11/1/1023']};
+      const view = {longitude: -180 + 360 / 2 ** 11, latitude: 180 / 2 ** 11};
+      const image = await drawTranslatedTiles(10, tiles, view, [1, 11]);
+      const row = Array.from({length: SIZE}, (_, column) => pixel(image, column, SIZE / 2));
+      expect(getOtherColumns(row, DARK_RED)).toEqual([]);
+    });
+
+    test('draws an extrusion in front of the ground of the next copy', async () => {
+      /** Draws a tall box to the west of `longitude`, with `longitude` in the middle of the view. */
+      const drawBox = (longitude: number) => {
+        const corners = [
+          [-4, -2],
+          [-1, -2],
+          [-1, 2],
+          [-4, 2]
+        ].map(([x, y]) => [longitude + x, y]);
+        const paint = {'fill-extrusion-color': '#ff0000', 'fill-extrusion-height': 400_000};
+        const style = {
+          version: 8,
+          sources: {box: {type: 'geojson', data: createPolygon(corners)}},
+          layers: [
+            {id: 'background', type: 'background', paint: {'background-color': '#0000ff'}},
+            {id: 'box', source: 'box', type: 'fill-extrusion', paint}
+          ]
+        };
+        return render(
+          [new BasemapLayer({id: 'basemap', mode: 'map', style: style as any})],
+          {
+            view: new MapView({id: 'map', repeat: true}),
+            // From the west: the top of the box is in front of the ground to the east.
+            viewState: {longitude, latitude: 0, zoom: 4, pitch: 60, bearing: 90}
+          }
+        );
+      };
+      const countRed = (image: ImageData) =>
+        Array.from({length: SIZE * SIZE}, (_, i) => image.data[i * 4]).filter(red => red > 100).length;
+      const expected = countRed(await drawBox(0));
+      expect(expected).toBeGreaterThan(500);
+      const actual = countRed(await drawBox(180));
+      expect(Math.abs(actual - expected)).toBeLessThan(0.02 * expected);
+    });
+
+    test('draws translated fills and lines one time over longitude 180', async () => {
+      const paints = [
+        {type: 'fill', paint: {...TRANSLUCENT_FILL.paint, 'fill-translate': [0, 0]}},
+        {type: 'line', paint: {...TRANSLUCENT_LINE.paint, 'line-translate': [0, 0]}}
+      ];
+      // The distance from longitude 180 to the ends of the shapes, in degrees.
+      for (const [zoom, degrees] of [
+        [5, 10],
+        [13, 0.05]
+      ]) {
+        for (const translate of [10, -10]) {
+          const layers = paints.map(({type, paint}) => ({
+            type,
+            paint: {...paint, [`${type}-translate`]: [translate, 0]}
+          }));
+          const parts: [number, number][] = [
+            [180 - degrees, 180],
+            [-180, -180 + degrees]
+          ];
+          const rows = await draw(
+            layers.map(layer => ({parts, layer})),
+            {x: 0.3, zoom}
+          );
+          if (zoom === 5) {
+            expect(
+              rows.map(row => getOtherColumns(row, DARK_RED)),
+              `zoom ${zoom}, ${translate} pixels`
+            ).toEqual([[], []]);
+          } else {
+            // From zoom 12, a line of one or two pixels can show where the two copies meet.
+            for (const row of rows) {
+              row.splice(SIZE / 2 - 1, 2);
+              expect(getOtherColumns(row, DARK_RED), `${translate} pixels`).toEqual([]);
+            }
+          }
+        }
       }
     });
 

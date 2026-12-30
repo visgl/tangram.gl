@@ -350,10 +350,61 @@ describe('fill-pattern', () => {
     expect(invisible.props).toMatchObject(picked);
     expect(invisible.filterSubLayer({layer: invisible, renderPass: 'picking:query', isPicking: true})).toBe(true);
     const byZoom = ['interpolate', ['linear'], ['zoom'], 12, 0, 13, 1];
-    expect(render(byZoom, 12).map(isDrawn)).toEqual([false]);
+    expect(render(byZoom, 11.5).map(isDrawn)).toEqual([false]);
     expect(render(byZoom, 12.5).map(isDrawn)).toEqual([true]);
+    // Visible only between two zoom steps.
+    const briefly = ['step', ['zoom'], 0, 12.1, 1, 12.2, 0];
+    if ('stroked' in picked) expect(render(briefly, 12).map(isDrawn)).toEqual([true]);
     // MapLibre GL JS leaves out a layer whose opacity is a constant 0 only.
     expect(render(['case', ['has', 'color'], 0, 1]).map(isDrawn)).toEqual([true]);
+  });
+
+  test('the opacity and the SDF color by zoom are a tint, and the attribute stays white', () => {
+    const byZoom = (from: unknown, to: unknown) => ['interpolate', ['linear'], ['zoom'], 12, from, 13, to];
+    const paint = {
+      'fill-pattern': ['get', 'image'],
+      'fill-opacity': byZoom(0, 1),
+      'fill-color': byZoom('#ff0000', '#00ff00')
+    };
+    const styleDefinition: any = {
+      version: 8,
+      sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+      layers: [{id: 'fill', type: 'fill', source: 'tiles', paint}]
+    };
+    const spriteAtlases: SpriteAtlas[] = [
+      {...DEFAULT_SPRITE, mapping: {dots: {...entry(), mask: true}}},
+      {...BASE_SPRITE, mapping: {plain: entry()}}
+    ];
+    const data = [polygon({image: 'dots'}), polygon({image: 'base:plain'})];
+    const render = (zoom: number, props = {}, styleLayerProps: any = null) => {
+      const [vectorLayer]: any[] = getBasemapLayers({
+        idPrefix: 'test', mode: 'map', zoom, spriteAtlases, styleDefinition, styleLayerProps
+      }).slice(-1);
+      const tile = {index: {x: 0, y: 0, z: 12}};
+      return [vectorLayer.props.renderSubLayers({id: 'test-tile', data, tile, ...props})]
+        .flat(2)
+        .map((layer: any) => [layer.props.getFillColor, layer.props.fillPatternTintAtZoom]);
+    };
+    const [[dotsColor, dots], [plainColor, plain]] = render(12);
+    expect([dotsColor, plainColor]).toEqual([[255, 255, 255, 255], [255, 255, 255, 255]]);
+    const close = (values: number[]) => values.map(value => expect.closeTo(value, 2));
+    expect(dots(12.4)).toEqual(close([0.6, 0.4, 0, 0.4]));
+    expect(plain(12.4)).toEqual(close([1, 1, 1, 0.4]));
+    // The same functions at the next zoom step, so that the sublayers do not change.
+    const next = render(12.25).map(([, tint]) => tint);
+    expect(next[0]).toBe(dots);
+    expect(next[1]).toBe(plain);
+    // A color of the application, and a highlight on WebGPU, keep the paint in attributes.
+    const [styleLayer] = styleDefinition.layers;
+    for (const layers of [
+      render(12.5, {}, new Map([[styleLayer, {getLineColor: [0, 0, 0]}]])),
+      render(12.5, {webgpuDevice: true, highlightedFeatureId: 1})
+    ]) {
+      // The layers of the highlight come after these.
+      const [dotsLayer, plainLayer] = layers;
+      expect(dotsLayer).toEqual([[128, 128, 0, 128].map(value => expect.closeTo(value, -0.5)), null]);
+      expect(plainLayer).toEqual([[255, 255, 255, 128], null]);
+    }
   });
 
   test('fill-pattern is evaluated at the integer zoom', () => {
@@ -448,7 +499,7 @@ describe('fill-translate', () => {
     expect(viewport.props.fillTranslateAnchor).toBe('viewport');
   });
 
-  test('is evaluated at the zoom', () => {
+  test('is evaluated at the zoom of each frame', () => {
     const paint = {
       'fill-translate': [
         'interpolate',
@@ -461,7 +512,7 @@ describe('fill-translate', () => {
       ]
     };
     const [layer] = renderFills(paint, [polygon()], {zoom: 15});
-    expect(layer.props.fillTranslate).toEqual([-1, -1]);
+    expect(layer.props.fillTranslateAtZoom(15.1)).toEqual([expect.closeTo(-1.1, 5), expect.closeTo(-1.1, 5)]);
   });
 
   test('a fill without fill-translate has no extension', () => {

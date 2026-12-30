@@ -22,36 +22,36 @@ import {createTerrariumTile} from './terrarium-tile';
  * the view, a frame shows more than one circle, and a test draws its frames in one Deck.
  */
 
-const ZOOM = 9.5;
+export const ZOOM = 9.5;
 
 /** The meters and the degrees of a pixel, near the equator. */
-const METERS_PER_PIXEL = 40075016.7 / 512 / 2 ** ZOOM;
+export const METERS_PER_PIXEL = 40075016.7 / 512 / 2 ** ZOOM;
 const DEGREES_PER_PIXEL = 360 / 512 / 2 ** ZOOM;
 
 /** The zoom of the DEM. */
-const DEM_ZOOM = 10;
+export const DEM_ZOOM = 10;
 
 /** The longitude and the latitude of the middle of the view, which is the middle of a DEM tile. */
-const CENTER = 180 / 2 ** DEM_ZOOM;
+export const CENTER = 180 / 2 ** DEM_ZOOM;
 
 /** The pixels of a DEM tile, which is 256 pixels wide in the source. */
-const DEM_SIZE = 64;
+export const DEM_SIZE = 64;
 
 /** A place in the view, in pixels to the east and to the north of the middle. The camera is in the south. */
-type Place = [east: number, north: number];
+export type Place = [east: number, north: number];
 
-const getCoordinates = ([east, north]: Place) => [
+export const getCoordinates = ([east, north]: Place) => [
   CENTER + east * DEGREES_PER_PIXEL,
   CENTER + north * DEGREES_PER_PIXEL
 ];
 
 /** The height of the ground at a place, in pixels. */
-type GetHeight = (...place: Place) => number;
+export type GetHeight = (...place: Place) => number;
 
 const LEVEL_HEIGHT = 20;
 
 /** The responses to the requests for the tiles of a DEM. */
-function createDemFetch(getHeight: GetHeight) {
+export function createDemFetch(getHeight: GetHeight) {
   return (url: string) => {
     const [zoom, x, y] = url.match(/\d+/g)!.map(Number);
     const tileDegrees = 360 / 2 ** zoom;
@@ -223,47 +223,48 @@ export function defineCircleTerrainTests(options: BackendPaintTestOptions): void
     });
 
     test('are not visible behind a mountain', async () => {
+      const circles = createCircles([[-20, 0]], [[20, 0]]);
+      const level = await render([createScene({circles, getHeight: () => 10})()], {view, viewState});
+      const complete = countCircles(level, SIZE / 2, SIZE / 2);
+      expect(complete.red, 'pixels without the mountain, facing the viewer').toBeGreaterThan(200);
+      expect(complete.magenta, 'pixels without the mountain, flat').toBeGreaterThan(100);
       const getHeight: GetHeight = (_east, north) => Math.max(10, 80 - 2 * Math.abs(north + 40));
-      const createBasemap = createScene({circles: createCircles([[-20, 0]], [[20, 0]]), getHeight});
-      const onTop = await render([createBasemap({isOnTop: true})], {view, viewState});
-      const complete = countCircles(onTop, SIZE / 2, SIZE / 2);
-      expect(complete.red, 'pixels on top, facing the viewer').toBeGreaterThan(200);
-      expect(complete.magenta, 'pixels on top, flat').toBeGreaterThan(100);
-      const image = await render([createBasemap()], {update: true});
+      const image = await render([createScene({circles, getHeight})()], {update: true});
       expect(countCircles(image, SIZE / 2, SIZE / 2)).toEqual({red: 0, magenta: 0});
+    });
+
+    test('move by their circle-translate', async () => {
+      const circles = createCircles([[-45, 0]], [[15, 0]]).map(({places, paint}) => ({
+        places,
+        paint: {...paint, 'circle-translate': [30, 0]}
+      }));
+      const image = await render([createScene({circles})()], {view, viewState});
+      const [oldRed, newRed, oldMagenta, newMagenta] = [-45, -15, 15, 45].map(east =>
+        countCircles(image, project(view, [east, 0])[0], 12)
+      );
+      expect([oldRed, oldMagenta], 'pixels at the old places').toEqual([
+        {red: 0, magenta: 0},
+        {red: 0, magenta: 0}
+      ]);
+      expect(newRed.red, 'pixels at the new place, facing the viewer').toBeGreaterThan(200);
+      expect(newMagenta.magenta, 'pixels at the new place, flat').toBeGreaterThan(100);
     });
   });
 
   test.each<[string, MapView | GlobeView]>([
     ['map', map],
     ['globe', globe]
-  ])(`${deviceType}: circles on a terrain on a %s with a building`, async (_mode, view) => {
-    const large: Place = [-30, 14];
-    // The ground could be this far in front of the small circle and not hide it.
-    const small: Place = [16, 9];
-    const front: Place = [40, -12];
-    const createCircle = (place: Place, radius: number) => ({
-      places: [place],
-      paint: {'circle-color': RED, 'circle-radius': radius}
-    });
-    const createBasemap = createScene({
-      circles: [createCircle(large, 32), createCircle(small, 2.5), createCircle(front, 10)],
-      building: [0, 4]
-    });
+  ])(`${deviceType}: circles on a terrain on a %s draw over a building before them`, async (_mode, view) => {
+    // Behind the building, and in front of it.
+    const circles = createCircles([[-30, 14], [40, -12]], [[4, 14]]);
+    const createBasemap = createScene({circles, building: [0, 4]});
     const onTop = await render([createBasemap({isOnTop: true})], {view, viewState});
     const image = await render([createBasemap()], {update: true});
-
-    const [x, y] = project(view, large);
-    expect(pixel(onTop, x, y)[0], 'red at the center of the large circle, on top').toBe(255);
-    expect(pixel(image, x, y)[0], 'red at the center of the large circle').toBeLessThan(50);
-    const [smallX] = project(view, small);
-    expect(countCircles(onTop, smallX, 4).red, 'pixels on top, small').toBeGreaterThan(10);
-    expect(countCircles(image, smallX, 4).red, 'pixels of the small circle').toBe(0);
-    const [frontX] = project(view, front);
-    const complete = countCircles(onTop, frontX, 15).red;
-    expect(complete, 'pixels on top, in front of the building').toBeGreaterThan(200);
-    const part = countCircles(image, frontX, 15).red / complete;
-    expect(part, 'part of the circle in front of the building').toBeGreaterThan(COMPLETE);
+    const [complete, drawn] = [onTop, image].map(frame => countCircles(frame, SIZE / 2, SIZE / 2));
+    expect(complete.red, 'pixels on top, facing the viewer').toBeGreaterThan(400);
+    expect(complete.magenta, 'pixels on top, flat').toBeGreaterThan(100);
+    expect(drawn.red / complete.red, 'part of the circles that face the viewer').toBeGreaterThan(COMPLETE);
+    expect(drawn.magenta / complete.magenta, 'part of the flat circle').toBeGreaterThan(COMPLETE);
   });
 
   test(`${deviceType}: a circle nearer than the near plane of a map is not visible`, async () => {

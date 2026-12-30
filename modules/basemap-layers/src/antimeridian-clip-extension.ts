@@ -7,6 +7,7 @@ import type {ClipExtension} from '@deck.gl/extensions';
 import type {RenderPipelineParameters} from '@luma.gl/core';
 import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
 import {FillOutlineLayer} from './fill-outline-layer';
+import {getDrawTranslateOffset} from './fill-style-extensions';
 import {MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {TileClipExtension, type TileClipExtensionProps} from './tile-clip-extension';
 
@@ -29,19 +30,22 @@ import {TileClipExtension, type TileClipExtensionProps} from './tile-clip-extens
 // different. Other pixels draw one time: a translucent pixel would be darker, and in a layer that
 // writes its depth, the second copy could fail the depth test.
 
-/** How near an edge of a tile is to longitude 180, in common units: less than the smallest tile. */
+/** How near an edge is to longitude 180 or to the edge of a tile, in common units: less than the smallest tile. */
 const EDGE_TOLERANCE = 1e-6;
 /** From the east edge of the world to the next number of 32 bits, in common units. */
 const NEXT_NUMBER_DISTANCE = 2 ** -14;
-/** From the last number of 32 bits before the east edge of the world to that edge. */
-const LAST_NUMBER_DISTANCE = 2 ** -15;
 /**
- * The `worldWidth` of a tile for which the shaders below run. `ClipExtension` moves a position by this
- * width to the place that is nearest to the tile. With two worlds or more, it moves no position.
+ * The least `worldWidth` of a tile for which the shaders below run. `ClipExtension` moves a position by
+ * this width to the place that is nearest to the tile. With two worlds or more, it moves no position.
+ * The width is a multiple of this one, and the sum of these flags is the factor.
  */
-const DRAW_ONCE = 2 * MERCATOR_WORLD_SIZE;
-/** The same, for a tile whose opaque pixels both copies draw. */
-const DRAW_AGAIN = 4 * MERCATOR_WORLD_SIZE;
+const SHADER_WORLD_WIDTH = 2 * MERCATOR_WORLD_SIZE;
+/** The west edge of the tile is at longitude 180. */
+const WEST_EDGE = 1;
+/** The east edge of the tile is at longitude 180. */
+const EAST_EDGE = 2;
+/** Both copies draw the opaque pixels of the tile. */
+const DRAW_AGAIN = 4;
 /** How deck.gl blends. An opaque pixel replaces the color below it. */
 const DECK_BLEND_PARAMETERS = Object.entries({
   blendColorOperation: 'add',
@@ -52,7 +56,15 @@ const DECK_BLEND_PARAMETERS = Object.entries({
   blendAlphaDstFactor: 'one-minus-src-alpha'
 }) as [keyof RenderPipelineParameters, string][];
 
+const hasFlag = /* glsl */ `\
+bool antimeridian_hasFlag(int flag) {
+  return clip.worldWidth >= ${SHADER_WORLD_WIDTH}.0 &&
+    (int(clip.worldWidth / ${SHADER_WORLD_WIDTH}.0 + 0.5) & flag) != 0;
+}
+`;
+
 const vs = /* glsl */ `\
+${hasFlag}
 // 1 for a vertex to the east of the west edge (x) and of the east edge (y) of the tile, or 0.
 out vec2 antimeridian_pastEdges;
 
@@ -60,7 +72,7 @@ void antimeridian_setEdges(inout vec2 position) {
   // A tenth of a pixel: more than the errors in a tile.
   float tolerance = 0.1 / (project.scale * project.devicePixelRatio);
   antimeridian_pastEdges = vec2(greaterThan(position.x - clip.bounds.xz, vec2(tolerance)));
-  if (clip.worldWidth >= ${DRAW_ONCE}.0 && clip.bounds.z > ${MERCATOR_WORLD_SIZE - 1}.0) {
+  if (antimeridian_hasFlag(${EAST_EDGE})) {
     // From longitude 180, because a number of 32 bits is more exact near 0.
     position.x -= clip.bounds.z;
   }
@@ -68,6 +80,7 @@ void antimeridian_setEdges(inout vec2 position) {
 `;
 
 const fs = /* glsl */ `\
+${hasFlag}
 in vec2 antimeridian_pastEdges;
 
 // The place where ClipExtension tests the pixel.
@@ -78,13 +91,13 @@ bool antimeridian_isDrawnAgain = false;
 // A strip of FillOutlineLayer covers all samples of each of its pixels.
 void antimeridian_setPosition(vec2 position, bool isStrip) {
   antimeridian_position = position;
-  if (clip.worldWidth < ${DRAW_ONCE}.0) {
+  if (clip.worldWidth < ${SHADER_WORLD_WIDTH}.0) {
     return;
   }
   vec3 pixelSize = fwidth(vec3(position.x, antimeridian_pastEdges));
   float middle = 0.5 * (clip.bounds.x + clip.bounds.z);
-  bool hasWestEdge = clip.bounds.x < 1.0;
-  bool hasEastEdge = clip.bounds.z > ${MERCATOR_WORLD_SIZE - 1}.0;
+  bool hasWestEdge = antimeridian_hasFlag(${WEST_EDGE});
+  bool hasEastEdge = antimeridian_hasFlag(${EAST_EDGE});
   float x = hasEastEdge ? position.x + clip.bounds.z : position.x;
   // The copy to the west has the east edge. The tile of zoom 0 has both edges: take the nearer one.
   bool isWestCopy = hasEastEdge && (!hasWestEdge || x > middle);
@@ -100,11 +113,11 @@ void antimeridian_setPosition(vec2 position, bool isStrip) {
     vec2 reach = antimeridian_pastEdges + pixelSize.yz;
     bool isPastWestCopy = isStrip || (isWestCopy ? reach.y : reach.x) > 0.0;
     antimeridian_isDrawnAgain = isWestCopy && isPastWestCopy;
-    isInCopy = isWestCopy ? !isPastWestCopy || clip.worldWidth == ${DRAW_AGAIN}.0 : isPastWestCopy;
+    isInCopy = isWestCopy ? !isPastWestCopy || antimeridian_hasFlag(${DRAW_AGAIN}) : isPastWestCopy;
   }
   // The tests of the other edges and of the tile covers stay. The east edge is not in the tile.
   float placeInTile =
-    isWestCopy ? min(x, clip.bounds.z - ${LAST_NUMBER_DISTANCE}) : max(x, clip.bounds.x);
+    isWestCopy ? min(x, clip.bounds.z - ${NEXT_NUMBER_DISTANCE}) : max(x, clip.bounds.x);
   antimeridian_position.x = isInCopy ? placeInTile : clip.bounds.z;
 }
 `;
@@ -174,26 +187,76 @@ function canDrawAgain(parameters: RenderPipelineParameters): boolean {
 
 type ClipProps = ReturnType<ClipExtension['getAggregationShaderProps']>['clip'];
 
+type Box = ClipProps['bounds'];
+
+/** Which edges of a tile are at longitude 180. */
+type TileEdges = {hasWestEdge: boolean; hasEastEdge: boolean};
+
+/**
+ * The edges of the tile of a layer at longitude 180. From zoom 12, the bounds of `ClipExtension` are
+ * distances from the center of the view, so the edges come from the position and the size of the tile.
+ */
+function getTileEdges(
+  {props: {coordinateOrigin, modelMatrix}}: Layer<Required<TileClipExtensionProps>>,
+  clip: ClipProps,
+  viewport: Viewport
+): TileEdges {
+  const isCentered = viewport.zoom >= 12;
+  const west = isCentered ? coordinateOrigin[0] : clip.bounds[0];
+  const east = isCentered ? west + (modelMatrix?.[0] ?? 1) : clip.bounds[2];
+  return {
+    hasWestEdge: Math.abs(west) < EDGE_TOLERANCE,
+    hasEastEdge: Math.abs(east - MERCATOR_WORLD_SIZE) < EDGE_TOLERANCE
+  };
+}
+
 /**
  * The uniforms of a tile on a map, from those of `ClipExtension`. Only a tile with an edge at
  * longitude 180 can get other ones, below zoom 12. From zoom 12, deck.gl can draw two copies of the
  * world with a gap between them, of more than a pixel (the errors of 32 bits). There, the buffers of
  * both copies fill the gap.
+ *
+ * `translation` is how far the layer moves to the east after the cut, in common units, as with
+ * `fill-translate`. With copies of the world, a shape ends where its moved position is at longitude 180:
+ * there, the buffer of the tile in the next copy continues it.
  */
 function getMapClip(
   clip: ClipProps,
+  {hasWestEdge, hasEastEdge}: TileEdges,
   viewport: Viewport,
   isMultisampled: boolean,
-  parameters: RenderPipelineParameters
+  parameters: RenderPipelineParameters,
+  translation: number
 ): ClipProps {
-  const [west, south, east, north] = clip.bounds;
-  const hasWestEdge = Math.abs(west) < EDGE_TOLERANCE;
-  const hasEastEdge = Math.abs(east - MERCATOR_WORLD_SIZE) < EDGE_TOLERANCE;
-  if (!clip.worldWidth || viewport.zoom >= 12 || !(hasWestEdge || hasEastEdge)) {
+  let [west, south, east, north] = clip.bounds;
+  if (!clip.worldWidth || !(hasWestEdge || hasEastEdge)) {
+    return clip;
+  }
+  if (viewport.subViewports && translation) {
+    // The covers of the tile move with its edges.
+    const moveEdges = ([minX, minY, maxX, maxY]: Box): Box => [
+      hasWestEdge && Math.abs(minX - west) < EDGE_TOLERANCE ? minX - translation : minX,
+      minY,
+      hasEastEdge && Math.abs(maxX - east) < EDGE_TOLERANCE ? maxX - translation : maxX,
+      maxY
+    ];
+    const bounds = moveEdges(clip.bounds);
+    clip = {
+      ...clip,
+      bounds,
+      ...(clip.polygonSize && {polygon: clip.polygon!.map(moveEdges)})
+    };
+    [west, south, east, north] = bounds;
+  }
+  if (viewport.zoom >= 12) {
     return clip;
   }
   if (viewport.subViewports && isMultisampled) {
-    return {...clip, worldWidth: canDrawAgain(parameters) ? DRAW_AGAIN : DRAW_ONCE};
+    const flags =
+      (hasWestEdge ? WEST_EDGE : 0) +
+      (hasEastEdge ? EAST_EDGE : 0) +
+      (canDrawAgain(parameters) ? DRAW_AGAIN : 0);
+    return {...clip, worldWidth: flags * SHADER_WORLD_WIDTH};
   }
   if (hasWestEdge && hasEastEdge) {
     // The tile of zoom 0 is as wide as the world, so `ClipExtension` moves its buffer into the tile.
@@ -231,15 +294,23 @@ export class AntimeridianClipExtension extends TileClipExtension {
 
   draw(
     this: Layer<Required<TileClipExtensionProps>>,
-    {renderPass, parameters}: Pick<LayerDrawOptions, 'renderPass' | 'parameters'>,
+    options: Pick<LayerDrawOptions, 'renderPass' | 'parameters' | 'shaderModuleProps'>,
     extension: this
   ): void {
     const {device, viewport} = this.context;
-    const {framebuffer} = renderPass.props;
+    const {parameters} = options;
+    const {framebuffer} = options.renderPass.props;
     // A canvas has no handle. The picking pass and the shadow maps use framebuffers with one sample.
     const isMultisampled =
       device.type !== 'webgpu' && (!framebuffer?.handle || framebuffer.props.samples > 1);
     const {clip} = extension.getAggregationShaderProps.call(this);
-    this.setShaderModuleProps({clip: getMapClip(clip, viewport, isMultisampled, parameters)});
+    // On WebGPU, `ClipExtension` cuts a shape at its drawn position, after the translation. An instance
+    // has one position: its tile draws it, also where it moves past longitude 180.
+    const translation = this.state.clipByInstance || device.type === 'webgpu'
+      ? 0
+      : getDrawTranslateOffset(this, options)[0] / viewport.scale;
+    this.setShaderModuleProps({
+      clip: getMapClip(clip, getTileEdges(this, clip, viewport), viewport, isMultisampled, parameters, translation)
+    });
   }
 }

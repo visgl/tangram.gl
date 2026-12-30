@@ -3,13 +3,15 @@
 // Copyright (c) vis.gl contributors
 
 import {log, WebMercatorViewport} from '@deck.gl/core';
-import type {Layer, UpdateParameters, Viewport} from '@deck.gl/core';
+import type {DefaultProps, Layer, LayerDrawOptions, UpdateParameters, Viewport} from '@deck.gl/core';
 import {PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import type {Model} from '@luma.gl/engine';
 import type {ShaderPlugin} from '@luma.gl/shaders';
 import {getInputNames, recordOwnAttributes, updateExtensionState} from './extension-state';
+import {MAP_FLAT_DEPTH_BIAS, setPipelineParameters} from './extrusion-depth-extension';
 import {hideCutRoofs, hideCutWalls, type TileBox} from './extrusion-tile-edges';
 import type {GlobeTileClipExtensionProps} from './globe-tile-clip-extension';
+import {correctGlobeTriangles} from './globe-triangulation';
 import {packInterStageVariables} from './pack-inter-stage-variables';
 import {FRAGMENT_STAGE} from './shader-stages';
 import {getLayerViewport, isDrapedLayer, keepLayerViewport} from './terrain-cover';
@@ -238,8 +240,15 @@ export class DrapedPathLayer extends PathLayer {
   }
 }
 
-export class DrapedPolygonLayer extends SolidPolygonLayer {
+/** The own props of `DrapedPolygonLayer`. */
+export type DrapedPolygonLayerProps = {
+  /** Whether the layer is the ground of a map, below all its extrusions. */
+  isGround?: boolean;
+};
+
+export class DrapedPolygonLayer extends SolidPolygonLayer<any, DrapedPolygonLayerProps> {
   static layerName = 'DrapedPolygonLayer';
+  static defaultProps: DefaultProps<any> = {isGround: false};
 
   activateViewport(viewport: Viewport): void {
     super.activateViewport(getLayerViewport(this, viewport));
@@ -261,6 +270,8 @@ export class DrapedPolygonLayer extends SolidPolygonLayer {
 
   initializeState() {
     super.initializeState();
+    // The tesselator has no public function for the triangles of one polygon.
+    correctGlobeTriangles(this.state.polygonTesselator as any);
     recordOwnAttributes(this);
   }
 
@@ -295,5 +306,22 @@ export class DrapedPolygonLayer extends SolidPolygonLayer {
       hideFaces(positions, value, tileBox);
       attribute.value = value;
     }
+  }
+
+  /**
+   * With `repeat`, a `MapView` draws one copy of the world after another, and all copies share a depth
+   * buffer. The ground of a map has no depth test, so on a pitched map it would cover the extrusions
+   * that stand in front of it in the copy to the west. From the second copy, the ground has the depth
+   * test of the flat layers that draw over it (see `getTileParameters`).
+   */
+  draw(options: LayerDrawOptions): void {
+    if (this.props.isGround) {
+      const viewport = options.shaderModuleProps?.project?.viewport;
+      const copies = this.context.viewport.subViewports;
+      if (viewport && copies && copies.indexOf(viewport) > 0) {
+        setPipelineParameters(options, {depthCompare: 'less-equal', depthBias: MAP_FLAT_DEPTH_BIAS});
+      }
+    }
+    super.draw(options);
   }
 }

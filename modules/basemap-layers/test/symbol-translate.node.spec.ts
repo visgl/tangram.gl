@@ -101,18 +101,17 @@ describe('text-translate and icon-translate', () => {
     });
   });
 
-  test('evaluate zoom expressions at the stepped zoom', () => {
+  test('evaluate the offset at the zoom of each frame, and the anchor at the stepped zoom', () => {
     const paint = {
       'text-translate': ['interpolate', ['linear'], ['zoom'], 4, ['literal', [0, 0]], 12, ['literal', [16, 8]]],
       'icon-translate': {stops: [[4, [0, 0]], [12, [8, -8]]]},
       'icon-translate-anchor': ['step', ['zoom'], 'map', 6, 'viewport']
     };
     const layer = symbolLayer(paint, 8);
-    expect(layer.getSymbolTranslate('text').fillTranslate).toEqual([8, 4]);
-    expect(layer.getSymbolTranslate('icon')).toEqual({
-      fillTranslate: [4, -4],
-      fillTranslateAnchor: 'viewport'
-    });
+    const [text, icon] = ['text', 'icon'].map(part => layer.getSymbolTranslate(part));
+    expect(text.fillTranslateAtZoom(8.5)).toEqual([9, 4.5]);
+    expect(icon.fillTranslateAtZoom(8.5)).toEqual([4.5, -4.5]);
+    expect(icon.fillTranslateAnchor).toBe('viewport');
     expect(symbolLayer(paint, 5).getSymbolTranslate('icon').fillTranslateAnchor).toBe('map');
   });
 

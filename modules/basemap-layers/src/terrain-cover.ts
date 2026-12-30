@@ -323,8 +323,11 @@ export class TerrainCoverExtension extends LayerExtension {
     const {viewport, pixelRatio} = getDrawView(this, options);
     const {project} = options.shaderModuleProps ?? {};
     const picture = getCoverPicture(this, options);
-    // An image has no size in pixels: it is the same at each zoom.
-    if (picture && !(this instanceof BitmapLayer)) {
+    // An image has no size in pixels: it is the same at each zoom, if its paint is.
+    const props = this.props as {getRasterOpacity?: unknown; getRasterColorAdjustments?: unknown};
+    const isSameAtEachZoom =
+      this instanceof BitmapLayer && !props.getRasterOpacity && !props.getRasterColorAdjustments;
+    if (picture && !isSameAtEachZoom) {
       picture.zoom = coverViews.get(this.context.layerManager)!.zoom;
     }
     if (project && viewport !== project.viewport) {

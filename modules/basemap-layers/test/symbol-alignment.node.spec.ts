@@ -23,6 +23,7 @@ const FLAT = {rotation: 'map', pitch: 'map'} as const;
 const TURNED = {'text-rotation-alignment': 'map', 'text-pitch-alignment': 'viewport'};
 const FLAT_TEXT = {'text-rotation-alignment': 'map'};
 const LINE_TEXT = {'symbol-placement': 'line'};
+const FACING_LINE_TEXT = {...LINE_TEXT, 'text-pitch-alignment': 'viewport'};
 
 describe('getAlignedProjection', () => {
   test('a flat symbol: each point is projected, not extrapolated from one pixel', () => {
@@ -150,7 +151,11 @@ test.each([
   ['a flat text', 'globe', 'shadows', FLAT_TEXT],
   ['a flat text', 'globe', 'a mask', FLAT_TEXT],
   ['a text along a line', 'globe', 'shadows', LINE_TEXT],
-  ['a text along a line', 'globe', 'a mask', LINE_TEXT]
+  ['a text along a line', 'globe', 'a mask', LINE_TEXT],
+  ['a text along a line that faces the viewer', 'map', 'shadows', FACING_LINE_TEXT],
+  ['a text along a line that faces the viewer', 'map', 'a mask', FACING_LINE_TEXT],
+  ['a text along a line that faces the viewer', 'globe', 'shadows', FACING_LINE_TEXT],
+  ['a text along a line that faces the viewer', 'globe', 'a mask', FACING_LINE_TEXT]
 ] as const)(
   '%s with a translate on a %s, with a terrain and %s, has at most the uniform buffers of WebGPU',
   (_name, mode, addition, layout) => {

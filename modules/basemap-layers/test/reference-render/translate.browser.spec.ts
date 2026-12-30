@@ -10,12 +10,14 @@
  *
  * Each case draws one style layer of a GeoJSON source over black, translated 48 px, with both
  * renderers, and measures the share of the pixels either draws on that both draw on. As a control,
- * MapLibre with the other anchor must overlap MapLibre with this one much less. With
- * `VITE_TRANSLATE_OUTPUT=1`, each case's renders are written to `__output__/`.
+ * MapLibre with the other anchor must overlap MapLibre with this one much less. The last case draws
+ * an extrusion on a terrain. With `VITE_TRANSLATE_OUTPUT=1`, each case's renders are written to
+ * `__output__/`.
  */
 
 import {describe, expect, test} from 'vitest';
 import {commands} from 'vitest/browser';
+import {toFixtureUrl} from './fixtures';
 import {renderBasemapLayer, renderMapLibre} from './renderers';
 import {VIEWPORT, type ReferenceScene} from './scenes';
 
@@ -28,6 +30,14 @@ const SCENE: ReferenceScene = {
   style: 'ofm-positron',
   center: [5.6, 45],
   zoom: 5.3
+};
+
+/** The center of the four recorded elevation tiles of zoom 11. */
+const TERRAIN_SCENE: ReferenceScene = {
+  id: 'translate-terrain-z12.5',
+  style: 'ofm-positron',
+  center: [-121.816, 46.8],
+  zoom: 12.5
 };
 
 /** The bearing: 60 degrees, so that the anchors' offsets lie 48 px apart. */
@@ -187,5 +197,41 @@ describe('translate paint properties on a turned map', () => {
         `${anchor} anchor: share of drawn pixels both draw`
       ).toBeGreaterThanOrEqual(MIN_OVERLAP);
     }
+  }, 600_000);
+
+  test('fill-extrusion-translate on a terrain', async () => {
+    // A tower 230 meters wide on the slope of Mount Rainier. It keeps the height of the ground at its
+    // original place.
+    const tower: TranslateCase = {
+      id: 'fill-extrusion-terrain',
+      type: 'fill-extrusion',
+      geometry: square(TERRAIN_SCENE.center[0], TERRAIN_SCENE.center[1], 0.0015),
+      paint: {...CASES[3].paint, 'fill-extrusion-height': 1000}
+    };
+    const getTerrainStyle = () => {
+      const style = getStyle(tower, 'map');
+      style.sources.dem = {
+        type: 'raster-dem',
+        tiles: [toFixtureUrl('https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png')],
+        encoding: 'terrarium',
+        tileSize: 256,
+        minzoom: 11,
+        maxzoom: 11
+      };
+      style.terrain = {source: 'dem', exaggeration: 0.3};
+      return style;
+    };
+    // The same camera: deck.gl has the center of the view at sea level.
+    const reference = await renderMapLibre(getTerrainStyle(), TERRAIN_SCENE, {pitch: 50, elevation: 0});
+    const candidate = await renderBasemapLayer(getTerrainStyle(), TERRAIN_SCENE, {}, {pitch: 50});
+    if (OUTPUT) {
+      await writeComparison(tower.id, [reference.pixels, candidate.pixels]);
+    }
+    expect(reference.problems).toEqual([]);
+    expect(candidate.problems).toEqual([]);
+    // Measured: 0.94. MapLibre draws a flat roof, and deck.gl a roof with the slope of the ground.
+    const {overlap, drawn} = getOverlap(reference.pixels, candidate.pixels);
+    expect(drawn, 'pixels MapLibre draws').toBeGreaterThan(500);
+    expect(overlap, 'share of drawn pixels both draw').toBeGreaterThanOrEqual(MIN_OVERLAP);
   }, 600_000);
 });

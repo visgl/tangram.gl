@@ -33,7 +33,7 @@ const MAX_LATITUDE_SINE = 0.99995;
 const MAX_SEGMENT_PARTS = 256;
 
 /** The sine of the latitude of a common-space position on a globe, at most `MAX_LATITUDE_SINE`. */
-function getLatitudeSine(z: number, radius: number): number {
+export function getLatitudeSine(z: number, radius: number): number {
   return Math.max(-MAX_LATITUDE_SINE, Math.min(MAX_LATITUDE_SINE, z / radius));
 }
 
@@ -146,6 +146,7 @@ const getGlyphGLSL = ({
     dependencies: [project32, picking, ...(isTranslated ? [fillTranslateModule.module!] : [])],
     vs: /* glsl */ `
 vec2 globeLineGlyph_place = vec2(0.0);
+float globeLineGlyph_scale = 1.0;
 
 vec2 globeLineGlyph_getTangents(vec2 angles) {
   vec2 halves = 0.5 * angles;
@@ -200,7 +201,8 @@ void globeLineGlyph_draw(inout vec3 size, float distanceScale, bool isCollisionP
   size = vec3(0.0);
   // As in MapLibre GL JS, a glyph has its size at its own latitude.
   float north = globeLineGlyph_getTangents(place * angle).y;
-  corner *= (1.0 + north * (north + 2.0 * up.z)) / max(1.0 - north * north, 1e-6);
+  corner *= globeLineGlyph_scale *
+    (1.0 + north * (north + 2.0 * up.z)) / max(1.0 - north * north, 1e-6);
   vec3 shift = globeLineGlyph_getShift(up, globeLineGlyph_getTangents((place + corner) * angle));
   // The depth only clips what is behind the horizon: labels do not read the depth buffer.
   float depth = 1.0 - globeLineGlyph_getVisibility(up + shift, radius);
@@ -233,8 +235,9 @@ void globeLineGlyph_draw(inout vec3 size, float distanceScale, bool isCollisionP
             stage: 'vertex' as const,
             target: '#main-start' as const,
             glsl: /* glsl */ `
-  if (${GLYPH_ATTRIBUTE}.w > 0.5) {
+  if (${GLYPH_ATTRIBUTE}.w > 0.0) {
     globeLineGlyph_place = vec2(${GLYPH_ATTRIBUTE}.x, -${GLYPH_ATTRIBUTE}.y);
+    globeLineGlyph_scale = ${GLYPH_ATTRIBUTE}.w;
   }
 `
           }
@@ -264,6 +267,7 @@ const getGlyphWGSL = (
     name: 'globeLineGlyph',
     source: /* wgsl */ `
 var<private> globeLineGlyph_place: vec2<f32>;
+var<private> globeLineGlyph_scale: f32 = 1.0;
 var<private> globeLineGlyph_size: vec3<f32>;
 
 fn globeLineGlyph_getTangents(angles: vec2<f32>) -> vec2<f32> {
@@ -308,8 +312,9 @@ fn globeLineGlyph_getVisibility(normal: vec3<f32>, radius: f32) -> f32 {
             stage: 'vertex' as const,
             target: '#main-start' as const,
             wgsl: /* wgsl */ `
-  if (${input}.${GLYPH_ATTRIBUTE}.w > 0.5) {
+  if (${input}.${GLYPH_ATTRIBUTE}.w > 0.0) {
     globeLineGlyph_place = vec2<f32>(${input}.${GLYPH_ATTRIBUTE}.x, -${input}.${GLYPH_ATTRIBUTE}.y);
+    globeLineGlyph_scale = ${input}.${GLYPH_ATTRIBUTE}.w;
   }
 `
           }
@@ -348,7 +353,7 @@ fn globeLineGlyph_getVisibility(normal: vec3<f32>, radius: f32) -> f32 {
     let place = globeLineGlyph_place * ${distanceScale} * globeLineGlyph_size.z;
     // As in MapLibre GL JS, a glyph has its size at its own latitude.
     let north = globeLineGlyph_getTangents(place * angle).y;
-    let corner = (globeLineGlyph_size.xy - place) *
+    let corner = (globeLineGlyph_size.xy - place) * globeLineGlyph_scale *
       (1.0 + north * (north + 2.0 * up.z)) / max(1.0 - north * north, 1e-6);
     let shift = globeLineGlyph_getShift(up, globeLineGlyph_getTangents((place + corner) * angle));
     let offset = project.viewProjectionMatrix * vec4<f32>(shift * radius, 0.0);

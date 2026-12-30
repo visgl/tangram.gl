@@ -195,6 +195,17 @@ export type ZoomPaintExtensionProps = {
   getNextFillColor?: Accessor<any, number[]>;
 };
 
+/** A function of the zoom that keeps its last value: the layers of a frame draw at the same zoom. */
+export function keepLastValue<T>(getValue: (zoom: number) => T): (zoom: number) => T {
+  let last: {zoom: number; value: T} | null = null;
+  return zoom => {
+    if (last?.zoom !== zoom) {
+      last = {zoom, value: getValue(zoom)};
+    }
+    return last.value;
+  };
+}
+
 /**
  * The zoom at which a layer draws the values of its `ZoomPaint`, with the options of its `draw`, and the
  * bucket of its attributes.

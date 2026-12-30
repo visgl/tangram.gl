@@ -29,7 +29,12 @@ const STYLE: any = {
       paint: {'line-color': ['get', 'color']}
     },
     {id: 'place', type: 'symbol', source: 'tiles', 'source-layer': 'place', layout: {}},
-    {id: 'relief', type: 'raster', source: 'relief'}
+    {
+      id: 'relief',
+      type: 'raster',
+      source: 'relief',
+      paint: {'raster-opacity': ['interpolate', ['linear'], ['zoom'], 8, 0, 9, 1]}
+    }
   ]
 };
 
@@ -93,6 +98,41 @@ describe('per-style-layer sublayer props', () => {
       'tile-"place"'
     ]);
     expect(sublayers.every(layer => !(layer.props.extensions || []).includes(mask))).toBe(true);
+  });
+
+  test('an opacity replaces the opacity of a raster that depends on the zoom', () => {
+    const getRelief = (props: object | null) =>
+      render(({id}) => (id === 'relief' ? props : null)).layers.find(({id}) => id === 'test-relief').props;
+    expect(getRelief(null).getRasterOpacity(8.5)).toBe(0.5);
+    expect(getRelief({opacity: 0.8})).toMatchObject({opacity: 0.8, getRasterOpacity: null});
+  });
+
+  test('a color replaces the color of a background that depends on the zoom', () => {
+    const paint = {'background-color': ['interpolate', ['linear'], ['zoom'], 8, '#000000', 9, '#ffffff']};
+    const styleDefinition: any = {...STYLE, layers: [{id: 'background', type: 'background', paint}]};
+    const getBackground = (props: any, projected = false) => {
+      const styleLayerProps = getStyleLayerPropsMap(styleDefinition, () => props);
+      const [layer]: any[] = getBasemapLayers({
+        idPrefix: 'test',
+        mode: 'map',
+        projected,
+        zoom: 8,
+        styleDefinition,
+        styleLayerProps
+      });
+      return layer.props;
+    };
+    expect(getBackground(null).paintTintAtZoom(8.5)[0]).toBeCloseTo(0.5, 2);
+    const getFillColor = [255, 0, 0, 255];
+    expect(getBackground({getFillColor})).toMatchObject({getFillColor, paintTintAtZoom: null});
+    const nested = {_subLayerProps: {fill: {getFillColor}}};
+    expect(getBackground(nested, true).paintTintAtZoom).toBeNull();
+    expect(getBackground(nested).paintTintAtZoom).toBeTypeOf('function');
+    for (const _subLayerProps of [null, {linestrings: {getFillColor}}]) {
+      expect(getBackground({_subLayerProps}, true).paintTintAtZoom).toBeTypeOf('function');
+    }
+    // The color of a background holds the opacity of the style. An opacity of the application multiplies it.
+    expect(getBackground({opacity: 0.5}).paintTintAtZoom).toBeTypeOf('function');
   });
 
   test('the sublayers of a style layer take its extensions and their props, and only its', () => {
@@ -228,5 +268,39 @@ describe('BasemapLayer getStyleLayerProps', () => {
     expect(second).not.toBe(first);
     expect([...second.values()][0].maskId).toBe('b');
     expect(basemap({}).getStyleLayerPropsMap(STYLE)).toBeNull();
+  });
+});
+
+describe('the ground of a map', () => {
+  const background = (id: string) => ({id, type: 'background', paint: {'background-color': '#ffffff'}});
+  const buildings = {id: 'buildings', type: 'fill-extrusion', source: 'tiles', 'source-layer': 'buildings'};
+
+  /** The ids of the backgrounds that are the ground of the map. */
+  function getGroundIds(layers: object[], extraProps: Record<string, any> = {}, mode: 'map' | 'globe' = 'map') {
+    const styleDefinition = {...STYLE, layers} as any;
+    return getBasemapLayers({
+      idPrefix: 'test',
+      mode,
+      zoom: 10,
+      styleDefinition,
+      styleLayerProps: getStyleLayerPropsMap(styleDefinition, layer => extraProps[layer.id!])
+    })
+      .filter((layer: any) => layer.props.isGround)
+      .map((layer: any) => layer.id);
+  }
+
+  test('is each background below all extrusions', () => {
+    const layers = [background('a'), background('b'), buildings, background('c')];
+    expect(getGroundIds(layers)).toEqual(['test-a', 'test-b']);
+    // A waiting tile can still show buildings that end at an earlier zoom.
+    const hidden = {...buildings, maxzoom: 9};
+    expect(getGroundIds([background('a'), hidden, background('b')])).toEqual(['test-a']);
+    expect(getGroundIds(layers, {}, 'globe')).toEqual([]);
+  });
+
+  test('is below each layer with a depth test of the application', () => {
+    const layers = [background('a'), background('b'), background('c')];
+    expect(getGroundIds(layers, {b: {parameters: {depthWriteEnabled: true}}})).toEqual(['test-a']);
+    expect(getGroundIds(layers, {b: {parameters: {blend: false}}})).toEqual(['test-a', 'test-b', 'test-c']);
   });
 });

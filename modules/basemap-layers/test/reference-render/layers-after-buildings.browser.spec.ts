@@ -126,7 +126,8 @@ for (const view of ['map', 'globe'] as const) {
     const candidate =
       view === 'globe'
         ? await renderOnGlobe(style, {longitude: center[0], latitude: center[1], zoom})
-        : (await renderBasemapLayer(style, scene, {}, {pitch, bearing})).pixels;
+        : // The style has no text.
+          (await renderBasemapLayer(style, scene, {}, {pitch, bearing, hasOneDraw: true})).pixels;
     const different = countDifferentPixels(reference.pixels, candidate);
     if (OUTPUT) {
       await writeComparison(`layers-after-buildings-${view}-${id}`, [reference.pixels, candidate], {different});

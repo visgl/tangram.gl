@@ -20,7 +20,12 @@ import type {ShaderModule} from '@luma.gl/shaders';
 import type {FeatureStateLookup} from './feature-state';
 import {isGlobeViewport} from './is-globe-viewport';
 import {getVerticesInTile} from './projected-tile-data';
-import {lngLatToMercatorWorld, mercatorWorldToLngLat, MERCATOR_WORLD_SIZE} from './projected-viewport';
+import {createPaintByZoom, getZoomsInStep, type PaintByZoom} from './paint-by-zoom';
+import {
+  lngLatToMercatorWorld,
+  mercatorWorldToLngLat,
+  MERCATOR_WORLD_SIZE
+} from './projected-viewport';
 import {getStyleAccessor, type StyleAccessor} from './style-accessor';
 import {
   compileStylePropertyValue,
@@ -30,11 +35,19 @@ import {
   type StyleFeature
 } from './style-expression';
 import type {ResolvedBasemapStyleLayer as BasemapStyleLayer} from './style-resolver';
+import {getLayerPaintZoom} from './zoom-paint-extension';
 
 const DEFAULT_RADIUS = getStylePropertyDefault('heatmap-radius') as number;
 const DEFAULT_WEIGHT = getStylePropertyDefault('heatmap-weight') as number;
 const DEFAULT_INTENSITY = getStylePropertyDefault('heatmap-intensity') as number;
 const DEFAULT_OPACITY = getStylePropertyDefault('heatmap-opacity') as number;
+
+const toRadius = (value: unknown) => Math.max(0, Number(value ?? DEFAULT_RADIUS) || 0);
+const toIntensity = (value: unknown) => Math.max(0, Number(value ?? DEFAULT_INTENSITY) || 0);
+const toOpacity = (value: unknown) => Math.min(1, Math.max(0, Number(value ?? DEFAULT_OPACITY) || 0));
+const getRadiusByZoom = createPaintByZoom(['heatmap-radius'], ([value]) => toRadius(value));
+const getIntensityByZoom = createPaintByZoom(['heatmap-intensity'], ([value]) => toIntensity(value));
+const getOpacityByZoom = createPaintByZoom(['heatmap-opacity'], ([value]) => toOpacity(value));
 
 /** The texels of a color ramp, as MapLibre GL JS renders `heatmap-color`. */
 export const COLOR_RAMP_SIZE = 256;
@@ -54,20 +67,25 @@ export type HeatmapPoint = {
 const kernelUniformBlock = /* glsl */ `\
 layout(std140) uniform heatmapKernelUniforms {
   float intensity;
+  float radiusScale;
 } heatmapKernel;
 `;
 
-type HeatmapKernelProps = {intensity: number};
+type HeatmapKernelProps = {
+  intensity: number;
+  /** Multiplies the radius of each point. */
+  radiusScale: number;
+};
 
 const heatmapKernelUniforms = {
   name: 'heatmapKernel',
   source: /* wgsl */ `
-struct HeatmapKernelUniforms { intensity: f32 };
+struct HeatmapKernelUniforms { intensity: f32, radiusScale: f32 };
 @group(0) @binding(auto) var<uniform> heatmapKernel: HeatmapKernelUniforms;
 `,
   vs: kernelUniformBlock,
   fs: kernelUniformBlock,
-  uniformTypes: {intensity: 'f32'}
+  uniformTypes: {intensity: 'f32', radiusScale: 'f32'}
 } as const satisfies ShaderModule<HeatmapKernelProps>;
 
 /**
@@ -113,17 +131,18 @@ float getHorizonDepth(vec3 commonPosition) {
 void main(void) {
   geometry.worldPosition = instancePositions;
   vWeight = instanceWeights;
+  float radius = instanceRadius * heatmapKernel.radiusScale;
   float S = sqrt(-2.0 * log(ZERO / instanceWeights / heatmapKernel.intensity / GAUSS_COEF)) / 3.0;
-  if (!(S > 0.0) || !(instanceRadius > 0.0)) {
+  if (!(S > 0.0) || !(radius > 0.0)) {
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
     return;
   }
   bool isGlobe = project.projectionMode == PROJECTION_MODE_GLOBE;
   if (isGlobe) {
-    S = min(S, getMaxAngle() * GLOBE_RADIUS / project_pixel_size(instanceRadius));
+    S = min(S, getMaxAngle() * GLOBE_RADIUS / project_pixel_size(radius));
   }
   vExtrude = S * positions.xy;
-  vec2 offset = project_pixel_size(vExtrude * instanceRadius);
+  vec2 offset = project_pixel_size(vExtrude * radius);
   if (isGlobe) {
     offset = tan(offset / GLOBE_RADIUS) * GLOBE_RADIUS;
   }
@@ -193,8 +212,9 @@ fn getHorizonDepth(commonPosition: vec3<f32>) -> f32 {
 @vertex
 fn vertexMain(attributes: Attributes) -> Varyings {
   var result: Varyings;
+  let radius = attributes.instanceRadius * heatmapKernel.radiusScale;
   let peak = attributes.instanceWeights * heatmapKernel.intensity * GAUSS_COEF;
-  if (peak <= ZERO || attributes.instanceRadius <= 0.0) {
+  if (peak <= ZERO || radius <= 0.0) {
     result.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
     return result;
   }
@@ -202,10 +222,10 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   var size = sqrt(-2.0 * log(ZERO / peak)) / 3.0;
   let isGlobe = project.projectionMode == PROJECTION_MODE_GLOBE;
   if (isGlobe) {
-    size = min(size, getMaxAngle() * GLOBE_RADIUS / project_pixel_size_float(attributes.instanceRadius));
+    size = min(size, getMaxAngle() * GLOBE_RADIUS / project_pixel_size_float(radius));
   }
   result.extrude = size * attributes.positions.xy;
-  var offset = project_pixel_size_vec2(result.extrude * attributes.instanceRadius);
+  var offset = project_pixel_size_vec2(result.extrude * radius);
   if (isGlobe) {
     offset = tan(offset / GLOBE_RADIUS) * GLOBE_RADIUS;
   }
@@ -355,6 +375,14 @@ export type BasemapHeatmapLayerProps<DataT = HeatmapPoint> = {
    * `getHeatmapColorRamp`). The layer's `opacity` is `heatmap-opacity`.
    */
   colorRamp: Uint8Array;
+  /** Gives `heatmap-opacity` at the zoom of each frame, which multiplies `opacity`. */
+  opacityAtZoom?: PaintByZoom<number> | null;
+  /** Gives `heatmap-intensity` at the zoom of each frame, in place of `intensity`. */
+  intensityAtZoom?: PaintByZoom<number> | null;
+  /** Gives `heatmap-radius` at the zoom of each frame, which multiplies `getRadius`. */
+  radiusAtZoom?: PaintByZoom<number> | null;
+  /** The zoom at which the layer was made (see `getZoomPaintZoom`). */
+  zoomPaintGeneration?: {zoom: number} | null;
 };
 
 type DensityTarget = {framebuffer: Framebuffer; texture: Texture};
@@ -395,7 +423,11 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
     getWeight: {type: 'accessor', value: DEFAULT_WEIGHT},
     getRadius: {type: 'accessor', value: DEFAULT_RADIUS},
     intensity: {type: 'number', value: DEFAULT_INTENSITY},
-    colorRamp: {type: 'object', value: null, compare: true}
+    colorRamp: {type: 'object', value: null, compare: true},
+    opacityAtZoom: {type: 'function', value: null, ignore: false, optional: true},
+    intensityAtZoom: {type: 'function', value: null, ignore: false, optional: true},
+    radiusAtZoom: {type: 'function', value: null, ignore: false, optional: true},
+    zoomPaintGeneration: {type: 'object', value: null, compare: 1}
   } as any;
 
   declare state: {
@@ -542,9 +574,13 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
     return target;
   }
 
-  draw({shaderModuleProps}: any): void {
+  draw(options: any): void {
+    const {shaderModuleProps} = options;
     const {model, compositeModel, colorRampTexture} = this.state;
-    const {opacity, intensity, colorRamp} = this.props;
+    const {colorRamp, opacityAtZoom, intensityAtZoom, radiusAtZoom} = this.props;
+    const [zoom] = getLayerPaintZoom(this, options);
+    const opacity = this.props.opacity * (opacityAtZoom?.(zoom) ?? 1);
+    const intensity = intensityAtZoom?.(zoom) ?? this.props.intensity;
     const instanceCount = this.getNumInstances();
     if (!model || !compositeModel || !colorRamp || !(opacity > 0) || instanceCount === 0) {
       return;
@@ -564,7 +600,7 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
     const height = Math.max(1, Math.floor((viewport.height * pixelRatio) / DENSITY_TEXTURE_SCALE));
     const target = this.getDensityTarget(width, height);
 
-    model.shaderInputs.setProps({heatmapKernel: {intensity}});
+    model.shaderInputs.setProps({heatmapKernel: {intensity, radiusScale: radiusAtZoom?.(zoom) ?? 1}});
     model.setInstanceCount(instanceCount);
     // deck.gl gives the layer's models the layer's parameters before each draw.
     model.setParameters(KERNEL_PARAMETERS);
@@ -740,8 +776,8 @@ function getPointAccessor<T>(accessor: StyleAccessor<T>): StyleAccessor<T> {
 /**
  * The layer of a `heatmap` style layer, drawing the points of all of its run's drawn tiles (see
  * `getHeatmapPoints`). `heatmap-radius` and `heatmap-weight` are evaluated per feature, with its
- * state from `featureState`;
- * `heatmap-intensity` and `heatmap-opacity` at the style zoom. Nothing is drawn at
+ * state from `featureState`. The layer evaluates `heatmap-intensity`, `heatmap-opacity`, and a
+ * `heatmap-radius` that depends on the zoom only, at the zoom of each frame. Nothing is drawn at
  * `heatmap-opacity: 0`, as in MapLibre GL JS.
  */
 export function createHeatmapSubLayer({
@@ -767,15 +803,20 @@ export function createHeatmapSubLayer({
         featureState
       )
     );
-  const radius = getAccessor('heatmap-radius', DEFAULT_RADIUS);
+  const radiusAtZoom = getRadiusByZoom(styleLayer);
+  const radius = radiusAtZoom ? {value: 1} : getAccessor('heatmap-radius', DEFAULT_RADIUS);
   const weight = getAccessor('heatmap-weight', DEFAULT_WEIGHT);
   const intensity = getStyleAccessor(styleLayer, ['heatmap-intensity'], zoom, ([value]) =>
-    Math.max(0, Number(value ?? DEFAULT_INTENSITY) || 0)
+    toIntensity(value)
   ).value as number;
   const opacity = getStyleAccessor(styleLayer, ['heatmap-opacity'], zoom, ([value]) =>
-    Math.min(1, Math.max(0, Number(value ?? DEFAULT_OPACITY) || 0))
+    toOpacity(value)
   ).value as number;
-  if (points.length === 0 || opacity === 0) {
+  const opacityAtZoom = getOpacityByZoom(styleLayer);
+  const isHidden = opacityAtZoom
+    ? getZoomsInStep(styleLayer, 'heatmap-opacity', zoom).every(value => opacityAtZoom(value) === 0)
+    : opacity === 0;
+  if (points.length === 0 || isHidden) {
     return null;
   }
   return new BasemapHeatmapLayer({
@@ -791,7 +832,11 @@ export function createHeatmapSubLayer({
     ),
     terrainDrawMode: 'offset',
     pickable: false,
-    opacity: (props.opacity ?? 1) * opacity,
+    opacity: (props.opacity ?? 1) * (opacityAtZoom ? 1 : opacity),
+    opacityAtZoom,
+    intensityAtZoom: getIntensityByZoom(styleLayer),
+    radiusAtZoom,
+    zoomPaintGeneration: {zoom},
     getRadius: radius.value,
     getWeight: weight.value,
     intensity,

@@ -73,6 +73,7 @@
 
 import {LayerExtension} from '@deck.gl/core';
 import type {CompositeLayer, Layer} from '@deck.gl/core';
+import {getLayerPaintZoom} from './zoom-paint-extension';
 
 /** The style values of a raster layer's color adjustments, as evaluated from its paint. */
 export type RasterColorAdjustments = {
@@ -231,6 +232,10 @@ export const RASTER_COLOR_BLEND_PARAMETERS = {
 type RasterColorExtensionProps = {
   /** The color adjustments of the raster style layer. */
   rasterColorAdjustments?: RasterColorAdjustments;
+  /** Gives the color adjustments at the zoom of each frame, in place of `rasterColorAdjustments`. */
+  getRasterColorAdjustments?: ((zoom: number) => RasterColorAdjustments) | null;
+  /** The zoom of the paint for a view in another zoom step (see `getZoomPaintZoom`). */
+  zoomPaintGeneration?: {zoom: number} | null;
 };
 
 function isWebGPU(layer: Layer): boolean {
@@ -249,7 +254,9 @@ function isWebGPU(layer: Layer): boolean {
 export class RasterColorExtension extends LayerExtension {
   static extensionName = 'RasterColorExtension';
   static defaultProps = {
-    rasterColorAdjustments: {type: 'object', value: DEFAULT_RASTER_COLOR_ADJUSTMENTS, compare: 1}
+    rasterColorAdjustments: {type: 'object', value: DEFAULT_RASTER_COLOR_ADJUSTMENTS, compare: 1},
+    getRasterColorAdjustments: {type: 'function', value: null, ignore: false, optional: true},
+    zoomPaintGeneration: {type: 'object', value: null, compare: 1}
   };
 
   getShaders(this: Layer<RasterColorExtensionProps>) {
@@ -266,8 +273,12 @@ export class RasterColorExtension extends LayerExtension {
     };
   }
 
-  draw(this: Layer<RasterColorExtensionProps>) {
-    const adjustments = this.props.rasterColorAdjustments ?? DEFAULT_RASTER_COLOR_ADJUSTMENTS;
+  draw(this: Layer<RasterColorExtensionProps>, options: Parameters<typeof getLayerPaintZoom>[1]) {
+    const {getRasterColorAdjustments, rasterColorAdjustments} = this.props;
+    const adjustments =
+      getRasterColorAdjustments?.(getLayerPaintZoom(this, options)[0]) ??
+      rasterColorAdjustments ??
+      DEFAULT_RASTER_COLOR_ADJUSTMENTS;
     this.setShaderModuleProps({rasterColor: getRasterColorUniforms(adjustments)});
   }
 }

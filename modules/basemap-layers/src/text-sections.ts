@@ -50,7 +50,7 @@ const ALIGNMENTS = new Map([
 ]);
 
 /** MapLibre's `SHAPING_DEFAULT_OFFSET`, in ems: from the middle of a line up to its em box. */
-const SHAPING_OFFSET = 17 / 24;
+export const SHAPING_OFFSET = 17 / 24;
 
 /**
  * MapLibre draws an image in text one CSS pixel to the right of its place in the line, and three
@@ -242,6 +242,51 @@ export function getSectionsHeight(
 }
 
 /**
+ * The center about which `text-rotate` turns each character of a label along a line, in ems below the
+ * anchor of the label. In MapLibre GL JS, it is the place of the character before its own height is
+ * added: 17/24 em above the middle of its line, for text of one size. `anchor` is as in
+ * `layOutTextSections`.
+ */
+export function getTurnCenters(
+  text: string,
+  sections: TextSections | null,
+  lineHeight: number,
+  anchor: number
+): number[] {
+  const characters = Array.from(text);
+  const scales = sections?.scales ?? characters.map(() => 1);
+  const images = sections?.images;
+  const lines = getLineSizes(characters, scales, images);
+  const height = lines.reduce((sum, line) => sum + getSizedLineHeight(line, lineHeight, 1), 0);
+  let top = getSectionsOffset(lines, height, {lineHeight, fontSize: 1, anchor}) - anchor * height;
+  let line = 0;
+  return characters.map((character, i) => {
+    const space = lines[line].content - (images?.[i]?.height ?? scales[i]);
+    const center = top + space * (sections?.alignments[i] ?? 1);
+    if (character === '\n') {
+      top += getSizedLineHeight(lines[line++], lineHeight, 1);
+    }
+    return center;
+  });
+}
+
+/** How far the em boxes of a label with sections are below the tops of their lines. */
+function getSectionsOffset(
+  lines: LineSize[],
+  height: number,
+  {lineHeight, fontSize, anchor}: {lineHeight: number; fontSize: number; anchor: number}
+): number {
+  // As MapLibre's `align`: when the highest line has the default height, the em boxes are centered
+  // in the lines, and the anchor counts every line as that high. Else they start at the top of
+  // their lines, and the anchor counts the lines as high as they are, as the label's box does.
+  const heights = lines.map(line => (line.scale ? getSizedLineHeight(line, lineHeight, fontSize) : 0));
+  const isDefaultHeight = Math.max(...heights) === lineHeight;
+  return isDefaultHeight
+    ? lineHeight / 2 - SHAPING_OFFSET * fontSize - anchor * (lines.length * lineHeight - height)
+    : 0;
+}
+
+/**
  * Lays out a label whose characters have sizes of their own, in font atlas pixels, as
  * `TextLayer`'s `transformParagraph` does for characters of one size.
  */
@@ -268,13 +313,7 @@ export function layOutTextSections(
     (sum, line) => sum + getSizedLineHeight(line, lineHeight, fontSize),
     0
   );
-  // As MapLibre's `align`: when the highest line has the default height, the em boxes are centered
-  // in the lines, and the anchor counts every line as that high. Else they start at the top of
-  // their lines, and the anchor counts the lines as high as they are, as the label's box does.
-  const isDefaultHeight = lines.reduce((max, {content}) => Math.max(max, content), 0) === 1;
-  const offset = isDefaultHeight
-    ? lineHeight / 2 - SHAPING_OFFSET * fontSize - anchor * (lines.length * lineHeight - height)
-    : 0;
+  const offset = getSectionsOffset(lines, height, {lineHeight, fontSize, anchor});
   const ascent = baselineOffset + SHAPING_OFFSET * fontSize;
   const layout: ParagraphLayout = {
     // A line break keeps 0: it draws nothing.

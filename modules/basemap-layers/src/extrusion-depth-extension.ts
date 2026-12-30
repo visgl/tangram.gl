@@ -3,6 +3,8 @@
 // Copyright (c) vis.gl contributors
 
 import {LayerExtension, type Layer, type LayerDrawOptions, type Viewport} from '@deck.gl/core';
+import type {PaintByZoom} from './paint-by-zoom';
+import {getLayerPaintZoom} from './zoom-paint-extension';
 import {drawLayers, getDrawingLayers, isDrawnInViewport} from './layer-group';
 
 export type ExtrusionDepthExtensionProps = {
@@ -10,7 +12,15 @@ export type ExtrusionDepthExtensionProps = {
   extrusionGroup?: string | null;
   /** Whether the colors can be translucent with an `opacity` of 1, as those of a pattern can. */
   isExtrusionTranslucent?: boolean;
+  /** Gives an opacity, 0 to 1, at the zoom of each frame, which multiplies that of the layer. */
+  extrusionOpacityAtZoom?: PaintByZoom<number> | null;
 };
+
+/**
+ * The depth bias of the flat layers of a map: the deck.gl depth bias step between two layers
+ * (`LAYER_DEPTH_BIAS_STEP` in deck.gl).
+ */
+export const MAP_FLAT_DEPTH_BIAS = -100;
 
 type RenderPass = LayerDrawOptions['renderPass'];
 
@@ -56,9 +66,19 @@ let isDrawingDepth = false;
  * behind the closest one could show through it.
  */
 export function shouldDrawDepthFirst(layer: Layer): boolean {
-  const {extrusionGroup, isExtrusionTranslucent, opacity} =
+  const {extrusionGroup, isExtrusionTranslucent, extrusionOpacityAtZoom, opacity} =
     layer.props as unknown as ExtrusionDepthExtensionProps & {opacity: number};
-  return typeof extrusionGroup === 'string' && (opacity < 1 || Boolean(isExtrusionTranslucent));
+  return typeof extrusionGroup === 'string' && 
+    (opacity < 1 || Boolean(isExtrusionTranslucent) || Boolean(extrusionOpacityAtZoom));
+}
+
+/** The opacity that a layer draws with, as the `opacity` of deck.gl. */
+function getDrawnOpacity(layer: Layer<ExtrusionDepthExtensionProps>, options: LayerDrawOptions): number {
+  const {opacity, extrusionOpacityAtZoom} = layer.props;
+  // As for raster tiles: deck.gl draws with `opacity ** (1 / 2.2)`.
+  return extrusionOpacityAtZoom
+    ? opacity * extrusionOpacityAtZoom(getLayerPaintZoom(layer, options)[0]) ** 2.2
+    : opacity;
 }
 
 /**
@@ -95,7 +115,10 @@ function getDepthBias(options: LayerDrawOptions, steps: number): DepthBias {
 }
 
 /** Overrides GPU parameters of the draw that `options` is for. */
-function setPipelineParameters(options: LayerDrawOptions, parameters: Record<string, unknown>): void {
+export function setPipelineParameters(
+  options: LayerDrawOptions,
+  parameters: Record<string, unknown>
+): void {
   options.modelDrawOptions = {
     ...options.modelDrawOptions,
     pipelineParameters: {...options.modelDrawOptions?.pipelineParameters, ...parameters}
@@ -118,7 +141,7 @@ function drawGroupDepth(
       group.layers
         .flatMap(getDrawingLayers)
         // While the opacity changes with the zoom, some tiles can still have an opacity of 0.
-        .filter(layer => layer.props.opacity > 0 && isDrawnInViewport(layer, viewport)),
+        .filter(layer => getDrawnOpacity(layer, options) > 0 && isDrawnInViewport(layer, viewport)),
       options,
       {parameters: {...depthBias, colorMask: 0}}
     );
@@ -146,10 +169,26 @@ function drawGroupDepth(
  */
 export class ExtrusionDepthExtension extends LayerExtension {
   static extensionName = 'ExtrusionDepthExtension';
-  static defaultProps = {extrusionGroup: null, isExtrusionTranslucent: false};
+  static defaultProps = {
+    extrusionGroup: null,
+    isExtrusionTranslucent: false,
+    extrusionOpacityAtZoom: {type: 'function', value: null, ignore: false, optional: true},
+    zoomPaintGeneration: {type: 'object', value: null, compare: 1}
+  };
 
   draw(this: Layer<ExtrusionDepthExtensionProps>, options: LayerDrawOptions): void {
     const {renderPass, shaderModuleProps, parameters} = options;
+    const opacity = getDrawnOpacity(this, options);
+    const state = this.state as {hasPaintOpacity?: boolean};
+    if (this.props.extrusionOpacityAtZoom || state.hasPaintOpacity) {
+      this.setShaderModuleProps({layer: {opacity}});
+      state.hasPaintOpacity = Boolean(this.props.extrusionOpacityAtZoom);
+    }
+    if (opacity === 0 && (shaderModuleProps as any)?.deckShadowMap?.caster) {
+      // Invisible extrusions have no shadow.
+      setPipelineParameters(options, {depthCompare: 'never', depthWriteEnabled: false});
+      return;
+    }
     // Without blending, as for picking and shadows, the depth test alone gives the closest surface.
     // A mask has no depth test.
     if (
@@ -161,7 +200,7 @@ export class ExtrusionDepthExtension extends LayerExtension {
     ) {
       return;
     }
-    if (this.props.opacity === 0) {
+    if (opacity === 0) {
       // MapLibre draws nothing then. The layer stays pickable, and hides nothing.
       setPipelineParameters(options, {depthWriteEnabled: false});
       return;

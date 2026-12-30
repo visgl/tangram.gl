@@ -29,6 +29,8 @@ type EdgeCase = {
   zoom?: number;
   pitch?: number;
   bearing?: number;
+  /** Moves the shapes, in pixels to the east. */
+  translate?: number;
 };
 
 const CASES: EdgeCase[] = [
@@ -40,7 +42,9 @@ const CASES: EdgeCase[] = [
   {id: 'shapes that end there, on a pitched map', isCut: true, x: 0.6, pitch: 50, bearing: 30},
   {id: 'shapes that continue, on a pitched map', isCut: false, x: 0.6, pitch: 50, bearing: 30},
   {id: 'shapes that end there, on a map of the world', isCut: true, x: 0.6, zoom: 0.6},
-  {id: 'shapes that continue, on a map of the world', isCut: false, x: 0.6, zoom: 0.6}
+  {id: 'shapes that continue, on a map of the world', isCut: false, x: 0.6, zoom: 0.6},
+  {id: 'shapes that end there, moved to the east', isCut: true, x: 0.3, translate: 10},
+  {id: 'shapes that end there, moved to the west', isCut: true, x: 0.3, translate: -10}
 ];
 
 const RED = '#ff0000';
@@ -68,7 +72,7 @@ const LAYERS: {y: number; slope?: number; layer: any}[] = [
 const HALF_LENGTH = 150;
 const HALF_HEIGHT = 20;
 
-function getStyle({isCut, zoom = 5}: EdgeCase): any {
+function getStyle({isCut, zoom = 5, translate}: EdgeCase): any {
   const worldSize = 512 * 2 ** zoom;
   /** A position from pixels to the east of longitude 180 and to the south of the equator. */
   const toLngLat = (x: number, y: number, longitude = 180) => [
@@ -107,7 +111,11 @@ function getStyle({isCut, zoom = 5}: EdgeCase): any {
     });
     const id = `shape-${index}`;
     sources[id] = {type: 'geojson', data: {type: 'FeatureCollection', features}};
-    layers.push({id, source: id, ...layer});
+    const paint = {
+      ...layer.paint,
+      ...(translate && {[`${layer.type}-translate`]: [translate, 0]})
+    };
+    layers.push({id, source: id, ...layer, paint});
   });
   return {version: 8, sources, layers};
 }
@@ -155,3 +163,45 @@ test.each(CASES)(
   },
   120_000
 );
+
+test('draws buildings in front of the ground of the next copy', async () => {
+  const box = [
+    [174, 1],
+    [178.5, 1],
+    [178.5, 5],
+    [174, 5],
+    [174, 1]
+  ];
+  const style: any = {
+    version: 8,
+    sources: {
+      box: {
+        type: 'geojson',
+        data: {type: 'Feature', properties: {}, geometry: {type: 'Polygon', coordinates: [box]}}
+      }
+    },
+    layers: [
+      {id: 'background', type: 'background', paint: {'background-color': '#000000'}},
+      {
+        id: 'box',
+        type: 'fill-extrusion',
+        source: 'box',
+        paint: {'fill-extrusion-color': RED, 'fill-extrusion-height': 400_000}
+      }
+    ]
+  };
+  const scene: ReferenceScene = {id: 'buildings', style: 'ofm-positron', center: [180, 0], zoom: 5};
+  // From the west: the top of the building is in front of the ground to the east.
+  const view = {pitch: 60, bearing: 90};
+  const reference = await renderMapLibre(structuredClone(style), scene, view);
+  const candidate = await renderBasemapLayer(style, scene, {}, {...view, repeat: true});
+  expect(reference.problems).toEqual([]);
+  expect(candidate.problems).toEqual([]);
+  const differences = countDifferences(reference.pixels, candidate.pixels);
+  if (OUTPUT) {
+    await writeComparison('antimeridian-buildings', [reference.pixels, candidate.pixels], {
+      differences
+    });
+  }
+  expect(differences).toBe(0);
+}, 120_000);

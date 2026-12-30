@@ -11,7 +11,12 @@ import {
   type Viewport
 } from '@deck.gl/core';
 import {DrapedPolygonLayer} from './draped-geometry';
-import {MAX_MERCATOR_LATITUDE} from './projected-viewport';
+import type {FillPatternFadeProps} from './fill-style-extensions';
+import type {PaintTintExtensionProps} from './paint-tint-extension';
+import {getUpdateViewport} from './layer-visibility';
+import {getStyleZoom, MAX_MERCATOR_LATITUDE} from './projected-viewport';
+import {getZoomPaintZoom} from './style-accessor';
+import type {ZoomPaintExtensionProps} from './zoom-paint-extension';
 
 /** How many times the longer side of the screen the background reaches from the view center. */
 const BACKGROUND_REACH = 4;
@@ -142,6 +147,8 @@ export type ProjectedBackgroundLayerProps = {
    * place the pattern at high zoom.
    */
   geographic?: boolean;
+  /** Whether the background is the ground of a map (see `DrapedPolygonLayer`). */
+  isGround?: boolean;
 };
 
 /**
@@ -153,7 +160,8 @@ export class ProjectedBackgroundLayer extends CompositeLayer<ProjectedBackground
   static layerName = 'ProjectedBackgroundLayer';
   static defaultProps: DefaultProps<ProjectedBackgroundLayerProps> = {
     getFillColor: {type: 'color', value: [0, 0, 0, 255]},
-    geographic: false
+    geographic: false,
+    isGround: false
   };
 
   declare state: {
@@ -172,16 +180,29 @@ export class ProjectedBackgroundLayer extends CompositeLayer<ProjectedBackground
     if (super.shouldUpdateState(params)) {
       return true;
     }
+    const viewport = getUpdateViewport(this, params.context);
     return (
       params.changeFlags.viewportChanged &&
-      getBackgroundSquare(params.context.viewport, this.state.square) !== this.state.square
+      (getBackgroundSquare(viewport, this.state.square) !== this.state.square ||
+        this.getOverlap(viewport) !== this.state.overlap)
     );
+  }
+
+  /** Only an opaque background can draw a strip two times. Its opacity can change with the zoom. */
+  private getOverlap(viewport: Viewport): number {
+    const {getFillColor, opacity, paintTintAtZoom, fillPatternTintAtZoom, zoomPaintGeneration} = this
+      .props as typeof this.props &
+      PaintTintExtensionProps &
+      ZoomPaintExtensionProps &
+      Pick<FillPatternFadeProps, 'fillPatternTintAtZoom'>;
+    const zoom = getZoomPaintZoom(getStyleZoom(viewport), zoomPaintGeneration?.zoom);
+    const tint = (paintTintAtZoom ?? fillPatternTintAtZoom)?.(zoom);
+    return (getFillColor?.[3] ?? 255) * (tint?.[3] ?? 1) * opacity >= 255 ? PATTERN_OVERLAP : 0;
   }
 
   updateState(): void {
     const square = getBackgroundSquare(this.context.viewport, this.state.square);
-    const alpha = this.props.getFillColor?.[3] ?? 255;
-    const overlap = alpha * this.props.opacity >= 255 ? PATTERN_OVERLAP : 0;
+    const overlap = this.getOverlap(this.context.viewport);
     if (square !== this.state.square || overlap !== this.state.overlap) {
       const [x, y] = square?.center ?? [0, 0];
       const reach = square?.reach ?? 0;
@@ -212,6 +233,7 @@ export class ProjectedBackgroundLayer extends CompositeLayer<ProjectedBackground
       coordinateSystem: this.props.geographic ? 'lnglat' : 'cartesian',
       getPolygon: (polygon: number[][]) => polygon,
       getFillColor: this.props.getFillColor,
+      isGround: this.props.isGround,
       updateTriggers: {getFillColor: this.props.getFillColor}
     });
     return new DrapedPolygonLayer(props);
