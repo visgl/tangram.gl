@@ -40,6 +40,25 @@ All notable changes to the Tangram layers packages are documented here.
   `glyphs`. Before, a `text-font` that depends on the data used the font of the
   first label for all labels of the layer. Sections of a `format` expression
   can also have a `text-font`.
+- Draw the characters of a glyph range that does not load with the fonts of the
+  browser, as MapLibre does. Most glyph servers have no files for emoji and
+  other characters above U+FFFF, for example. Before, these characters were not
+  drawn. Chinese, Japanese and Korean characters now use the fonts that
+  `text-font` names, and not only `sans-serif`.
+- Draw each grapheme cluster of a label as one shape, as MapLibre does: a letter
+  with its marks, a syllable of Khmer, Devanagari or Burmese, or an emoji
+  sequence. Before, `BasemapLayer` drew each code point alone, with the marks
+  next to the letters. A cluster counts as one character for line breaks, letter
+  spacing, collisions and labels along lines.
+- Break the lines of labels between the words of scripts without spaces, such as
+  Thai, Lao, Khmer and Burmese, as MapLibre does. Before, these labels stayed on
+  one line.
+- Keep the glyphs of a style's `glyphs` apart in the font atlas of a
+  `BasemapLayer` label. Before, a glyph that starts more than 3 pixels to the
+  left of its place, such as an accent, erased a part of the glyph before it. A
+  glyph that starts more than 3 pixels to the right lost its right edge.
+- Draw the labels of a `BasemapLayer` tile with more than 100,000 labels in one
+  style layer. Before, the label layer stopped with an error.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.

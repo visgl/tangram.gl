@@ -1,0 +1,110 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+// Compares the glyphs that the browser's fonts draw with MapLibre GL JS: the place and the area of
+// the ink of a label. The recorded fixtures have no file for some of the ranges and fonts below, and
+// a glyph range has no grapheme clusters. The page has the fonts of the scripts.
+
+import {afterAll, beforeAll, describe, expect, test} from 'vitest';
+import {addPageFonts} from '../page-fonts';
+import {loadReferenceStyle} from './fixtures';
+import {renderBasemapLayer, renderMapLibre} from './renderers';
+import {DEFAULT_SCENES, VIEWPORT} from './scenes';
+
+const SCENE = DEFAULT_SCENES.find(scene => scene.id === 'paris-liberty-z13.3')!;
+/** The most an edge of the ink may lie from MapLibre's, in pixels. */
+const EDGE_TOLERANCE = 1;
+/**
+ * The most the area of the ink may differ from that of MapLibre, which draws the glyphs at twice the
+ * resolution. The largest difference is 7% on macOS and 9% on Linux.
+ */
+const AREA_TOLERANCE = 0.12;
+
+const REGULAR = {'text-font': ['Noto Sans Regular']};
+/** The recorded files of this font have some characters of Devanagari. */
+const BOLD = {'text-font': ['Noto Sans Bold']};
+const LINE = {'symbol-placement': 'line-center'};
+
+/** The text of each label, and its layout. */
+const CASES: Record<string, [text: string, layout: Record<string, unknown>]> = {
+  'an emoji': ['Park 🙂 Zoo', REGULAR],
+  'a range without a file': ['กทม ขอนแกน', REGULAR],
+  'a font without files': ['Hamburg', {'text-font': ['Georgia Bold Italic']}],
+  'ideographs in a bold font': ['東京 Tokyo', BOLD],
+  'the default font': ['Ab 🙂', {}],
+  'an emoji sequence': ['Zoo 👨‍👩‍👧 Park', REGULAR],
+  'Hebrew with points': ['יִשְׂרָאֵל', REGULAR],
+  Devanagari: ['नेपाल भारत', BOLD],
+  'Devanagari along a line, with letter spaces': [
+    'नेपाल भारत',
+    {...BOLD, ...LINE, 'text-letter-spacing': 0.2}
+  ],
+  'Burmese on more lines': ['ဗိုလ်ချုပ်အောင်ဆန်းဈေး', {...REGULAR, 'text-max-width': 5}],
+  'Khmer on more lines': ['ព្រះបរមរាជវាំងរាជធានីភ្នំពេញ', {...REGULAR, 'text-max-width': 5}],
+  'Thai on more lines': ['สถานีรถไฟหัวลำโพงกรุงเทพมหานคร', {...REGULAR, 'text-max-width': 5}]
+};
+
+/** The bounds and the area of the ink. */
+function getInk(pixels: Uint8ClampedArray): {bounds: number[]; area: number} {
+  const bounds = [Infinity, Infinity, -Infinity, -Infinity];
+  let area = 0;
+  for (let i = 0; i < pixels.length / 4; i++) {
+    const value = pixels[i * 4] / 255;
+    area += value;
+    if (value > 0.5) {
+      const x = i % VIEWPORT.width;
+      const y = Math.floor(i / VIEWPORT.width);
+      bounds[0] = Math.min(bounds[0], x);
+      bounds[1] = Math.min(bounds[1], y);
+      bounds[2] = Math.max(bounds[2], x);
+      bounds[3] = Math.max(bounds[3], y);
+    }
+  }
+  return {bounds, area};
+}
+
+describe("glyphs of the browser's fonts", () => {
+  let removeFonts: () => void;
+
+  beforeAll(async () => {
+    removeFonts = await addPageFonts(['Noto Sans Regular', 'Noto Sans Bold', 'Open Sans Regular']);
+  });
+
+  afterAll(() => removeFonts());
+
+  test.each(Object.entries(CASES))('draw %s as MapLibre', async (_, [text, layout]) => {
+    const reference = await loadReferenceStyle(SCENE.style);
+    const [longitude, latitude] = SCENE.center;
+    const geometry = layout['symbol-placement']
+      ? {type: 'LineString', coordinates: [-0.02, 0.02].map(x => [longitude + x, latitude])}
+      : {type: 'Point', coordinates: SCENE.center};
+    const style: any = {
+      version: 8,
+      glyphs: reference.glyphs,
+      sources: {label: {type: 'geojson', data: {type: 'Feature', properties: {}, geometry}}},
+      layers: [
+        {id: 'background', type: 'background', paint: {'background-color': '#000000'}},
+        {
+          id: 'label',
+          type: 'symbol',
+          source: 'label',
+          layout: {'text-field': text, 'text-size': 28, ...layout},
+          paint: {'text-color': '#ffffff'}
+        }
+      ]
+    };
+    // A range without a file is an error of the layer, and a warning of MapLibre.
+    const onError = () => true;
+    const candidate = await renderBasemapLayer(structuredClone(style), SCENE, {onError});
+    const maplibre = await renderMapLibre(structuredClone(style), SCENE);
+    const measured = getInk(candidate.pixels);
+    const expected = getInk(maplibre.pixels);
+    const message = JSON.stringify({measured, expected});
+    expect(expected.area, message).toBeGreaterThan(50);
+    expected.bounds.forEach((edge, i) => {
+      expect(Math.abs(measured.bounds[i] - edge), message).toBeLessThanOrEqual(EDGE_TOLERANCE);
+    });
+    expect(Math.abs(measured.area / expected.area - 1), message).toBeLessThan(AREA_TOLERANCE);
+  }, 120_000);
+});

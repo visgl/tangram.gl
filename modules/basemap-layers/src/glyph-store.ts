@@ -14,6 +14,8 @@ import {
   getBasemapLoadError,
   type BasemapLoadErrorHandler
 } from './basemap-error';
+import {canContainClusters, isCluster, toGraphemes} from './graphemes';
+import {isLocalGlyph, loadLocalGlyphFont} from './local-glyphs';
 
 /** Options for a {@link GlyphStore}. */
 export type GlyphStoreOptions = {
@@ -29,8 +31,8 @@ export type GlyphStoreOptions = {
   transformRequest?: BasemapTransformRequest | null;
 };
 
-/** The highest code point of a glyph range, as in MapLibre GL JS. */
-const MAX_CODE_POINT = 0xffff;
+/** The last range of the basic plane of Unicode. Most glyph servers have no ranges past it. */
+const LAST_BASIC_RANGE = 0xff;
 
 /**
  * Bound on the font stacks a store keeps glyphs for: stacks come from untrusted style and tile
@@ -48,26 +50,16 @@ export const MAX_RETAINED_GLYPH_STACKS = 2 * MAX_GLYPH_STACKS;
  */
 export const MAX_STORE_RETAINED_GLYPH_STACKS = 4 * MAX_GLYPH_STACKS;
 
-/**
- * Whether MapLibre GL JS draws a character with the browser's fonts rather than the style's
- * glyphs: CJK ideographs, hangul, hiragana and katakana, by default (`localIdeographFontFamily`).
- */
-export function isLocalGlyph(codePoint: number): boolean {
-  return /\p{Ideo}|\p{sc=Hang}|\p{sc=Hira}|\p{sc=Kana}/u.test(String.fromCodePoint(codePoint));
-}
-
-/** The glyphs of one font stack: each loaded range, by its index, as a map from code point. */
+/** The glyphs of one font stack. */
 type StackEntry = {
   metricVersion?: object;
-  ranges: Map<number, Map<number, Glyph>>;
+  /** Each range, by its index, as a map from code point, or null when it failed to load. */
+  ranges: Map<number, Map<number, Glyph> | null>;
   requests: Map<number, Promise<void>>;
+  /** The load of the stack's web fonts for local glyphs, null once there is none to wait for. */
+  localFont?: Promise<void> | null;
 };
 
-/**
- * The glyph ranges of a style's `glyphs` URL, loaded per font stack and range as labels need
- * them, as MapLibre GL JS loads them. A range that fails to load holds no glyphs, so its
- * characters are not drawn, as in MapLibre.
- */
 let lastStoreId = 0;
 
 // A range load or stack eviction can change advances even when the stack count is unchanged.
@@ -86,6 +78,16 @@ export function getGlyphMetricVersion(store: GlyphStore, fontStack?: string): ob
   return metricVersions.get(store);
 }
 
+/** The graphemes of a text. Most texts have only characters, and need no list of them. */
+function iterateGraphemes(text: string): Iterable<string> {
+  return canContainClusters(text) ? toGraphemes(text) : text;
+}
+
+/**
+ * The glyph ranges of a style's `glyphs` URL, loaded per font stack and range as labels need
+ * them, as MapLibre GL JS loads them. The browser's fonts draw the characters of a range that fails
+ * to load, as in MapLibre (see `getStyleGlyph`).
+ */
 export class GlyphStore {
   /**
    * Names this store among others, as of a style loaded again: a new store for the same URL holds
@@ -93,7 +95,11 @@ export class GlyphStore {
    */
   readonly id = ++lastStoreId;
   readonly url: string;
-  /** Whether a glyph range failed to load. Such a range holds no glyphs, and is not loaded again. */
+  /**
+   * Whether a glyph range failed to load that a new store for the same URL may load. Such a range
+   * is not loaded again. A file that the server does not have for a range past the basic plane,
+   * such as that of an emoji, does not count: most servers have none of them.
+   */
   failed = false;
   private readonly fetch: typeof fetch;
   private readonly fetchOptions?: RequestInit;
@@ -115,31 +121,31 @@ export class GlyphStore {
   }
 
   /**
-   * The glyph of a code point: `undefined` while its range is not loaded, `null` when the range
-   * has no glyph for it.
+   * The glyph of a code point: `null` when its range has no glyph for it, and `undefined` while the
+   * range is not loaded or when it failed to load. Then `hasGlyphs` is true.
    */
   getGlyph(fontStack: string, codePoint: number): Glyph | null | undefined {
     const range = this.getStack(fontStack, false)?.ranges.get(getGlyphRange(codePoint));
     return range ? (range.get(codePoint) ?? null) : undefined;
   }
 
-  /** Whether the ranges of every code point of `text` are loaded, except local glyphs. */
+  /**
+   * Whether the range of every character of `text` is loaded, or has failed, and the fonts of local
+   * glyphs are there. The browser's fonts draw the grapheme clusters, which need no range.
+   */
   hasGlyphs(fontStack: string, text: string): boolean {
     const stack = this.getStack(fontStack, false);
-    // A loaded range needs no local font check. Only remember it for this call.
-    let loadedRange = -1;
-    for (const character of text) {
-      const codePoint = character.codePointAt(0)!;
-      if (codePoint > MAX_CODE_POINT) {
+    // The characters of a range share one check. Only remember it for this call.
+    let checkedRange = -1;
+    for (const grapheme of iterateGraphemes(text)) {
+      const codePoint = grapheme.codePointAt(0)!;
+      const range = isCluster(grapheme) ? null : getGlyphRange(codePoint);
+      if (range === checkedRange) {
         continue;
       }
-      const range = getGlyphRange(codePoint);
-      if (range === loadedRange) {
-        continue;
-      }
-      if (stack?.ranges.has(range)) {
-        loadedRange = range;
-      } else if (!isLocalGlyph(codePoint)) {
+      if (range !== null && stack?.ranges.has(range)) {
+        checkedRange = range;
+      } else if ((range !== null && !isLocalGlyph(codePoint)) || this.loadLocalFont(fontStack)) {
         return false;
       }
     }
@@ -147,25 +153,33 @@ export class GlyphStore {
   }
 
   /**
-   * Loads the ranges of the code points of `texts` that are not loaded yet. Resolves when they
-   * are, or have failed; returns null when there is nothing to load.
+   * Loads the ranges of the characters of `texts` that are not loaded yet. Resolves when they are,
+   * or have failed; returns null when there is nothing to load.
    */
   load(fontStack: string, texts: Iterable<string>): Promise<void> | null {
     const stack = this.getStack(fontStack, true)!;
     const pending = new Set<Promise<void>>();
     for (const text of texts) {
-      for (const character of text) {
-        const codePoint = character.codePointAt(0)!;
-        if (codePoint > MAX_CODE_POINT || isLocalGlyph(codePoint)) {
+      for (const grapheme of iterateGraphemes(text)) {
+        const codePoint = grapheme.codePointAt(0)!;
+        const range = getGlyphRange(codePoint);
+        const isDrawnAsCluster = isCluster(grapheme);
+        if (!isDrawnAsCluster && stack.ranges.has(range)) {
           continue;
         }
-        const range = getGlyphRange(codePoint);
-        if (stack.ranges.has(range)) {
+        if (isDrawnAsCluster || isLocalGlyph(codePoint)) {
+          const localFont = this.loadLocalFont(fontStack);
+          if (localFont) {
+            pending.add(localFont);
+          }
           continue;
         }
         let request = stack.requests.get(range);
         if (!request) {
-          request = this.loadRange(fontStack, range).then(glyphs => {
+          request = this.loadRange(fontStack, range).then(async glyphs => {
+            if (!glyphs) {
+              await this.loadLocalFont(fontStack);
+            }
             stack.ranges.set(range, glyphs);
             stack.metricVersion = {};
             metricVersions.set(this, stack.metricVersion);
@@ -282,9 +296,24 @@ export class GlyphStore {
     );
   }
 
-  private async loadRange(fontStack: string, range: number): Promise<Map<number, Glyph>> {
-    const glyphs = new Map<number, Glyph>();
+  /** Loads the web fonts for the local glyphs of a font stack, or returns null when they are there. */
+  private loadLocalFont(fontStack: string): Promise<void> | null {
+    const stack = this.getStack(fontStack, true)!;
+    if (stack.localFont === undefined) {
+      const loading = loadLocalGlyphFont(fontStack);
+      stack.localFont = loading
+        ? loading.then(() => {
+            stack.localFont = null;
+          })
+        : null;
+    }
+    return stack.localFont;
+  }
+
+  /** The glyphs of a range, or null when it fails to load: the browser's fonts draw it then. */
+  private async loadRange(fontStack: string, range: number): Promise<Map<number, Glyph> | null> {
     try {
+      const glyphs = new Map<number, Glyph>();
       const url = this.getRangeUrl(fontStack, range);
       const response = await this.fetch(url, this.fetchOptions);
       if (!response.ok) {
@@ -295,18 +324,23 @@ export class GlyphStore {
           glyphs.set(glyph.id, glyph);
         }
       }
+      return glyphs;
     } catch (error) {
-      this.failed = true;
+      const status = error instanceof BasemapFetchError ? error.status : 0;
+      const isMissingFile = status >= 400 && status < 500;
+      if (range <= LAST_BASIC_RANGE || !isMissingFile) {
+        this.failed = true;
+      }
       if (this.onError) {
         this.onError(
           getBasemapLoadError('glyphs', error, {url: this.getRangeUrl(fontStack, range)})
         );
       } else {
-        // biome-ignore lint/suspicious/noConsole: a missing range leaves its characters undrawn.
+        // biome-ignore lint/suspicious/noConsole: a missing range changes the font of its characters.
         console.warn(`Failed to load glyphs ${this.getRangeUrl(fontStack, range)}`, error);
       }
+      return null;
     }
-    return glyphs;
   }
 
   private getStack(fontStack: string, create: boolean): StackEntry | undefined {

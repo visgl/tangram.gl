@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import webFontUrl from '@fontsource/noto-sans/files/noto-sans-latin-400-normal.woff2?url';
 import TinySDF from '@mapbox/tiny-sdf';
 import {describe, expect, test, vi} from 'vitest';
 // The font atlas manager `TextLayer` draws with, which `@deck.gl/layers` does not export.
@@ -14,6 +15,7 @@ import FontAtlasManager from '../../../node_modules/@deck.gl/layers/dist/text-la
 import {getGlyphFontRenderer, getStyleGlyph} from '../src/glyph-font-renderer';
 import type {Glyph} from '../src/glyph-pbf';
 import {GlyphStore} from '../src/glyph-store';
+import {MAX_LOCAL_GLYPH_FONTS, MAX_LOCAL_GLYPHS_PER_FONT} from '../src/local-glyphs';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
 
 const URL_TEMPLATE = 'https://glyphs.example/{fontstack}/{range}.pbf';
@@ -85,7 +87,7 @@ describe('the font atlas of a glyph store', () => {
 });
 
 describe("glyphs of the browser's fonts", () => {
-  test('are drawn once for each font weight', () => {
+  test('are drawn once for each font stack', () => {
     const draw = vi.spyOn(TinySDF.prototype, 'draw');
     try {
       const store = new GlyphStore({url: URL_TEMPLATE});
@@ -94,7 +96,7 @@ describe("glyphs of the browser's fonts", () => {
       const image = first.draw('東').data;
       expect(metrics.advance).toBeGreaterThan(0);
 
-      const second = getGlyphFontRenderer(store, 'Open Sans Regular');
+      const second = getGlyphFontRenderer(new GlyphStore({url: URL_TEMPLATE}), 'Noto Sans Regular');
       expect(second.measure('東')).toEqual(metrics);
       expect([...second.draw('東').data.data]).toEqual([...image.data]);
       expect(draw).toHaveBeenCalledTimes(1);
@@ -105,5 +107,90 @@ describe("glyphs of the browser's fonts", () => {
     } finally {
       draw.mockRestore();
     }
+  });
+
+  test('draw the characters of a range that failed to load', async () => {
+    const store = new GlyphStore({
+      url: URL_TEMPLATE,
+      fetch: (async () => new Response(null, {status: 404})) as typeof fetch,
+      onError: () => {}
+    });
+    const font = 'Noto Sans Regular';
+    // Nothing is drawn, or kept, while the range loads.
+    expect(getStyleGlyph(store, font, 'W')).toBeNull();
+    await store.load(font, ['W🙂', '\u200b']);
+    const [letter, emoji, control] = ['W', '🙂', '\u200b'].map(
+      character => getStyleGlyph(store, font, character)!
+    );
+    for (const glyph of [letter, emoji]) {
+      expect(glyph.advance).toBeGreaterThan(12);
+      expect(glyph.bitmap).toHaveLength((glyph.width + 6) * (glyph.height + 6));
+      expect(Math.max(...glyph.bitmap)).toBeGreaterThan(200);
+    }
+    // As in MapLibre, a control character has no width.
+    expect(control).toMatchObject({advance: 0, width: 0});
+  });
+
+  test('wait for a web font of the stack, and draw without one that fails', async () => {
+    const store = new GlyphStore({url: URL_TEMPLATE});
+    for (const [name, url, status] of [
+      ['Loop Web', webFontUrl, 'loaded'],
+      ['Loop Missing', 'data:font/woff2,', 'error']
+    ]) {
+      const font = new FontFace(name, `url(${url})`);
+      document.fonts.add(font);
+      try {
+        expect(store.hasGlyphs(name, '東')).toBe(false);
+        await store.load(name, ['東']);
+        expect(font.status).toBe(status);
+        expect(store.hasGlyphs(name, '東')).toBe(true);
+        expect(store.load(name, ['東'])).toBeNull();
+      } finally {
+        document.fonts.delete(font);
+      }
+    }
+  });
+
+  test('use sans-serif for the ideographs of the default font, as MapLibre GL JS', () => {
+    const store = new GlyphStore({url: URL_TEMPLATE});
+    const glyph = getStyleGlyph(store, 'sans-serif', '東');
+    const getGlyph = (font: string) => getStyleGlyph(store, font, '東');
+    expect(getGlyph('Open Sans Regular,Arial Unicode MS Regular')).toBe(glyph);
+    expect(getGlyph('Open Sans Regular')).not.toBe(glyph);
+  });
+
+  test('are drawn again after the page has loaded a font', () => {
+    const store = new GlyphStore({url: URL_TEMPLATE});
+    const first = getStyleGlyph(store, 'Noto Sans Regular', '京');
+    expect(getStyleGlyph(store, 'Noto Sans Regular', '京')).toBe(first);
+    document.fonts.dispatchEvent(new Event('loadingdone'));
+    expect(getStyleGlyph(store, 'Noto Sans Regular', '京')).not.toBe(first);
+  });
+
+  test('are kept up to a limit for each font, the first ones', () => {
+    const store = new GlyphStore({url: URL_TEMPLATE});
+    const getGlyph = (index: number) =>
+      getStyleGlyph(store, 'Limit Regular', String.fromCodePoint(0x4e00 + index));
+    const first = getGlyph(0);
+    for (let index = 1; index <= MAX_LOCAL_GLYPHS_PER_FONT + 1; index++) {
+      getGlyph(index);
+    }
+    // An atlas measures all its characters and then draws them, in the same order.
+    expect(getGlyph(0)).toBe(first);
+    expect(getGlyph(1)).toBe(getGlyph(1));
+  });
+
+  test('are kept for the fonts used last', () => {
+    const store = new GlyphStore({url: URL_TEMPLATE});
+    const getGlyph = (font: number) => getStyleGlyph(store, `Font ${font} Regular`, '東');
+    const first = getGlyph(0);
+    const second = getGlyph(1);
+    // The font used last stays.
+    expect(getGlyph(0)).toBe(first);
+    for (let font = 2; font <= MAX_LOCAL_GLYPH_FONTS; font++) {
+      getGlyph(font);
+    }
+    expect(getGlyph(0)).toBe(first);
+    expect(getGlyph(1)).not.toBe(second);
   });
 });

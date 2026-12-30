@@ -72,6 +72,9 @@ type Cluster = {text: string; level: number; start: number};
 /** One line in visual order: its text, and per code point the offset of its source in the input. */
 export type VisualLine = {text: string; sources: number[]};
 
+/** Splits text into the units that move together, in place of the grapheme clusters of `Intl`. */
+export type TextSplitter = (text: string) => string[];
+
 let graphemeSegmenter: {segment(text: string): Iterable<{segment: string}>} | null | undefined;
 
 /**
@@ -153,12 +156,13 @@ function reorderLine(
   paragraphLevel: number,
   start: number,
   end: number,
-  sources: number[] | null
+  sources: number[] | null,
+  splitText: TextSplitter
 ): string {
   const bidi = getBidi();
   const clusters: Cluster[] = [];
   let index = start;
-  for (const cluster of toGraphemes(text.slice(start, end))) {
+  for (const cluster of splitText(text.slice(start, end))) {
     clusters.push({text: cluster, level: levels[index], start: index});
     index += cluster.length;
   }
@@ -186,22 +190,35 @@ function reorderLine(
  * levels are found for the whole label, then each line is reordered on its own. A label is broken
  * at `lineBreakPoints` (UTF-16 code unit offsets) and wherever a paragraph ends.
  */
-export function processBidirectionalText(text: string, lineBreakPoints: number[]): string[] {
-  return reorderLines(text, lineBreakPoints);
+export function processBidirectionalText(
+  text: string,
+  lineBreakPoints: number[],
+  splitText?: TextSplitter
+): string[] {
+  return reorderLines(text, lineBreakPoints, splitText);
 }
 
 /**
  * As {@link processBidirectionalText}, with the source of each code point, so that the style of a
  * character, such as its size and color in formatted text, moves with it.
  */
-export function processBidirectionalLines(text: string, lineBreakPoints: number[]): VisualLine[] {
+export function processBidirectionalLines(
+  text: string,
+  lineBreakPoints: number[],
+  splitText?: TextSplitter
+): VisualLine[] {
   const sources: number[][] = [];
-  const lines = reorderLines(text, lineBreakPoints, sources);
+  const lines = reorderLines(text, lineBreakPoints, splitText, sources);
   return lines.map((line, index) => ({text: line, sources: sources[index]}));
 }
 
 /** The lines of `text` in visual order. Adds the sources of each line to `sources`. */
-function reorderLines(text: string, lineBreakPoints: number[], sources?: number[][]): string[] {
+function reorderLines(
+  text: string,
+  lineBreakPoints: number[],
+  splitText: TextSplitter = toGraphemes,
+  sources?: number[][]
+): string[] {
   const {levels, paragraphs} = getBidi().getEmbeddingLevels(text);
   const inside = lineBreakPoints
     .concat(paragraphs.map(paragraph => paragraph.start))
@@ -221,7 +238,9 @@ function reorderLines(text: string, lineBreakPoints: number[], sources?: number[
         ? paragraphs[paragraph].level
         : 0;
     const lineSources: number[] | null = sources ? [] : null;
-    lines.push(reorderLine(text, levels, paragraphLevel, start, bounds[i + 1], lineSources));
+    lines.push(
+      reorderLine(text, levels, paragraphLevel, start, bounds[i + 1], lineSources, splitText)
+    );
     if (lineSources) {
       sources!.push(lineSources);
     }

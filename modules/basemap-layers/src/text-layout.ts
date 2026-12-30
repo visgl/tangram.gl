@@ -3,20 +3,22 @@
 // Copyright (c) vis.gl contributors
 
 // deck.gl-community
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MIT AND BSD-3-Clause
 // Copyright (c) vis.gl contributors
+// Copyright (c) 2023, MapLibre contributors
 
-// Line breaking follows MapLibre GL JS's src/symbol/shaping.ts (BSD-3-Clause).
+// Line breaking follows MapLibre GL JS 6.13's src/symbol/tagged_string.ts.
 import {
   applyArabicShaping,
   containsRightToLeftText,
   orderVisualText,
   processBidirectionalLines
 } from '@tangram.gl/map-utils/text/explicit';
+import {decodeFontText} from './font-characters';
+import {getWordStarts, isWrittenWithoutSpaces, toGraphemes} from './graphemes';
 
-const WHITESPACE = new Set([0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20]);
 const BREAKABLE = new Set([
-  0x0a, 0x20, 0x26, 0x29, 0x2b, 0x2d, 0x2f, 0xad, 0xb7, 0x200b, 0x2010, 0x2013, 0x2027
+  0x0a, 0x0d, 0x20, 0x26, 0x29, 0x2b, 0x2d, 0x2f, 0xad, 0xb7, 0x200b, 0x2010, 0x2013, 0x2027
 ]);
 const BREAKABLE_BEFORE = new Set([0x28]);
 
@@ -56,6 +58,11 @@ export function canUseLetterSpacing(text: string): boolean {
   return !CURSIVE_SCRIPT_REGEXP.test(text);
 }
 
+/** Whether a character is whitespace, whose advance does not count where a line ends at it. */
+function isWhitespace(codePoint: number): boolean {
+  return (codePoint <= 0x20 || codePoint >= 0xa0) && /\s/u.test(String.fromCodePoint(codePoint));
+}
+
 /** Tests the blocks and scripts where MapLibre permits ideographic line breaks. */
 function canBreakIdeographicCharacter(codePoint: number): boolean {
   if (codePoint < 0x2e80) return false;
@@ -84,18 +91,6 @@ export function transformText(text: string, transform: unknown): string {
   return applyArabicShaping(text);
 }
 
-/** Calculates the target width, including whitespace advances as MapLibre does. */
-function determineAverageLineWidth(
-  characters: string[],
-  maxWidth: number,
-  measure: (character: string, index: number) => number
-): number {
-  let totalWidth = 0;
-  for (let i = 0; i < characters.length; i++) totalWidth += measure(characters[i], i);
-  const lineCount = Math.max(1, Math.ceil(totalWidth / maxWidth));
-  return totalWidth / lineCount;
-}
-
 /** Scores raggedness, favoring a shorter final line and applying signed penalties. */
 function calculateBadness(
   lineWidth: number,
@@ -115,12 +110,15 @@ function calculatePenalty(
   penalizableIdeographicBreak: boolean
 ): number {
   let penalty = 0;
-  if (codePoint === 0x0a) penalty -= 10000;
+  if (codePoint === 0x0a || codePoint === 0x0d) penalty -= 10000;
   if (penalizableIdeographicBreak) penalty += 150;
   if (codePoint === 0x28 || codePoint === 0xff08) penalty += 50;
   if (nextCodePoint === 0x29 || nextCodePoint === 0xff09) penalty += 50;
   return penalty;
 }
+
+/** The pixels of one em in MapLibre's shaping, whose penalties are in squares of them. */
+const ONE_EM = 24;
 
 type LineBreak = {
   index: number;
@@ -161,26 +159,50 @@ function getLeastBadBreaks(lastLineBreak: LineBreak | null): number[] {
   return breaks.reverse();
 }
 
-/** Determines balanced line breaks using MapLibre's dynamic programming algorithm. */
+/**
+ * Determines balanced line breaks using MapLibre's dynamic programming algorithm. A line ends
+ * between graphemes: after a character of `BREAKABLE`, or between the words of a script that writes
+ * no spaces.
+ */
 function determineLineBreaks(
-  characters: string[],
+  text: string,
+  graphemes: string[],
   maxWidth: number,
-  measure: (character: string, index: number) => number
+  measure: (grapheme: string, index: number) => number
 ): number[] {
+  maxWidth *= ONE_EM;
+  const advances = graphemes.map((grapheme, index) => measure(grapheme, index) * ONE_EM);
+  let totalWidth = 0;
+  let isForward = true;
+  for (const advance of advances) {
+    totalWidth += advance;
+    isForward &&= advance >= 0;
+  }
+  // As MapLibre, text that fits on one line is not broken, and its words are not looked up.
+  if (isForward && totalWidth > 0 && totalWidth <= maxWidth && !/[\n\r]/.test(text)) {
+    return [graphemes.length];
+  }
   const potentialLineBreaks: LineBreak[] = [];
-  const targetWidth = determineAverageLineWidth(characters, maxWidth, measure);
-  const hasServerSuggestedBreakpoints = characters.includes('\u200b');
+  // The target width includes the advances of whitespace.
+  const targetWidth = totalWidth / Math.max(1, Math.ceil(totalWidth / maxWidth));
+  const hasServerSuggestedBreakpoints = text.includes('\u200b');
+  let wordStarts: Set<number> | null = null;
   let currentX = 0;
-  for (let i = 0; i < characters.length; i++) {
-    const codePoint = characters[i].codePointAt(0)!;
-    if (!WHITESPACE.has(codePoint)) currentX += measure(characters[i], i);
-    if (i < characters.length - 1) {
-      const nextCodePoint = characters[i + 1].codePointAt(0)!;
+  let codeUnit = 0;
+  for (let i = 0; i < graphemes.length; i++) {
+    const codePoint = graphemes[i].codePointAt(0)!;
+    if (!isWhitespace(codePoint)) currentX += advances[i];
+    codeUnit += graphemes[i].length;
+    if (i < graphemes.length - 1) {
+      const nextCodePoint = graphemes[i + 1].codePointAt(0)!;
       const ideographicBreak = canBreakIdeographicCharacter(codePoint);
       if (
         BREAKABLE.has(codePoint) ||
         ideographicBreak ||
-        (i !== characters.length - 2 && BREAKABLE_BEFORE.has(nextCodePoint))
+        (i !== graphemes.length - 2 && BREAKABLE_BEFORE.has(nextCodePoint)) ||
+        (isWrittenWithoutSpaces(codePoint) &&
+          isWrittenWithoutSpaces(nextCodePoint) &&
+          (wordStarts ??= getWordStarts(text)).has(codeUnit))
       ) {
         potentialLineBreaks.push(
           evaluateBreak(
@@ -200,7 +222,7 @@ function determineLineBreaks(
     }
   }
   return getLeastBadBreaks(
-    evaluateBreak(characters.length, currentX, targetWidth, potentialLineBreaks, 0, true)
+    evaluateBreak(graphemes.length, currentX, targetWidth, potentialLineBreaks, 0, true)
   );
 }
 
@@ -213,8 +235,20 @@ function determineLineBreaks(
 export const MAX_WRAPPED_TEXT_LENGTH = 256;
 
 /**
+ * Longest label, in UTF-16 code units, whose right-to-left text is put into the order it is drawn.
+ * The bidirectional algorithm looks back from each digit to the letter before it: a long run of
+ * digits takes quadratic time, about a millisecond at this length.
+ */
+export const MAX_ORDERED_TEXT_LENGTH = 1024;
+
+/** Whether a label has right-to-left text to put into the order it is drawn. */
+function needsBidirectionalOrder(text: string): boolean {
+  return text.length <= MAX_ORDERED_TEXT_LENGTH && containsRightToLeftText(text);
+}
+
+/**
  * Line-breaking work that {@link wrapText} may still spend, shared by the labels of one tile and
- * style layer. Each wrap costs an upper bound of its steps: one per character plus one per pair of
+ * style layer. Each wrap costs an upper bound of its steps: one per grapheme plus one per pair of
  * break opportunities. A label whose cost exceeds what is left is returned unwrapped.
  */
 export type WrapBudget = {steps: number};
@@ -222,179 +256,178 @@ export type WrapBudget = {steps: number};
 /**
  * Breaks `text` into lines no wider than `maxWidth` ems where it can, with MapLibre's balanced
  * line breaking, and returns the lines joined by '\n', each in the order it is drawn (see
- * {@link orderBidirectionalText}). Advances from `measure` are in ems; words without break
- * opportunities stay intact, even when they exceed the requested width. Text longer than
+ * {@link orderBidirectionalText}). `measure` gives the advance of a grapheme in ems; words without
+ * break opportunities stay intact, even when they exceed the requested width. Text longer than
  * {@link MAX_WRAPPED_TEXT_LENGTH}, or whose cost exceeds `budget`, is not broken.
  */
 export function wrapText(
   text: string,
   maxWidth: number,
-  measure: (character: string) => number,
+  measure: (grapheme: string) => number,
   budget?: WrapBudget
 ): string {
-  return layOutLines(text, getLineBreaks(text, maxWidth, measure, budget));
+  if (text.length > MAX_WRAPPED_TEXT_LENGTH) {
+    return orderBidirectionalText(text);
+  }
+  const graphemes = toGraphemes(text);
+  return layOutLines(text, graphemes, getLineBreaks(text, graphemes, maxWidth, measure, budget));
 }
 
 /**
  * Puts text that is not wrapped, such as a label along a line, into the order it is drawn: right-
- * to-left runs reversed, as MapLibre does. Text without right-to-left characters is unchanged.
+ * to-left runs reversed, as MapLibre does. Text without right-to-left characters, or longer than
+ * {@link MAX_ORDERED_TEXT_LENGTH}, is unchanged.
  */
 export function orderBidirectionalText(text: string): string {
-  return layOutLines(text, null);
+  return layOutLines(text, [], null);
 }
 
 /**
- * The code point offsets where `wrapText` ends the lines of `text`, the last being its length, or
- * null when it is not broken.
+ * The indexes of the graphemes where `wrapText` ends the lines of `text`, the last being their
+ * count, or null when it is not broken.
  */
 function getLineBreaks(
   text: string,
+  graphemes: string[],
   maxWidth: number,
-  measure: (character: string, index: number) => number,
+  measure: (grapheme: string, index: number) => number,
   budget?: WrapBudget
 ): number[] | null {
   if (text.length > MAX_WRAPPED_TEXT_LENGTH) {
     return null;
   }
-  const characters = Array.from(text);
   let breakOpportunities = 0;
-  for (const character of characters) {
-    const codePoint = character.codePointAt(0)!;
+  for (const grapheme of graphemes) {
+    const codePoint = grapheme.codePointAt(0)!;
     if (
       BREAKABLE.has(codePoint) ||
       BREAKABLE_BEFORE.has(codePoint) ||
-      canBreakIdeographicCharacter(codePoint)
+      canBreakIdeographicCharacter(codePoint) ||
+      isWrittenWithoutSpaces(codePoint)
     ) {
       breakOpportunities++;
     }
   }
   if (!breakOpportunities) return null;
   if (budget) {
-    const cost = characters.length + (breakOpportunities * (breakOpportunities + 1)) / 2;
+    const cost = graphemes.length + (breakOpportunities * (breakOpportunities + 1)) / 2;
     if (cost > budget.steps) return null;
     budget.steps -= cost;
   }
-  return determineLineBreaks(characters, maxWidth, measure);
+  return determineLineBreaks(text, graphemes, maxWidth, measure);
 }
 
-/** Text in the order it is drawn, and per code point the index of its source, -1 for a line break. */
-export type StyledTextLayout = {text: string; sources: number[]};
+/** Graphemes in the order they are drawn, and the index of the source of each, -1 for a line break. */
+export type StyledTextLayout = {graphemes: string[]; sources: number[]};
 
 /**
  * As {@link wrapText}, or as {@link orderBidirectionalText} when `maxWidth` is null, for text whose
- * characters have styles of their own: `measure` also takes the index of the character, and the
- * result tells which character of `text` each drawn character is. Indexes count code points.
+ * graphemes have styles of their own: `measure` also takes the index of the grapheme, and the
+ * result tells which grapheme of `text` each drawn one is.
  */
 export function layOutStyledText(
   text: string,
   maxWidth: number | null,
-  measure: (character: string, index: number) => number,
+  measure: (grapheme: string, index: number) => number,
   budget?: WrapBudget
 ): StyledTextLayout {
-  const characters = Array.from(text);
+  const graphemes = toGraphemes(text);
   // Text that is not wrapped still ends a line at each line break.
   const breaks =
-    (maxWidth === null ? null : getLineBreaks(text, maxWidth, measure, budget)) ||
-    characters.flatMap((character, index) => (character === '\n' ? [index + 1] : []));
-  if (breaks[breaks.length - 1] !== characters.length) {
-    breaks.push(characters.length);
+    (maxWidth === null ? null : getLineBreaks(text, graphemes, maxWidth, measure, budget)) ||
+    // CR and LF are one grapheme.
+    graphemes.flatMap((grapheme, index) => (grapheme.endsWith('\n') ? [index + 1] : []));
+  if (breaks[breaks.length - 1] !== graphemes.length) {
+    breaks.push(graphemes.length);
   }
-  const lines: {characters: string[]; sources: number[]}[] = [];
-  if (containsRightToLeftText(text)) {
-    // The bidirectional algorithm counts UTF-16 code units.
-    const indexes = new Map<number, number>();
-    const offsets: number[] = [];
-    let offset = 0;
-    characters.forEach((character, index) => {
-      indexes.set(offset, index);
-      offsets.push(offset);
-      offset += character.length;
+  const lines: StyledTextLayout[] = [];
+  if (needsBidirectionalOrder(text)) {
+    // The bidirectional algorithm counts UTF-16 code units, and gives the source of each character.
+    const indexes: number[] = [];
+    graphemes.forEach((grapheme, index) => {
+      for (let i = 0; i < grapheme.length; i++) {
+        indexes.push(index);
+      }
     });
-    offsets.push(offset);
-    const ends = breaks.map(end => offsets[end]);
-    for (const line of processBidirectionalLines(text, ends)) {
-      lines.push({
-        characters: Array.from(line.text),
-        sources: line.sources.map(source => indexes.get(source)!)
+    const codeUnitBreaks = getCodeUnitOffsets(graphemes, breaks);
+    for (const line of processBidirectionalLines(text, codeUnitBreaks, toGraphemes)) {
+      const lineGraphemes = toGraphemes(line.text);
+      let character = 0;
+      const sources = lineGraphemes.map(grapheme => {
+        const source = indexes[line.sources[character]];
+        character += Array.from(grapheme).length;
+        return source;
       });
+      lines.push({graphemes: lineGraphemes, sources});
     }
   } else {
     let start = 0;
     for (const end of breaks) {
       const sources = Array.from({length: end - start}, (_, i) => start + i);
-      lines.push({characters: characters.slice(start, end), sources});
+      lines.push({graphemes: graphemes.slice(start, end), sources});
       start = end;
     }
   }
-  const drawn: string[] = [];
-  const sources: number[] = [];
+  const layout: StyledTextLayout = {graphemes: [], sources: []};
   lines.forEach((line, lineIndex) => {
     if (lineIndex) {
-      drawn.push('\n');
-      sources.push(-1);
+      layout.graphemes.push('\n');
+      layout.sources.push(-1);
     }
-    // As MapLibre's `TaggedString.trim`, which trims every kind of whitespace, but not the base of
-    // a combining mark or a joiner.
-    const [first, last] = getTrimmedRange(
-      line.characters,
-      (character, next) => !character.trim() && !/^[\p{M}\u200d]/u.test(next || '')
-    );
+    const [first, last] = getTrimmedRange(line.graphemes);
     for (let i = first; i < last; i++) {
-      drawn.push(line.characters[i]);
-      sources.push(line.sources[i]);
+      layout.graphemes.push(line.graphemes[i]);
+      layout.sources.push(line.sources[i]);
     }
   });
-  return {text: drawn.join(''), sources};
+  return layout;
 }
 
-/** The range of a line, given as code points, without the whitespace at both its ends. */
-function getTrimmedRange(
-  characters: string[],
-  isSpace: (character: string, next?: string) => boolean = character =>
-    WHITESPACE.has(character.codePointAt(0)!)
-): [number, number] {
+/** The range of a line without the graphemes at both its ends that are all whitespace. */
+function getTrimmedRange(graphemes: string[]): [number, number] {
   let first = 0;
-  let last = characters.length;
-  while (first < last && isSpace(characters[first], characters[first + 1])) first++;
-  while (last > first && isSpace(characters[last - 1])) last--;
+  let last = graphemes.length;
+  while (first < last && !graphemes[first].trim()) first++;
+  while (last > first && !graphemes[last - 1].trim()) last--;
   return [first, last];
 }
 
-/** Trims whitespace from both ends of a line, given as code points. */
-function trimLine(characters: string[]): string {
-  return characters.slice(...getTrimmedRange(characters)).join('');
+/** Trims whitespace from both ends of a line, given as graphemes. */
+function trimLine(graphemes: string[]): string {
+  return graphemes.slice(...getTrimmedRange(graphemes)).join('');
+}
+
+/** The UTF-16 code units before each of `indexes`, which are ascending indexes of graphemes. */
+function getCodeUnitOffsets(graphemes: string[], indexes: number[]): number[] {
+  let codeUnit = 0;
+  let index = 0;
+  return indexes.map(end => {
+    for (; index < end; index++) codeUnit += graphemes[index].length;
+    return codeUnit;
+  });
 }
 
 /**
- * Breaks `text` at `breaks` (code point offsets, or null for none) into trimmed lines joined by
+ * Breaks `text` at `breaks` (indexes of its graphemes, or null for none) into trimmed lines joined by
  * '\n'. As MapLibre's shaping, text with right-to-left characters is broken in logical order and
  * each line is then reordered by the Unicode Bidirectional Algorithm, with the embedding levels of
  * the whole label (see {@link processBidirectionalText}).
  */
-function layOutLines(text: string, breaks: number[] | null): string {
-  const rightToLeft = containsRightToLeftText(text);
+function layOutLines(text: string, graphemes: string[], breaks: number[] | null): string {
+  const rightToLeft = needsBidirectionalOrder(text);
   if (!breaks && !rightToLeft) {
     return text;
   }
-  const characters = Array.from(text);
   if (rightToLeft) {
-    const codeUnitBreaks: number[] = [];
-    if (breaks) {
-      let codeUnit = 0;
-      let index = 0;
-      for (const end of breaks) {
-        for (; index < end; index++) codeUnit += characters[index].length;
-        codeUnitBreaks.push(codeUnit);
-      }
-    }
-    return orderVisualText({order: 'logical', text}, codeUnitBreaks).lines
-      .map(line => trimLine(Array.from(line)))
+    const codeUnitBreaks = breaks ? getCodeUnitOffsets(graphemes, breaks) : [];
+    return orderVisualText({order: 'logical', text}, codeUnitBreaks, toGraphemes).lines
+      .map(line => trimLine(toGraphemes(line)))
       .join('\n');
   }
   const lines: string[] = [];
   let start = 0;
   for (const end of breaks!) {
-    lines.push(trimLine(characters.slice(start, end)));
+    lines.push(trimLine(graphemes.slice(start, end)));
     start = end;
   }
   return lines.join('\n');
@@ -497,7 +530,10 @@ export function getCharacterWidthMeasurer(
   const measure = (character: string): number => {
     let width = widths.get(character);
     if (width === undefined) {
-      width = context ? context.measureText(character).width / FONT_SIZE : FALLBACK_CHARACTER_WIDTH;
+      // A character may stand for a grapheme cluster.
+      width = context
+        ? context.measureText(decodeFontText(null, character)).width / FONT_SIZE
+        : FALLBACK_CHARACTER_WIDTH;
       if (widths.size >= MAX_CACHED_CHARACTERS) {
         widths.clear();
         INCOMPLETE_MEASURERS.add(measure);
