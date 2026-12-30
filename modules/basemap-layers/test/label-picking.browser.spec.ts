@@ -6,7 +6,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, MapView} from '@deck.gl/core';
+import {Deck, _GlobeView as GlobeView, MapView, type View} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
@@ -115,7 +115,11 @@ function pickWhenDrawn(x: number, y: number): Promise<any> {
   });
 }
 
-function createDeck(layer: unknown, viewState: ViewState): void {
+function createDeck(
+  layer: unknown,
+  viewState: ViewState,
+  view: View = new MapView({id: 'map'})
+): void {
   parent = document.createElement('div');
   document.body.append(parent);
   deck = new Deck({
@@ -125,7 +129,7 @@ function createDeck(layer: unknown, viewState: ViewState): void {
     useDevicePixels: false,
     deviceProps: {type: 'webgl', adapters: [webgl2Adapter]},
     onDeviceInitialized: device => expect(device.type).toBe('webgl'),
-    views: new MapView({id: 'map'}),
+    views: view,
     viewState: viewState as any,
     layers: [layer as any],
     onError: error => {
@@ -159,5 +163,36 @@ describe('a picked label', () => {
     const [lng, lat] = info.object.geometry.coordinates;
     expect(lng).toBeCloseTo(anchor[0], 4);
     expect(lat).toBeCloseTo(anchor[1], 4);
+  }, 60_000);
+
+  test('is picked one time on a globe when the buffers of four tiles have its point', async () => {
+    // Four tiles of each zoom level meet at longitude and latitude 0.
+    const coordinates = [0.1, 0.1];
+    const [background, {'source-layer': _, ...places}] = STYLE.layers;
+    const basemap = new PickableBasemapLayer({
+      id: 'basemap',
+      mode: 'globe',
+      style: {
+        version: 8,
+        sources: {
+          tiles: {
+            type: 'geojson',
+            data: {
+              type: 'Feature',
+              properties: {name: 'Place'},
+              geometry: {type: 'Point', coordinates}
+            }
+          }
+        },
+        layers: [background, {...places, layout: {...places.layout, 'text-allow-overlap': true}}]
+      }
+    } as any);
+    const [longitude, latitude] = coordinates;
+    createDeck(basemap, {longitude, latitude, zoom: 3}, new GlobeView({id: 'globe'}));
+    await pickWhenDrawn(SIZE / 2, SIZE / 2);
+    const picked = deck!.pickMultipleObjects({x: SIZE / 2, y: SIZE / 2, radius: 4});
+    const names = picked.map(({object}) => object?.properties?.name).filter(Boolean);
+    // The glyphs of a text and its box are two layers. Each of them returns the label one time.
+    expect(names).toEqual(['Place', 'Place']);
   }, 60_000);
 });

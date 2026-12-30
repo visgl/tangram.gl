@@ -466,26 +466,6 @@ export function combineTileRows(tiles: LabelTile[], tileRows: LabelRow[][]): Lab
 }
 
 /**
- * The rows whose anchor lies on a tile of `tiles`. A tile of a low zoom holds labels of places far
- * outside it, and a projected view draws only the tiles in the projection's area of use: an anchor
- * on no drawn tile is off the drawn map. One on another drawn tile is kept, as a tile of a mixed
- * selection may not hold the labels of its own area, which the buffer of a deeper tile does.
- * Rows are in longitude/latitude.
- */
-export function filterRowsOnDrawnTiles(tiles: LabelTile[], rows: LabelRow[]): LabelRow[] {
-  const keys = new Set(tiles.map(({index: {x, y, z}}) => getTileKey(x, y, z)));
-  const zooms = [...new Set(tiles.map(tile => tile.index.z))];
-  return rows.filter(row => {
-    const [wx, wy] = lngLatToWorld(row.position);
-    return zooms.some(z => {
-      const scale = 2 ** z;
-      const x = getTileNumber(wx, z);
-      return keys.has(getTileKey(((x % scale) + scale) % scale, getTileNumber(wy, z), z));
-    });
-  });
-}
-
-/**
  * Draw parameters of the text, icon and anchor mark sublayers. Labels draw over the map without a depth test.
  * Their screen-space quads wind clockwise, so `GlobeView`'s default `cullMode: 'back'` would cull
  * every one of them; they are drawn with culling off, in every view.
@@ -1292,7 +1272,7 @@ function getPolygonAnchors(
       continue;
     }
     const anchor = geographic ? worldToLngLat(pole) : pole;
-    if (!bounds || isInsideBounds(anchor, bounds)) {
+    if (!bounds || isAnchorInTile(anchor, bounds, geographic)) {
       anchors.push(anchor);
     }
   }
@@ -1302,6 +1282,23 @@ function getPolygonAnchors(
 /** Half-open bounds test, so a point on a shared tile edge belongs to exactly one tile. */
 function isInsideBounds([x, y]: number[], [minX, minY, maxX, maxY]: number[]): boolean {
   return x >= minX && x < maxX && y >= minY && y < maxY;
+}
+
+/**
+ * Whether an anchor is in the tile with `bounds` (see `getTileBounds`). An anchor on the edge of two
+ * tiles is in the tile to the east or south of the edge, as in MapLibre GL JS. For longitude and
+ * latitude, the rule is that of `getTileNumber`.
+ */
+function isAnchorInTile(anchor: number[], bounds: number[], geographic: boolean): boolean {
+  if (!geographic) {
+    return isInsideBounds(anchor, bounds);
+  }
+  const [west, south, east, north] = bounds;
+  const [minX, minY] = lngLatToWorld([west, north]);
+  const [maxX, maxY] = lngLatToWorld([east, south]);
+  const tolerance = TILE_EDGE_TOLERANCE * (maxX - minX);
+  const [x, y] = lngLatToWorld(anchor);
+  return isInsideBounds([x + tolerance, y + tolerance], [minX, minY, maxX, maxY]);
 }
 
 /** Whether a point lies strictly inside bounds, off their edges. */
@@ -3499,15 +3496,21 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // across: globe coordinates, `[0, 1]` across the world, take the overzoom factor only once.
     const scale = geographic ? tileSize * 2 ** tileZoom : tileSize;
     const bounds = this.getTileBounds(geographic);
-    const clipBounds = options.placement === 'line' ? bounds : null;
+    // A line on an edge of the tile can be just outside it after its conversion to longitude and
+    // latitude.
+    const margin = geographic && bounds ? TILE_EDGE_TOLERANCE * (bounds[2] - bounds[0]) : 0;
+    const clipBounds =
+      options.placement === 'line' && bounds
+        ? bounds.map((value, index) => value + (index < 2 ? -margin : margin))
+        : null;
     const toPixel = (point: number[]) => {
       const [x, y] = geographic ? lngLatToWorld(point) : point;
       return [x * scale, y * scale];
     };
     // The tile in pixels, where MapLibre splits it. Latitude and y have opposite directions.
-    const corners = bounds && [toPixel([bounds[0], bounds[1]]), toPixel([bounds[2], bounds[3]])];
+    const corners = clipBounds && [toPixel(clipBounds.slice(0, 2)), toPixel(clipBounds.slice(2))];
     const tileBox =
-      clipBounds && corners && splitLevels > 0
+      corners && splitLevels > 0
         ? [
             corners[0][0],
             Math.min(corners[0][1], corners[1][1]),
@@ -3580,7 +3583,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             // Only anchors in the tile count as placed, as MapLibre's lie in the tile.
             .filter(
               ({position, pixel}) =>
-                (!bounds || isInsideBounds(position, bounds)) &&
+                (!bounds || isAnchorInTile(position, bounds, geographic)) &&
                 (!box || !tileBox || isInsideTilePart(pixel, box, tileBox))
             )
             .filter(
@@ -4495,8 +4498,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   /**
    * The rows of a `tiles` layer: each tile's anchors, placed as in a layer of the tile alone and
    * kept while its features and anchor inputs do not change, in longitude/latitude, combined by
-   * `combineTileRows`. Tile-local anchors outside the tile's square are left out, as the tile's
-   * own layer clips them; on a globe, tiles keep the rows they have.
+   * `combineTileRows`. Anchors outside the tile, in its buffer, are left out, as in MapLibre GL JS:
+   * the tile that they lie in labels them.
    */
   updateTileRows(tiles: LabelTile[], geographic: boolean): void {
     const previous = this.state.tileRows || new Map<string, TileRows>();
@@ -4631,6 +4634,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
               const world = [(x + row.position[0]) / scale, (y + row.position[1]) / scale];
               return {...row, position: worldToLngLat(world), world};
             });
+        } else if (!labelBlock) {
+          const bounds = this.getTileBounds(geographic);
+          rows = rows.filter(row => !bounds || isAnchorInTile(row.position, bounds, geographic));
         }
         if (eligible && !labelBlock) {
           const anchors = rows.map(({__source, ...row}) => ({row, index: __source!.index}));
@@ -4703,9 +4709,6 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     this.retainGlyphs(waiting, refusedAny);
     if (changed) {
       let combined = combineTileRows(tiles, tileRows);
-      if (geographic && isProjectedViewport(this.context?.viewport)) {
-        combined = filterRowsOnDrawnTiles(tiles, combined);
-      }
       const fontRow = combined[0];
       // Rows far outside the view do no attribute or layout work (see `LABEL_ROW_MARGIN`).
       // A tile change keeps the area while it holds the view (see `shouldUpdateRowArea`), so that the

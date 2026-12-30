@@ -8,7 +8,7 @@ import {
   WebMercatorViewport
 } from '@deck.gl/core';
 import {projectionEngine} from '@math.gl/geospatial/projection';
-import {filterRowsOnDrawnTiles, MVTLabelLayer} from '../src/mvt-label-layer';
+import {MVTLabelLayer} from '../src/mvt-label-layer';
 import {isPositionDrawn} from '../src/projected-viewport';
 
 type CRS = ConstructorParameters<typeof CustomProjectionViewport>[0]['crs'];
@@ -133,6 +133,7 @@ describe('the label anchors of the tiles of a projected view', () => {
       tiles: [
         {
           index: {x: 0, y: 1, z: 1},
+          tileBoundingBox: {west: -180, south: -85.0511287798066, east: 0, north: 0},
           // Low zoom tiles hold labels of places far outside them. Cape Town is on the other tile.
           features: [
             point('Santiago', [-70.67, -33.45]),
@@ -141,7 +142,12 @@ describe('the label anchors of the tiles of a projected view', () => {
           ],
           tile: {id: '0-1-1'}
         },
-        {index: {x: 1, y: 1, z: 1}, features: [point('Perth', [115.86, -31.95])], tile: {id: '1-1-1'}}
+        {
+          index: {x: 1, y: 1, z: 1},
+          tileBoundingBox: {west: 0, south: -85.0511287798066, east: 180, north: 0},
+          features: [point('Perth', [115.86, -31.95]), point('Cape Town', [18.42, -33.92])],
+          tile: {id: '1-1-1'}
+        }
       ]
     } as never);
     (layer as any).context = {viewport};
@@ -151,36 +157,7 @@ describe('the label anchors of the tiles of a projected view', () => {
     return getNames(state.labelData);
   }
 
-  test('an anchor on another drawn tile is kept, and one on no drawn tile is left out', () => {
-    expect(getRowNames()).toEqual(['Santiago', 'Cape Town', 'Perth']);
-  });
-});
-
-describe('filterRowsOnDrawnTiles', () => {
-  const row = (name: string, position: number[]) => ({name, position}) as never;
-  const tile = (x: number, y: number, z: number) => ({index: {x, y, z}, features: []}) as never;
-
-  test('looks an anchor up at each drawn zoom, across the antimeridian too', () => {
-    // 2/0/2 is south of the equator from -180 to -90; 1/1/1 is south of it from 0 to 180.
-    const tiles = [tile(0, 2, 2), tile(1, 1, 1)];
-    const rows = [
-      row('in 2/0/2', [-120, -30]),
-      row('in 1/1/1', [100, -30]),
-      row('in 2/1/2, not drawn', [-60, -30]),
-      row('north', [100, 30]),
-      row('in 1/1/1, a turn east', [460, -30])
-    ];
-    expect(filterRowsOnDrawnTiles(tiles, rows).map((r: any) => r.name)).toEqual([
-      'in 2/0/2',
-      'in 1/1/1',
-      'in 1/1/1, a turn east'
-    ]);
-  });
-
-  test('keeps an anchor on the edge of a drawn tile', () => {
-    // 4/11/8 starts at longitude 67.5. Its first column of vertices is converted to this longitude.
-    const rows = [row('edge', [67.49999999999997, -10])];
-    expect(filterRowsOnDrawnTiles([tile(11, 8, 4)], rows)).toEqual(rows);
-    expect(filterRowsOnDrawnTiles([tile(10, 8, 4)], rows)).toEqual([]);
+  test('a tile labels only the places in it, so each place has one label', () => {
+    expect(getRowNames()).toEqual(['Santiago', 'Perth', 'Cape Town']);
   });
 });
