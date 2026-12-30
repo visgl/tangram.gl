@@ -8,7 +8,7 @@ Copyright (c) 2013-2016 Brett Camper and Mapzen
 
 All notable changes to the Tangram layers packages are documented here.
 
-## Unreleased
+## 10.0.0-beta.3
 
 - Read `true` and `false` as the `filter` of a style layer in `BasemapLayer`, and
   a style `metadata` of each JSON type, as MapLibre GL JS does. Before,
@@ -563,6 +563,12 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the text of `BasemapLayer` in the fonts of the browser at the same height
   as MapLibre GL JS. This is for styles without `glyphs`, and for the `fontFamily`
   prop. Before, the height depended on the font.
+- Add the `poleColor` prop to `BasemapLayer`. It colors a cap at the north pole of a
+  globe, in place of the fills and images that go on to the pole.
+- Add `getStyleView`. It reads the `projection` and the initial camera of a style, to
+  select the deck.gl view and its first view state.
+- Correct a type of `BasemapLayer` that gave an error in TypeScript 5.9 when
+  `skipLibCheck` is off.
 
 ## 10.0.0-beta.2
 
