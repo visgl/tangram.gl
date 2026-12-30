@@ -7,6 +7,7 @@ import {LayerExtension, project} from '@deck.gl/core';
 import {IconLayer, _TextBackgroundLayer as TextBackgroundLayer} from '@deck.gl/layers';
 import type {Layer} from '@deck.gl/core';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
+import {isSymbolDrawHidden, withSymbolPaint} from './symbol-perspective-extension';
 
 /**
  * Hides every vertex of an instance whose anchor (`geometry.worldPosition`) lies beyond the
@@ -114,13 +115,19 @@ export class LabelIconLayer<DataT = unknown, ExtraProps extends {} = {}> extends
   getShaders() {
     const shaders = super.getShaders();
     if (this.context.device.type !== 'webgpu') {
-      return shaders;
+      return {...shaders, vs: withSymbolPaint(this, shaders.vs)};
     }
     let source = withGlobeHorizonWGSL(shaders.source);
     if (this.props.extensions.some(extension => extension instanceof SdfIconExtension)) {
       source = patchIconShader(source, getSdfIconWGSLPatches(this));
     }
-    return {...shaders, source};
+    return {...shaders, source: withSymbolPaint(this, source)};
+  }
+
+  draw(params: any): void {
+    if (!isSymbolDrawHidden(this, params)) {
+      super.draw(params);
+    }
   }
 }
 

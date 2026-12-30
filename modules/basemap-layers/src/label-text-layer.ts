@@ -25,9 +25,12 @@ import {destroyHaloTable, hasHaloTable} from './label-halo-extension';
 import {SharedTextureSet} from './shared-texture';
 import {withShadowEnabled} from './shadow-props';
 import {
+  getHaloPaintCode,
   hasSymbolPerspective,
+  isSymbolDrawHidden,
   SYMBOL_HALO_SCALE,
-  SYMBOL_LINE_SCALE
+  SYMBOL_LINE_SCALE,
+  withSymbolPaint
 } from './symbol-perspective-extension';
 
 /** `text-justify`: `auto` aligns the lines of a label by its text anchor, as `TextLayer` does. */
@@ -92,7 +95,10 @@ const HIDE_CHARACTER_BEFORE = 'vTextureCoords = mix(';
 /** The output of the text fragment shader, declared after its inputs. */
 const FRAGMENT_OUTPUT = 'out vec4 fragColor;';
 
-/** Where the shaders read the color of the halo. A layer with a halo table replaces it. */
+/**
+ * Where the shaders read the color of the halo. A layer with a halo table, or with a
+ * `SymbolPerspectiveExtension`, replaces it.
+ */
 const HALO_COLOR = 'sdf.outlineColor';
 
 export type LabelTextLayerProps<DataT = unknown> = _LabelTextLayerProps<DataT> &
@@ -422,6 +428,9 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
     const iconShaders = super.getShaders();
     const hasPerspective = hasSymbolPerspective(this);
     const hasTable = hasHaloTable(this);
+    const haloPaint = getHaloPaintCode(this);
+    // Whether the vertex shader gives the color of the halo.
+    const hasHaloColor = hasTable || hasPerspective;
     const lineScale = hasPerspective ? ` * ${SYMBOL_LINE_SCALE}` : '';
     if (this.context.device.type === 'webgpu') {
       const {source} = iconShaders;
@@ -440,7 +449,7 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
         ...iconShaders,
         modules: [...iconShaders.modules, labelEdgeUniforms],
         // Location 12 is reserved for collision priorities.
-        source: withGlobeHorizonWGSL(source).replace(clip, `${clip}
+        source: withGlobeHorizonWGSL(withSymbolPaint(this, source)).replace(clip, `${clip}
   @location(13) instanceLineGlyphs: vec4<f32>,
   @location(14) instanceGlyphCenters: vec3<f32>,`)
           .replace(turn, `if (inp.instanceLineGlyphs.w > 0.5) {
@@ -455,25 +464,27 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
     hasTable
       ? 'labelHaloTable_getValue(2u * inp.rowIndexes + 1u).xy'
       : 'vec2<f32>(sdf.buffer - sdf.outlineBuffer, labelEdge.blur)'
-  };
+  }${haloPaint.size};
   let haloScale = ${hasPerspective ? SYMBOL_HALO_SCALE : 'vec2<f32>(1.0)'};
   outp.labelHalo =
     vec2<f32>(max(sdf.gamma, sdf.buffer - haloSize.x * haloScale.x), haloSize.y * haloScale.y);${
-      hasTable
+      hasHaloColor
         ? `
-  outp.labelHaloColor = labelHaloTable_getValue(2u * inp.rowIndexes);
-  if (outp.labelHaloColor.a <= 0.0 && sdf.outlineBuffer < sdf.buffer) {
+  outp.labelHaloColor = ${haloPaint.getColor(
+    hasTable ? 'labelHaloTable_getValue(2u * inp.rowIndexes)' : HALO_COLOR
+  )};
+  if (outp.labelHaloColor.a <= 0.0 && sdf.outlineBuffer > 0.0 && sdf.outlineBuffer < sdf.buffer) {
     outp.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
   }`
         : ''
     }`)
           .replace(varying, `${varying}
   @location(5) @interpolate(flat) labelHalo: vec2<f32>,${
-    hasTable ? '\n  @location(6) @interpolate(flat) labelHaloColor: vec4<f32>,' : ''
+    hasHaloColor ? '\n  @location(6) @interpolate(flat) labelHaloColor: vec4<f32>,' : ''
   }`)
           .replace(
             SDF_EDGES_WGSL,
-            hasTable
+            hasHaloColor
               ? LABEL_SDF_EDGES_WGSL.replace(HALO_COLOR, 'inp.labelHaloColor')
               : LABEL_SDF_EDGES_WGSL
           )
@@ -488,12 +499,12 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
       fs: iconShaders.fs
         .replace(
           SDF_EDGES,
-          hasTable ? LABEL_SDF_EDGES.replace(HALO_COLOR, 'labelHaloColor') : LABEL_SDF_EDGES
+          hasHaloColor ? LABEL_SDF_EDGES.replace(HALO_COLOR, 'labelHaloColor') : LABEL_SDF_EDGES
         )
         .replace(
           FRAGMENT_OUTPUT,
           `flat in vec2 labelHalo;\n${
-            hasTable ? 'flat in vec4 labelHaloColor;\n' : ''
+            hasHaloColor ? 'flat in vec4 labelHaloColor;\n' : ''
           }${FRAGMENT_OUTPUT}`
         )
     };
@@ -507,14 +518,14 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
     }
     return {
       ...shaders,
-      vs: vs
+      vs: withSymbolPaint(this, vs)
         .replace(
           'in vec4 instanceClipRect;',
           `in vec4 instanceClipRect;
 in vec4 instanceLineGlyphs;
 in vec3 instanceGlyphCenters;
 // The halo's outer edge and the width of its blur, in units of the distance field.
-flat out vec2 labelHalo;${hasTable ? '\nflat out vec4 labelHaloColor;' : ''}`
+flat out vec2 labelHalo;${hasHaloColor ? '\nflat out vec4 labelHaloColor;' : ''}`
         )
         .replace(
           TURN_CHARACTER,
@@ -535,13 +546,15 @@ vec2 haloSize = ${
             hasTable
               ? 'labelHaloTable_getValue(2 * int(rowIndexes + 0.5) + 1).xy'
               : 'vec2(sdf.buffer - sdf.outlineBuffer, labelEdge.blur)'
-          };
+          }${haloPaint.size};
 vec2 haloScale = ${hasPerspective ? SYMBOL_HALO_SCALE : 'vec2(1.0)'};
 labelHalo = vec2(max(sdf.gamma, sdf.buffer - haloSize.x * haloScale.x), haloSize.y * haloScale.y);${
-            hasTable
+            hasHaloColor
               ? `
-labelHaloColor = labelHaloTable_getValue(2 * int(rowIndexes + 0.5));
-if (labelHaloColor.a <= 0.0 && sdf.outlineBuffer < sdf.buffer) {
+labelHaloColor = ${haloPaint.getColor(
+                  hasTable ? 'labelHaloTable_getValue(2 * int(rowIndexes + 0.5))' : HALO_COLOR
+                )};
+if (labelHaloColor.a <= 0.0 && sdf.outlineBuffer > 0.0 && sdf.outlineBuffer < sdf.buffer) {
   // The label has no halo: the pass of the halos does not draw it.
   gl_Position = vec4(0.0);
 }`
@@ -591,6 +604,9 @@ ${HIDE_CHARACTER_BEFORE}`
    * view is drawn.
    */
   draw(params: any): void {
+    if (isSymbolDrawHidden(this, params)) {
+      return;
+    }
     const radius = Number((this.props as any).sdfRadius) || 12;
     const foreshortening = getLabelForeshortening(this.context.viewport, this.props.billboard);
     const capped = (this.props as any).sdfEdgeCapped === false ? 0 : 1;

@@ -150,17 +150,16 @@ describe('text halo width', () => {
   });
 
   test('a zoom-dependent text-halo-width of 0 at this zoom hides the halo', () => {
-    const sublayer = renderSubLayer(
-      {
-        ...symbol,
-        paint: {
-          'text-halo-color': '#ffffff',
-          'text-halo-width': ['step', ['zoom'], 0, 10, 2]
-        }
-      },
-      [point]
-    );
-    expect(sublayer.getLabelHalo(point)).toBeNull();
+    const renderWidth = (width: unknown[]) =>
+      renderSubLayer(
+        {...symbol, paint: {'text-halo-color': '#ffffff', 'text-halo-width': width}},
+        [point]
+      );
+    const byFeature = renderWidth(['step', ['zoom'], 0, 10, ['get', 'halo']]);
+    expect(byFeature.getLabelHalo(point)).toBeNull();
+    // The shaders hide the halo when its width depends on the zoom only.
+    const symbolPaint = renderWidth(['step', ['zoom'], 0, 10, 2]).getSymbolPaint('text');
+    expect(symbolPaint.getUniforms(7.6).haloOpacity).toBe(0);
   });
 
   test('a halo is drawn with a positive text-halo-width', () => {

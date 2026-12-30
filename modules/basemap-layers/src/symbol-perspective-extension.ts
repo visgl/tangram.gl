@@ -13,6 +13,7 @@ import {
 import {isGeographicFirstPersonViewport} from './projected-background-layer';
 import {getStyleZoom} from './projected-viewport';
 import {getVertexInputName} from './shader-injection-plugin';
+import {DATA_PAINT_UNIFORMS, type SymbolPaint} from './symbol-paint';
 import type {SymbolSize, SymbolZoomScale} from './symbol-size';
 
 /** The most that symbols grow with their depth, as in MapLibre GL JS's symbol shaders. */
@@ -64,12 +65,21 @@ export function getPlanePerspective(referenceDepth: number, depth: number): numb
     : 1;
 }
 
+/**
+ * The size and the paint (`SymbolPaintUniforms`) are in one block: WebGPU permits 12 uniform buffers
+ * for a shader stage, and text with `text-translate` and a `MaskExtension` already uses all of them.
+ */
 const uniformTypes = {
   referenceDepth: 'f32',
   isFlat: 'f32',
   isConstant: 'f32',
   zoomScale: 'f32',
-  zoomFactor: 'f32'
+  zoomFactor: 'f32',
+  opacity: 'f32',
+  haloSize: 'vec2<f32>',
+  color: 'vec4<f32>',
+  haloColor: 'vec4<f32>',
+  haloOpacity: 'f32'
 } as const;
 
 /**
@@ -92,6 +102,58 @@ export const SYMBOL_HALO_SCALE = 'symbolPerspective_getHaloScale()';
 /** Whether the shaders of a layer can use `SYMBOL_LINE_SCALE` and `SYMBOL_HALO_SCALE`. */
 export function hasSymbolPerspective(layer: Layer): boolean {
   return layer.props.extensions.some(extension => extension instanceof SymbolPerspectiveExtension);
+}
+
+/**
+ * The code that takes the paint of a halo at the zoom of the view (see `SymbolPaint`): the factors
+ * of the width and of the blur that the halo has in the data, and its color for the color in the
+ * data.
+ */
+export function getHaloPaintCode(layer: Layer): {
+  size: string;
+  getColor: (color: string) => string;
+} {
+  return hasSymbolPerspective(layer)
+    ? {
+        size: ' * symbolPerspective.haloSize',
+        getColor: color => `symbolPerspective_getHaloColor(${color})`
+      }
+    : {size: '', getColor: color => color};
+}
+
+/**
+ * Gives the icons or the glyphs of a layer their color at the zoom of the view (see `SymbolPaint`).
+ * `source` is the GLSL vertex shader or the WGSL of deck.gl. The color filters of the other
+ * extensions come after this code, so that they change the color that is drawn.
+ */
+export function withSymbolPaint(layer: Layer, source: string): string {
+  if (!hasSymbolPerspective(layer)) {
+    return source;
+  }
+  const input = layer.context.device.type === 'webgpu' ? 'inp.' : '';
+  const statement = `vColor = ${input}instanceColors;`;
+  if (!source.includes(statement)) {
+    throw new Error('The color in the shaders of icons and glyphs has changed');
+  }
+  return source.replace(
+    statement,
+    `vColor = symbolPerspective_getColor(${input}instanceColors, ${input}instanceColorModes);`
+  );
+}
+
+/**
+ * Whether a draw of a layer shows nothing, because the opacity of its symbols is 0 at the zoom of
+ * the view. A picking pass draws them.
+ */
+export function isSymbolDrawHidden(
+  layer: Layer<SymbolPerspectiveExtensionProps>,
+  params: any
+): boolean {
+  const {symbolPaint} = layer.props;
+  return (
+    symbolPaint?.getUniforms(getStyleZoom(layer.context.viewport)).opacity === 0 &&
+    !params?.shaderModuleProps?.picking?.isActive
+  );
 }
 
 /** Takes the anchor of a symbol to where `SymbolTranslateExtension` draws it. */
@@ -128,6 +190,11 @@ layout(std140) uniform symbolPerspectiveUniforms {
   float isConstant;
   float zoomScale;
   float zoomFactor;
+  float opacity;
+  vec2 haloSize;
+  vec4 color;
+  vec4 haloColor;
+  float haloOpacity;
 } symbolPerspective;
 
 // The depth of the anchor over the reference depth, or 1 where the depth is not used.
@@ -179,6 +246,22 @@ float symbolPerspective_getLineScale() {
   }
   float depth = symbolPerspective_depth;
   return scale * 2.0 * depth / (depth + 1.0) / symbolPerspective_getFlatRatio(depth);
+}
+
+// The color of the data, or the color of the paint with the alpha of both.
+vec4 symbolPerspective_applyColor(vec4 color, vec4 paint) {
+  return paint.a < 0.0 ? color : vec4(paint.rgb, color.a * paint.a);
+}
+
+// An image with its own colors (a mode of 0) takes the opacity only.
+vec4 symbolPerspective_getColor(vec4 color, float mode) {
+  vec4 result = mode < 0.5 ? color : symbolPerspective_applyColor(color, symbolPerspective.color);
+  return vec4(result.rgb, result.a * symbolPerspective.opacity);
+}
+
+vec4 symbolPerspective_getHaloColor(vec4 color) {
+  vec4 result = symbolPerspective_applyColor(color, symbolPerspective.haloColor);
+  return vec4(result.rgb, result.a * symbolPerspective.haloOpacity);
 }
 `,
     uniformTypes
@@ -244,6 +327,11 @@ struct SymbolPerspectiveUniforms {
   isConstant: f32,
   zoomScale: f32,
   zoomFactor: f32,
+  opacity: f32,
+  haloSize: vec2<f32>,
+  color: vec4<f32>,
+  haloColor: vec4<f32>,
+  haloOpacity: f32,
 };
 @group(1) @binding(auto) var<uniform> symbolPerspective: SymbolPerspectiveUniforms;
 
@@ -298,6 +386,23 @@ fn symbolPerspective_getLineScale() -> f32 {
   }
   let depth = symbolPerspective_depth;
   return scale * 2.0 * depth / (depth + 1.0) / symbolPerspective_getFlatRatio(depth);
+}
+
+// The color of the data, or the color of the paint with the alpha of both.
+fn symbolPerspective_applyColor(color: vec4<f32>, paint: vec4<f32>) -> vec4<f32> {
+  return select(vec4<f32>(paint.rgb, color.a * paint.a), color, paint.a < 0.0);
+}
+
+// An image with its own colors (a mode of 0) takes the opacity only.
+fn symbolPerspective_getColor(color: vec4<f32>, mode: f32) -> vec4<f32> {
+  let painted = symbolPerspective_applyColor(color, symbolPerspective.color);
+  let result = select(painted, color, mode < 0.5);
+  return vec4<f32>(result.rgb, result.a * symbolPerspective.opacity);
+}
+
+fn symbolPerspective_getHaloColor(color: vec4<f32>) -> vec4<f32> {
+  let result = symbolPerspective_applyColor(color, symbolPerspective.haloColor);
+  return vec4<f32>(result.rgb, result.a * symbolPerspective.haloOpacity);
 }
 `,
     uniformTypes
@@ -363,25 +468,29 @@ export type SymbolPerspectiveExtensionProps<DataT = unknown> = {
   symbolSize?: SymbolSize | null;
   /** `SymbolSize.getRange` of each symbol. Default `[1, 1]`. */
   getSizeRange?: Accessor<DataT, [number, number]>;
+  /** The paint that depends on the zoom only, or null for symbols that have all paint in the data. */
+  symbolPaint?: SymbolPaint | null;
 };
 
 const NO_ZOOM_SCALE: SymbolZoomScale = {scale: 1, factor: 0};
 
 /**
- * Draws symbols at their size at the zoom of the view, which `symbolSize` gives, without an update
- * of the data. It also changes the size of symbols sized in pixels with the depth of their anchor as
- * MapLibre GL JS does: symbols far from the camera are drawn smaller, and symbols near it larger, by
- * half of the perspective of the map. In a first-person view, only symbols that face the viewer
- * change. The halos of symbols do not change with them (see `SYMBOL_HALO_SCALE`).
+ * Draws symbols at their size and in their paint at the zoom of the view, which `symbolSize` and
+ * `symbolPaint` give, without an update of the data. It also changes the size of symbols sized in
+ * pixels with the depth of their anchor as MapLibre GL JS does: symbols far from the camera are
+ * drawn smaller, and symbols near it larger, by half of the perspective of the map. In a
+ * first-person view, only symbols that face the viewer change. The halos of symbols do not change
+ * with them (see `SYMBOL_HALO_SCALE`).
  *
  * Added to a composite layer such as `TextLayer`, it reaches the character and background
- * sublayers.
+ * sublayers. Only `LabelTextLayer` and `LabelIconLayer` draw the paint (see `withSymbolPaint`).
  */
 export class SymbolPerspectiveExtension extends LayerExtension<SymbolPerspectiveOptions> {
   static extensionName = 'SymbolPerspectiveExtension';
   static defaultProps = {
     symbolSize: {type: 'object', value: null, compare: false},
-    getSizeRange: {type: 'accessor', value: [1, 1]}
+    getSizeRange: {type: 'accessor', value: [1, 1]},
+    symbolPaint: {type: 'object', value: null, compare: false}
   };
 
   constructor(opts: SymbolPerspectiveOptions = {}) {
@@ -416,15 +525,17 @@ export class SymbolPerspectiveExtension extends LayerExtension<SymbolPerspective
     const isFlat = (this.props as {billboard?: boolean}).billboard === false;
     const isFirstPerson = isGeographicFirstPersonViewport(viewport);
     const hasDepth = isDepthUsed && !(isFirstPerson && isFlat);
-    const {scale, factor} =
-      this.props.symbolSize?.getZoomScale(getStyleZoom(viewport)) ?? NO_ZOOM_SCALE;
+    const {symbolSize, symbolPaint} = this.props;
+    const zoom = getStyleZoom(viewport);
+    const {scale, factor} = symbolSize?.getZoomScale(zoom) ?? NO_ZOOM_SCALE;
     this.setShaderModuleProps({
       symbolPerspective: {
         referenceDepth: hasDepth ? getSymbolReferenceDepth(viewport) : 0,
         isFlat: isFlat ? 1 : 0,
         isConstant: isConstant && !isFirstPerson ? 1 : 0,
         zoomScale: scale,
-        zoomFactor: factor
+        zoomFactor: factor,
+        ...(symbolPaint?.getUniforms(zoom) ?? DATA_PAINT_UNIFORMS)
       }
     });
   }

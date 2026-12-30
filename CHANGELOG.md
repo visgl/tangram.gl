@@ -31,6 +31,10 @@ All notable changes to the Tangram layers packages are documented here.
   expressions in `text-offset`, `text-letter-spacing`, `text-field` and others
   changed in steps of 0.25 zoom. The labels are laid out again less frequently
   while the map zooms. In a view below zoom 0, they use zoom 0.
+- Draw the color, the opacity and the halo of the text and icons of
+  `BasemapLayer` at the zoom of each frame, as MapLibre GL JS does, when they
+  depend on the zoom only. Before, they changed in steps of 0.25 zoom levels.
+  Text and icons with an opacity below 0.1 are not drawn, as in MapLibre GL JS.
 - Release the old rows of the shared line and outline draws of `BasemapLayer`.
   Before, the memory grew by some megabytes each time the map moved away from
   its tiles and back.

@@ -18,8 +18,9 @@ type StyleLayerLike = {
 /**
  * Zoom step at which style values are evaluated. Stepped paint, the endpoints of composite paint
  * attributes and the layout of lines, fills and circles step every `STYLE_ZOOM_STEP` zoom levels.
- * The layout of symbols changes at integer zooms (see `getLayoutZoom`), and the size of text and
- * icons at every zoom (see `SymbolSize`).
+ * The layout of symbols changes at integer zooms (see `getLayoutZoom`). The size of text and icons
+ * (see `SymbolSize`), and their paint that depends on the zoom only (see `SymbolPaint`), change at
+ * every zoom.
  */
 export const STYLE_ZOOM_STEP = 0.25;
 
