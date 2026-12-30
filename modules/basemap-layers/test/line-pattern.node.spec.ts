@@ -104,7 +104,7 @@ describe('line-pattern', () => {
     const extension = new LinePatternExtension();
     const path = {context: {device: {type: 'webgpu'}}, state: {pathTesselator: {}}} as any;
     const shaders = extension.getShaders.call(path, extension);
-    expect(shaders?.plugins?.[0].name).toBe('linePattern');
+    expect(shaders?.plugins?.map((plugin: any) => plugin.name)).toEqual(['lineSegment', 'linePattern']);
   });
 
   test('measures repeats at the integer zoom, in the line-width at that zoom', () => {
@@ -116,6 +116,24 @@ describe('line-pattern', () => {
     // MapLibre's `floorwidth`: the image is 4 pixels high along the line, drawn 7 wide.
     expect(evaluate(layer.props.getLinePatternWidth, line())).toBe(4);
     expect(evaluate(layer.props.getLineWidth, line())).toBe(7);
+  });
+
+  test('takes the largest reach of the zoom steps for the vertices near sharp corners', () => {
+    const getReach = (paint: Record<string, unknown>, zoom: number) => {
+      const [layer] = renderLines({'line-pattern': 'arrow', ...paint}, [line({width: 41})], {zoom});
+      return evaluate(layer.props.getLineReach, line({width: 41}));
+    };
+    expect(getReach({'line-width': 6, 'line-offset': -2}, 12.75)).toBe(5);
+    expect(getReach({'line-width': 6, 'line-gap-width': 8}, 12.75)).toBe(10);
+    // Half the width at zoom 12.75, 31, in pixels at zoom 12.
+    for (const width of [41, ['get', 'width']]) {
+      const paint = {'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1, 13, width]};
+      expect(getReach(paint, 12)).toBeCloseTo(15.5 / 2 ** 0.75, 6);
+      expect(getReach(paint, 12.75)).toBeCloseTo(15.5 / 2 ** 0.75, 6);
+    }
+    // The width at zoom 12 is the largest one.
+    const thinner = ['interpolate', ['linear'], ['zoom'], 12, 8, 13, 4];
+    expect(getReach({'line-width': thinner}, 12.5)).toBe(4);
   });
 
   test('evaluates the image and the width per feature', () => {
@@ -131,6 +149,8 @@ describe('line-pattern', () => {
     expect(features.map(feature => evaluate(layer.props.getLinePatternWidth, feature))).toEqual([
       3, 6
     ]);
+    expect(features.map(feature => evaluate(layer.props.getLineReach, feature))).toEqual([1.5, 3]);
+    expect(layer.props.updateTriggers.getLineReach).toBeDefined();
   });
 
   test('draws a sublayer per sprite, and nothing for a missing image or while sprites load', () => {
@@ -194,15 +214,22 @@ describe('line-pattern', () => {
     expect(layer.props.lineGradientImage).toBeUndefined();
   });
 
-  test('with an offset, drops a per-feature blur, for which there is no vertex attribute', () => {
-    const [layer] = renderLines({
-      'line-pattern': 'arrow',
-      'line-offset': 2,
-      'line-blur': ['get', 'blur']
-    });
-    expect(hasExtension(layer, LinePatternExtension)).toBe(true);
-    expect(typeof layer.props.getBlur).not.toBe('function');
-    const [unoffset] = renderLines({'line-pattern': 'arrow', 'line-blur': ['get', 'blur']});
-    expect(typeof unoffset.props.getBlur).toBe('function');
+  test('names the width of a feature in its update trigger', () => {
+    const getTrigger = (width: unknown) =>
+      renderLines({'line-pattern': 'arrow', 'line-width': width})[0].props.updateTriggers
+        .getLinePatternWidth;
+    expect(getTrigger(['get', 'a'])).not.toEqual(getTrigger(['get', 'b']));
+  });
+
+  test('keeps a per-feature blur, with and without an offset', () => {
+    for (const paint of [{}, {'line-offset': 2}]) {
+      const [layer] = renderLines({
+        'line-pattern': 'arrow',
+        'line-blur': ['get', 'blur'],
+        ...paint
+      });
+      expect(hasExtension(layer, LinePatternExtension)).toBe(true);
+      expect(evaluate(layer.props.getBlur, line({blur: 3}))).toBe(3);
+    }
   });
 });

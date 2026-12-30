@@ -111,6 +111,7 @@ import type {LayerGroupFilterContext} from './layer-group';
 import {TileClipExtension} from './tile-clip-extension';
 import {TileCovers} from './tile-covers';
 import {LineBlurExtension, getBlurredLineWidth} from './line-blur-extension';
+import {addCornerVertices, getPathPixelSize} from './line-corners';
 import {LineDashExtension, getDashPattern, getDashPatternRow} from './line-dash-extension';
 import {
   LineGradientExtension,
@@ -118,10 +119,10 @@ import {
   getLineClip,
   getLineGradientRamp
 } from './line-gradient-extension';
+import {LinePathStyleExtension} from './line-path-style-extension';
 import {LinePatternExtension} from './line-pattern-extension';
 import {
   GapCapOffsetExtension,
-  PackedPathStyleExtension,
   LineShapeExtension,
   MAX_LINE_SHAPE_MITER_RATIO
 } from './line-shape-extension';
@@ -537,12 +538,19 @@ const TRANSPARENT_COLOR: [number, number, number, number] = [0, 0, 0, 0];
  * extensions change. `dashMode: 'path'` runs the pattern continuously along each line, as MapLibre
  * does, instead of restarting it at every vertex.
  */
-const DASH_EXTENSION = new PackedPathStyleExtension({dash: true, dashMode: 'path'});
+const DASH_EXTENSION = new LinePathStyleExtension({dash: true, dashMode: 'path'});
 /** The dash array of a solid line in a dashed sublayer: no gaps. */
 const SOLID_DASH_ARRAY: StyleAccessor<[number, number]> = {value: [0, 0]};
 /** `line-offset` and `line-gap-width`, alone and with dashes; shared for the same reason. */
 const OFFSET_EXTENSION = new GapCapOffsetExtension({offset: true});
 const DASH_OFFSET_EXTENSION = new GapCapOffsetExtension({dash: true, dashMode: 'path', offset: true});
+/** The same dashes, which also carry the progress of a `line-gradient`. */
+const GRADIENT_DASH_EXTENSION = new LinePathStyleExtension({
+  dash: true, dashMode: 'path', lineProgress: true
+});
+const GRADIENT_DASH_OFFSET_EXTENSION = new GapCapOffsetExtension({
+  dash: true, dashMode: 'path', offset: true, lineProgress: true
+});
 const LINE_DASH_EXTENSION = new LineDashExtension();
 const LINE_SHAPE_EXTENSION = new LineShapeExtension();
 /** They cut a tile at its edges, on a map and on a globe. Shared for the same reason. */
@@ -2801,23 +2809,26 @@ const getFillPolygon = (feature: any) => getFillRings(feature.geometry.coordinat
 /**
  * Draws a path sublayer (`lines` or `polygonsOutline` of `GeoJsonLayer`'s sublayer props) from the
  * projected worker's positions in `projection`, in the view's projection, where it has them for
- * every row (see `getPathPositionData`); else from the rows, which deck.gl converts on the CPU.
+ * every row (see `getPathPositionData`); else from the rows, which deck.gl converts on the CPU,
+ * after `editRows`, which also gets the rows that the sublayer draws now. The worker's positions
+ * are never far from each other (see `MAX_STEP`).
  */
 function updatePathPositions(
   paths: any,
   rows: any[] | undefined,
-  projection: string | undefined
+  projection: string | undefined,
+  editRows: (rows: any[], previousRows?: any[]) => any[]
 ): void {
   const data = rows && projection ? getPathPositionData(rows, projection) : null;
+  const pathRows = data ?? (rows && editRows(rows, Array.isArray(paths.data) ? paths.data : undefined));
   if (data) {
-    paths.data = data;
     paths.coordinateSystem = projection;
-  } else if (rows && paths.data !== rows) {
-    paths.data = rows;
+  } else if (pathRows && paths.data !== pathRows) {
     delete paths.coordinateSystem;
   } else {
     return;
   }
+  paths.data = pathRows;
   // The binary data replaces all rows.
   delete paths._dataDiff;
 }
@@ -2842,6 +2853,10 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
   shadowEnabled?: boolean;
   /** Whether to check the paint at draw and pick time before rendering retained geometry. */
   deferredZoomPaint?: boolean;
+  /** The size of a pixel in the paths that get vertices near their corners: `CornerOptions`. */
+  linePixelSize?: number;
+  /** How far the line of a feature reaches from its path: `CornerOptions`. */
+  getLineReach?: number | ((feature: any) => number);
   /** Whether the fill has an opacity of 0 (see `isInvisibleFill`): the screen shows only its highlight. */
   isInvisible?: boolean;
 }> {
@@ -2960,6 +2975,8 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
       fillProjection?: string | null;
       pathRows?: {lines?: any[]; polygonsOutline?: any[]};
       pathProjection?: string | null;
+      linePixelSize?: number;
+      lineReach?: number;
     };
     const {binary, layerProps} = state;
     if (binary || !layerProps?.polygons) {
@@ -2997,11 +3014,30 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
       this.updateFillTriangles(layerProps.polygons, state.fillRows, projection);
     }
     const pathProjection = this.getWorkerPathsProjection();
-    if (outlineChanged || pathProjection !== state.pathProjection) {
+    const {linePixelSize = 0, getLineReach = 0, coordinateSystem} = this.props;
+    // The accessors of a style are new functions at each update. Their trigger tells a change.
+    const lineReach = typeof getLineReach === 'function' ? undefined : getLineReach;
+    const {updateTriggersChanged} = params.changeFlags;
+    if (
+      outlineChanged ||
+      pathProjection !== state.pathProjection ||
+      linePixelSize !== state.linePixelSize ||
+      lineReach !== state.lineReach ||
+      (updateTriggersChanged && (updateTriggersChanged.all || updateTriggersChanged.getLineReach))
+    ) {
       state.pathProjection = pathProjection;
+      state.linePixelSize = linePixelSize;
+      state.lineReach = lineReach;
+      const corners = {
+        pixelSize: linePixelSize,
+        isGeographic: coordinateSystem === 'lnglat',
+        getReach: getLineReach
+      };
       for (const key of ['lines', 'polygonsOutline'] as const) {
         if (layerProps[key]) {
-          updatePathPositions(layerProps[key], state.pathRows?.[key], pathProjection);
+          updatePathPositions(layerProps[key], state.pathRows?.[key], pathProjection, (rows, previous) =>
+            addCornerVertices(rows, corners, previous)
+          );
         }
       }
     }
@@ -4221,6 +4257,14 @@ function createSymbolSubLayer({
   });
 }
 
+/** The dashes of a line, with its offset and with the progress of its gradient if it has them. */
+function getDashExtension(hasOffset: boolean, hasGradient: boolean): LinePathStyleExtension {
+  if (hasOffset) {
+    return hasGradient ? GRADIENT_DASH_OFFSET_EXTENSION : DASH_OFFSET_EXTENSION;
+  }
+  return hasGradient ? GRADIENT_DASH_EXTENSION : DASH_EXTENSION;
+}
+
 /**
  * Encodes a style `line-dasharray` as a period and a negative atlas row marker for WebGL.
  * Lengths double because deck.gl uses half line widths. An empty pattern or one without
@@ -4607,6 +4651,8 @@ type GeometryStyle = {
    * along the line, as in MapLibre GL JS.
    */
   linePatternWidth: StyleAccessor<number> | null;
+  /** How far the line reaches from its path, for a gradient and a pattern: see `getLineReach`. */
+  lineReach: StyleAccessor<number> | null;
   depthTest: DepthTest;
 };
 
@@ -4788,14 +4834,12 @@ function getGeometryStyle({
     : paint.lineColor;
   // Dashes, offsets, a gradient, a pattern and a per-feature blur each take vertex attributes, of
   // which WebGL2 guarantees room for three besides PathLayer's own (see
-  // `createSegmentAttributeUpdate`): dashes and a pattern take two, the others one. A gradient
-  // with an offset draws without dashes. A pattern draws without dashes, as in MapLibre.
+  // `createSegmentAttributeUpdate`): dashes take two, the others one. Dashes carry the progress of a
+  // gradient, and offsets the blur of each feature, so that every combination fits (see
+  // `LinePathStyleExtension`). A pattern draws without dashes, as in MapLibre.
   const hasDashArray =
-    isLine &&
-    styleLayer.paint?.['line-dasharray'] !== undefined &&
-    !linePattern &&
-    !(lineGradient && hasOffset);
-  const styleBlur =
+    isLine && styleLayer.paint?.['line-dasharray'] !== undefined && !linePattern;
+  const lineBlur =
     isLine && styleLayer.paint?.['line-blur'] !== undefined
       ? getStyleAccessor(
           styleLayer,
@@ -4804,15 +4848,6 @@ function getGeometryStyle({
           ([blur]) => Math.max(0, Number(blur) || 0),
           featureState
         )
-      : null;
-  // A per-feature blur takes a vertex attribute, which a path with dashes and an offset or a
-  // gradient, or with a pattern and an offset, has no room for (see LineBlurExtension): such lines
-  // draw sharp.
-  const lineBlur =
-    styleBlur &&
-    (typeof styleBlur.value !== 'function' ||
-      !((hasDashArray && (hasOffset || lineGradient)) || (linePattern && hasOffset)))
-      ? styleBlur
       : null;
   const hasBlur = lineBlur !== null;
   // A blurred gap's lines are drawn wider: see getBlurredLineWidth.
@@ -4918,8 +4953,40 @@ function getGeometryStyle({
           featureState
         )
       : null,
+    lineReach: lineGradient || linePattern ? getLineReach(styleLayer, zoom, featureState) : null,
     depthTest
   };
+}
+
+/**
+ * How far a line reaches from its path, in pixels at the integer zoom. The vertices near its
+ * corners stay the same up to the next integer zoom, and its width can grow faster than the map:
+ * the largest reach of the zoom steps counts.
+ */
+function getLineReach(
+  styleLayer: GeometryStyle['styleLayer'],
+  zoom: number,
+  featureState?: FeatureStateLookup
+): StyleAccessor<number> {
+  const names = ['line-width', 'line-gap-width', 'line-offset'];
+  const isZoomDependent = names.some(name => getCompiledStyleProperty(styleLayer, name)?.isZoomDependent);
+  const reaches = (isZoomDependent ? [0, 0.25, 0.5, 0.75] : [0]).map(step =>
+    getStyleAccessor(
+      styleLayer,
+      names,
+      Math.floor(zoom) + step,
+      ([lineWidth, gap, offset]) => {
+        const width = Math.max(0, Number(lineWidth ?? 1));
+        const halfWidth = gap > 0 ? Number(gap) / 2 + width : width / 2;
+        return (halfWidth + Math.abs(Number(offset ?? 0))) / 2 ** step;
+      },
+      featureState
+    )
+  );
+  const [{value, updateTrigger}] = reaches;
+  const getLargest = (feature?: any) =>
+    Math.max(...reaches.map(reach => (typeof reach.value === 'function' ? reach.value(feature) : reach.value)));
+  return {value: typeof value === 'function' ? getLargest : getLargest(), updateTrigger};
 }
 
 /**
@@ -5261,6 +5328,7 @@ function createGeometrySubLayer({
     pattern,
     lineGradient,
     linePatternWidth,
+    lineReach,
     zoom
   } = first;
   const linePattern = isFill ? undefined : pattern;
@@ -5403,7 +5471,7 @@ function createGeometrySubLayer({
       ? [
           ...(tileExtensions || []),
           ...(dashArray
-            ? [lineOffset ? DASH_OFFSET_EXTENSION : DASH_EXTENSION, LINE_DASH_EXTENSION]
+            ? [getDashExtension(Boolean(lineOffset), Boolean(lineGradient)), LINE_DASH_EXTENSION]
             : []),
           ...(!dashArray && lineOffset ? [OFFSET_EXTENSION] : []),
           // Before the fade, which widens the stroke once its width is final.
@@ -5500,6 +5568,14 @@ function createGeometrySubLayer({
           getLineClip
         }
       : {}),
+    ...(lineReach
+      ? {
+          linePixelSize: getPathPixelSize(
+            props.tile.index.z, zoom, baseProps.coordinateSystem === 'lnglat'
+          ),
+          getLineReach: lineReach.value
+        }
+      : {}),
     ...(linePattern && linePatternWidth
       ? {
           ...getLinePatternProps(linePattern, zoom),
@@ -5546,7 +5622,8 @@ function createGeometrySubLayer({
       getGapEdge: drawsGap ? offsetTrigger : undefined,
       getBlur: lineBlur?.updateTrigger,
       getLinePattern: linePattern ? Math.floor(zoom) : undefined,
-      getLinePatternWidth: linePatternWidth?.updateTrigger
+      getLinePatternWidth: linePatternWidth?.updateTrigger,
+      getLineReach: lineReach?.updateTrigger
     },
     lineWidthUnits: 'pixels',
     lineWidthMinPixels: 0,

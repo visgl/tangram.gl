@@ -182,10 +182,14 @@ describe('segment distances', () => {
   });
 
   /** The length of a path as a `PathLayer` in a view measures it. */
-  function measurePath(viewport: any, path: number[][]): number {
+  function measurePath(
+    viewport: any,
+    path: number[][],
+    {isMercator, ...props}: {isMercator?: boolean; coordinateSystem?: string} = {}
+  ): number {
     class LengthExtension extends LayerExtension {
       initializeState(this: any) {
-        const update = createSegmentAttributeUpdate(({length}) => [length]);
+        const update = createSegmentAttributeUpdate(({length}) => [length], {isMercator});
         this.getAttributeManager().addInstanced({lengths: {size: 1, accessor: 'getPath', update}});
       }
     }
@@ -197,7 +201,7 @@ describe('segment distances', () => {
       testCases: [
         {
           title: 'path',
-          props: {data: [path], getPath: (d: any) => d, extensions: [new LengthExtension()]},
+          props: {data: [path], getPath: (d: any) => d, extensions: [new LengthExtension()], ...props},
           onAfterUpdate: ({layer}: any) => {
             lengths = Array.from(layer.getAttributeManager().getAttributes().lengths.value);
           }
@@ -224,6 +228,18 @@ describe('segment distances', () => {
     const projected = new CustomProjectionViewport({...VIEW, crs, center: [10, 48, 0]} as any);
     const projectedLength = measurePath(projected, path) / getCommonUnitScale(projected);
     expect(Math.abs(projectedLength / length - 1)).toBeLessThan(0.01);
+
+    // A worker can give the positions in the projection of the view.
+    const positions = path.map(([longitude, latitude]) => crs.converter.WGS84.from([longitude, latitude, 0]));
+    const workerLength = measurePath(projected, positions as number[][], {coordinateSystem: 'EPSG:32632'});
+    expect(workerLength / getCommonUnitScale(projected)).toBeCloseTo(projectedLength, 4);
+
+    // The progress of a gradient is a share of the length on the map.
+    const mercator = {isMercator: true};
+    expect(measurePath(projected, path, mercator) / length).toBeCloseTo(1, 4);
+    expect(
+      measurePath(projected, positions as number[][], {...mercator, coordinateSystem: 'EPSG:32632'}) / length
+    ).toBeCloseTo(1, 4);
   });
 
   test('on a globe, go on to longitude 180, which is -180 too', () => {
@@ -287,11 +303,25 @@ describe('line-gradient sublayers', () => {
     expect(layer.props.getLineClip(layer.props.data[0])).toEqual([0.25, 0.75]);
   });
 
+  test('name what they need for the vertices near sharp corners', () => {
+    // The zoom 4 tile is drawn at zoom 4, and the line reaches 5 pixels from its path, or the
+    // width of one line, half the gap and the offset.
+    const [layer] = sublayers({lineMetrics: true}, {'line-width': 10});
+    expect(layer.props).toMatchObject({linePixelSize: 1 / 512, getLineReach: 5});
+    const [gap] = sublayers(
+      {lineMetrics: true}, {'line-width': 3, 'line-gap-width': 8, 'line-offset': -2}
+    );
+    expect(gap.props.getLineReach).toBe(9);
+    // A line in one color has no value that its joins could change.
+    const [plain] = sublayers({}, {'line-width': 10, 'line-gradient': undefined});
+    expect(plain.props.linePixelSize).toBeUndefined();
+  });
+
   test('uses the line gradient shader on WebGPU', () => {
     const extension = new LineGradientExtension();
     const path = {context: {device: {type: 'webgpu'}}, state: {pathTesselator: {}}} as any;
     const shaders = extension.getShaders.call(path, extension);
-    expect(shaders?.plugins?.[0].name).toBe('lineGradient');
+    expect(shaders?.plugins?.map((plugin: any) => plugin.name)).toEqual(['lineSegment', 'lineGradient']);
   });
 
   test('need a GeoJSON source with lineMetrics: otherwise line-color, with a warning', () => {

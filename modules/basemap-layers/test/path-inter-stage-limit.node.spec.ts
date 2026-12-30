@@ -2,25 +2,33 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {_SunLight as SunLight, getShaderAssembler, LightingEffect} from '@deck.gl/core';
+import {DirectionalLight, getShaderAssembler, LightingEffect} from '@deck.gl/core';
 import type {LayerExtension} from '@deck.gl/core';
-import {MaskExtension, _TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
-import {PathLayer} from '@deck.gl/layers';
+import {
+  DataFilterExtension,
+  MaskExtension,
+  _TerrainExtension as TerrainExtension
+} from '@deck.gl/extensions';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {resolveShaderPlugins} from '@luma.gl/shaders';
+import type {ShaderPlugin} from '@luma.gl/shaders';
 import {describe, expect, test} from 'vitest';
+import {DrapedPathLayer} from '../src/draped-geometry';
 import {GlobeTileClipExtension} from '../src/globe-tile-clip-extension';
 import {LineBlurExtension} from '../src/line-blur-extension';
 import {LineDashExtension} from '../src/line-dash-extension';
 import {LineGradientExtension} from '../src/line-gradient-extension';
+import {LinePathStyleExtension} from '../src/line-path-style-extension';
 import {LinePatternExtension} from '../src/line-pattern-extension';
-import {GapCapOffsetExtension, LineShapeExtension, PackedPathStyleExtension} from '../src/line-shape-extension';
+import {GapCapOffsetExtension, LineShapeExtension} from '../src/line-shape-extension';
 import {pathRangeClip} from '../src/path-range-clip';
 import {TileClipExtension} from '../src/tile-clip-extension';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 
 /** WebGPU guarantees 16 inter-stage locations, `maxInterStageShaderVariables`: 0 to 15. */
 const MAX_INTER_STAGE_LOCATIONS = 16;
+/** WebGPU and WebGL2 guarantee 16 vertex attributes. */
+const MAX_VERTEX_ATTRIBUTES = 16;
 
 const WGSL_PLATFORM = {
   type: 'webgpu',
@@ -30,13 +38,13 @@ const WGSL_PLATFORM = {
   features: new Set()
 };
 
-/** Assembles the WGSL of a PathLayer with these extensions and returns its vertex outputs. */
-function getVertexOutputs(
+/** Assembles the WGSL of the path layer of a basemap with these extensions. */
+function assembleWGSL(
   extensions: LayerExtension[],
   props: Record<string, unknown> = {},
-  defaultShaderPlugins: unknown[] = []
-) {
-  const layer: any = Object.create(PathLayer.prototype);
+  defaultShaderPlugins: ShaderPlugin[] = []
+): string {
+  const layer: any = Object.create(DrapedPathLayer.prototype);
   layer.props = {antialiasing: true, clipByInstance: undefined, extensions, ...props};
   layer.state = {pathTesselator: {}};
   layer.context = {
@@ -58,17 +66,41 @@ function getVertexOutputs(
     pluginVertexInputs: plugins.vertexInputs,
     pluginInterStageVariables: plugins.interStageVariables
   });
-  const varyings = /struct Varyings\s*\{([^}]*)\}/.exec(source)?.[1];
-  if (!varyings) throw new Error('Missing the Varyings struct');
-  return [...varyings.matchAll(/@location\((\d+)\)[^:]*?(\w+)\s*:/g)].map(match => ({
+  return source;
+}
+
+type ShaderVariable = {location: number; name: string};
+
+/** The locations and names in a part of the assembled WGSL. */
+function getLocations(source: string | undefined): ShaderVariable[] {
+  if (!source) throw new Error('Missing a part of the shader');
+  return [...source.matchAll(/@location\((\d+)\)[^:]*?(\w+)\s*:/g)].map(match => ({
     location: Number(match[1]),
     name: match[2]
   }));
 }
 
-const DASH = new PackedPathStyleExtension({dash: true, dashMode: 'path'});
+/** The vertex outputs: the members of the struct that the vertex stage returns. */
+function getVertexOutputs(source: string): ShaderVariable[] {
+  const struct = /@vertex\s+fn \w+\([\s\S]*?\)\s*->\s*(\w+)/.exec(source)?.[1];
+  return getLocations(new RegExp(`struct ${struct}\\s*\\{([^}]*)\\}`).exec(source)?.[1]);
+}
+
+/** The vertex attributes: PathLayer's struct, and a parameter for each input of a plugin. */
+function getVertexInputs(source: string): ShaderVariable[] {
+  return [
+    ...getLocations(/struct Attributes\s*\{([^}]*)\}/.exec(source)?.[1]),
+    ...getLocations(/@vertex\s+fn \w+\(([\s\S]*?)\)\s*->/.exec(source)?.[1])
+  ];
+}
+
+const DASH = new LinePathStyleExtension({dash: true, dashMode: 'path'});
 const OFFSET = new GapCapOffsetExtension({offset: true});
 const DASH_OFFSET = new GapCapOffsetExtension({dash: true, dashMode: 'path', offset: true});
+const GRADIENT_DASH = new LinePathStyleExtension({dash: true, dashMode: 'path', lineProgress: true});
+const GRADIENT_DASH_OFFSET = new GapCapOffsetExtension({
+  dash: true, dashMode: 'path', offset: true, lineProgress: true
+});
 const LINE_DASH = new LineDashExtension();
 
 /** The line paint combinations that `getBasemapLayers` can give one PathLayer. */
@@ -78,8 +110,9 @@ const LINE_STYLES: Record<string, LayerExtension[]> = {
   offset: [OFFSET],
   'dash+offset': [DASH_OFFSET, LINE_DASH],
   gradient: ['gradient'] as any,
-  'gradient+dash': [DASH, LINE_DASH, 'gradient'] as any,
+  'gradient+dash': [GRADIENT_DASH, LINE_DASH, 'gradient'] as any,
   'gradient+offset': [OFFSET, 'gradient'] as any,
+  'gradient+dash+offset': [GRADIENT_DASH_OFFSET, LINE_DASH, 'gradient'] as any,
   pattern: ['pattern'] as any,
   'pattern+offset': [OFFSET, 'pattern'] as any
 };
@@ -103,43 +136,42 @@ const BLURS: Record<string, LayerExtension> = {
   'feature-blur': new LineBlurExtension({perFeature: true})
 };
 
-const MASK = new MaskExtension();
-
-/** deck.gl adds these plugins to every layer: terrain for `TerrainExtension`, shadows for lights. */
-const TERRAIN_PLUGIN = (new TerrainExtension().getShaders as () => {plugins: unknown[]})().plugins[0];
-const DEFAULT_PLUGINS: Record<string, unknown[]> = {
-  terrain: [TERRAIN_PLUGIN],
-  shadow: getShadowPlugins()
-};
-
-/** The plugins that a light with shadows adds to every layer. */
-function getShadowPlugins(): unknown[] {
-  const plugins: unknown[] = [];
-  const effect = new LightingEffect({sun: new SunLight({timestamp: 0, _shadow: true} as any)});
-  const deck = {_addDefaultShaderPlugin: (plugin: unknown) => plugins.push(plugin)};
-  // The shadow renderer accepts a WebGL or a WebGPU device only.
+/** The plugins that deck.gl adds to every layer for a light with shadows. */
+function getShadowPlugins(): ShaderPlugin[] {
+  const plugins: ShaderPlugin[] = [];
+  const light = new DirectionalLight({direction: [0, 0, -1], castShadows: true});
+  const effect = new LightingEffect({light});
+  const deck = {_addDefaultShaderPlugin: (plugin: ShaderPlugin) => plugins.push(plugin)};
+  // The shadows need the type of a real device.
   const device = Object.defineProperty(new NullDevice({}), 'type', {value: 'webgl'});
   effect.setup({device, deck} as any);
   return plugins;
 }
 
+/** An application gives a mask to the basemap. The other two add a plugin to every layer. */
+const MASK = new MaskExtension();
+const TERRAIN = (new TerrainExtension().getShaders as () => {plugins: ShaderPlugin[]})().plugins;
+const SHADOWS = getShadowPlugins();
+/** An application can also filter the features of the basemap. */
+const FILTER = new DataFilterExtension({filterSize: 1});
+
 type Case = {name: string; extensions: LayerExtension[]; props: Record<string, unknown>};
 
 /** Orders the extensions as `getBasemapLayers` does. */
-function getCases(): Case[] {
+function getCases(styles = LINE_STYLES, blurs = BLURS, zoomPaints = ZOOM_PAINTS): Case[] {
   const cases: Case[] = [];
-  for (const [styleName, style] of Object.entries(LINE_STYLES)) {
+  for (const [styleName, style] of Object.entries(styles)) {
     const geometry = style.filter(extension => typeof extension !== 'string');
     const gradient = (style as unknown[]).includes('gradient');
     const pattern = (style as unknown[]).includes('pattern');
     const dashed = styleName.includes('dash');
     for (const [clipName, clip] of Object.entries(CLIPS)) {
-      for (const [paintName, [zoomPaint, props]] of Object.entries(ZOOM_PAINTS)) {
+      for (const [paintName, [zoomPaint, props]] of Object.entries(zoomPaints)) {
         if (paintName === 'packed' && !dashed) continue;
         // `MapPathBatches` takes only solid and dashed lines with layer-constant paint and blur.
         const batch = clipName === 'range-clip';
         if ((paintName === 'tile') !== batch || (batch && !['plain', 'dash'].includes(styleName))) continue;
-        for (const [blurName, blur] of Object.entries(BLURS)) {
+        for (const [blurName, blur] of Object.entries(blurs)) {
           if (batch && blurName !== 'blur') continue;
           for (const shape of [false, true]) {
             cases.push({
@@ -163,38 +195,82 @@ function getCases(): Case[] {
   return cases;
 }
 
-/** The outputs at or past the limit, by case. */
-function getOverflows(cases: Case[], defaultShaderPlugins: unknown[] = []): string[] {
+/** The variables at or past a limit of their locations, by case. */
+function getOverflows(
+  cases: Case[],
+  getVariables: (source: string) => ShaderVariable[],
+  limit: number,
+  defaultShaderPlugins: ShaderPlugin[] = []
+): string[] {
   const failures: string[] = [];
   for (const {name, extensions, props} of cases) {
-    const outputs = getVertexOutputs(extensions, props, defaultShaderPlugins);
-    const locations = outputs.map(output => output.location);
-    // Each output takes its own location.
+    const variables = getVariables(assembleWGSL(extensions, props, defaultShaderPlugins));
+    const locations = variables.map(variable => variable.location);
+    // Each variable takes its own location.
+    expect(locations.length, name).toBeGreaterThan(0);
     expect(new Set(locations).size, name).toBe(locations.length);
-    const over = outputs.filter(output => output.location >= MAX_INTER_STAGE_LOCATIONS);
+    const over = variables.filter(variable => variable.location >= limit);
     if (over.length) {
-      failures.push(`${name}: ${over.map(output => `${output.name}@${output.location}`).join(', ')}`);
+      failures.push(`${name}: ${over.map(variable => `${variable.name}@${variable.location}`).join(', ')}`);
     }
   }
   return failures;
 }
 
-describe('basemap path WGSL inter-stage variables', () => {
+describe('basemap path WGSL locations', () => {
   test('every line style combination stays within the WebGPU location limit', () => {
-    expect(getOverflows(getCases())).toEqual([]);
+    expect(getOverflows(getCases(), getVertexOutputs, MAX_INTER_STAGE_LOCATIONS)).toEqual([]);
   });
 
-  test('every line style combination fits with a deck.gl MaskExtension', () => {
-    // An application gives `extensions` to a BasemapLayer, which gives them to each sublayer.
+  test('every line style combination stays within the vertex attribute limit', () => {
+    // `getBasemapLayers` gives `ZoomPaintExtension` only to solid and dashed lines without a blur,
+    // and packs the zoom paint of the dashed ones.
+    const {none, composite: _composite, ...dashedZoomPaints} = ZOOM_PAINTS;
+    const {blur} = BLURS;
+    const cases = [
+      ...getCases(LINE_STYLES, BLURS, {none}),
+      ...getCases({plain: LINE_STYLES.plain}, {blur}),
+      ...getCases({dash: LINE_STYLES.dash}, {blur}, dashedZoomPaints)
+    ];
+    expect(getOverflows(cases, getVertexInputs, MAX_VERTEX_ATTRIBUTES)).toEqual([]);
+  });
+
+  test('a line with a pattern leaves a vertex attribute for the filter of an application', () => {
+    const {pattern, 'pattern+offset': offsetPattern} = LINE_STYLES;
+    const cases = getCases({pattern, 'pattern+offset': offsetPattern}, BLURS, {none: ZOOM_PAINTS.none});
+    for (const line of cases) line.extensions.push(FILTER);
+    expect(getOverflows(cases, getVertexInputs, MAX_VERTEX_ATTRIBUTES)).toEqual([]);
+  });
+
+  test.each<[string, LayerExtension[], ShaderPlugin[]]>([
+    ['a mask', [MASK], []],
+    ['a terrain', [], TERRAIN],
+    ['a light with shadows', [], SHADOWS]
+  ])('every line style combination leaves locations for %s', (_name, extensions, plugins) => {
+    // The other zoom paints of a path take no location. The next test has them too.
+    const {none, tile} = ZOOM_PAINTS;
+    const cases = getCases(LINE_STYLES, BLURS, {none, tile});
+    const [{extensions: first, props}] = cases;
+    const getSource = (...rest: Parameters<typeof assembleWGSL>) => getVertexOutputs(assembleWGSL(...rest));
+    expect(getSource([...first, ...extensions], props, plugins).length).toBeGreaterThan(
+      getSource(first, props).length
+    );
+    for (const line of cases) line.extensions.push(...extensions);
+    expect(getOverflows(cases, getVertexOutputs, MAX_INTER_STAGE_LOCATIONS, plugins)).toEqual([]);
+  });
+
+  test('every line style combination leaves locations for all three and a filter together', () => {
     const cases = getCases();
-    for (const {extensions} of cases) extensions.push(MASK);
-    expect(getOverflows(cases)).toEqual([]);
+    for (const line of cases) line.extensions.push(MASK, FILTER);
+    const plugins = [...TERRAIN, ...SHADOWS];
+    expect(getOverflows(cases, getVertexOutputs, MAX_INTER_STAGE_LOCATIONS, plugins)).toEqual([]);
   });
 
-  test.each(Object.keys(DEFAULT_PLUGINS))('every line style combination fits with the deck.gl %s plugin', name => {
-    // Any line of a basemap under a deck.gl TerrainExtension layer, or a light with shadows.
-    const count = (plugins: unknown[]) => getVertexOutputs([], {}, plugins).length;
-    expect(count(DEFAULT_PLUGINS[name])).toBeGreaterThan(count([]));
-    expect(getOverflows(getCases(), DEFAULT_PLUGINS[name])).toEqual([]);
+  test('the variables of the path shader of deck.gl share the vectors of the extensions', () => {
+    const {'gradient+dash+offset': all, 'pattern+offset': pattern} = LINE_STYLES;
+    for (const {name, extensions, props} of getCases({all, pattern})) {
+      const outputs = getVertexOutputs(assembleWGSL(extensions, props));
+      expect(outputs.filter(output => !output.name.startsWith('packedVariables_')), name).toEqual([]);
+    }
   });
 });

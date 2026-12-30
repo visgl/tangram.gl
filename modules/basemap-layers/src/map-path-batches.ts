@@ -44,7 +44,7 @@ function getExtensionName(e: LayerExtension): string {
   return 'extensionName' in e.constructor ? String(e.constructor.extensionName) : '';
 }
 const allowed = new Set(['ClipExtension', 'LineShapeExtension', 'LineBlurExtension',
-  'LineDashExtension', 'PackedPathStyleExtension', 'ZoomPaintExtension']);
+  'LineDashExtension', 'LinePathStyleExtension', 'ZoomPaintExtension']);
 const invisible = [0, 0, 0, 0];
 const getDashes = (row: Row) => row.dash;
 

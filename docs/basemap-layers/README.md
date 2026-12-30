@@ -342,14 +342,10 @@ layer adds this pass to the frame, except where its opacity is 0 or 1.
 
 Approximations:
 
-- On WebGL, dash patterns have up to 32 dashes and share an atlas of 4,096 distinct patterns
-  per loaded module. Longer patterns, new patterns beyond the atlas limit and WebGPU patterns
-  draw one dash and one gap per period with the same total dash and gap lengths.
-- On WebGL, a square cap extends half the line width past an endpoint, or half the gap plus
-  the line width for `line-gap-width`. Bevel joins and miters beyond `line-miter-limit` use
-  MapLibre's bevel on paths without offsets. On WebGPU, square caps draw as butt caps and
-  bevel joins are cut flat at 1.05 half widths. The renderer uses deck.gl's round joins at every
-  angle for `line-join: round`.
+- Dash patterns have up to 32 dashes and share an atlas of 4,096 distinct patterns per loaded
+  module. Longer patterns and new patterns beyond the atlas limit draw one dash and one gap per
+  period with the same total dash and gap lengths.
+- The renderer uses deck.gl's round joins at every angle for `line-join: round`.
 - MapLibre cross-fades a zoom-dependent `line-dasharray` between integer zooms; here it switches
   at each integer zoom.
 

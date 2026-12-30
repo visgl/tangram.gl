@@ -2,7 +2,15 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, MapView, OrthographicView, type DeckProps, type Layer, type View} from '@deck.gl/core';
+import {
+  Deck,
+  MapView,
+  OrthographicView,
+  type DeckProps,
+  type Effect,
+  type Layer,
+  type View
+} from '@deck.gl/core';
 import type {Adapter} from '@luma.gl/core';
 import {afterAll, afterEach, describe, expect, test, vi} from 'vitest';
 import {SolidPolygonLayer} from '@deck.gl/layers';
@@ -214,6 +222,8 @@ export type RenderView = {
   isLayerReady?: (layer: Layer) => boolean;
   /** Replaces the layers of the last frame in the same Deck, with its view and view state. */
   update?: boolean;
+  /** For example a light with shadows. */
+  effects?: Effect[];
   /** Reads the Deck of the stable frame, for example to pick. */
   inspect?: (deck: Deck<any>) => void | Promise<void>;
 };
@@ -265,7 +275,9 @@ export async function finishBackendTest({
  * of each test: the frame's errors must be empty, and the last frame is kept.
  *
  * One Deck draws the frames of all tests. A new Deck compiles its shaders again, and the software
- * GPU of the test lanes needs some seconds for them, for a terrain more than ten.
+ * GPU of the test lanes needs some seconds for them, for a terrain more than ten. On WebGPU, its
+ * device has only the vertex attributes and the locations between the shader stages that WebGPU
+ * guarantees, so a layer that needs more fails here too.
  */
 export function createBackendRenderer({deviceType, adapters, saveFrame}: BackendPaintTestOptions) {
   let deck: Deck<any> | null = null;
@@ -376,7 +388,12 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       canvas: target,
       width: SIZE,
       height: SIZE,
-      deviceProps: {type: deviceType, adapters, webgl: {preserveDrawingBuffer: true}} as any,
+      deviceProps: {
+        type: deviceType,
+        adapters,
+        webgl: {preserveDrawingBuffer: true},
+        requiredLimits: {maxVertexAttributes: 16, maxInterStageShaderVariables: 16}
+      } as any,
       onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       onError: error => {
         errors.push(String(error?.message ?? error));
@@ -406,6 +423,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       pixelRatio = 1,
       isLayerReady,
       update = false,
+      effects = [],
       inspect
     }: RenderView = {}
   ): Promise<ImageData> {
@@ -414,6 +432,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       releaseLayers();
       props.views = view;
       props.initialViewState = (previousViewStates[0] ?? viewState) as any;
+      props.effects = effects;
       props.useDevicePixels = pixelRatio;
     }
     hasDrawn = true;
