@@ -525,7 +525,7 @@ describe('globe draw order', () => {
     });
     const getProps = (id: string) => layers.find(layer => layer.id === `test-${id}`).props;
     for (const {parameters} of [
-      getProps('photo'),
+      getProps('"photo"'),
       getProps('hills').hillshadeSubLayerProps,
       getProps('heights').colorReliefSubLayerProps
     ]) {
@@ -721,6 +721,7 @@ describe('insertLayers', () => {
       mode: mode as any,
       zoom: 4,
       styleDefinition: {version: 8, sources: SOURCES, layers} as any,
+      poleColor: [10, 20, 30],
       insertLayers: insertLayers as any
     }).map((layer: any) => layer.id);
 
@@ -845,6 +846,7 @@ describe('insertLayers', () => {
     const ids = getIds([{layers: [data('top')]}, {beforeId: 'roads', layers: [data('mid')]}], LAYERS, 'globe');
     expect(ids[ids.length - 1]).toBe('top');
     expect(ids.indexOf('mid')).toBe(ids.indexOf('test-tiles-"roads"') - 1);
+    expect(ids).toContain('test-background-north-pole');
     expect(ids.indexOf('test-background-north-pole')).toBeLessThan(ids.indexOf('top'));
   });
 

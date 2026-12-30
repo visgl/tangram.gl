@@ -7,6 +7,10 @@ import {_GlobeViewport as GlobeViewport, WebMercatorViewport} from '@deck.gl/cor
 import type {FilterContext} from '@deck.gl/core';
 import {getTerrainFilterContext, isTerrainTileInCullRect} from '../src/terrain-culling';
 
+/** The signed volume between three vectors. */
+const getVolume = ([ax, ay, az]: number[], [bx, by, bz]: number[], [cx, cy, cz]: number[]) =>
+  (ay * bz - az * by) * cx + (az * bx - ax * bz) * cy + (ax * by - ay * bx) * cz;
+
 /** Pitched toward the north at Mount Rainier. */
 const VIEWPORT = new WebMercatorViewport({
   width: 256,
@@ -118,6 +122,51 @@ describe('isTerrainTileInCullRect', () => {
       isTerrainTileInCullRect(viewport, {x: 176, y: 208, width: 1, height: 1}, [[west, 66.5133, heights[1]], [west + 90, 85.0511, heights[0]]]);
     expect([-180, -90, 0, 90].map(isKept)).toEqual([true, true, true, false]);
   });
+
+  test('keeps the tiles at the edge of the world for a pixel at a pole of a globe', () => {
+    for (const side of [1, -1]) {
+      const viewport = new GlobeViewport({width: 256, height: 256, longitude: 20, latitude: side * 88, zoom: 3});
+      const isKept = (west: number, latitudes: [number, number]) => {
+        const [south, north] = latitudes.map(latitude => side * latitude).sort((a, b) => a - b);
+        const box: [number[], number[]] = [[west, south, -1_000_000], [west + 45, north, 0]];
+        return isTerrainTileInCullRect(viewport, {x: 128, y: 128, width: 1, height: 1}, box);
+      };
+      const edge = 85.0511287798066;
+      expect([0, 45, 135, -90].map(west => isKept(west, [79.1713, edge]))).toEqual([true, false, false, false]);
+      expect(isKept(0, [66.5133, 79.1713])).toBe(false);
+    }
+  });
+
+  test.each([0, -3000, 3000])(
+    'keeps a tile at the edge of the world whose flat face to the pole is at a pixel: from %d m',
+    height => {
+      const viewport = new GlobeViewport({width: 512, height: 512, longitude: 0, latitude: 87.5, zoom: 12, bearing: 90});
+      const fromCamera = (position: number[]) =>
+        viewport.projectPosition(position).map((value, axis) => value - viewport.cameraPosition[axis]);
+      let tested = 0;
+      // The tiles of the first row at level 11, whose skirts are 3,914 m long
+      for (let column = 1020; column < 1028; column++) {
+        const [west, east] = [column, column + 1].map(x => (360 * x) / 2048 - 180);
+        const box: [number[], number[]] = [
+          [west, 85.0359, Math.min(height, 0) - 3914],
+          [east, 85.05113, height]
+        ];
+        const face = [[west, 85.05113, height], [east, 85.05113, height], [0, 90, 0]].map(fromCamera);
+        for (let x = 8; x < 512; x += 16) {
+          for (let y = 8; y < 512; y += 16) {
+            // The ray of the pixel goes through the face if it is on the same side of all three sides.
+            const ray = fromCamera([...viewport.unproject([x, y]), 0]);
+            const sides = face.map((corner, index) => getVolume(corner, face[(index + 1) % 3], ray));
+            if (Math.min(...sides) < 0 && Math.max(...sides) > 0) continue;
+            tested++;
+            const isKept = isTerrainTileInCullRect(viewport, {x, y, width: 1, height: 1}, box);
+            expect(isKept, `the tile 11/${column}/0 at the pixel ${x}, ${y}`).toBe(true);
+          }
+        }
+      }
+      expect(tested).toBeGreaterThan(900);
+    }
+  );
 
   test('keeps a high tile where it is drawn at a high latitude', () => {
     const viewport = new WebMercatorViewport({

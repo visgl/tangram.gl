@@ -20,6 +20,7 @@ import {MaskExtension, _TerrainExtension as TerrainExtension} from '@deck.gl/ext
 import {BasemapSkyLayer} from '../src/atmosphere-layer';
 import {BasemapLayer} from '../src/basemap-layer';
 import type {DemTile} from '../src/hillshade-layer';
+import {NORTH_POLE_V, SOUTH_POLE_V} from '../src/terrain-globe-extension';
 import {createTerrainMesh, getStyleTerrain, TerrainTileLayer} from '../src/terrain-layer';
 
 const DEM_SOURCE = {
@@ -151,6 +152,28 @@ describe('createTerrainMesh', () => {
     }
     for (let index = 4; index < 12; index++) {
       expect(flat[index * 3 + 2]).toBeLessThanOrEqual(-skirtLength);
+    }
+  });
+
+  test.each([0, 1, 15, 22])('at zoom %i, only the skirts at the edge of the world go to a pole of a globe', zoom => {
+    const toLatitude = (row: number) =>
+      (Math.atan(Math.sinh(Math.PI * (1 - row / 2 ** (zoom - 1)))) * 180) / Math.PI;
+    const last = 2 ** zoom - 1;
+    for (const row of new Set([0, 1, last - 1, last].filter(value => value >= 0 && value <= last))) {
+      const tile = {west: 0, south: toLatitude(row + 1), east: 360 / 2 ** zoom, north: toLatitude(row)};
+      const mesh = createTerrainMesh(demOf(4, () => 2000), tile, 1);
+      const texCoords = mesh.attributes.TEXCOORD_0.value;
+      const getRows = (start: number, count: number) =>
+        Array.from({length: count}, (_, index) => texCoords[(start + index) * 2 + 1]);
+      // The vertices of the surface, then the skirts in the north, the east, the south and the west
+      expect(getRows(0, 25).every(v => v >= 0 && v <= 1)).toBe(true);
+      expect(new Set(getRows(25, 5))).toEqual(new Set([row === 0 ? NORTH_POLE_V : 0]));
+      expect(new Set(getRows(35, 5))).toEqual(new Set([row === last ? SOUTH_POLE_V : 1]));
+      for (const start of [30, 40]) expect(getRows(start, 5).every(v => v >= 0 && v <= 1)).toBe(true);
+      // On a map, the skirt hangs below the edge, as at the other edges.
+      const positions = mesh.attributes.POSITION.value;
+      expect(new Set(Array.from({length: 20}, (_, index) => positions[(25 + index) * 3 + 2])).size).toBe(1);
+      expect(positions[25 * 3 + 2]).toBeLessThan(0);
     }
   });
 

@@ -4,7 +4,7 @@
 
 import {_SunLight as SunLight, getShaderAssembler, LightingEffect} from '@deck.gl/core';
 import type {LayerExtension} from '@deck.gl/core';
-import {ClipExtension, MaskExtension, _TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
+import {MaskExtension, _TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {PathLayer} from '@deck.gl/layers';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {resolveShaderPlugins} from '@luma.gl/shaders';
@@ -16,6 +16,7 @@ import {LineGradientExtension} from '../src/line-gradient-extension';
 import {LinePatternExtension} from '../src/line-pattern-extension';
 import {GapCapOffsetExtension, LineShapeExtension, PackedPathStyleExtension} from '../src/line-shape-extension';
 import {pathRangeClip} from '../src/path-range-clip';
+import {TileClipExtension} from '../src/tile-clip-extension';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 
 /** WebGPU guarantees 16 inter-stage locations, `maxInterStageShaderVariables`: 0 to 15. */
@@ -85,7 +86,7 @@ const LINE_STYLES: Record<string, LayerExtension[]> = {
 /** Tile clipping: none, one tile on a map or a globe, or the shared rows of a MapView batch. */
 const CLIPS: Record<string, LayerExtension[]> = {
   none: [],
-  clip: [new ClipExtension()],
+  clip: [new TileClipExtension()],
   'globe-clip': [new GlobeTileClipExtension()],
   'range-clip': [pathRangeClip]
 };

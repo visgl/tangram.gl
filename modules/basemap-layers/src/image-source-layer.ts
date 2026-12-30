@@ -41,7 +41,13 @@
  */
 
 import {CompositeLayer} from '@deck.gl/core';
-import type {CompositeLayerProps, DefaultProps, UpdateParameters} from '@deck.gl/core';
+import type {
+  CompositeLayerProps,
+  DefaultProps,
+  Layer,
+  LayerContext,
+  UpdateParameters
+} from '@deck.gl/core';
 import type {BitmapBoundingBox} from '@deck.gl/layers';
 import {BitmapLayer} from '@deck.gl/layers';
 import {
@@ -49,14 +55,16 @@ import {
   lngLatToMercatorWorld,
   mercatorWorldToLngLat
 } from './projected-viewport';
+import type {BasemapTransformRequest} from './basemap-request';
 import type {BasemapLoadOptions, BasemapSource} from './style-resolver';
+import {VideoTexture} from './video-texture';
 
 /** A longitude and a latitude, in degrees. */
 export type ImageSourceCorner = [number, number];
 
 /**
- * The corners of an `image` source, as the style specification lists them: top left, top right,
- * bottom right and bottom left.
+ * The corners of an `image` or `video` source, as the style specification lists them: top left, top
+ * right, bottom right and bottom left.
  */
 export type ImageSourceCorners = [
   ImageSourceCorner,
@@ -82,9 +90,9 @@ function isCorner(value: unknown): value is ImageSourceCorner {
 }
 
 /**
- * The `coordinates` of an `image` source, or null unless they are four `[longitude, latitude]`
- * corners of finite numbers, with latitudes within the Web Mercator world (±85.051129°) and
- * longitudes within ±540°.
+ * The `coordinates` of an `image` or `video` source, or null unless they are four
+ * `[longitude, latitude]` corners of finite numbers, with latitudes within the Web Mercator world
+ * (±85.051129°) and longitudes within ±540°.
  */
 export function getImageSourceCorners(source: BasemapSource): ImageSourceCorners | null {
   const {coordinates} = source;
@@ -93,12 +101,22 @@ export function getImageSourceCorners(source: BasemapSource): ImageSourceCorners
     : null;
 }
 
-/** Whether a source is an `image` source that can draw: one with a `url` and valid corners. */
+/** Whether a source is an `image` or a `video` at four corners, and not a source of tiles. */
+export function isImageSource(source: BasemapSource | undefined): source is BasemapSource {
+  return source?.type === 'image' || source?.type === 'video';
+}
+
+/** The URL of an `image` source, or the URLs of a `video` source: one for each of its formats. */
+export function getImageSourceUrls({type, url, urls}: BasemapSource): string[] {
+  const values: unknown[] = type !== 'video' ? [url] : Array.isArray(urls) ? urls : [];
+  return values.filter((value): value is string => typeof value === 'string' && value.length > 0);
+}
+
+/** Whether a source is an `image` or `video` source that can draw: one with a URL and valid corners. */
 export function isDrawableImageSource(source: BasemapSource | undefined): boolean {
   return (
-    source?.type === 'image' &&
-    typeof source.url === 'string' &&
-    source.url.length > 0 &&
+    isImageSource(source) &&
+    getImageSourceUrls(source).length > 0 &&
     getImageSourceCorners(source) !== null
   );
 }
@@ -323,8 +341,12 @@ class ImageQuadLayer extends BitmapLayer<{corners: ImageSourceCorners}> {
 
 /** Props of {@link ImageSourceLayer}. */
 export type ImageSourceLayerProps = CompositeLayerProps & {
-  /** The URL of the image, loaded with the layer's `fetch` and `loadOptions`. */
-  image: string;
+  /** The URL of the image, loaded with the layer's `fetch` and `loadOptions`. Not for a video. */
+  image?: string;
+  /** The URLs of a video in several formats: the browser plays the first one that it can play. */
+  videoUrls?: string[];
+  /** Changes each of `videoUrls` before the browser loads it. */
+  transformRequest?: BasemapTransformRequest | null;
   /** The corners the image is drawn at (see {@link getImageSourceCorners}). */
   corners: ImageSourceCorners;
   /** The texture parameters of the image, or null for the defaults of `BitmapLayer`. */
@@ -335,6 +357,8 @@ export type ImageSourceLayerProps = CompositeLayerProps & {
 
 const defaultProps: DefaultProps<ImageSourceLayerProps> = {
   image: '',
+  videoUrls: {type: 'array', value: [], compare: true},
+  transformRequest: {type: 'function', value: null, optional: true},
   corners: {
     type: 'array',
     value: [
@@ -350,49 +374,100 @@ const defaultProps: DefaultProps<ImageSourceLayerProps> = {
 };
 
 /**
- * Draws a `raster` style layer over an `image` source: one image warped onto four corners, as
- * MapLibre GL JS draws it. The layer's extensions (`RasterColorExtension`) pass to the image, as
- * they pass to each tile of a raster tile layer.
+ * Draws a `raster` style layer over an `image` or `video` source: one image, or the current frame of
+ * a video, warped onto four corners, as MapLibre GL JS draws it. A video plays while the layer shows
+ * it. The layer's extensions (`RasterColorExtension`) pass to the image, as they pass to each tile
+ * of a raster tile layer.
  */
-export class ImageSourceLayer extends CompositeLayer<ImageSourceLayerProps> {
+export class ImageSourceLayer extends CompositeLayer<Required<ImageSourceLayerProps>> {
   static layerName = 'ImageSourceLayer';
-  static defaultProps = defaultProps;
+  static defaultProps: DefaultProps = defaultProps;
 
   declare state: {
+    /** The video of the source, or null for an image and for a layer that is not shown. */
+    video: VideoTexture | null;
+    /** Whether the layer was shown at its last update. */
+    isShown: boolean;
     /** Whether the image failed to load. */
     isImageFailed: boolean;
     /** How many times an image of the layer failed to load. */
     imageFailureCount: number;
   };
 
-  /** An image that failed counts as loaded, as in MapLibre GL JS. */
+  /** An image or a video that failed counts as loaded, as in MapLibre GL JS. */
   get isLoaded(): boolean {
     // deck.gl counts a prop that failed to load as loading.
-    return Boolean(this.state?.isImageFailed) || super.isLoaded;
+    return (
+      Boolean(this.state?.isImageFailed) ||
+      (super.isLoaded && this.state.video?.isLoaded !== false)
+    );
   }
 
   initializeState(): void {
-    this.state = {isImageFailed: false, imageFailureCount: 0};
+    this.state = {video: null, isShown: true, isImageFailed: false, imageFailureCount: 0};
+  }
+
+  shouldUpdateState(params: UpdateParameters<this>): boolean {
+    // No prop of this layer changes when an application hides or shows the whole basemap.
+    return super.shouldUpdateState(params) || this.isShown() !== this.state.isShown;
   }
 
   updateState({props, oldProps}: UpdateParameters<this>): void {
+    const {image, loadOptions, transformRequest, textureParameters} = props;
+    const isShown = this.isShown();
+    const urls = isShown ? props.videoUrls : [];
     // An image that failed loads again with another URL, or with the options of another request.
-    if (props.image !== oldProps.image || props.loadOptions !== oldProps.loadOptions) {
-      this.setState({isImageFailed: false});
+    const isSameImage = image === oldProps.image && loadOptions === oldProps.loadOptions;
+    let {video} = this.state;
+    if (urls.length > 0) {
+      video ??= new VideoTexture(this.context.device, {
+        onFrame: () => {
+          // The bitmap has the same texture as before.
+          for (const layer of this.getSubLayers()) {
+            layer.setNeedsRedraw();
+            // Tells `TerrainExtension` to drape the new frame. A deck with `_animate` does not.
+            layer.getNeedsRedraw();
+          }
+        },
+        onUpdateNeeded: () => this.setNeedsUpdate(),
+        onError: error => this.getCurrentLayer()?.raiseError(error, '')
+      });
+    } else {
+      video?.destroy();
+      video = null;
     }
+    this.setState({video, isShown, isImageFailed: isSameImage && this.state.isImageFailed});
+    video?.setSource({urls, transformRequest});
+    video?.update(textureParameters);
   }
 
-  renderLayers() {
-    const {image, corners, textureParameters, loadOptions} = this.props;
-    const {isImageFailed, imageFailureCount} = this.state;
+  finalizeState(context: LayerContext): void {
+    super.finalizeState(context);
+    this.state.video?.destroy();
+  }
+
+  /** Whether deck.gl draws the layer: it and the layers above it are `visible`. */
+  private isShown(): boolean {
+    let layer: Layer | null = this;
+    while (layer?.props.visible) {
+      layer = layer.parent;
+    }
+    return !layer;
+  }
+
+  renderLayers(): Layer | null {
+    const {corners, textureParameters, loadOptions} = this.props;
+    const {video, isImageFailed, imageFailureCount} = this.state;
+    const image = video ? video.texture : this.props.image;
     // A bitmap whose image failed would count as loading, and another filter would load it again.
-    if (isImageFailed) {
+    if (!image || isImageFailed) {
       return null;
     }
-    // A new id after a failure: deck.gl does not load a URL again for the same bitmap, which is still
-    // there while `onError` runs.
+    // Not one id for both: when a video becomes an image, the bitmap would draw its last texture until
+    // the image is loaded, and the texture of the video is destroyed. A new id after a failure: deck.gl
+    // does not load a URL again for the same bitmap, which is still there while `onError` runs.
     const imageId = imageFailureCount > 0 ? `image-${imageFailureCount}` : 'image';
-    const subLayerProps = this.getSubLayerProps({id: imageId});
+    const subLayerProps = this.getSubLayerProps({id: video ? 'video' : imageId});
     // Set by `RasterColorExtension` where its shader runs, which outputs premultiplied colors.
     const blendParameters = subLayerProps.rasterColorBlendParameters as object | null | undefined;
     return new ImageQuadLayer({

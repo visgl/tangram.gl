@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {_GlobeViewport as GlobeViewport, WebMercatorViewport, type Viewport} from '@deck.gl/core';
+import {
+  _GlobeViewport as GlobeViewport,
+  OrthographicViewport,
+  WebMercatorViewport,
+  type Viewport
+} from '@deck.gl/core';
 import {describe, expect, test} from 'vitest';
 import {type GlobeTile, GlobeTileClipExtension, getGlobeTileClipUniforms} from '../src/globe-tile-clip-extension';
 import {lngLatToMercatorWorld, MERCATOR_WORLD_SIZE} from '../src/projected-viewport';
@@ -219,6 +224,52 @@ describe('the edges of a tile on a globe', () => {
     const uniforms = drawPass({caster: 1});
     expect(countPixels(uniforms)).toBe(all);
     expect(uniforms.depths).toEqual([1e30, 0]);
+  });
+
+  test('the limit for the depth includes the part of a tile between the edge of the world and a pole', () => {
+    const viewport = createGlobe({});
+    const getReach = (tile: GlobeTile) => {
+      const {depths, limits} = getGlobeTileClipUniforms({tile, viewport});
+      const [start, step] = getGlobeTileClipUniforms({tile, cellSize: 1e-9, viewport}).depths;
+      return (depths[0] - start) / (step * limits[3]);
+    };
+    // Without cells, a triangle can go from latitude 85.05 to the pole. The other tiles of level 11 are small.
+    const halfLength = Math.sin((((90 - 85.0511) / 2) * Math.PI) / 180);
+    const last = 2 ** 11 - 1;
+    for (const row of [0, last]) expect(getReach([5, row, 11])).toBeGreaterThan(halfLength);
+    for (const row of [1, last - 1]) expect(getReach([5, row, 11])).toBeLessThan(halfLength / 4);
+  });
+
+  test('the outline of a fill does not draw the edges of the world in the cover of a terrain', () => {
+    // The surface of the terrain stretches these pixels to the poles.
+    const size = 64;
+    // The world, and the tile of level 1 in its north-west
+    for (const tile of [[0, 0, 0], [0, 0, 1]] as GlobeTile[]) {
+      const [, , z] = tile;
+      const viewport = new OrthographicViewport({
+        width: size,
+        height: size,
+        flipY: false,
+        target: [MERCATOR_WORLD_SIZE / 2 ** (z + 1), MERCATOR_WORLD_SIZE * (1 - 1 / 2 ** (z + 1)), 0],
+        zoom: Math.log2((size * 2 ** z) / MERCATOR_WORLD_SIZE)
+      });
+      const getRows = (isFillOutline: boolean, isCut: boolean) => {
+        const uniforms = getGlobeTileClipUniforms({tile, isCut, isFillOutline, viewport});
+        return Array.from({length: size}, (_, row) => row).filter(row => isInTile(uniforms, 5, row));
+      };
+      for (const isCut of [true, false]) {
+        expect(getRows(false, isCut)).toHaveLength(size);
+        // The rows of WebGL start at the bottom.
+        const rows = getRows(true, isCut);
+        expect([rows[0], rows.at(-1)]).toEqual([z === 0 ? 1 : 0, size - 2]);
+        expect(rows).toHaveLength(z === 0 ? size - 2 : size - 1);
+      }
+    }
+    // On a globe, the outline ends at the edge of the world, as in MapLibre GL JS.
+    const globe = createGlobe({latitude: 84, zoom: 2});
+    expect(getGlobeTileClipUniforms({tile: [0, 0, 1], isFillOutline: true, viewport: globe})).toEqual(
+      getGlobeTileClipUniforms({tile: [0, 0, 1], viewport: globe})
+    );
   });
 
   test('a tile that is not cut has no edges', () => {

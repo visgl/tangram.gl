@@ -118,6 +118,44 @@ export function defineTerrainSurfaceTests(options: BackendPaintTestOptions): voi
       await expectOneLayer(camera, 0, flat);
     });
 
+    // The tiles end at the limit of Web Mercator. The view looks toward the pole, above its center. The
+    // tiles beyond the pole show only the part between their edge and the pole.
+    test('a globe draws its south pole as without a terrain', async () => {
+      const view = new GlobeView({id: 'surface-pole', resolution: 1});
+      const viewState = {longitude: 0, latitude: -80, zoom: 1, pitch: 60, bearing: 180};
+      const [x, y] = view.makeViewport({viewState, width: SIZE, height: SIZE})!.project([0, -90]);
+      expect([x > 0, x < SIZE, y > 0, y < SIZE / 2]).toEqual([true, true, true, true]);
+      const flat = await render([createBasemap(null)], {view, viewState});
+      await expectOneLayer({view, viewState}, 0, flat);
+    });
+
+    // A vertex at longitude 180° has the same place on the globe as one at -180°, but not the same place in
+    // the draped layers.
+    test.each([-1, 11.9])('a globe drapes the layers up to longitude 180: zoom %d', async zoom => {
+      // Half as wide as a DEM tile: the opposite edge of the tile has no color.
+      const width = 90 / 2 ** Math.max(Math.round(zoom), 0);
+      const sources = {
+        west: createSquare(180 - width, -width / 2, width),
+        east: createSquare(-180, -width / 2, width)
+      };
+      const layers = Object.keys(sources).map(source => ({
+        id: source,
+        type: 'fill',
+        source,
+        paint: {'fill-color': source === 'west' ? '#ff0000' : '#0000ff', 'fill-antialias': false}
+      }));
+      const image = await render([createBasemap({}, () => 0, {sources, layers})], {
+        view: new GlobeView({id: 'surface-antimeridian', resolution: 1}),
+        viewState: {longitude: 180, latitude: 0, zoom}
+      });
+      const row = Array.from({length: 24}, (_, index) => pixel(image, SIZE / 2 - 12 + index, SIZE / 2));
+      // The software renderer rounds each vertex to 1/16 pixel. So one of the 4 samples of a pixel beside the
+      // edge can show the white page, which gives a green of 64. A pixel of the page has a green of 255.
+      expect(row.map(([red, green, blue]) => [red > 200, green > 80, blue > 200])).toEqual(
+        row.map((_, index) => [index < 12, false, index >= 12])
+      );
+    });
+
     test('a mountain in front of its own tile draws a translucent layer once', async () => {
       const getWall = (_column: number, row: number) => (row >= 26 && row < 32 ? 20_000 : 0);
       const viewState = {longitude: 0, latitude: 0.5, zoom: 8, pitch: 60, bearing: 0};

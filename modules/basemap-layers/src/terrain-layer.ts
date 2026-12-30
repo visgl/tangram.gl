@@ -25,10 +25,11 @@ import {
 import {isGlobeViewport} from './is-globe-viewport';
 import {wrapLongitude} from './projected-tile-selection';
 import {demAdapter} from './projected-tileset';
-import {getHeightScale, isTerrainTileInCullRect} from './terrain-culling';
+import {getHeightScale, isTerrainTileInCullRect, WORLD_EDGE_LATITUDE} from './terrain-culling';
 import {isProjectedViewport, lngLatToMercatorWorld, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {isTileInBounds, type SourceTileBounds, WORLD_TILE_EXTENT} from './source-tiles';
 import type {BasemapSource, ResolvedBasemapStyle} from './style-resolver';
+import {NORTH_POLE_V, SOUTH_POLE_V, TerrainGlobeExtension} from './terrain-globe-extension';
 
 /**
  * The style's root `terrain`, drawn as MapLibre GL JS draws it: the basemap on a 3D surface made
@@ -175,6 +176,7 @@ function getMeshElevation(
  * from the loaded neighbors (see `getBorderedElevations`), so that adjacent tiles of one zoom
  * share their edge points. The skirt hangs below the edges, and closes the gaps to tiles of
  * another zoom and to tiles without data. Rows are spaced evenly in Web Mercator, as the pixels of the tile are.
+ * On a globe, the skirt along the edge of the world goes to the pole (see `TerrainGlobeExtension`).
  * The positions are relative to `origin`, a longitude and latitude (see `TerrainMesh`).
  */
 export function createTerrainMesh(
@@ -244,12 +246,12 @@ export function createTerrainMesh(
   const skirtBottom = Math.min(minElevation, 0) - skirtLength;
   // The sides in order around the tile: the first grid point of each, and the step to the next one.
   const sides = [
-    {start: 0, step: 1},
+    {start: 0, step: 1, poleV: north > WORLD_EDGE_LATITUDE ? NORTH_POLE_V : undefined},
     {start: segments, step: side},
-    {start: gridCount - 1, step: -1},
+    {start: gridCount - 1, step: -1, poleV: south < -WORLD_EDGE_LATITUDE ? SOUTH_POLE_V : undefined},
     {start: gridCount - side, step: -side}
   ];
-  sides.forEach(({start, step}, sideIndex) => {
+  sides.forEach(({start, step, poleV}, sideIndex) => {
     for (let i = 0; i < side; i++) {
       const gridIndex = start + i * step;
       const index = gridCount + sideIndex * side + i;
@@ -257,7 +259,7 @@ export function createTerrainMesh(
       positions[index * 3 + 1] = positions[gridIndex * 3 + 1];
       positions[index * 3 + 2] = skirtBottom;
       texCoords[index * 2] = texCoords[gridIndex * 2];
-      texCoords[index * 2 + 1] = texCoords[gridIndex * 2 + 1];
+      texCoords[index * 2 + 1] = poleV ?? texCoords[gridIndex * 2 + 1];
       if (i < segments) {
         // The front faces point outward, as those of the grid point up.
         const next = gridIndex + step;
@@ -394,6 +396,9 @@ function isWorldBounds(bounds: SourceTileBounds): boolean {
   return isTileInBounds({x: 0, y: 0, z}, bounds) && isTileInBounds({x: last, y: last, z}, bounds);
 }
 
+/** Shared by all meshes, so that deck.gl does not see their extensions change. */
+const SURFACE_EXTENSIONS = [new TerrainGlobeExtension()];
+
 /**
  * Only the faces toward the camera, as in MapLibre: the far side of a globe does not show through
  * translucent layers.
@@ -424,6 +429,7 @@ function getSurfaceMeshProps(mesh: TerrainMesh) {
     // The draped layers have their own shading, as in MapLibre, and their own opacity.
     material: {unlit: true},
     opacity: 1,
+    extensions: SURFACE_EXTENSIONS,
     // The draped layers receive deck.gl shadows at sea level: the surface above would shade them all.
     shadowEnabled: false,
     // The surface has no features of its own: the draped layers are picked.

@@ -4,7 +4,7 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {describe, expect, test} from 'vitest';
-import {MAX_HALO_SUBLAYERS, MVTLabelLayer} from '../src/mvt-label-layer.ts';
+import {MVTLabelLayer} from '../src/mvt-label-layer.ts';
 import {GlobeHorizonExtension} from '../src/globe-horizon-extension.ts';
 import {getHaloBlurGamma, TextHaloBlurExtension} from '../src/text-halo-blur-extension.ts';
 
@@ -36,23 +36,6 @@ function renderTextLayers(layer: any, dataChanged = true, context: any = {}): an
   layer.setState = (partial: Record<string, unknown>) => Object.assign(layer.state, partial);
   layer.updateState({changeFlags: {dataChanged}} as any);
   return layer.renderLayers().filter((sublayer: any) => /-text(-\d+)?$/.test(sublayer.id));
-}
-
-/**
- * The text sublayers that draw halos: with several halos, every one but the invisible `text`
- * sublayer, which only places the labels.
- */
-function haloTextLayers(texts: any[]): any[] {
-  return texts.length > 1 ? texts.filter(text => text.id !== 'labels-text') : texts;
-}
-
-/** The label a text sublayer draws for each of `rows`, read at the row's index in its data. */
-function drawnText(text: any, rows: unknown[]): unknown[] {
-  const data: unknown[] = text.props.data;
-  return rows.map(row => {
-    const index = data.indexOf(row);
-    return text.props.getText(row, {index, data, target: []});
-  });
 }
 
 describe('text-halo-blur distance', () => {
@@ -103,69 +86,23 @@ describe('label halo blur', () => {
     );
   });
 
-  test('every text sublayer has the same extensions, and only the halo sublayers blur', () => {
-    const features = [0, 1, 2].map(blur => ({
-      ...feature,
-      properties: {...feature.properties, blur}
-    }));
-    const layer = haloLayer({...WHITE_HALO, 'text-halo-blur': ['get', 'blur']}, 7.6, features);
-    const texts = renderTextLayers(layer);
-    const [placement] = texts;
-    expect(placement.id).toBe('labels-text');
-    expect(placement.props.textHaloBlurGamma ?? 0).toBe(0);
-    for (const text of texts) {
-      expect(text.props.extensions).toEqual(placement.props.extensions);
-    }
-  });
-
-  test('halos that differ only in blur draw separate sublayers', () => {
+  test.each(['webgl', 'webgpu'])('%s: one text sublayer draws halos with different blurs', type => {
     const features = [0, 1, 0, 1.05, 2].map(blur => ({
       ...feature,
       properties: {...feature.properties, blur}
     }));
     const layer = haloLayer({...WHITE_HALO, 'text-halo-blur': ['get', 'blur']}, 7.6, features);
-    const texts = haloTextLayers(renderTextLayers(layer));
-    const rows = layer.state.labelData;
-    // Blurs are rounded to quarter pixels, so 1 and 1.05 share a sublayer.
-    expect(texts.map(text => text.props.textHaloBlurGamma)).toEqual([
-      0,
-      getHaloBlurGamma(1, 16, ATLAS),
-      getHaloBlurGamma(2, 16, ATLAS)
-    ]);
-    expect(texts.map(text => drawnText(text, rows))).toEqual([
-      ['Label', undefined, 'Label', undefined, undefined],
-      [undefined, 'Label', undefined, 'Label', undefined],
-      [undefined, undefined, undefined, undefined, 'Label']
-    ]);
-  });
-
-  test('WebGPU groups halos by blur', () => {
-    const features = [0, 1, 2].map(blur => ({
-      ...feature,
-      properties: {...feature.properties, blur}
-    }));
-    const layer = haloLayer({...WHITE_HALO, 'text-halo-blur': ['get', 'blur']}, 7.6, features);
-    const texts = haloTextLayers(renderTextLayers(layer, true, {device: {type: 'webgpu'}}));
-    expect(texts.map(text => text.props.textHaloBlurGamma)).toEqual([
-      0,
-      getHaloBlurGamma(1, 16, ATLAS),
-      getHaloBlurGamma(2, 16, ATLAS)
-    ]);
-  });
-
-  test('distinct blurs are capped like other halos', () => {
-    const features = Array.from({length: 40}, (_, blur) => ({
-      ...feature,
-      properties: {...feature.properties, blur}
-    }));
-    const layer = haloLayer({...WHITE_HALO, 'text-halo-blur': ['get', 'blur']}, 7.6, features);
-    const texts = haloTextLayers(renderTextLayers(layer));
-    expect(texts).toHaveLength(MAX_HALO_SUBLAYERS);
-    const rows = layer.state.labelData;
-    const drawn = texts.map(text => drawnText(text, rows));
-    for (let index = 0; index < rows.length; index++) {
-      expect(drawn.filter(labels => labels[index] === 'Label')).toHaveLength(1);
-    }
+    const texts = renderTextLayers(layer, true, {device: {type}});
+    expect(texts).toHaveLength(1);
+    const {data, labelHalos} = texts[0].props;
+    // Each label has 8 values: its color, the width of its halo, then the blur.
+    expect(
+      layer.state.labelData.map((row: unknown) => labelHalos[data.indexOf(row) * 8 + 5])
+    ).toEqual(
+      features.map(({properties}) =>
+        expect.closeTo(getHaloBlurGamma(properties.blur, 16, ATLAS), 6)
+      )
+    );
   });
 
   test('a zoom-dependent blur is re-evaluated at a new zoom step', () => {
@@ -195,7 +132,7 @@ describe('TextHaloBlurExtension', () => {
     ).toEqual({});
   });
 
-  test('sets the blur uniforms when drawing: capped unless the layer draws style glyphs', () => {
+  test('caps the blur when drawing, unless the layer draws style glyphs', () => {
     const set: unknown[] = [];
     for (const props of [
       {textHaloBlurGamma: 0.2},
@@ -210,8 +147,8 @@ describe('TextHaloBlurExtension', () => {
       );
     }
     expect(set).toEqual([
-      {textHaloBlur: {gamma: 0.2, capped: 1}},
-      {textHaloBlur: {gamma: 0.2, capped: 0}}
+      {textHaloBlur: {capped: 1}},
+      {textHaloBlur: {capped: 0}}
     ]);
   });
 });

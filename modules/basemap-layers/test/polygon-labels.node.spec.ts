@@ -141,16 +141,6 @@ test('searches globe polygons in ground distance, not raw degrees', () => {
   expect(anchor[1]).toBeLessThan(60.3);
 });
 
-test('does not place polygon labels along outlines', () => {
-  for (const placement of ['line', 'line-center']) {
-    const anchors = createLayer({'symbol-placement': placement}).getLabelAnchors(
-      {geometry: {type: 'Polygon', coordinates: U_SHAPE}},
-      false
-    );
-    expect(anchors).toEqual([]);
-  }
-});
-
 test('labels a point at its place, and each part of a line at its first vertex', () => {
   const layer = createLayer();
   expect(

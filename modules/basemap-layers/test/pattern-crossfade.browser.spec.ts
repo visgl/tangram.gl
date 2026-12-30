@@ -90,7 +90,7 @@ async function renderZooms(
     mode = 'map',
     longitude = 0
   }: {
-    type?: 'fill' | 'background';
+    type?: 'fill' | 'fill-extrusion' | 'background';
     paint?: Record<string, unknown>;
     mode?: 'map' | 'globe';
     longitude?: number;
@@ -100,9 +100,9 @@ async function renderZooms(
   const spriteAtlases = [sprite ?? (await createSolidSprite())];
   const layersAt = (zoom: number) =>
     withProps(
-      type === 'fill'
-        ? fillTile({...paint, 'fill-pattern': pattern}, WORLD, {zoom, spriteAtlases})
-        : backgroundLayers(pattern, zoom, spriteAtlases, mode),
+      type === 'background'
+        ? backgroundLayers(pattern, zoom, spriteAtlases, mode)
+        : fillTile({...paint, [`${type}-pattern`]: pattern}, WORLD, {zoom, spriteAtlases, type}),
       {fillPatternFadeClock: () => now}
     );
   canvas = document.createElement('canvas');
@@ -186,6 +186,18 @@ describe( `${deviceType}: pattern cross-fade`, () => {
     // t = 0.6: 0.4 green + 0.6 blue.
     expectColorNear(pixel(image, CENTER, CENTER), [0, 102, 153]);
   });
+
+  test.each(['fill', 'fill-extrusion'] as const)(
+    '%s: a zoom 5 image that the sprite does not have draws as the zoom 6 image',
+    async type => {
+      const pattern = ['step', ['zoom'], 'red', 5, 'missing', 6, 'green'];
+      for (const zooms of [[5.4], [6.2, 5.4]]) {
+        const image = await renderZooms(zooms, 1000, pattern, undefined, {type});
+        expectColorNear(pixel(image, CENTER, CENTER), [0, 255, 0]);
+        expectColorNear(pixel(image, 10, 20), [0, 255, 0]);
+      }
+    }
+  );
 
   test.each([
     {type: 'fill', mode: 'map'},

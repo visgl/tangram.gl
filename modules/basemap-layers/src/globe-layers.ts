@@ -8,10 +8,19 @@ import {_getURLFromTemplate as getURLFromTemplate, _Tile2DLayer as Tile2DLayer} 
 import {Tileset2D, type Tile2D, type TileLoadProps} from '@loaders.gl/tiles/tileset-2d';
 import {isGlobeViewport} from './is-globe-viewport';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport, MERCATOR_WORLD_SIZE} from './projected-viewport';
-import {getGlobeCellSize, getSourceFeature, getTileFeaturesInLngLat, hasTileBuffer} from './projected-tile-data';
+import {
+  createVertexBudget,
+  getGlobeCellSize,
+  getSourceFeature,
+  getTileFeaturesInLngLat,
+  getUndividedRing,
+  hasTileBuffer,
+  setUndividedRing
+} from './projected-tile-data';
 import {MapPathBatches, getPathOwner, getPathDraw} from './map-path-batches';
 import {pathRangeClip} from './path-range-clip';
 import {PersistentFillLayer} from './persistent-fill-layer';
+import {type CornerRounding, roundPolygonCorners} from './rounded-corners';
 import type {FillTile} from './fill-ranges';
 import {getFillOutlineRows, getFillRings} from './fill-rings';
 import {
@@ -41,7 +50,6 @@ import {
   type Viewport,
   log
 } from '@deck.gl/core';
-import {ClipExtension} from '@deck.gl/extensions';
 import {GeoJsonLayer, PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import {Matrix4} from '@math.gl/core/matrix';
 import {ProjectedBackgroundLayer} from './projected-background-layer';
@@ -49,8 +57,10 @@ import {ProjectedBitmapLayer} from './projected-bitmap-layer';
 import {
   ImageSourceLayer,
   getImageSourceCorners,
+  getImageSourceUrls,
   hasFlippedWinding,
   isDrawableImageSource,
+  isImageSource,
   type ImageSourceCorners
 } from './image-source-layer';
 import {BasemapSkyLayer, type BasemapSkyLayerProps} from './atmosphere-layer';
@@ -94,9 +104,12 @@ import {
 import {DrapedPathLayer, DrapedPolygonLayer} from './draped-geometry';
 import {ExtrusionDepthExtension, groupExtrusions} from './extrusion-depth-extension';
 import {FillOutlineLayer} from './fill-outline-layer';
-import {GlobeTileClipExtension} from './globe-tile-clip-extension';
+import {GlobeTileClipExtension, type GlobeTileClipExtensionProps} from './globe-tile-clip-extension';
+import {getFillRowsToPoles} from './globe-poles';
 import {LayerOpacities, LayerOpacityLayer} from './layer-opacity-layer';
 import type {LayerGroupFilterContext} from './layer-group';
+import {TileClipExtension} from './tile-clip-extension';
+import {TileCovers} from './tile-covers';
 import {LineBlurExtension, getBlurredLineWidth} from './line-blur-extension';
 import {LineDashExtension, getDashPattern, getDashPatternRow} from './line-dash-extension';
 import {
@@ -207,7 +220,7 @@ type BasemapLayerGroup = {
   idPrefix?: string;
   mode?: BasemapMode;
   globe?: {config?: BasemapGlobeConfig};
-  /** Overrides the north-pole cap color in globe mode (see `BasemapLayerProps.poleColor`). */
+  /** The color of a cap at the north pole in globe mode (see `BasemapLayerProps.poleColor`). */
   poleColor?: Color | null;
   styleDefinition: ResolvedBasemapStyle;
   /** Builds the style at this zoom, also used for WebGL paint outside its viewport zoom step. */
@@ -532,7 +545,8 @@ const OFFSET_EXTENSION = new GapCapOffsetExtension({offset: true});
 const DASH_OFFSET_EXTENSION = new GapCapOffsetExtension({dash: true, dashMode: 'path', offset: true});
 const LINE_DASH_EXTENSION = new LineDashExtension();
 const LINE_SHAPE_EXTENSION = new LineShapeExtension();
-/** Cuts a tile at its edges on a globe, shared for the same reason. */
+/** They cut a tile at its edges, on a map and on a globe. Shared for the same reason. */
+const TILE_CLIP_EXTENSION = new TileClipExtension();
 const GLOBE_TILE_CLIP_EXTENSION = new GlobeTileClipExtension();
 /** `line-blur`, shared for the same reason: by layer, and per feature. */
 const LINE_BLUR_EXTENSION = new LineBlurExtension();
@@ -1314,8 +1328,9 @@ function createRasterLayer({
 }
 
 /**
- * A `raster` style layer over an `image` source: the source's image at its four corners, with the
- * raster paint properties of a raster tile layer. As in MapLibre, the image draws at every zoom.
+ * A `raster` style layer over an `image` or `video` source: the source's image or video at its four
+ * corners, with the raster paint properties of a raster tile layer. As in MapLibre, it draws at
+ * every zoom.
  */
 function createImageLayer({
   idPrefix,
@@ -1347,14 +1362,19 @@ function createImageLayer({
     getRasterPaintValue(paint, 'raster-resampling') === 'nearest' ||
     getRasterPaintValue(paint, 'resampling') === 'nearest';
   const corners = getImageSourceCorners(source) as ImageSourceCorners;
+  const urls = getImageSourceUrls(source);
+  const isVideo = source.type === 'video';
   const imageLoadOptions = withTransformRequest(loadOptions, transformRequest);
   // MapLibre requests the image of an image source with the resource type 'Image'.
   const loadImage = getBasemapTileFetch(fetch || DEFAULT_LAYER_FETCH, 'image', transformRequest, 'Image');
   // Async, so that an error that `fetch` or `transformRequest` throws is a failed request.
   const fetchImage: typeof loadImage = async (url, context) => loadImage(url, context);
   return new ImageSourceLayer({
-    id: `${idPrefix}-${layer.id}`,
-    image: source.url as string,
+    // Quoted: `${idPrefix}-${layer.id}` is the id of raster tiles, and with the name of a sublayer it
+    // can be the id of another style layer. deck.gl gives a layer the state of the layer with its id,
+    // and would then not end a video.
+    id: `${idPrefix}-${JSON.stringify(layer.id)}`,
+    ...(isVideo ? {videoUrls: urls, transformRequest} : {image: urls[0]}),
     corners,
     fetch: fetchImage,
     ...(imageLoadOptions ? {loadOptions: imageLoadOptions} : {}),
@@ -1364,11 +1384,10 @@ function createImageLayer({
     textureParameters: isNearest ? NEAREST_TEXTURE_PARAMETERS : null,
     onError: (error: Error) => {
       if (onError) {
-        onError(
-          getBasemapLoadError('image', error, {sourceId: layer.source, url: source.url as string})
-        );
+        const details = {sourceId: layer.source, url: urls[0]};
+        onError(getBasemapLoadError(isVideo ? 'video' : 'image', error, details));
       } else {
-        logBasemapRuntimeError('Image failed to load', error, {
+        logBasemapRuntimeError(`${isVideo ? 'Video' : 'Image'} failed to load`, error, {
           layerId: layer.id,
           sourceId: layer.source
         });
@@ -1658,6 +1677,8 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     staleTiles?: Set<string>;
     /** The tile object each id stood for at the last render (see `forgetRemovedTiles`). */
     keptTiles?: Map<string, VectorTile>;
+    /** Where each view draws a tile over its ancestor. All sublayers share this object. */
+    tileCovers?: TileCovers;
     /** The paint textures of the fill and line sublayers (see `ZoomPaintExtension`). */
     zoomPaintContext?: ZoomPaintContext;
     /**
@@ -2130,7 +2151,8 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
         isInvisible,
         zoomPaint: p.zoomPaint ?? undefined,
         zoomPaintBucket: p.zoomPaintBucket ?? undefined,
-        zoomPaintGeneration: p.zoomPaintGeneration ?? undefined
+        zoomPaintGeneration: p.zoomPaintGeneration ?? undefined,
+        tileCovers: this.getTileCovers()
       }));
     }
     return [...next.values()];
@@ -2485,9 +2507,20 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
           );
     return {
       clipBounds: CLIP_BOUNDS,
+      tileCovers: this.getTileCovers(),
       highlightedObjectIndex,
       highlightColor: state.highlightColor || this.props.highlightColor
     };
+  }
+
+  private getTileCovers(): TileCovers {
+    const {state} = this;
+    return (state.tileCovers ??= new TileCovers(viewId => {
+      const views = state.tilesetViews;
+      // The views of some passes, such as those of shadows, have ids of their own.
+      const view = views?.get(viewId) ?? (views?.size === 1 ? [...views.values()][0] : null);
+      return view?.visibleTiles;
+    }));
   }
 
   /** Keep per-consumer highlight state rather than changing shared tile content. */
@@ -2656,7 +2689,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
             hasGlobeTileBuffer:
               styleSource?.type === 'geojson' ? getGeoJsonVtOptions(styleSource).buffer! > 0 : undefined
           }
-        : {extensions: [...(props.extensions || []), new ClipExtension()]})
+        : {extensions: [...(props.extensions || []), TILE_CLIP_EXTENSION]})
     });
   }
 
@@ -2795,7 +2828,7 @@ function updatePathPositions(
  * `drawsLineStrings: false` leaves out line strings, which a fill without an outline would draw
  * zero pixels wide. Every sublayer left out would otherwise be updated and drawn at every frame.
  */
-class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
+class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & GlobeTileClipExtensionProps & {
   drawsLineStrings?: boolean;
   /** Whether a fill layer draws, whose outlines are those of the rings that it fills. */
   isFill?: boolean;
@@ -2804,6 +2837,8 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   mapFillPickOnly?: boolean;
   styleLayerIds?: string[];
   styleLayerIndex?: number;
+  /** The arcs that replace the corners of the polygons. The features keep their corners. */
+  fillExtrusionCornerRounding?: CornerRounding | null;
   shadowEnabled?: boolean;
   /** Whether to check the paint at draw and pick time before rendering retained geometry. */
   deferredZoomPaint?: boolean;
@@ -2918,6 +2953,8 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
       binary?: boolean;
       layerProps?: any;
       isFill?: boolean;
+      /** The polygons of the features, and the rows that the fill draws (see `getFillRowsToPoles`). */
+      polygonRows?: any[];
       fillRows?: any[];
       outlineRows?: any[];
       fillProjection?: string | null;
@@ -2930,19 +2967,28 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     }
     const dataChanged = Boolean(params.changeFlags.dataChanged);
     if (dataChanged) {
-      layerProps.polygons.getPolygon = getFillPolygon;
-      state.fillRows = layerProps.polygons.data;
+      layerProps.polygons.getPolygon = this.getPolygonAccessor();
+      state.polygonRows = layerProps.polygons.data;
       state.outlineRows = layerProps.polygonsOutline?.data;
       state.pathRows = {lines: layerProps.lines?.data};
     }
     // A style edit can change a fill into a line of the same features.
-    const {isFill} = this.props;
+    const {isFill, globeTile} = this.props;
     const outlineChanged = dataChanged || isFill !== state.isFill;
     if (outlineChanged) {
-      const {fillRows, outlineRows, pathRows} = state;
+      const {polygonRows, outlineRows, pathRows} = state;
       state.isFill = isFill;
       pathRows!.polygonsOutline =
-        isFill && outlineRows ? getFillOutlineRows(outlineRows, fillRows!) : outlineRows;
+        isFill && outlineRows ? getFillOutlineRows(outlineRows, polygonRows!) : outlineRows;
+      // Also for a fill that draws only its outlines: a new zoom can give it a color, with the same data.
+      const fillRows =
+        isFill && globeTile ? getFillRowsToPoles(polygonRows!, globeTile) : polygonRows;
+      if (fillRows !== (dataChanged ? polygonRows : state.fillRows)) {
+        layerProps.polygons.data = fillRows;
+        // The rows of a partial update no longer match: update all of them.
+        delete layerProps.polygons._dataDiff;
+      }
+      state.fillRows = fillRows;
     }
     // A projected view of another projection draws the same rows from other positions.
     const projection = this.getWorkerTrianglesProjection();
@@ -2961,6 +3007,27 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     }
   }
 
+  /** The accessor of the polygon that the layer draws for a row. */
+  private getPolygonAccessor(): (feature: any, info: {index: number}) => number[][][] {
+    const {fillExtrusionCornerRounding} = this.props;
+    if (!fillExtrusionCornerRounding) {
+      return getFillPolygon;
+    }
+    const rounding = {
+      ...fillExtrusionCornerRounding,
+      isProjected: isProjectedViewport(this.context.viewport)
+    };
+    // For the buildings of this sublayer. A pattern has one sublayer for each sprite.
+    let budget = createVertexBudget();
+    return (feature, {index}) => {
+      // deck.gl reads the rows in order, and all of them again for another projection.
+      if (index === 0) {
+        budget = createVertexBudget();
+      }
+      return roundPolygonCorners(getFillPolygon(feature), rounding, budget);
+    };
+  }
+
   /** Draws the fill from the worker's triangles for `projection`, where it has them, else the rows. */
   private updateFillTriangles(
     polygons: any,
@@ -2968,7 +3035,7 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     projection: string | null | undefined
   ): void {
     let data: any[] | null = null;
-    polygons.getPolygon = getFillPolygon;
+    polygons.getPolygon = this.getPolygonAccessor();
     if (rows && projection && this.props.extruded) {
       const {viewport} = this.context;
       const extrusion = getExtrusionPolygonData(rows, projection, position =>
@@ -3004,12 +3071,12 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
    * Where the fill can draw the worker's triangles: `null` for a flat fill of tile-local
    * positions, which a map view draws without converting them on the CPU; the signature of the
    * projection of a projected view, for a fill or an extrusion of longitude/latitude positions;
-   * else `undefined`. A globe, an extrusion in a map view and a projected view on WebGPU draw the
-   * fill from deck.gl's triangles.
+   * else `undefined`. A globe, an extrusion in a map view or with rounded corners, and a projected
+   * view on WebGPU draw the fill from deck.gl's triangles.
    */
   private getWorkerTrianglesProjection(): string | null | undefined {
-    const {filled, extruded, coordinateSystem} = this.props;
-    if (!filled) {
+    const {filled, extruded, coordinateSystem, fillExtrusionCornerRounding} = this.props;
+    if (!filled || fillExtrusionCornerRounding) {
       return undefined;
     }
     if (coordinateSystem === 'cartesian') {
@@ -3413,8 +3480,16 @@ function createStyledVectorSubLayer({
     const isGlobe = mode === 'globe';
     const isOnTerrain = [props.extensions, styleProps?.extensions].some(hasTerrainExtension);
     const circleDepthTest = getCircleDepthTest(mode, depthTest, isOnTerrain);
+    const baseProps = getSubLayerBaseProps(props);
     return createCircleSubLayer({
-      baseProps: {...getSubLayerBaseProps(props), [STYLE_LAYER_IDS]: [styleLayer.id]},
+      baseProps: {
+        ...baseProps,
+        [STYLE_LAYER_IDS]: [styleLayer.id],
+        ...(props.globeTile && {
+          globeTile: props.globeTile,
+          extensions: [...(baseProps.extensions || []), TILE_CLIP_EXTENSION]
+        })
+      },
       // A fill or a line has the plain id, and a style edit can change it into a circle.
       id: `${getStyleSubLayerId(props.id, styleLayer.id)}-circle`,
       styleLayer,
@@ -3907,27 +3982,6 @@ function createVectorLayerGroup({
   } as any);
 }
 
-/**
- * Guesses the north-pole cap color from the first fill whose source layer contains "water",
- * or uses a dark blue if there is no such fill. MapLibre GL JS extends edge tiles to the poles.
- */
-function guessPoleColor(
-  styleLayers: BasemapStyleLayer[],
-  zoom: number
-): [number, number, number, number] {
-  const waterLayer = styleLayers.find(
-    layer => layer.type === 'fill' && `${layer['source-layer'] || ''}`.includes('water')
-  );
-
-  if (!waterLayer) {
-    return [20, 40, 68, 255];
-  }
-
-  const paint = getPaint(waterLayer, zoom);
-  const opacity = (paint['fill-opacity'] ?? 1) * (paint['fill-layer-opacity'] ?? 1);
-  return withOpacity(paint['fill-color'], opacity);
-}
-
 /** All style-layer `minzoom`/`maxzoom` limits in a style. */
 export function getStyleDefinitionZoomLimits(
   styleDefinition: BasemapLayerGroup['styleDefinition']
@@ -4021,7 +4075,7 @@ export function getBasemapLayers({
   }
 
   layers.push(
-    ...getGlobePostLayers({idPrefix, mode, config, styleLayers, zoom, sky}).map(castsNoShadow)
+    ...getGlobePostLayers({idPrefix, mode, config, sky}).map(castsNoShadow)
   );
   layers.push(topLayers);
 
@@ -5335,7 +5389,7 @@ function createGeometrySubLayer({
   // selects style part zero, so other paint layouts keep their stroke shader.
   const shareOutline = drawsOutline && props.mapFills && !props[WEBGPU_DEVICE] && styles.length === 1 &&
     !hasFillStyle && !hasComposite && baseProps.extensions?.length === 1 &&
-    baseProps.extensions[0] instanceof ClipExtension;
+    baseProps.extensions[0] === TILE_CLIP_EXTENSION;
   // `line-translate` takes the extension of `fill-translate`, which moves any vertex.
   const translatesLine = !isFill && hasLineTranslate;
   // Offset joins keep PathLayer's cut. The default miter limit is reachable, so sharp turns
@@ -5592,8 +5646,13 @@ function raiseCoordinates(coordinates: any, base: number): any {
     return [coordinates[0], coordinates[1], base];
   }
   const raised = coordinates.map((child: any) => raiseCoordinates(child, base));
-  // A projected view draws the worker's triangles of the polygon at the new height.
+  // A projected view draws the worker's triangles of the polygon at the new height. The corners of
+  // its rings are rounded without the vertices that were added for the view.
   setRaisedPolygonSource(raised, coordinates);
+  const undivided = getUndividedRing(coordinates);
+  if (undivided) {
+    setUndividedRing(raised, {...undivided, ring: raiseCoordinates(undivided.ring, base)});
+  }
   return raised;
 }
 
@@ -5682,6 +5741,22 @@ type ExtrusionSubLayerOptions = {
 };
 
 /**
+ * How `fill-extrusion-rounded-corner-distance` rounds the buildings of a tile, or null if it does
+ * not. The style specification has no expressions for it.
+ */
+function getCornerRounding(
+  {layout}: BasemapStyleLayer,
+  {tile, coordinateSystem}: {tile: {index: CornerRounding['tile']}; coordinateSystem?: string}
+): CornerRounding | null {
+  const distance = layout?.['fill-extrusion-rounded-corner-distance'];
+  if (typeof distance !== 'number' || !(distance > 0)) {
+    return null;
+  }
+  const {x, y, z} = tile.index;
+  return {distance, tile: {x, y, z}, isLngLat: coordinateSystem !== 'cartesian'};
+}
+
+/**
  * Draws a `fill-extrusion` style layer. With `fill-extrusion-pattern`, it draws a sublayer per
  * sprite of the features' images (see `getFillPatternGroups`), and nothing for features whose
  * image is in no loaded sprite, as in MapLibre GL JS; it draws nothing while the sprites load.
@@ -5755,12 +5830,25 @@ function createExtrusionSubLayer(
   // `fill-extrusion-translate` moves the whole extrusion, walls and roof, on the ground.
   const translates = styleLayer.paint?.['fill-extrusion-translate'] !== undefined;
 
-  const id = getStyleSubLayerId(props.id, styleLayer.id);
+  const cornerRounding = getCornerRounding(styleLayer, props);
+  // Rounded corners need a new sublayer for another distance and for another light: deck.gl reads
+  // the polygons again only for new data, and adds an extension's attributes only to a new layer.
+  const id = [
+    getStyleSubLayerId(props.id, styleLayer.id),
+    ...(cornerRounding
+      ? ['rounded', cornerRounding.distance, props.extrusionLighting ?? 'style']
+      : [])
+  ].join('-');
   const mirrored = isMirroringMatrix(props.modelMatrix);
   const deckLighting = props.extrusionLighting === 'deck';
   // A pattern's colors come from the style light's shading (see `FILL_EXTRUSION_PATTERN`), so a
   // patterned extrusion keeps the style light, also with deck.gl lights.
   const styleLighting = !deckLighting || Boolean(pattern);
+  const lightingExtension = cornerRounding
+    ? pattern
+      ? SMOOTH_PATTERN_LIGHTING_EXTENSION
+      : SMOOTH_EXTRUSION_LIGHTING_EXTENSION
+    : FILL_EXTRUSION_LIGHTING_EXTENSION;
   // As for raster tiles: deck.gl draws with `opacity ** (1 / 2.2)`.
   const opacity = (baseProps.opacity ?? 1) * (paint['fill-extrusion-opacity'] ?? 1) ** 2.2;
   let parameters = EXTRUSION_PARAMETERS;
@@ -5812,12 +5900,15 @@ function createExtrusionSubLayer(
       ...(baseProps.extensions || []),
       // The pattern before the light, which shades it in the fragment stage on WebGPU.
       ...(pattern ? [EXTRUSION_FILL_PATTERN_EXTENSION] : []),
-      ...(styleLighting ? [FILL_EXTRUSION_LIGHTING_EXTENSION] : []),
-      ...(pattern ? [FILL_EXTRUSION_PATTERN_EXTENSION] : []),
+      ...(styleLighting ? [lightingExtension] : []),
+      ...(pattern
+        ? [cornerRounding ? SMOOTH_EXTRUSION_PATTERN_EXTENSION : FILL_EXTRUSION_PATTERN_EXTENSION]
+        : []),
       ...(translates ? [FILL_TRANSLATE_EXTENSION] : [])
     ],
     ...(pattern ? getFillPatternProps(pattern, zoom) : {}),
     ...(translates ? getTranslateProps(styleLayer, zoom, 'fill-extrusion') : {}),
+    ...(cornerRounding ? {fillExtrusionCornerRounding: cornerRounding} : {}),
     ...(styleLighting
       ? {
           fillExtrusionLight: light,
@@ -5834,6 +5925,13 @@ const EXTRUSION_DEPTH_EXTENSION = new ExtrusionDepthExtension();
 const PATTERN_EXTRUSION_COLOR = [255, 255, 255, 255];
 /** `fill-extrusion-pattern`'s walls and light, shared by every patterned extrusion. */
 const FILL_EXTRUSION_PATTERN_EXTENSION = new FillExtrusionPatternExtension();
+/** For buildings with rounded corners: the light goes smoothly around them. */
+const SMOOTH_EXTRUSION_LIGHTING_EXTENSION = new FillExtrusionLightingExtension({smoothWalls: true});
+const SMOOTH_PATTERN_LIGHTING_EXTENSION = new FillExtrusionLightingExtension({
+  smoothWalls: true,
+  hasPattern: true
+});
+const SMOOTH_EXTRUSION_PATTERN_EXTENSION = new FillExtrusionPatternExtension({smoothWalls: true});
 
 /** The latest evaluated `light` per style `light` object, reused within one zoom step. */
 const fillExtrusionLightCache = new WeakMap<
@@ -6213,10 +6311,11 @@ export function getStyleLayerRuns(
     } else if (layer.type === 'raster') {
       if (source?.tiles || isDrawableImageSource(source)) {
         runs.push({type: 'raster', id: layer.id, sourceId, source, styleLayers: [layer]});
-      } else if (source?.type === 'image') {
+      } else if (isImageSource(source)) {
+        const urlName = source.type === 'video' ? 'urls' : 'a url';
         // Logged once per message: the runs are built again on each update.
         log.warn(
-          `[BasemapLayer] Skipping raster layer "${layer.id}": image source "${sourceId}" needs a url and four [longitude, latitude] coordinates within the Web Mercator world`
+          `[BasemapLayer] Skipping raster layer "${layer.id}": ${source.type} source "${sourceId}" needs ${urlName} and four [longitude, latitude] coordinates within the Web Mercator world`
         )();
       } else {
         logBasemapRuntimeEvent('Skipping style layer without resolved tiles', {
@@ -6350,7 +6449,7 @@ function getStyleLayers({
   const runs = allRuns.filter(
     run =>
       // A raster tile layer outside its zoom range stays, hidden (see `ProjectedTileLayer`).
-      (run.type === 'raster' && run.source?.type !== 'image' && run.styleLayers[0].layout?.visibility !== 'none') ||
+      (run.type === 'raster' && !isImageSource(run.source) && run.styleLayers[0].layout?.visibility !== 'none') ||
       run.styleLayers.some(layer => isStyleLayerVisibleAtZoom(layer, zoom))
   );
   const styleLayerIndex = new Map(styleLayers.map((layer, index) => [layer, index]));
@@ -6394,7 +6493,7 @@ function getStyleLayers({
         depthTest: getDepthTest(layer)
       });
     }
-    if (run.type === 'raster' && run.source?.type === 'image') {
+    if (run.type === 'raster' && isImageSource(run.source)) {
       return createImageLayer({
         idPrefix,
         layer,
@@ -6636,21 +6735,17 @@ function getGlobePostLayers({
   idPrefix,
   mode,
   config,
-  styleLayers,
-  zoom,
   sky
 }: {
   idPrefix: string;
   mode: BasemapMode;
   config: BasemapLayerConfig;
-  styleLayers: BasemapStyleLayer[];
-  zoom: number;
   sky: Omit<BasemapSkyLayerProps, 'pass'> | null;
 }) {
   const layers = [];
 
-  if (mode === 'globe' && config.basemap) {
-    const {poleColor} = config;
+  const {poleColor} = config;
+  if (mode === 'globe' && config.basemap && poleColor) {
     layers.push(
       new SolidPolygonLayer({
         id: `${idPrefix}-background-north-pole`,
@@ -6658,9 +6753,7 @@ function getGlobePostLayers({
         getPolygon: d => d,
         stroked: false,
         filled: true,
-        getFillColor: poleColor
-          ? [poleColor[0], poleColor[1], poleColor[2], poleColor[3] ?? 255]
-          : guessPoleColor(styleLayers, zoom),
+        getFillColor: [poleColor[0], poleColor[1], poleColor[2], poleColor[3] ?? 255],
         parameters: getBackgroundParameters(mode)
       })
     );

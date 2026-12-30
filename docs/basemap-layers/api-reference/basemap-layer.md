@@ -262,10 +262,11 @@ The function receives the absolute URL, after relative URLs are resolved and aft
 | Request | `resourceType` |
 |---|---|
 | The style, when `style` is a URL | `'Style'` |
-| The TileJSON of a source `url`, and the `data` URL of a `geojson` source | `'Source'` |
+| The TileJSON of a source `url`, the `data` URL of a `geojson` source, and each of the `urls` of a `video` source | `'Source'` |
 | Vector, raster and raster-dem tiles | `'Tile'` |
 | Glyph ranges of `glyphs`, and font files of `font-faces` | `'Glyphs'` |
 | The sprite index and the sprite image | `'SpriteJSON'`, `'SpriteImage'` |
+| The image of an `image` source | `'Image'` |
 
 It returns the request to send: `url`, and optionally `headers`, `credentials`, `method`, `body` and `cache`. Return `undefined` or `null` to send the request as it is. `type` and `collectResourceTiming` are accepted, for MapLibre GL JS compatibility, and not used.
 
@@ -275,9 +276,11 @@ How a request is made:
 2. The fields it returns replace those of the same name in the request, such as those of `loadOptions.fetchOptions`. `headers` are merged by name, and a header it returns replaces one of the same name. The abort signal of the request is always kept.
 3. `loadOptions.fetch` sends the request, or the global `fetch` without one. Tiles drawn through deck.gl also go through the `fetch` prop of the layer, which receives the URL that `transformRequest` returned.
 
+The browser loads a video itself. For the `urls` of a `video` source, only the returned `url` is used.
+
 For PMTiles archives, the hook receives the resolved HTTP(S) archive URL, with `'Source'` for header and directory reads and `'Tile'` for tile data reads. Synthetic `pmtiles://` URLs are not passed to it. The returned URL and request fields apply to each range request; its `Range` header is always retained.
 
-Relative URLs in a style or TileJSON resolve against the original URL, not the URL that `transformRequest` returned. Pass a stable function: when the function changes, the style and its tiles load again, and an image that failed to load.
+Relative URLs in a style or TileJSON resolve against the original URL, not the URL that `transformRequest` returned. Pass a stable function: when the function changes, the style and its tiles load again, and an image that failed to load. A video starts again only when the new function gives it another URL.
 
 URLs with a custom scheme load with a registered handler instead (see [Custom protocols](#custom-protocols)).
 
@@ -372,14 +375,14 @@ The `onError` prop of every deck.gl layer. `BasemapLayer` calls it once for each
 
 A `BasemapLoadError` is an `Error` with these fields, which match those of the `error` event of MapLibre GL JS:
 
-- `kind`: what failed: `'style'`, `'source'` (a TileJSON or the GeoJSON `data` of a source), `'tile'`, `'sprite'`, `'glyphs'` (one glyph range, or one font file of `font-faces`), or `'image'` (an image source)
-- `sourceId`: the id of the style source, for a `source`, `tile` or `image`
-- `url`: the URL that failed, when it is known
-- `status`: the HTTP status of the response, when the server answered
+- `kind`: what failed: `'style'`, `'source'` (a TileJSON or the GeoJSON `data` of a source), `'tile'`, `'sprite'`, `'glyphs'` (one glyph range, or one font file of `font-faces`), `'image'` (an `image` source), or `'video'` (a `video` source that the browser cannot play)
+- `sourceId`: the id of the style source, for a `source`, `tile`, `image` or `video`
+- `url`: the URL that failed, when it is known. For a `video`, the first of its `urls`
+- `status`: the HTTP status of the response, when the server answered. Not for a `video`: the browser does not tell it
 - `tile`: the `{x, y, z}` index of the tile, for a `tile`
 - `cause`: the error the load failed with. For a `raster-dem` tile, this can be a `DemPixelReadError` when the browser changes canvas reads and `VideoFrame` is missing or also changes the pixels. Import `DemPixelReadError` from `@tangram.gl/basemap-layers` to identify this case.
 
-The layer draws what it can without the failed resource: a source that fails has no layers, a tile that fails is not drawn, the icons of a sprite that fails are skipped, a font file that fails is skipped, and the browser's fonts draw the characters of a glyph range that fails.
+The layer draws what it can without the failed resource: a source that fails has no layers, a tile that fails is not drawn, the icons of a sprite that fails are skipped, a font file that fails is skipped, the browser's fonts draw the characters of a glyph range that fails, and a video that stops with an error keeps its last picture.
 
 ```ts
 import {BasemapLayer, BasemapLoadError} from '@tangram.gl/basemap-layers';
@@ -446,9 +449,9 @@ Draws the style's [`sky`](https://maplibre.org/maplibre-style-spec/sky/) as MapL
 
 Type: deck.gl `Color | null`
 
-Sets the fill color of the north-pole cap in globe mode. Pass RGB or RGBA with channels from 0 to 255. An omitted alpha defaults to 255.
+Draws a cap in one color at the north pole in globe mode, from latitude 85° to the pole. It covers the tiles. Pass RGB or RGBA with channels from 0 to 255. An omitted alpha defaults to 255.
 
-With the default `null`, the layer guesses the cap color from the `fill-color`, `fill-opacity` and `fill-layer-opacity` of the first `fill` layer whose `source-layer` contains `water`. If there is no such layer, it uses `[20, 40, 68, 255]`. MapLibre GL JS determines what appears at the poles by stretching its edge tiles to them.
+With the default `null`, there is no cap. The tiles at the edge of Web Mercator, at latitude 85.05°, go on to both poles, as in MapLibre GL JS. So a pole has the colors of the fills and of the images at this edge.
 
 ### `extrusionLighting`
 
@@ -592,9 +595,10 @@ not draw an attribution control. Defaults to `null`.
 
 `BasemapLayer.isLoaded` is `false` while the style resolves, while its sprites load, and while the
 tiles of the current viewport load, as `TileLayer.isLoaded`.
-It is also `false` while an `image` source has no picture yet, and while a paint transition runs, as
-MapLibre GL JS's `loaded()`. A style, a sprite, a tile or an image that failed to load counts as
-loaded.
+It is also `false` while an `image` or `video` source has no picture yet, and while a paint
+transition runs, as MapLibre GL JS's `loaded()`. A style, a sprite, a tile, an image or a video that
+failed to load counts as loaded, and also a video that the browser does not play or load now, for
+example to save power.
 
 ## Draping on terrain (experimental)
 
@@ -687,8 +691,9 @@ In a geospatial `FirstPersonView`, map-aligned line text with `text-pitch-alignm
 `viewport` faces the camera and follows the line's screen direction. In a WebGL `MapView`,
 pixel-sized, map-aligned text follows the line glyph by glyph wherever it fits.
 
-The first-person distance adjustment applies to billboard symbols when `labelSizeUnits` is
-`'pixels'` (the default). Billboard text and icons, including `icon-text-fit` shields,
+The size of billboard symbols changes with their distance when `labelSizeUnits` is `'pixels'`
+(the default), as in a `MapView` with pitch: a symbol is drawn at its own size at the distance of
+the ground in the middle of the view. Billboard text and icons, including `icon-text-fit` shields,
 use the same adjustment for drawing and collision. Symbols behind the camera are excluded
 from collision placement. The ground horizon bounds the background's reach as the far plane
 increases.
@@ -761,11 +766,12 @@ The handler loads these resources:
 - the style, when `style` is a URL
 - the TileJSON of a source `url`
 - the tiles of `vector`, `raster` and `raster-dem` sources
+- the image of an `image` source
 - the sprite index and image
 - the glyph ranges of `glyphs`
 - the `data` URL of a `geojson` source
 
-`requestParameters` has the `url`, and the `type` of the resource: `'json'` for a style, TileJSON, sprite index or GeoJSON data, `'arrayBuffer'` for a vector tile or glyph range, and `'image'` for a raster or raster-dem tile or sprite image. It also has the `headers`, `method`, `body`, `credentials` and `cache` of `loadOptions.fetchOptions`, where they are set.
+`requestParameters` has the `url`, and the `type` of the resource: `'json'` for a style, TileJSON, sprite index or GeoJSON data, `'arrayBuffer'` for a vector tile or glyph range, and `'image'` for a raster or raster-dem tile, the image of an `image` source or a sprite image. It also has the `headers`, `method`, `body`, `credentials` and `cache` of `loadOptions.fetchOptions`, where they are set.
 
 The handler resolves with `{data}`. `data` is an `ArrayBuffer`, a typed array or a `Blob`, a string, or for a `'json'` request the parsed JSON value. An image is its encoded bytes: a decoded `ImageBitmap` or `HTMLImageElement` is not supported. `null` or empty data is a tile without data. `cacheControl` and `expires` are accepted and not used.
 
@@ -775,6 +781,7 @@ Notes:
 
 - A URL with a registered scheme is used as it is written. It is not resolved against the style URL, so a handler can read URLs such as `pmtiles://https://example.com/archive.pmtiles`. Relative URLs in a style or TileJSON loaded from `<scheme>://host/path` resolve against that URL, as with `https`.
 - `http`, `https` and `file` URLs always load with `fetch`, as in MapLibre GL JS, and cannot be registered. A URL with another scheme and no handler fails with an error that names the scheme, unless a custom `fetch` in `loadOptions` loads it.
+- The browser loads the `urls` of a `video` source itself, without a handler, as in MapLibre GL JS.
 - The registry is global, as MapLibre GL JS's is. A second registration of the same scheme replaces the first.
 
 ### `unregisterBasemapProtocol(scheme)`
@@ -866,11 +873,11 @@ import {ProjectedTileset2D} from '@tangram.gl/basemap-layers';
 new TileLayer({data: 'https://example.com/{z}/{x}/{y}.png', TilesetClass: ProjectedTileset2D});
 ```
 
-A deck.gl `Tileset2D` that selects tiles with `getProjectedTileIndices` in a projected view, and as `Tileset2D` does in other views. `BasemapLayer` uses it for raster sources.
+A deck.gl `Tileset2D` that selects tiles with `getProjectedTileIndices` in a projected view, and as `Tileset2D` does in other views. In a `GlobeView`, it also selects the tiles that show only between latitude 85.05° and a pole. `BasemapLayer` uses it for raster sources.
 
 ### `ProjectedBitmapLayer`
 
-A deck.gl `BitmapLayer` for one Web Mercator tile image. In a projected view it draws the image on the mesh described above. In other views it draws as `BitmapLayer` does. Pass `bounds` as `[west, south, east, north]`.
+A deck.gl `BitmapLayer` for one Web Mercator tile image. In a projected view it draws the image on the mesh described above. In a `GlobeView`, the image needs `_imageCoordinateSystem: 'cartesian'`. The mesh there is finer than that of `BitmapLayer`, and goes on to the pole from a tile at latitude 85.05°. In other views it draws as `BitmapLayer` does. Pass `bounds` as `[west, south, east, north]`.
 
 ### `getMercatorZoom(viewport)`
 

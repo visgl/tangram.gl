@@ -15,6 +15,10 @@ All notable changes to the Tangram layers packages are documented here.
   stopped with an error.
 - Draw the pixels at the center of a blurred round cap or join with the correct
   color. Before, they were too dark on some GPUs.
+- While tiles load, draw each pixel of the fills and lines of `BasemapLayer` from
+  the tile with the highest zoom level, as MapLibre GL JS does. The same applies
+  to circles, and to the extrusions of a map. Before, translucent layers were too
+  dark where a tile of a lower zoom level was below the new tiles.
 - Make `TangramLayer` maps with many labels faster while the view moves. The
   label layout reads and places only the labels near the screen.
 - Publish the types of `@tangram.gl/tangram-layers/experimental/webxr` as
@@ -74,6 +78,11 @@ All notable changes to the Tangram layers packages are documented here.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.
+- Draw the poles of a globe with a `terrain` in `BasemapLayer`. Before, there
+  was a hole at each pole.
+- Draw the layers up to longitude 180° on a globe with a `terrain` in
+  `BasemapLayer`. Before, a strip on each side had the colors of the opposite
+  edge of its tile.
 - Draw every line of a `BasemapLayer` on WebGPU with a deck.gl `MaskExtension`,
   a `TerrainExtension` or shadows. Before, a dashed line with an offset or a gap
   used more vertex outputs than WebGPU permits, and the frame was empty.
@@ -104,9 +113,35 @@ All notable changes to the Tangram layers packages are documented here.
   all in one long frame.
 - Draw the labels along lines of a `BasemapLayer` at the same places as MapLibre
   GL JS when the view zooms in past the last zoom of a vector source.
+- Draw the text and the icons of a `BasemapLayer` at the size of MapLibre GL JS
+  on a pitched map and on a globe. Symbols far from the camera are smaller, and
+  symbols near it are larger, by half of the perspective of the map. The boxes in
+  which labels collide change in the same way, and the width of a halo does not
+  change. Before, the size changed by the full perspective, and the boxes kept one
+  size.
+- Place and turn a `BasemapLayer` symbol with `text-translate` or `icon-translate`
+  at the place where it is drawn, as MapLibre GL JS does. Before, a symbol that was
+  moved beyond the horizon of a globe was drawn past the edge of the globe, and it
+  could hide other labels. Text that turns with the map could have a wrong angle.
+- Draw each label of a `BasemapLayer` with its own `text-halo-color`,
+  `text-halo-width` and `text-halo-blur`, without a limit. Before, a tile drew at
+  most 8 different halos for each style layer, and it drew the other labels with
+  the most common halo. One text sublayer now draws all the labels of a style
+  layer, so labels with different halos overlap in the same order as labels with
+  the same halo.
+- Place symbols with `symbol-placement: line` or `line-center` along the rings of
+  polygons, as MapLibre GL JS does. Also place the symbols of a line as near to
+  each other as MapLibre GL JS when `symbol-spacing` is small. Before, polygons
+  got no symbols, at least 16 pixels stayed free between two symbols, and
+  `icon-size` changed the places of icons.
 - Add the `stableLineLabels` prop to `BasemapLayer`. With `true`, labels along
   lines keep their places at the zooms past the last zoom of the source, and new
   labels appear between them. Before, each integer zoom moved them.
+- Draw the image of the next zoom where a `fill-pattern` or a
+  `fill-extrusion-pattern` of `BasemapLayer` depends only on the zoom and the
+  sprite does not have the image of this zoom. Before, nothing was drawn.
+  MapLibre GL JS also draws this image at an integer zoom and after a zoom out,
+  but not after a zoom in.
 - Decode the vector tiles of `BasemapLayer` in a worker of the package on a globe,
   in a projected view and in applications with `onTileLoad` or `onViewportLoad`.
   Before, the worker came from `unpkg.com`. An application without access to this
@@ -196,6 +231,8 @@ All notable changes to the Tangram layers packages are documented here.
   zoom expressions in `line-cap`, `line-join`, `line-miter-limit` and the sort
   keys. Before, they changed in steps of 0.25 zoom. In a view below zoom 0,
   filters and layout use zoom 0.
+- Draw the `video` sources of a style in `BasemapLayer`, as MapLibre GL JS draws
+  them.
 - Keep the characters of the absolute `url` of an `image` source. Before, `%25`
   became `%`, which can be the URL of another file.
 - Draw the background of `BasemapLayer` when a projected view changes to a map or
@@ -208,6 +245,18 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the mountains of a style's `terrain` in front of its `sky` in
   `BasemapLayer`. Before, the sky covered the parts of a mountain that are above
   the horizon line.
+- Read `fill-extrusion-rounded-corner-distance` in `BasemapLayer`, on WebGL and
+  WebGPU. Arcs replace the corners of the buildings, and the light goes smoothly
+  around them, as in MapLibre.
+- Fix the light on the walls of the `fill-extrusion` layers of `BasemapLayer` on
+  a globe. Away from the equator, walls that are not along a meridian or a
+  parallel were too bright or too dark.
+- Draw the tiles of `BasemapLayer` to the poles of a globe, as in MapLibre: the
+  fills and the images at the edge of the Web Mercator tiles go on to the pole.
+  Before, the north pole had a cap in a guessed color, for example a dark ellipse
+  in styles without a water layer, and the south pole had only the background.
+- Draw the images of raster tiles and hillshades at their correct places near
+  the poles of a globe in `BasemapLayer`. Before, their edges had a zigzag shape.
 - Compile fewer render pipelines for a `BasemapLayer` on a globe on WebGPU. The
   flat layers share one depth bias, as they already do in map views.
 - Draw the text of `BasemapLayer` in the fonts of the browser at the same height

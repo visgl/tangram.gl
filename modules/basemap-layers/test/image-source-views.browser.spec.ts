@@ -9,17 +9,18 @@ import {
   _GlobeView as GlobeView
 } from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
-import {afterEach, describe, expect, test} from 'vitest';
+import {afterEach, describe, expect, test, vi} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import {getImageWarp, warpImagePoint, type ImageSourceCorners} from '../src/image-source-layer';
 import {lngLatToMercatorWorld, mercatorWorldToLngLat} from '../src/projected-viewport';
 import {getProjectedPixel, projectUtm32N} from '../../../test/projection-reference';
 import {FIXTURE_ROOT} from './reference-render/fixtures';
 import {createStableFrameWait} from './stable-frame';
+import {captureVideos, stayPaused, VIDEO_PICTURES, VIDEO_URL} from './video-source-tests';
 
 // An image source draws on a globe and in a projected view as on a map: each quadrant of the
 // image lands where the warp puts it. `reference-render/image-source.browser.spec.ts` compares
-// the map with MapLibre GL JS pixel by pixel.
+// the map with MapLibre GL JS pixel by pixel. `video-source-tests.ts` has the other tests of videos.
 
 const SIZE = 384;
 const BACKGROUND = [242, 239, 233];
@@ -46,16 +47,15 @@ function mirror([topLeft, topRight, bottomRight, bottomLeft]: ImageSourceCorners
   return [topRight, topLeft, bottomLeft, bottomRight] as ImageSourceCorners;
 }
 
-function getStyle(corners: ImageSourceCorners) {
+const SOURCES = {
+  image: {type: 'image', url: `${location.origin}/${FIXTURE_ROOT}/image-source/quadrants.png`},
+  video: {type: 'video', urls: [VIDEO_URL]}
+};
+
+function getStyle(type: keyof typeof SOURCES, corners: ImageSourceCorners) {
   return {
     version: 8,
-    sources: {
-      overlay: {
-        type: 'image',
-        url: `${location.origin}/${FIXTURE_ROOT}/image-source/quadrants.png`,
-        coordinates: corners
-      }
-    },
+    sources: {overlay: {...SOURCES[type], coordinates: corners}},
     layers: [
       {id: 'background', type: 'background', paint: {'background-color': `rgb(${BACKGROUND})`}},
       {id: 'overlay', type: 'raster', source: 'overlay', paint: {'raster-resampling': 'nearest'}}
@@ -85,6 +85,7 @@ const stableFrames = createStableFrameWait({
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   deck?.finalize();
   deck = null;
   stableFrames.cancel();
@@ -93,7 +94,7 @@ afterEach(() => {
 });
 
 /** The pixels of the basemap drawn in a view of `kind`, and the viewport, once loaded. */
-function render(kind: Kind, corners: ImageSourceCorners) {
+function render(kind: Kind, corners: ImageSourceCorners, type: keyof typeof SOURCES) {
   parent = document.createElement('div');
   document.body.append(parent);
   const [longitude, latitude] = CENTERS[kind];
@@ -125,7 +126,7 @@ function render(kind: Kind, corners: ImageSourceCorners) {
         new BasemapLayer({
           id: 'basemap',
           mode: kind === 'globe' ? 'globe' : 'map',
-          style: getStyle(corners) as any
+          style: getStyle(type, corners) as any
         })
       ],
       ...stableFrames.deckProps,
@@ -156,15 +157,19 @@ function getPixel(pixels: Uint8ClampedArray, [x, y]: number[]): number[] {
 
 describe('image source views', () => {
   test.each([
-    {kind: 'map', mirrored: false},
-    {kind: 'globe', mirrored: false},
-    {kind: 'globe', mirrored: true},
-    {kind: 'projected', mirrored: false}
-  ] as const)('$kind, mirrored: $mirrored', async ({kind, mirrored}) => {
+    {type: 'image', kind: 'map', mirrored: false},
+    {type: 'image', kind: 'globe', mirrored: false},
+    {type: 'image', kind: 'globe', mirrored: true},
+    {type: 'image', kind: 'projected', mirrored: false},
+    {type: 'video', kind: 'globe', mirrored: true},
+    {type: 'video', kind: 'projected', mirrored: false}
+  ] as const)('$type, $kind, mirrored: $mirrored', async ({type, kind, mirrored}) => {
+    captureVideos({play: stayPaused});
     const corners = getCorners(CENTERS[kind]);
     const drawn = mirrored ? mirror(corners) : corners;
-    const {pixels, viewport} = await render(kind, drawn);
-    for (const {color, point} of QUADRANTS) {
+    const {pixels, viewport} = await render(kind, drawn, type);
+    for (const [index, {color: imageColor, point}] of QUADRANTS.entries()) {
+      const color = type === 'video' ? VIDEO_PICTURES[0][index] : imageColor;
       const pixel = getImagePixel(kind, viewport, drawn, point);
       expect(pixel[0]).toBeGreaterThan(0);
       expect(pixel[0]).toBeLessThan(SIZE);

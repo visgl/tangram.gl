@@ -4,17 +4,8 @@
 
 import {LayerExtension} from '@deck.gl/core';
 import type {Accessor, Layer} from '@deck.gl/core';
-
-/**
- * The sprite SDF convention of the style specification, as MapLibre GL JS reads it: the image's
- * alpha channel holds the signed distance to the shape's edge, with the edge at
- * `SDF_ICON_EDGE` (192 / 256), and the distance falls by `1 / SDF_ICON_PIXELS` per pixel of the
- * image drawn at `icon-size` 1.
- */
-export const SDF_ICON_EDGE = 0.75;
-
-/** Image pixels of distance per unit of the alpha channel, see {@link SDF_ICON_EDGE}. */
-export const SDF_ICON_PIXELS = 8;
+import {SDF_ICON_EDGE, SDF_ICON_PIXELS} from './sdf-image';
+import {hasSymbolPerspective, SYMBOL_HALO_SCALE} from './symbol-perspective-extension';
 
 /**
  * Widest `icon-halo-width`, in pixels at `icon-size` 1, that the distance field holds: a wider
@@ -48,22 +39,22 @@ const SHADER_EDGE = SDF_ICON_EDGE.toFixed(2);
 const SHADER_PIXELS = SDF_ICON_PIXELS.toFixed(1);
 const SHADER_HALO_ORIGIN = MAX_SDF_ICON_HALO_WIDTH.toFixed(1);
 
-const injection = {
+const getInjection = (haloScale: string) => ({
   // `sdfIcon_params`: whether the icon is an SDF image, the fill edge's smoothing, the halo's
   // outer edge and the halo edges' smoothing, all in units of the alpha channel. As in MapLibre
   // GL JS's `symbol_sdf` shader, the edges smooth over 0.105 / devicePixelRatio, divided by the
-  // icon's `icon-size`, and a blur widens the halo edges by `1.19 * blur / 8`.
+  // icon's size against its image, and a blur widens the halo edges by `1.19 * blur / 8`.
   'vs:#main-end': /* glsl */ `
-  float sdfIcon_scale = max(instanceSdfIcons.y, 1e-6);
+  vec2 sdfIcon_scale = ${haloScale} / max(instanceSdfIcons.y, 1e-6);
   float sdfIcon_edgeGamma = 0.105 / max(project.devicePixelRatio, 1e-6);
-  float sdfIcon_haloWidth = instanceSdfIcons.z / sdfIcon_scale;
+  float sdfIcon_haloWidth = instanceSdfIcons.z * sdfIcon_scale.x;
   float sdfIcon_haloEdge = (${SHADER_HALO_ORIGIN} - sdfIcon_haloWidth) / ${SHADER_PIXELS};
   float sdfIcon_haloBlur = instanceSdfIcons.w * 1.19 / ${SHADER_PIXELS};
   sdfIcon_params = vec4(
     instanceSdfIcons.x,
-    sdfIcon_edgeGamma / sdfIcon_scale,
+    sdfIcon_edgeGamma * sdfIcon_scale.y,
     sdfIcon_haloEdge,
-    (sdfIcon_haloBlur + sdfIcon_edgeGamma) / sdfIcon_scale
+    (sdfIcon_haloBlur + sdfIcon_edgeGamma) * sdfIcon_scale.y
   );
   sdfIcon_haloColor = instanceSdfIconHaloColors;
 `,
@@ -96,24 +87,24 @@ const injection = {
     a = sdfIcon_alpha * layer.opacity;
   }
 `
-};
+});
 
 // IconLayer reserves location 10 for row indexes and StretchIconLayer uses 11.
 // Set the fill and halo before the alpha cutoff so picking uses the same coverage.
-export const SDF_ICON_WGSL_PATCHES: [RegExp, string][] = [
+export const getSdfIconWGSLPatches = (layer: Layer): [RegExp, string][] => [
   [/@location\(9\) instancePixelOffset: vec2<f32>,/, `$&
   @location(12) instanceSdfIcons: vec4<f32>,
   @location(13) instanceSdfIconHaloColors: vec4<f32>,`],
   [/@location\(4\) pickingColor: vec3<f32>,/, `$&
   @location(5) @interpolate(flat) sdfParams: vec4<f32>,
   @location(6) @interpolate(flat) haloColor: vec4<f32>,`],
-  [/var outp: Varyings;/, /* wgsl */ `$&
+  [/outp\.vColor = inp\.instanceColors;/, /* wgsl */ `$&
   let sdfIcon = inp.instanceSdfIcons;
-  let scale = max(sdfIcon.y, 1e-6);
+  let scale = ${hasSymbolPerspective(layer) ? SYMBOL_HALO_SCALE : 'vec2<f32>(1.0)'} / max(sdfIcon.y, 1e-6);
   let edgeGamma = 0.105 / max(project.devicePixelRatio, 1e-6);
-  let haloEdge = (${SHADER_HALO_ORIGIN} - sdfIcon.z / scale) / ${SHADER_PIXELS};
+  let haloEdge = (${SHADER_HALO_ORIGIN} - sdfIcon.z * scale.x) / ${SHADER_PIXELS};
   let haloBlur = sdfIcon.w * 1.19 / ${SHADER_PIXELS};
-  outp.sdfParams = vec4<f32>(sdfIcon.x, edgeGamma / scale, haloEdge, (haloBlur + edgeGamma) / scale);
+  outp.sdfParams = vec4<f32>(sdfIcon.x, edgeGamma * scale.y, haloEdge, (haloBlur + edgeGamma) * scale.y);
   outp.haloColor = inp.instanceSdfIconHaloColors;`],
   [/let rgb = mix\(texColor.rgb, inp.vColor.rgb, inp.vColorMode\);\s+let a = texColor.a \* layer.opacity \* inp.vColor.a;/,
   /* wgsl */ `var rgb = mix(texColor.rgb, inp.vColor.rgb, inp.vColorMode);
@@ -170,7 +161,8 @@ export class SdfIconExtension extends LayerExtension {
     if (this.context.device.type === 'webgpu') {
       return {};
     }
-    return {modules: [sdfIconModule], inject: injection};
+    const haloScale = hasSymbolPerspective(this) ? SYMBOL_HALO_SCALE : 'vec2(1.0)';
+    return {modules: [sdfIconModule], inject: getInjection(haloScale)};
   }
 
   initializeState(this: Layer<SdfIconExtensionProps>) {

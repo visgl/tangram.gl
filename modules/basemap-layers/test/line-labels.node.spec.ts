@@ -11,7 +11,6 @@ import {
   getSplitSteps,
   getUprightAngle,
   mergeLines,
-  MIN_LABEL_GAP,
   splitLine
 } from '../src/line-placement';
 import {getTextLengthEms, MVTLabelLayer, rotatePixelOffset} from '../src/mvt-label-layer';
@@ -259,6 +258,27 @@ const ACROSS_TILE = {
 };
 
 describe('MVTLabelLayer line placement', () => {
+  test.each(['line', 'line-center'])('%s: labels the rings of polygons', placement => {
+    // Each square starts in the middle of an edge, so that its middle is on an edge too.
+    const getSquare = (min: number, max: number) => [
+      [(min + max) / 2, min],
+      [max, min],
+      [max, max],
+      [min, max],
+      [min, min],
+      [(min + max) / 2, min]
+    ];
+    const rings = [getSquare(0.1, 0.9), getSquare(0.3, 0.6)];
+    const getPlaces = (type: string, coordinates: unknown) =>
+      lineLayer({}, {'symbol-placement': placement})
+        .getLabelData([{geometry: {type, coordinates}, properties: {name: 'Lake'}}], false)
+        .map(({position, angle}) => ({position, angle}));
+    const places = getPlaces('MultiLineString', rings);
+    expect(places.length).toBeGreaterThan(1);
+    expect(getPlaces('Polygon', rings)).toEqual(places);
+    expect(getPlaces('MultiPolygon', [[rings[0]], [rings[1]]])).toEqual(places);
+  });
+
   test('rebuilds road anchors after an evicted font stack loads with different advances', async () => {
     let advance = 12;
     const glyphs = new GlyphStore({
@@ -990,19 +1010,11 @@ describe('MVTLabelLayer line label rendering', () => {
 });
 
 describe('line placement on hostile input', () => {
-  test('keeps a gap between labels when symbol-spacing is 1 and the label is tiny', () => {
-    const bent = [
-      [0, 0],
-      [500, 0],
-      [1000, 0]
-    ];
-    expect(getLineAnchors(bent, {...OPTIONS, spacing: 1, labelLength: 0})).toEqual([]);
-    const anchors = getLineAnchors(STRAIGHT, {...OPTIONS, spacing: 1, labelLength: 0.01});
-    const placed = distances(anchors, STRAIGHT);
-    expect(placed.length).toBeLessThanOrEqual(1000 / MIN_LABEL_GAP + 1);
-    expect(placed.slice(1).every((distance, i) => distance - placed[i] >= MIN_LABEL_GAP)).toBe(
-      true
-    );
+  test('stays within the budget when symbol-spacing is 1 and the label is tiny', () => {
+    const tiny = {...OPTIONS, spacing: 1, labelLength: 0.01};
+    // As in MapLibre, a label at each pixel, while the budget lasts.
+    expect(getLineAnchors(STRAIGHT, tiny).length).toBeGreaterThan(900);
+    expect(getLineAnchors(STRAIGHT, {...tiny, budget: {steps: 100}}).length).toBeLessThan(100);
   });
 
   test('gives labels with empty text no rows', () => {
@@ -1174,16 +1186,37 @@ describe('icons along lines', () => {
   });
 
   test('measures a symbol by the longer of its text and its icon', () => {
-    const shield = {'icon-image': 'shield', 'text-field': '{name}', 'text-size': 10};
-    const name = {...ACROSS_TILE, properties: {name: 'A'}};
-    // A 240 px icon widens the 250 px spacing to 302.5 px: one label fits in the tile, at 151 px.
-    expect(arrows(shield).getLabelData([name], false)).toHaveLength(1);
-    expect(
-      arrows({'text-field': '{name}', 'text-size': 10, 'icon-image': ''}).getLabelData(
-        [name],
+    const getCount = (layout: Record<string, unknown>) =>
+      arrows({'text-field': '{name}', 'text-size': 24, ...layout}).getLabelData(
+        [{...ACROSS_TILE, properties: {name: 'A'}}],
         false
-      )
-    ).toHaveLength(2);
+      ).length;
+    expect(getCount({'icon-image': ''})).toBe(2);
+    // A 240 px icon widens the 250 px spacing to 302.5 px: one label fits in the tile, at 151 px.
+    expect(getCount({'icon-image': 'shield'})).toBe(1);
+    // As in MapLibre, `text-size` scales this length, with 24 px as its base, and not `icon-size`.
+    expect(getCount({'icon-image': 'shield', 'text-size': 10})).toBe(2);
+    expect(getCount({'icon-image': 'shield', 'icon-size': 0.1})).toBe(1);
+    // An icon fitted to the text has the length of the text and the padding.
+    expect(getCount({'icon-image': 'shield', 'icon-text-fit': 'both'})).toBe(2);
+    expect(
+      getCount({
+        'icon-image': 'arrow',
+        'icon-text-fit': 'width',
+        'icon-text-fit-padding': [0, 110, 0, 110]
+      })
+    ).toBe(1);
+  });
+
+  test('places the icon of a symbol whose text has no size', () => {
+    const getPositions = (layout: Record<string, unknown>) =>
+      (arrows({'text-field': '{name}', 'text-size': 0, ...layout}) as any)
+        .getLabelData([ACROSS_TILE], false)
+        .map((row: any) => row.position[0] * 512);
+    const positions = [expect.closeTo(125, 6), expect.closeTo(375, 6)];
+    expect(getPositions({})).toEqual(positions);
+    expect(getPositions({'icon-text-fit': 'both'})).toEqual(positions);
+    expect(getPositions({'icon-image': ''})).toEqual([]);
   });
 
   test('changes the anchor key when the sprites load', () => {
@@ -1502,22 +1535,19 @@ describe('mergeLines', () => {
   function getMergedGeometry(features: any[]): number[][][][] {
     return lineLayer()
       .getMergedLines(features)
-      .flatMap((merged, index) => {
-        if (merged === null) {
-          return [];
-        }
-        const {type, coordinates} = (merged || features[index]).geometry;
-        return [type === 'MultiLineString' ? coordinates : [coordinates]];
-      });
+      .filter(lines => lines !== null);
   }
 
-  /** The same, from MapLibre GL JS's own `mergeLines`, given each feature's text and lines. */
+  /**
+   * The same, from MapLibre GL JS's own `mergeLines`, given each feature's text, and its lines or
+   * rings.
+   */
   function getMapLibreMergedGeometry(features: any[]): number[][][][] {
     const symbolFeatures = features.map(({geometry, properties}) => ({
       text: properties.name,
-      geometry: (geometry.type === 'MultiLineString'
-        ? geometry.coordinates
-        : [geometry.coordinates]
+      geometry: (geometry.type === 'LineString'
+        ? [geometry.coordinates]
+        : geometry.coordinates
       ).map((line: number[][]) => line.map(([x, y]) => ({x, y})))
     }));
     return mapLibreMergeLines(symbolFeatures as any).map(({geometry}) =>
@@ -1554,6 +1584,45 @@ describe('mergeLines', () => {
     const rows = lineLayer().getLabelData([single, multi], false) as any[];
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.every(row => row.position[1] === 0.5)).toBe(true);
+  });
+
+  test('joins the first ring of a polygon as a line', () => {
+    const hole = [
+      [0.55, 0.3],
+      [0.6, 0.35],
+      [0.6, 0.3],
+      [0.55, 0.3]
+    ];
+    const area = {
+      geometry: {
+        type: 'Polygon',
+        // Starts and ends where `single` ends.
+        coordinates: [
+          [
+            [0.3, 0.5],
+            [0.7, 0.5],
+            [0.7, 0.2],
+            [0.3, 0.5]
+          ],
+          hole
+        ]
+      },
+      properties: {name: 'Main'}
+    };
+    for (const features of [
+      [single, area],
+      [area, single]
+    ]) {
+      expect(getMergedGeometry(features)).toEqual(getMapLibreMergedGeometry(features));
+    }
+    expect(getMergedGeometry([area, single])).toHaveLength(1);
+
+    // The joined feature keeps its own geometry type, as in MapLibre.
+    const getRowCount = (textSize: unknown) =>
+      lineLayer({}, {'text-size': textSize}).getLabelData([area, single], false).length;
+    expect(getRowCount(10)).toBeGreaterThan(0);
+    expect(getRowCount(1000)).toBe(0);
+    expect(getRowCount(['match', ['geometry-type'], 'Polygon', 10, 1000])).toBe(getRowCount(10));
   });
 
   test('joins a MultiLineString whose first line is a single vertex', () => {

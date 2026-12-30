@@ -3,18 +3,20 @@
 // Copyright (c) vis.gl contributors
 
 /**
- * A `raster` layer over an `image` source is drawn as MapLibre GL JS draws it.
+ * A `raster` layer over an `image` or `video` source is drawn as MapLibre GL JS draws it.
  *
  * Each case draws an 8 by 8 image of four colored quadrants, with a light stripe in its top left
  * quadrant, at four corners that do not form a rectangle, over an opaque background, with both
  * renderers, and compares every pixel. MapLibre maps the image linearly in Web Mercator space over
  * each of the two triangles of the quad, split from its bottom left to its top right corner, so a
- * corner placed or ordered wrongly moves the quadrants. With `VITE_IMAGE_SOURCE_OUTPUT=1`, a
+ * corner placed or ordered wrongly moves the quadrants. The videos stay at their first picture. With
+ * `VITE_IMAGE_SOURCE_OUTPUT=1`, a
  * comparison image of each case and the measured differences are written to `__output__/`.
  */
 
-import {afterAll, describe, expect, test} from 'vitest';
+import {afterAll, afterEach, describe, expect, test, vi} from 'vitest';
 import {commands} from 'vitest/browser';
+import {stayPaused, VIDEO_URL} from '../video-source-tests';
 import {FIXTURE_ROOT} from './fixtures';
 import {renderBasemapLayer, renderMapLibre} from './renderers';
 import {VIEWPORT, type ReferenceScene} from './scenes';
@@ -40,7 +42,15 @@ type ImageSourceCase = {
   paint?: Record<string, unknown>;
   /** The source's corners. Default `SKEWED`. */
   coordinates?: number[][];
+  /** The source without its corners. Default `IMAGE`. */
+  source?: Record<string, unknown>;
 };
+
+const IMAGE = {
+  type: 'image',
+  url: `${location.origin}/${FIXTURE_ROOT}/image-source/quadrants.png`
+};
+const VIDEO = {type: 'video', urls: [VIDEO_URL]};
 
 const CASES: ImageSourceCase[] = [
   {id: 'skewed quad'},
@@ -61,6 +71,12 @@ const CASES: ImageSourceCase[] = [
     id: 'mirrored quad',
     coordinates: [SKEWED[1], SKEWED[0], SKEWED[3], SKEWED[2]],
     paint: {'raster-resampling': 'nearest'}
+  },
+  {id: 'video', source: VIDEO},
+  {
+    id: 'video, nearest resampling, opacity and color adjustments',
+    source: VIDEO,
+    paint: {'raster-resampling': 'nearest', 'raster-opacity': 0.6, 'raster-hue-rotate': 70}
   }
 ];
 
@@ -80,21 +96,37 @@ const P99_PIXEL_TOLERANCE = 4;
 /** The share of the view the image covers, at least: a render that skips it fails. */
 const MIN_COVERAGE = 0.15;
 
-function getImageSourceStyle({paint = {}, coordinates = SKEWED}: ImageSourceCase): any {
+function getImageSourceStyle({paint = {}, coordinates = SKEWED, source = IMAGE}: ImageSourceCase): any {
   return {
     version: 8,
-    sources: {
-      overlay: {
-        type: 'image',
-        url: `${location.origin}/${FIXTURE_ROOT}/image-source/quadrants.png`,
-        coordinates
-      }
-    },
+    sources: {overlay: {...source, coordinates}},
     layers: [
       {id: 'background', type: 'background', paint: {'background-color': `rgb(${BACKGROUND})`}},
       {id: 'overlay', type: 'raster', source: 'overlay', paint}
     ]
   };
+}
+
+/**
+ * Leaves the videos at their first picture. MapLibre reads the picture of a video in each frame, and is
+ * not idle, while the video plays. So each video seems to play until MapLibre has drawn that picture.
+ */
+function pauseVideos() {
+  const drawn = new WeakSet<HTMLMediaElement>();
+  const {prototype} = HTMLMediaElement;
+  const waitForMapFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  vi.spyOn(prototype, 'play').mockImplementation(function (this: HTMLMediaElement) {
+    (this as HTMLVideoElement).requestVideoFrameCallback(async () => {
+      while (this.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) await waitForMapFrame();
+      await waitForMapFrame();
+      await waitForMapFrame();
+      drawn.add(this);
+    });
+    return stayPaused();
+  });
+  vi.spyOn(prototype, 'paused', 'get').mockImplementation(function (this: HTMLMediaElement) {
+    return drawn.has(this);
+  });
 }
 
 /** The median and 99th percentile summed RGB differences, and the share of pixels drawn over. */
@@ -154,7 +186,12 @@ async function writeComparison(
 const measured: Record<string, unknown> = {};
 
 describe('image source', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   test.each(CASES)('$id', async imageCase => {
+    pauseVideos();
     const style = getImageSourceStyle(imageCase);
     const reference = await renderMapLibre(structuredClone(style), SCENE);
     const candidate = await renderBasemapLayer(structuredClone(style), SCENE);

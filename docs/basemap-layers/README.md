@@ -301,8 +301,10 @@ Approximations:
   (`never`, `always`, `cooperative`), `*-ignore-placement` and `*-optional` follow MapLibre's
   rules. Placement runs when the view or the labels change: at most every
   `labelPlacementInterval` ms (300) while the view moves, and again when the view stays the same
-  for 100 ms. Labels switch without MapLibre's fade, and text along lines is straight, so its
-  circles are too.
+  for 100 ms. Labels switch without MapLibre's fade.
+- On a pitched map and on a globe, labels and icons far from the camera are drawn smaller, and
+  those near it larger, by half of the perspective of the map, as in MapLibre. Their boxes and
+  circles change with them. A symbol very far from the camera is not placed.
 - `icon-text-fit` stretches icons over their labels, with the sprite's `stretchX`, `stretchY` and
   `content`. With `text-variable-anchor`, a fitted icon stays at the first anchor.
 
@@ -321,6 +323,10 @@ through it. `fill-extrusion-pattern` draws a sprite image on the roofs and the w
 Extrusions are depth-tested against each other. The other layers draw in style order, as in MapLibre:
 the buildings hide the layers before the `fill-extrusion` layer, and the layers after it draw over the
 buildings. On a `terrain`, the buildings hide these too. In a flat view, the roofs draw.
+
+`fill-extrusion-rounded-corner-distance` replaces the corners of the buildings by arcs, and the
+light goes smoothly around them, as in MapLibre. The arcs are only drawn: a picked building has the
+corners of its source.
 
 `line-dasharray` dashes lines with deck.gl's `PathStyleExtension`. Lengths are in line widths, as
 in MapLibre, and the pattern runs continuously along each line. Zoom-dependent patterns are

@@ -113,8 +113,9 @@ const patternGroupCache = new WeakMap<
 
 /**
  * Splits a patterned fill's features by the sprite their `fill-pattern` image is in. Features
- * whose image is in no loaded sprite draw nothing, as in MapLibre GL JS. `fill-pattern` is
- * evaluated at the integer zoom, as the style spec does for cross-faded properties.
+ * whose image is in no loaded sprite draw nothing, as in MapLibre GL JS. But a `fill-pattern` or a
+ * `fill-extrusion-pattern` that depends only on the zoom then draws the image of the zoom above.
+ * `fill-pattern` is evaluated at the integer zoom, as the style spec does for cross-faded properties.
  *
  * Returns no groups while the sprites load (`null`) or when the layer has no `fill-pattern`. A
  * pattern that does not depend on feature data keeps the tile's feature array, so deck.gl does not
@@ -141,9 +142,9 @@ export function getFillPatternGroups(
   const patternZoom = Math.floor(zoom);
   const imageNames = getSpriteImageNames(spriteAtlases);
   const isSdf = ({entry}: ResolvedSpriteIcon) => propertyName === 'fill-pattern' && entry.mask;
-  const resolveAt = (evaluationZoom: number, feature?: StyleFeature): ResolvedSpriteIcon | null => {
-    const value = property.evaluate(evaluationZoom, feature, imageNames);
-    const name = value === null || value === undefined ? '' : String(value);
+  const getNameAt = (evaluationZoom: number, feature?: StyleFeature): string =>
+    String(property.evaluate(evaluationZoom, feature, imageNames) ?? '');
+  const resolveName = (name: string): ResolvedSpriteIcon | null => {
     if (!name) {
       return null;
     }
@@ -153,27 +154,34 @@ export function getFillPatternGroups(
     }
     return icon;
   };
+  // MapLibre GL JS draws fills and extrusions with the images of their tile's atlas, which its
+  // worker fills without a zoom history: a pattern that depends only on the zoom adds the images of
+  // the tile's zoom and the zoom above. Where it finds one of the two images of the cross-fade, it
+  // draws this image in place of the other. A data-driven pattern adds the images of all three
+  // zooms, and `background-pattern` reads the map's atlas of every image.
+  // After a zoom in, MapLibre GL JS fades from the image of the zoom below, which is not in this
+  // atlas. So if the "to" image is missing, it draws nothing. Here, the image of the zoom above
+  // draws in its place in all views: the picture does not depend on the zooms before.
+  const usesImageAbove =
+    (propertyName === 'fill-pattern' || propertyName === 'fill-extrusion-pattern') &&
+    !property.isFeatureDependent;
   // The "to" image at the integer zoom, and the "from" images one zoom below and above it, as
   // MapLibre GL JS evaluates cross-faded properties.
   const resolve = (feature?: StyleFeature): ResolvedFadeIcons | null => {
-    const to = resolveAt(patternZoom, feature);
-    if (!to) {
-      return null;
-    }
+    const toName = getNameAt(patternZoom, feature);
+    const to = resolveName(toName);
     if (!property.isZoomDependent) {
-      return {to, zoomIn: to, zoomOut: to};
+      return to && {to, zoomIn: to, zoomOut: to};
     }
-    const zoomIn = getIconInSameAtlas(resolveAt(patternZoom - 1, feature), to);
-    const zoomOut = getIconInSameAtlas(resolveAt(patternZoom + 1, feature), to);
-    // MapLibre GL JS draws a fill with the images of its tile's atlas, which its worker fills
-    // without a zoom history: a `fill-pattern` that depends only on the zoom adds the images of
-    // the tile's zoom and the zoom above. Zooming in, it draws the "to" image in place of a "from"
-    // image that is neither. A data-driven pattern adds the images of all three zooms, and
-    // `background-pattern` reads the map's atlas of every image.
-    const fromBelowDrawn =
-      propertyName !== 'fill-pattern' ||
-      property.isFeatureDependent ||
-      zoomIn.name === zoomOut.name;
+    if (!to) {
+      // A name that no sprite has: the image of the zoom above. No name: nothing.
+      const above = toName && usesImageAbove ? resolveName(getNameAt(patternZoom + 1, feature)) : null;
+      return above && {to: above, zoomIn: above, zoomOut: above};
+    }
+    const zoomIn = getIconInSameAtlas(resolveName(getNameAt(patternZoom - 1, feature)), to);
+    const zoomOut = getIconInSameAtlas(resolveName(getNameAt(patternZoom + 1, feature)), to);
+    // Zooming in, the "from" image must be one that MapLibre GL JS finds in the tile's atlas.
+    const fromBelowDrawn = !usesImageAbove || zoomIn.name === zoomOut.name;
     return {to, zoomIn: fromBelowDrawn ? zoomIn : to, zoomOut};
   };
 

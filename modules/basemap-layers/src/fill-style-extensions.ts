@@ -27,8 +27,9 @@ import {
 import {createOutlineCoordinatesPlugin} from './fill-outline-layer';
 import {getGlobePatternUniforms, globePatternCoordinatesPlugin} from './globe-pattern-coordinates';
 import {getPatternUnitScale, getStyleZoom} from './projected-viewport';
-import {SDF_ICON_EDGE} from './sdf-icon-extension';
+import {SDF_ICON_EDGE} from './sdf-image';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
+import {VERTEX_STAGE} from './shader-stages';
 
 /** Whether a layer's device runs the GLSL injections of these extensions. */
 function isGLSLDevice(layer: Layer): boolean {
@@ -55,7 +56,7 @@ const MAX_NORTH = 7;
  * has the same formula. Only the clip-space position moves: a pattern is placed by the vertex's own
  * position, so it moves with the fill, as in MapLibre GL JS.
  */
-const fillTranslateModule = createShaderInjectionPlugin({
+export const fillTranslateModule = createShaderInjectionPlugin({
   name: 'fillTranslate',
   dependencies: [project],
   defines: FILL_TRANSLATE_DEFINES,
@@ -103,6 +104,7 @@ vec3 fillTranslate_turn(vec3 offset, vec3 start, vec3 end) {
 /** The WGSL uniform and common-space offset shared by fill and circle translation. */
 export const fillTranslateModuleWGSL: ShaderModule = {
   name: 'fillTranslate',
+  bindingLayout: [{name: 'fillTranslate', group: 0, visibility: VERTEX_STAGE}],
   dependencies: [project],
   defines: FILL_TRANSLATE_DEFINES,
   source: /* wgsl */ `\
@@ -252,10 +254,7 @@ export class FillTranslateExtension extends LayerExtension {
   }
 }
 
-/**
- * Tells `GlobeHorizonExtension` and `withGlobeHorizonWGSL` to test the moved anchor of a symbol, and
- * `GlobeLineAngleExtension` to turn a symbol by the direction there.
- */
+/** Tells `GlobeHorizonExtension` and `withGlobeHorizonWGSL` to test the moved anchor of a symbol. */
 const SYMBOL_TRANSLATE_DEFINES = {SYMBOL_TRANSLATE: true};
 
 /**
@@ -344,6 +343,11 @@ export class SymbolTranslateExtension extends FillTranslateExtension {
       symbolTranslateGlobe: {billboard: this.props.billboard === false ? 0 : 1}
     });
   }
+}
+
+/** Whether `text-translate` or `icon-translate` moves the symbols that a layer draws. */
+export function hasSymbolTranslate(layer: Layer): boolean {
+  return layer.props.extensions.some(extension => extension instanceof SymbolTranslateExtension);
 }
 
 /**

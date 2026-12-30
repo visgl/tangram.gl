@@ -4,7 +4,12 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {describe, expect, test} from 'vitest';
-import {getOutlineWidth, MAX_HALO_SUBLAYERS, MVTLabelLayer} from '../src/mvt-label-layer.ts';
+import {
+  createHaloTable,
+  destroyHaloTable,
+  LabelHaloExtension
+} from '../src/label-halo-extension.ts';
+import {getOutlineWidth, MVTLabelLayer} from '../src/mvt-label-layer.ts';
 
 const feature = {
   type: 'Feature',
@@ -40,20 +45,28 @@ function renderTextLayers(layer: any, dataChanged = true): any[] {
 }
 
 /**
- * The text sublayers that draw halos: with several halos, every one but the invisible `text`
- * sublayer, which only places the labels.
+ * The halos that a text sublayer draws, one for each of `rows`: the color with an alpha of 0 to 1,
+ * and the width in pixels around text of 16 pixels. Null for a label without a halo.
  */
-function haloTextLayers(texts: any[]): any[] {
-  return texts.length > 1 ? texts.filter(text => text.id !== 'labels-text') : texts;
+function getDrawnHalos(text: any, rows: unknown[]): ({color: number[]; width: number} | null)[] {
+  const {data, labelHalos} = text.props;
+  return rows.map(row => {
+    const start = data.indexOf(row) * 8;
+    const [red, green, blue, alpha, width] = labelHalos.subarray(start, start + 5);
+    const color = [red, green, blue].map(value => Math.round(value * 255));
+    // The distance field spans 24 of the 64 pixels of a glyph.
+    return alpha ? {color: [...color, alpha], width: (width * 24 * 16) / 64} : null;
+  });
 }
 
-/** The label a text sublayer draws for each of `rows`, read at the row's index in its data. */
-function drawnText(text: any, rows: unknown[]): unknown[] {
-  const data: unknown[] = text.props.data;
-  return rows.map(row => {
-    const index = data.indexOf(row);
-    return text.props.getText(row, {index, data, target: []});
-  });
+/** The label that a text sublayer draws for each of `rows`. */
+function getDrawnTexts(text: any, rows: unknown[]): unknown[] {
+  const {data, getText} = text.props;
+  return rows.map(row => getText(row, {index: data.indexOf(row), data, target: []}));
+}
+
+function hasHaloTable(text: any): boolean {
+  return text.props.extensions.some((extension: unknown) => extension instanceof LabelHaloExtension);
 }
 
 describe('label halo opacity', () => {
@@ -82,10 +95,10 @@ describe('label halo opacity', () => {
 describe('label halo width', () => {
   test('converts text-halo-width pixels to a TextLayer outline width', () => {
     // A 1 px halo on 16 px text is 4 pixels of the 64 px atlas glyph, drawn at 0.75 per unit.
-    expect(getOutlineWidth(1, 16)).toBeCloseTo(5.33, 2);
+    expect(getOutlineWidth(1, 16)).toBeCloseTo(16 / 3, 9);
     // The same halo on text twice the size is half as wide relative to the glyph.
-    expect(getOutlineWidth(1, 32)).toBeCloseTo(2.67, 2);
-    expect(getOutlineWidth(2, 16)).toBeCloseTo(10.67, 2);
+    expect(getOutlineWidth(1, 32)).toBeCloseTo(8 / 3, 9);
+    expect(getOutlineWidth(2, 16)).toBeCloseTo(32 / 3, 9);
   });
 
   test('caps the halo at a quarter of the text size, as MapLibre does', () => {
@@ -108,66 +121,44 @@ describe('label halo wiring', () => {
     expect(texts[0].props.outlineColor).toEqual([255, 255, 255, 255]);
     // The background box is only for the collision pass, never a visible halo.
     expect(texts[0].props.getBackgroundColor).toEqual([0, 0, 0, 0]);
+    expect(hasHaloTable(texts[0])).toBe(false);
   });
 
   test('without a halo the text has no outline', () => {
     const texts = renderTextLayers(haloLayer({'text-halo-color': '#ffffff'}, 7.6, [feature]));
     expect(texts).toHaveLength(1);
     expect(texts[0].props.outlineWidth).toBe(0);
+    expect(hasHaloTable(texts[0])).toBe(false);
   });
 
-  test('each distinct halo draws its own rows, keeping row indices', () => {
-    const features = [1, 2, 0, 2].map(halo => ({
+  test('one text sublayer draws labels with different halos, each with its own', () => {
+    const features = [1, 2, 0, 2.3].map((halo, index) => ({
       ...feature,
-      properties: {...feature.properties, halo}
+      properties: {...feature.properties, halo, green: index}
     }));
     const layer = haloLayer(
-      {'text-halo-color': '#ffffff', 'text-halo-width': ['get', 'halo']},
+      {'text-halo-color': ['rgb', 255, ['get', 'green'], 0], 'text-halo-width': ['get', 'halo']},
       7.6,
       features
     );
     const texts = renderTextLayers(layer);
     const rows = layer.state.labelData;
-    const halos = haloTextLayers(texts);
-    expect(halos.map(text => text.props.outlineWidth)).toEqual([
-      getOutlineWidth(1, 16),
-      getOutlineWidth(2, 16),
-      0
+    expect(texts.map(text => text.id)).toEqual(['labels-text']);
+    const [text] = texts;
+    expect(hasHaloTable(text)).toBe(true);
+    // The layer draws a pass of halos. The table has their widths.
+    expect(text.props.outlineWidth).toBeGreaterThan(0);
+    expect(text.props.data).toEqual([...rows].reverse());
+    expect(getDrawnTexts(text, rows)).toEqual(['Label', 'Label', 'Label', 'Label']);
+    expect(getDrawnHalos(text, rows)).toEqual([
+      {color: [255, 0, 0, 1], width: expect.closeTo(1, 5)},
+      {color: [255, 1, 0, 1], width: expect.closeTo(2, 5)},
+      null,
+      {color: [255, 3, 0, 1], width: expect.closeTo(2.3, 5)}
     ]);
-    // Every sublayer gets all rows, so the collision filter sees the same row indices.
-    expect(texts.every(text => text.props.data === texts[0].props.data)).toBe(true);
-    expect(texts[0].props.data).toEqual([...rows].reverse());
-    expect(halos.map(text => drawnText(text, rows))).toEqual([
-      ['Label', undefined, undefined, undefined],
-      [undefined, 'Label', undefined, 'Label'],
-      [undefined, undefined, 'Label', undefined]
-    ]);
-  });
-
-  test("with several halos, one invisible sublayer holds every label's picking box", () => {
-    const features = [1, 2].map(halo => ({
-      ...feature,
-      properties: {...feature.properties, halo}
-    }));
-    const layer = haloLayer(
-      {'text-halo-color': '#ffffff', 'text-halo-width': ['get', 'halo']},
-      7.6,
-      features
-    );
-    const texts = renderTextLayers(layer);
-    const rows = layer.state.labelData;
-    const [placement, ...halos] = texts;
-    expect(placement.id).toBe('labels-text');
-    expect(drawnText(placement, rows)).toEqual(['Label', 'Label']);
-    expect(placement.props.getColor).toEqual([0, 0, 0, 0]);
-    expect(placement.props.outlineWidth).toBe(0);
-    expect(placement.props.background).toBe(true);
-    // Every sublayer draws by the same placement slots; only the invisible one has a background.
-    expect(halos).toHaveLength(2);
-    for (const text of halos) {
-      expect(text.props.getPlacementSlot).toBe(placement.props.getPlacementSlot);
-      expect(text.props.background).toBe(false);
-    }
+    // It also has the boxes that pick the labels.
+    expect(text.props.background).toBe(true);
+    expect(text.props.getColor).toBeTypeOf('function');
   });
 
   test('a zoom-dependent halo is re-evaluated at a new zoom step', () => {
@@ -182,91 +173,148 @@ describe('label halo wiring', () => {
     expect(zoomed.state.labelData).toBe(rows);
   });
 
-  test('a tile where every label has its own halo draws a bounded number of sublayers', () => {
-    // 1,000 labels with unique halo colors, except the last 20, which share the most common one.
+  test('one text sublayer draws a tile where every label has its own halo', () => {
     const features = Array.from({length: 1000}, (_, index) => ({
       ...feature,
-      properties: {
-        ...feature.properties,
-        red: index % 256,
-        green: index >> 8,
-        blue: index < 980 ? 255 : 0
-      }
+      properties: {...feature.properties, red: index % 256, green: index >> 8}
     }));
     const layer = haloLayer(
-      {
-        'text-halo-color': [
-          'case',
-          ['==', ['get', 'blue'], 0],
-          'black',
-          ['rgb', ['get', 'red'], ['get', 'green'], ['get', 'blue']]
-        ],
-        'text-halo-width': 1
-      },
+      {'text-halo-color': ['rgb', ['get', 'red'], ['get', 'green'], 9], 'text-halo-width': 1},
       7.6,
       features
     );
-    const texts = haloTextLayers(renderTextLayers(layer));
+    const texts = renderTextLayers(layer);
     const rows = layer.state.labelData;
-    expect(texts).toHaveLength(MAX_HALO_SUBLAYERS);
-    // Every label is still drawn, by exactly one sublayer.
-    const drawn = texts.map(text => drawnText(text, rows));
-    for (let index = 0; index < rows.length; index++) {
-      expect(drawn.filter(labels => labels[index] === 'Label')).toHaveLength(1);
-    }
-    // A label whose halo did not get a sublayer is drawn with the most common halo.
-    const common = texts.findIndex(text => text.props.outlineColor.join() === '0,0,0,255');
-    expect(common).toBeGreaterThanOrEqual(0);
-    expect(drawn[common][999]).toBe('Label');
-    expect(drawn[common][500]).toBe('Label');
-    // The other sublayers keep the halos of the first labels. The common halo's sublayer comes
-    // last, and draws its first label at row 7, the first one whose halo was not kept.
-    expect(common).toBe(MAX_HALO_SUBLAYERS - 1);
-    expect(drawn.map(labels => labels.indexOf('Label'))).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    expect(texts).toHaveLength(1);
+    expect(getDrawnHalos(texts[0], rows).map(halo => halo!.color)).toEqual(
+      features.map(({properties: {red, green}}) => [red, green, 9, 1])
+    );
   });
 
-  test('past the cap, a label without a halo never gets one', () => {
-    // More halos than the cap, each with two labels, then one hidden label: the rarest group.
-    const features = [
-      ...Array.from({length: (MAX_HALO_SUBLAYERS + 1) * 2}, (_, index) => ({
-        ...feature,
-        properties: {...feature.properties, red: index >> 1, opacity: 1}
-      })),
-      {...feature, properties: {...feature.properties, red: 0, opacity: 0}}
-    ];
+  test('a hidden label among labels with halos has none', () => {
+    const features = [1, 0, 0.5].map(opacity => ({
+      ...feature,
+      properties: {...feature.properties, opacity}
+    }));
     const layer = haloLayer(
-      {
-        'text-halo-color': ['rgb', ['get', 'red'], 0, 0],
-        'text-halo-width': 2,
-        'text-opacity': ['get', 'opacity']
-      },
+      {...WHITE_HALO, 'text-opacity': ['get', 'opacity']},
       7.6,
       features
     );
-    const texts = haloTextLayers(renderTextLayers(layer));
-    const rows = layer.state.labelData;
-    // Labels without a halo are drawn apart from the capped halos.
-    expect(texts).toHaveLength(MAX_HALO_SUBLAYERS + 1);
-    const hidden = rows.length - 1;
-    const drawers = texts.filter(text => drawnText(text, rows)[hidden] === 'Label');
-    expect(drawers).toHaveLength(1);
-    expect(drawers[0].props.outlineWidth).toBe(0);
+    const [text] = renderTextLayers(layer);
+    expect(getDrawnHalos(text, layer.state.labelData)).toEqual([
+      {color: [255, 255, 255, 1], width: expect.closeTo(1, 5)},
+      null,
+      {color: [255, 255, 255, expect.closeTo(0.5, 2)], width: expect.closeTo(1, 5)}
+    ]);
   });
 
-  test('halo widths are rounded to quarter pixels, so close widths share a sublayer', () => {
-    const features = [1, 1.05, 1.1, 0.05].map(halo => ({
+  test('fills the table again when the text gets another font atlas', () => {
+    const features = [1, 2].map(halo => ({
       ...feature,
       properties: {...feature.properties, halo}
     }));
-    const layer = haloLayer(
-      {'text-halo-color': '#ffffff', 'text-halo-width': ['get', 'halo']},
-      7.6,
-      features
-    );
-    expect(haloTextLayers(renderTextLayers(layer)).map(text => text.props.outlineWidth)).toEqual([
-      getOutlineWidth(1, 16),
-      // A positive width keeps at least a quarter pixel.
-      getOutlineWidth(0.25, 16)
+    const paint = {'text-halo-color': '#ffffff', 'text-halo-width': ['get', 'halo']};
+    const layer = haloLayer(paint, 8, features);
+    const [text] = renderTextLayers(layer);
+    const next = haloLayer(paint, 8, features);
+    next.state = layer.state;
+    const settings = next.getFontSettings();
+    // The distance field spans half as many pixels.
+    next.getFontSettings = () => ({...settings, radius: settings.radius / 2});
+    const [nextText] = renderTextLayers(next, false);
+    const getWidths = ({props}: any) => [props.labelHalos[4], props.labelHalos[12]];
+    expect(getWidths(nextText)).toEqual(getWidths(text).map(width => expect.closeTo(2 * width, 5)));
+  });
+
+  test('adds and removes the table when the halos of a layer change', () => {
+    const features = [1, 2].map(halo => ({
+      ...feature,
+      properties: {...feature.properties, halo}
+    }));
+    const paint = {
+      'text-halo-color': '#ffffff',
+      'text-halo-width': ['step', ['zoom'], 1, 10, ['get', 'halo']]
+    };
+    const layer = haloLayer(paint, 8, features);
+    expect(hasHaloTable(renderTextLayers(layer)[0])).toBe(false);
+    const zoomed = haloLayer(paint, 11, features);
+    zoomed.state = layer.state;
+    const [text] = renderTextLayers(zoomed, false);
+    expect(hasHaloTable(text)).toBe(true);
+    const widths = getDrawnHalos(text, zoomed.state.labelData).map(halo => halo!.width);
+    expect(widths).toEqual([expect.closeTo(1, 5), expect.closeTo(2, 5)]);
+    const back = haloLayer(paint, 8, features);
+    back.state = zoomed.state;
+    const [last] = renderTextLayers(back, false);
+    expect(hasHaloTable(last)).toBe(false);
+    expect(last.props.outlineWidth).toEqual(getOutlineWidth(1, 16));
+  });
+});
+
+describe('LabelHaloExtension', () => {
+  /** Draws a character layer with halos, and returns the tables that it writes and binds. */
+  function drawHalos(tables: (Float32Array | null)[], type = 'webgl') {
+    const log: string[] = [];
+    let created = 0;
+    const makeTable = (kind: string) => (props: any) => {
+      const id = `${kind} ${++created}`;
+      log.push(`create ${id} ${props.byteLength ?? `${props.width}x${props.height}`}`);
+      const write = (values: Float32Array) => log.push(`write ${id} ${values.length}`);
+      return {
+        id,
+        destroy: () => log.push(`destroy ${id}`),
+        ...(kind === 'texture' ? {writeData: write} : {write})
+      };
+    };
+    const layer: any = {
+      context: {
+        device: {type, createTexture: makeTable('texture'), createBuffer: makeTable('buffer')}
+      },
+      state: {},
+      setShaderModuleProps: ({labelHaloTable}: any) =>
+        log.push(`bind ${labelHaloTable.labelHaloTable.id}`)
+    };
+    const extension = new LabelHaloExtension();
+    for (const labelHalos of tables) {
+      layer.props = {sdfRadius: 24, labelHalos, extensions: [extension]};
+      extension.draw.call(layer, null, extension);
+    }
+    return {log, layer};
+  }
+  const halo = {color: [255, 0, 0, 255], width: 0.25, blur: 0.5};
+
+  test('writes a table once, and makes a new one when its size changes', () => {
+    const small = createHaloTable([halo, null]);
+    const large = createHaloTable(Array.from({length: 600}, () => halo));
+    const {log, layer} = drawHalos([small, small, small.slice(), large]);
+    expect(log).toEqual([
+      'create texture 1 1024x1',
+      'write texture 1 4096',
+      'bind texture 1',
+      'bind texture 1',
+      'write texture 1 4096',
+      'bind texture 1',
+      'destroy texture 1',
+      'create texture 2 1024x2',
+      'write texture 2 8192',
+      'bind texture 2'
     ]);
+    destroyHaloTable(layer);
+    destroyHaloTable(layer);
+    expect(log.slice(10)).toEqual(['destroy texture 2']);
+  });
+
+  test('uses a storage buffer on WebGPU', () => {
+    const {log} = drawHalos([createHaloTable([halo])], 'webgpu');
+    expect(log[0]).toBe('create buffer 1 16384');
+  });
+
+  test('adds its shader code to the glyphs only', () => {
+    const extension = new LabelHaloExtension();
+    const getShaders = (props: object) =>
+      extension.getShaders.call({props, context: {device: {type: 'webgl'}}} as any, extension);
+    expect(getShaders({sdfRadius: 24}).plugins).toHaveLength(1);
+    expect(getShaders({})).toBeNull();
   });
 });

@@ -5,7 +5,6 @@
 import {DirectionalLight, getShaderAssembler, LightingEffect} from '@deck.gl/core';
 import type {EffectContext, LayerExtension} from '@deck.gl/core';
 import {
-  ClipExtension,
   DataFilterExtension,
   MaskExtension,
   _TerrainExtension as TerrainExtension
@@ -17,6 +16,7 @@ import {expect, test} from 'vitest';
 import {FillOutlineLayer} from '../src/fill-outline-layer';
 import {FillPatternExtension, FillTranslateExtension} from '../src/fill-style-extensions';
 import {GlobeTileClipExtension} from '../src/globe-tile-clip-extension';
+import {TileClipExtension} from '../src/tile-clip-extension';
 
 /** WebGPU guarantees 16 inter-stage locations, `maxInterStageShaderVariables`: 0 to 15. */
 const MAX_INTER_STAGE_LOCATIONS = 16;
@@ -86,7 +86,7 @@ const DEFAULT_PLUGINS = [
 ];
 
 test.each([
-  ['clip', new ClipExtension()],
+  ['clip', new TileClipExtension()],
   ['globe clip', new GlobeTileClipExtension()]
 ])(
   'the outline of a fill draws its pattern within the limit, with a %s, a terrain, shadows, a mask and a filter',

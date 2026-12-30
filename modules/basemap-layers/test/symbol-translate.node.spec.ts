@@ -234,7 +234,7 @@ describe('text-translate and icon-translate', () => {
         const layer = symbolLayer(paint, zoom, viewport as any);
         const out: PlacementSymbol[] = [];
         layer.getPlacementSymbols(viewport, 0, out);
-        return [out[0].textOccluded, out[0].iconOccluded];
+        return [out[0].text, out[0].icon].map(shape => Boolean(shape!.occluded));
       };
       expect(getOccluded(70, {})).toEqual([false, false]);
       expect(getOccluded(95, {})).toEqual([true, true]);

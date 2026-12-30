@@ -29,6 +29,9 @@ import {REFERENCE_STYLES, type ReferenceStyleId} from './scenes';
  * terrarium encoding); in the United States its elevations come from USGS 3DEP and SRTM, both
  * public domain. They were rounded down to whole meters (blue channel zeroed) to halve their size,
  * and are committed as such: recording them again would replace them with the unrounded tiles.
+ *
+ * `image-source/` is made for these tests. `quadrants.webm` is a video of two pictures with the
+ * colors of `quadrants.png`, encoded as VP8 with the `VideoEncoder` of Chromium.
  */
 export const FIXTURE_ROOT = 'modules/basemap-layers/test/reference-render/fixtures';
 

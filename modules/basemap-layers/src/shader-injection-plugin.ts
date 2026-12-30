@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import type {Layer} from '@deck.gl/core';
 import type {ShaderInjection, ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
 
 /** Separates a GLSL extension's ordered hook contributions from its uniform module. */
@@ -22,4 +23,10 @@ export function createShaderInjectionPlugin(
       };
     })
   };
+}
+
+/** The name of the input of the WGSL vertex shader of an icon, glyph or text background layer. */
+export function getVertexInputName(layer: Layer): string {
+  const attributes = (layer.getAttributeManager() as any)?.attributes;
+  return attributes?.instancePixelOffsets ? 'attributes' : 'inp';
 }

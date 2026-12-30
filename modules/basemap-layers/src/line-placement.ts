@@ -64,13 +64,6 @@ export type LineAnchorBudget = {steps: number};
 export const DEFAULT_LINE_ANCHOR_STEPS = 1e5;
 
 /**
- * The least distance, in pixels, between two labels of a line beyond the label's own length. It
- * only matters for a `symbol-spacing` far below any label's length: with a spacing of 1, a short
- * or empty label would otherwise be placed at every pixel of the line.
- */
-export const MIN_LABEL_GAP = 16;
-
-/**
  * MapLibre's first label on a line that starts in this tile is placed `2 * glyphSize` pixels past
  * the label's half length, where the glyph size is the 24 px of its SDF glyphs, scaled to the text
  * size.
@@ -232,8 +225,7 @@ export function getLineAnchors(line: number[][], options: LineAnchorOptions): Li
     !Array.isArray(line) ||
     line.length < 2 ||
     !line.every(isFinitePoint) ||
-    ![options.spacing, options.maxAngle, labelLength, textSize].every(Number.isFinite) ||
-    !(labelLength > 0)
+    ![options.spacing, options.maxAngle, labelLength, textSize].every(Number.isFinite)
   ) {
     return [];
   }
@@ -265,13 +257,11 @@ export function getLineAnchors(line: number[][], options: LineAnchorOptions): Li
     return [];
   }
 
-  // A spacing shorter than the label is widened, as in MapLibre, and never leaves less than
-  // `MIN_LABEL_GAP` between labels.
+  // As in MapLibre, at least a quarter of the spacing stays free between two labels.
   let spacing = Math.max(1, options.spacing);
   if (spacing - labelLength < spacing / 4) {
     spacing = labelLength + spacing / 4;
   }
-  spacing = Math.max(spacing, labelLength + MIN_LABEL_GAP);
   const {overscaling = 1} = options;
   const offset = options.isContinued
     ? ((spacing / 2) * overscaling) % spacing

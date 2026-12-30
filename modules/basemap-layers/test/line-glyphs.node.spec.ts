@@ -206,6 +206,22 @@ describe('getPathCircles, as MapLibre GL JS lays collision circles along a path'
       }
     }
   });
+
+  test('gives circles only to the parts of a path inside a box', () => {
+    const box = [0, 0, 100, 100];
+    const inside = [10, 10, 50, 20, 90, 90];
+    expect(getPathCircles(inside, 5, box)).toEqual(getPathCircles(inside, 5));
+    // This path leaves the box on the right, and comes back.
+    const path = [50, 20, 150, 20, 150, 60, 50, 60];
+    expect(getPathCircles(path, 5, box)).toEqual([
+      ...getPathCircles([50, 20, 100, 20], 5),
+      ...getPathCircles([100, 60, 50, 60], 5)
+    ]);
+    expect(getPathCircles([110, 20, 150, 20], 5, box)).toEqual([]);
+    expect(getPathCircles([-1e12, 50, 1e12, 50], 5, box)).toEqual(
+      getPathCircles([0, 50, 100, 50], 5)
+    );
+  });
 });
 
 test('getPathCircles gives a label without height one circle, at the middle of its path', () => {
@@ -341,7 +357,7 @@ describe('MVTLabelLayer glyphs along lines', () => {
       labels.state = {...labels.state, labelData: [{...nearStart}]};
       labels.context = {viewport, device: {type: 'webgl'}} as any;
       (labels as any).internalState = {subLayers: []};
-      (labels as any).project = () => [200, 100];
+      (labels as any).projectPosition = () => viewport.projectPosition([0, 0]);
       const out: PlacementSymbol[] = [];
       const rules = labels.getPlacementSymbols(viewport, 0, out)!;
       const padded = 2 * PLACEMENT_VIEWPORT_PADDING;
@@ -508,6 +524,7 @@ describe('MVTLabelLayer glyphs along lines', () => {
       const layer = lineLayer(layout);
       const [row] = rowsOf(layer, EAST);
       layer.context = {...layer.context, viewport};
+      layer.projectPosition = position => viewport.projectPosition(position as number[]);
       return layer.getLineGlyphProps().getLineGlyphs?.(row, viewport);
     };
     const expected = glyphs({});

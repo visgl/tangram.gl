@@ -14,6 +14,7 @@ import {BasemapLoadError} from '../src/index.ts';
 
 const TILES_URL = 'https://tiles.example.com';
 const GLYPHS = `${TILES_URL}/fonts/{fontstack}/{range}.pbf`;
+const VIDEO_URL = `${TILES_URL}/a.mp4`;
 
 /** A fetch that answers `body` for the URLs in `documents` and `status` for anything else. */
 function fakeFetch(documents: Record<string, unknown> = {}, status = 404) {
@@ -159,7 +160,7 @@ describe('BasemapLayer onError', () => {
   });
 
   // Sublayers load these sources, so the tests need all layers of the basemap.
-  describe('image sources', () => {
+  describe('image and video sources', () => {
     let manager: LayerManager;
     afterEach(() => manager.finalize());
 
@@ -198,7 +199,9 @@ describe('BasemapLayer onError', () => {
 
     test.each([
       ['image', 'only the layer onError, which returns true', IMAGE, {url: IMAGE.url, status: 500}, true, 0],
-      ['image', 'the layer onError and the deck onError', IMAGE, {url: IMAGE.url, status: 500}, undefined, 1]
+      ['image', 'the layer onError and the deck onError', IMAGE, {url: IMAGE.url, status: 500}, undefined, 1],
+      // A video needs a `document`, which Node and workers do not have.
+      ['video', 'the layer onError and the deck onError', {type: 'video', urls: [VIDEO_URL]}, {url: VIDEO_URL}, undefined, 1]
     ])('a failed %s calls %s, once, and the map is loaded', async (kind, _, source, details, isHandled, deckCallCount) => {
       const deckOnError = createManager();
       const onError = vi.fn(() => isHandled);
@@ -266,7 +269,7 @@ describe('BasemapLayer onError', () => {
     test('an image that failed does not load again with another filter', async () => {
       const paint = {'raster-resampling': 'nearest'};
       const layer = await editFailedImage({}, {paint}, fetch => {
-        const image = manager.getLayers().find(({id}) => id.endsWith('overlay-layer'));
+        const image = manager.getLayers().find(({id}) => id.endsWith('"overlay-layer"'));
         expect(image?.props).toMatchObject({textureParameters: {magFilter: 'nearest'}});
         expect(fetch).toHaveBeenCalledTimes(1);
       });
@@ -280,7 +283,7 @@ describe('BasemapLayer onError', () => {
       const onError = vi.fn();
       const fetch = vi.fn(() => new Promise<Response>(() => {}));
       await drawSource(IMAGE, {onError, loadOptions: {fetch}}, () => expect(fetch).toHaveBeenCalled());
-      const bitmap = manager.getLayers().find(({id}) => id.endsWith('overlay-layer-image'))!;
+      const bitmap = manager.getLayers().find(({id}) => id.endsWith('"overlay-layer"-image'))!;
       bitmap.raiseError(new Error('context lost'), 'drawing');
       expect(onError).not.toHaveBeenCalled();
       expect(deckOnError.mock.calls).toMatchObject([[{message: 'drawing: context lost'}, bitmap]]);

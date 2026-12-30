@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {SDF_ICON_WGSL_PATCHES, SdfIconExtension} from './sdf-icon-extension';
+import {getSdfIconWGSLPatches, SdfIconExtension} from './sdf-icon-extension';
 import {LayerExtension, project} from '@deck.gl/core';
 import {IconLayer, _TextBackgroundLayer as TextBackgroundLayer} from '@deck.gl/layers';
 import type {Layer} from '@deck.gl/core';
@@ -130,7 +130,7 @@ export class LabelIconLayer<DataT = unknown, ExtraProps extends {} = {}> extends
     }
     let source = withGlobeHorizonWGSL(shaders.source);
     if (this.props.extensions.some(extension => extension instanceof SdfIconExtension)) {
-      source = patchIconShader(source, SDF_ICON_WGSL_PATCHES);
+      source = patchIconShader(source, getSdfIconWGSLPatches(this));
     }
     return {...shaders, source};
   }
