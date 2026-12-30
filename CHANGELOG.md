@@ -407,6 +407,8 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the extrusions of `BasemapLayer` on a globe at the edges of tiles as in
   MapLibre GL JS. Before, a building in the buffer of another tile drew two times,
   and a large polygon had walls where the buffer of a tile ends.
+- Keep the holes of polygons open on a globe in a `BasemapLayer`. Before, the fill
+  of a polygon could cover a part of a hole, or all of it, where a tile cuts it.
 - Do not draw a fill of `BasemapLayer` with a `fill-opacity` of 0 and a color
   from the data. It was invisible, but it used time on the GPU. A pick finds its
   features as before, as `queryRenderedFeatures` of MapLibre GL JS does.

@@ -493,5 +493,28 @@ export function defineGlobeTileClipTests(options: BackendPaintTestOptions): void
       const isGround = (x: number, y: number) => x === column && y > far && y < near;
       expect(countPixels(image, (color, x, y) => isGround(x, y) && !isWhite(color))).toBe(0);
     });
+
+    test('a hole of a fill stays open where the tiles cut it', async () => {
+      // Tiles of zoom level 3 meet at longitude 45. The buffers end at longitudes 43.6 and 46.4, in the hole.
+      const hole = [[40, 7], [40, 14], [50, 14], [50, 7], [40, 7]];
+      const polygon = box(36, 4, 54, 17);
+      polygon.geometry.coordinates.push(hole);
+      const camera = {longitude: 45, latitude: 10.5, zoom: 3};
+      const image = await draw('globe', FILL, polygon, {camera, source: {buffer: 16}});
+      const viewport = new GlobeViewport({width: SIZE, height: SIZE, resolution: 10, ...camera});
+      const getColor = (position: number[]) => {
+        const [x, y] = viewport.project(position).map(Math.floor);
+        return pixel(image, x, y);
+      };
+      for (let longitude = 40.5; longitude < 50; longitude += 0.5) {
+        for (let latitude = 7.5; latitude < 14; latitude += 0.5) {
+          const color = getColor([longitude, latitude]);
+          expect(isWhite(color), `${longitude}, ${latitude} is in the hole`).toBe(true);
+        }
+        // The fill is around the hole.
+        expect(isTranslucentRed(getColor([longitude, 5.5]))).toBe(true);
+        expect(isTranslucentRed(getColor([longitude, 15.5]))).toBe(true);
+      }
+    });
   });
 }

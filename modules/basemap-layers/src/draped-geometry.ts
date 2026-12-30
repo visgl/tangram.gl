@@ -10,6 +10,7 @@ import type {ShaderPlugin} from '@luma.gl/shaders';
 import {getInputNames, recordOwnAttributes, updateExtensionState} from './extension-state';
 import {hideCutRoofs, hideCutWalls, type TileBox} from './extrusion-tile-edges';
 import type {GlobeTileClipExtensionProps} from './globe-tile-clip-extension';
+import {correctGlobeTriangles} from './globe-triangulation';
 import {packInterStageVariables} from './pack-inter-stage-variables';
 import {FRAGMENT_STAGE} from './shader-stages';
 import {getLayerViewport, isDrapedLayer, keepLayerViewport} from './terrain-cover';
@@ -261,6 +262,8 @@ export class DrapedPolygonLayer extends SolidPolygonLayer {
 
   initializeState() {
     super.initializeState();
+    // The tesselator has no public function for the triangles of one polygon.
+    correctGlobeTriangles(this.state.polygonTesselator as any);
     recordOwnAttributes(this);
   }
 
