@@ -1711,6 +1711,22 @@ type RenderedLabelLayers = {
  */
 const MAX_LABEL_WAIT_FRAMES = 12;
 
+/**
+ * Deletes the entries of the views that the tile layer does not have now. deck.gl finalizes the
+ * layers of a view that goes away, and a finalized layer does not draw again when the view comes
+ * back.
+ */
+function deleteOtherViews(
+  byView: Map<string, unknown> | undefined,
+  viewKeys: readonly string[]
+): void {
+  for (const key of byView?.keys() || []) {
+    if (!viewKeys.includes(key)) {
+      byView!.delete(key);
+    }
+  }
+}
+
 /** Render local MVT features with the transform of the active view. */
 export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
   declare state: Tile2DLayer<any[]>['state'] & {
@@ -2329,8 +2345,13 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       return [];
     }
     this.state.heatmapLayers ||= new Map();
+    const drawnViews = this.getDrawnViews();
+    deleteOtherViews(
+      this.state.heatmapLayers,
+      drawnViews.map(([viewKey]) => viewKey ?? '')
+    );
     const layers: Layer[] = [];
-    for (const [viewKey, isShown] of this.getDrawnViews()) {
+    for (const [viewKey, isShown] of drawnViews) {
       const drawn = tiles.filter(
         tile => tile.content && isShown(tile) && this.state.tileHeatmapPoints?.has(tile.id)
       );
@@ -2379,16 +2400,19 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
    */
   renderLabelLayers(tiles: readonly VectorTile[]): Layer[] {
     const views = this.state.tilesetViews;
-    const last = this.state.labelLayers;
     // The labels of all tiles change together, after the last tile of a zoom step.
     const waitFrames = this.state.waitingTiles?.size ? (this.state.labelWaitFrames ?? 0) + 1 : 0;
     this.state.labelWaitFrames = waitFrames;
     // Each view draws the labels of the tiles it shows: a tile drawn in one view would otherwise
     // label, and hide the parent labels of, another.
     const isSingleView = !views || views.size <= 1;
+    const viewKeys = isSingleView ? [''] : [...views.keys()];
+    const {labelTiles, labelStyleLayers, labelLayers} = this.state;
+    for (const byView of [labelTiles, labelStyleLayers, labelLayers]) {
+      deleteOtherViews(byView, viewKeys);
+    }
     if (waitFrames > 0 && waitFrames <= MAX_LABEL_WAIT_FRAMES) {
-      // Only of the views drawn now: `last` also keeps the labels of an earlier set of views.
-      const kept = (isSingleView ? [''] : [...views.keys()]).map(key => last?.get(key));
+      const kept = viewKeys.map(key => labelLayers?.get(key));
       if (kept.every(byStyleLayer => byStyleLayer !== undefined)) {
         return kept.flatMap(byStyleLayer =>
           [...byStyleLayer!.values()].flatMap(({layers}) => layers)

@@ -91,6 +91,9 @@ All notable changes to the Tangram layers packages are documented here.
   its tiles and back.
 - Draw the lines and the outlines of fills of `BasemapLayer` with
   `clipByInstance: true` on WebGL. Before, their shader was invalid.
+- Draw the labels and the heatmaps of `BasemapLayer` when the number of views goes
+  back to an earlier one, for example from two views to one. Before, they could
+  stay away.
 - Draw each Chinese, Japanese or Korean character of the labels once, not each
   time that a label layer uses it. The first zoom on a map has less work.
 - Keep the empty lines of the labels of `BasemapLayer`, as MapLibre does.
