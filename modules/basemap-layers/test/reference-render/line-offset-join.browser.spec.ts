@@ -51,12 +51,13 @@ const STRAIGHT: Point[][] = [
   ]
 ];
 
-// Measured in Chromium with SwiftShader WebGL, XOR over union before / after the offset line
-// drew its own joins and caps: round join 4.25% / 0.35%, bevel join 1.98% / 0.43%, miter join
-// 0.23% / 0.23%, round caps of a gap 9.36% / 0.34%, round join of a gap 11.57% / 11.63% (13.07%
-// with each line's join around its own vertex). Blurred round caps of a gap: 6.44% with the
-// ring's inner edge sharp, 0.15% with it faded over the blur. Most of the gap's join difference is along its
-// diagonal edges, about a pixel apart in both; MapLibre also fills the gap inside the join.
+// Measured in Chromium with SwiftShader WebGL, XOR over union: round join 0.27%, bevel join 0.23%,
+// miter join 0.23%, round caps of a gap 0.14%, blurred round caps of a gap 0%, round join of a gap
+// 0.37%. With the joins and caps of the path that the line is offset from, these were 4.25%, 1.98%,
+// 0.23%, 9.36% and 6.44%. With each line of the gap drawn on its own, its round join was 0.99%. The
+// width and the gap of this case keep the diagonal edges away from the centers of the pixels, and
+// the corner inside the length where MapLibre's triangles overlap. Round caps of a dashed gap: 2.6%,
+// and 19.7% with a round cap for each line. MapLibre reads its dashes from a texture, with softer ends.
 const CASES: LineCase[] = [
   {
     name: 'round join of an offset line',
@@ -94,11 +95,18 @@ const CASES: LineCase[] = [
     maxDisagreement: 0.01
   },
   {
+    name: 'round caps of a dashed gap',
+    lines: STRAIGHT,
+    layout: {'line-cap': 'round'},
+    paint: {'line-width': 12, 'line-gap-width': 24, 'line-dasharray': [2, 1.5]},
+    maxDisagreement: 0.03
+  },
+  {
     name: 'round join of a gap',
     lines: RIGHT_ANGLE,
     layout: {'line-join': 'round'},
-    paint: {'line-width': 12, 'line-gap-width': 24},
-    maxDisagreement: 0.125
+    paint: {'line-width': 7, 'line-gap-width': 12},
+    maxDisagreement: 0.006
   }
 ];
 

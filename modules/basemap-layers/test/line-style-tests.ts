@@ -179,10 +179,13 @@ export function defineLineStyleTests(options: BackendPaintTestOptions): void {
   // The software GPU of the rendering suite needs seconds to compile a shader. In this order, a test
   // compiles few new ones.
   describe.each(VIEWS)(`${deviceType}: the joins of a line on $name`, viewCase => {
-    /** Draws a line in the middle of a tile, so that its pattern starts at its first point. */
+    /**
+     * Draws a line near the middle of a tile, so that its pattern starts at its first point. On the
+     * globe, the buffer of a larger tile ends in the middle of this one, and with it the lines there.
+     */
     const drawPath = (path: number[][], join: string, paint: Record<string, unknown>) => {
       const {mode, zoom, view} = viewCase;
-      const center = 180 / 2 ** zoom;
+      const center = (mode === 'globe' ? 1.2 : 1) * (180 / 2 ** zoom);
       const sources = createSources(zoom, [center, center], {path});
       return render([createLine({'line-width': 24, ...paint}, mode, sources, {'line-join': join})], {
         view: view(),
@@ -219,6 +222,23 @@ export function defineLineStyleTests(options: BackendPaintTestOptions): void {
         colors.push([[-9, 36], [-3, 38], [3, 38], [9, 36]].map(point => getColor(image, point)));
       }
       expect(colors).toEqual([['red', 'blue', 'blue', 'blue'], ['red', 'red', 'red', 'blue']]);
+    });
+
+    test.each([
+      // The bands of the outer line on the line of the join, in pixels up from the corner. The
+      // straight parts of its two segments meet there from 15 to 25.
+      ['miter', [16, 24], [13, 27]],
+      ['round', [13, 19], [10, 22]],
+      ['bevel', [11, 15], [8, 18]]
+    ])('draws both lines of a gap around a %s join', async (join, inside, outside) => {
+      const paint = {'line-width': 8, 'line-gap-width': 24, 'line-color': '#ff0000'};
+      const image = await drawPath(CORNER, join, paint);
+      const getColors = (distances: number[]) => distances.map(y => getColor(image, [0, 18 + y]));
+      expect(getColors(inside), 'the outer line').toEqual(['red', 'red']);
+      expect(getColors(outside), 'beside the outer line').toEqual(['white', 'white']);
+      // The inner line has a miter at every join.
+      expect(getColors([-24, -17]), 'the inner line').toEqual(['red', 'red']);
+      expect(getColors([-27, -12, 0]), 'beside the inner line').toEqual(['white', 'white', 'white']);
     });
 
     test('draws a pattern straight across the line, except near a sharp corner', async () => {
@@ -328,18 +348,53 @@ export function defineLineStyleTests(options: BackendPaintTestOptions): void {
     });
 
     test('draw the round caps of a dashed gap', async () => {
-      // Two lines, 16 pixels above and below the path. The line ends in the sixth dash.
-      const line = {path: [[-53, 0], [53, 0]]};
+      // As MapLibre, a stroke of 40 pixels with a hole of 24. The line ends in the fourth dash.
+      const line = {path: [[-33, 0], [33, 0]]};
       const paint = {'line-width': 8, 'line-gap-width': 24, ...DASHES};
       const image = await drawLines([line], paint, {'line-cap': 'round'});
       const isLine = (x: number, y: number) => pixel(image, SIZE / 2 + x, SIZE / 2 + y)[0] < 60;
+      // Past each end, a half ring around the end of the path.
+      expect([41, 47, 50, 55].map(x => isLine(x, 0)), 'the end').toEqual([false, true, true, false]);
+      expect([-42, -48, -51, -56].map(x => isLine(x, 0)), 'the start').toEqual([false, true, true, false]);
       for (const side of [-1, 1]) {
-        const y = side < 0 ? -17 : 16;
-        expect([49, 52, 54, 58].map(x => isLine(x, y)), 'the end').toEqual([true, true, true, false]);
-        expect([-49, -52, -54, -59].map(x => isLine(x, y)), 'the start').toEqual([true, true, true, false]);
-        // Outside the half circle of the cap, but not of a square.
-        expect([y - 4, y + 4].map(corner => isLine(55, corner)), 'the corners').toEqual([false, false]);
+        const [inside, outside] = side < 0 ? [-13, -19] : [12, 18];
+        // The end of a dash is a part of a half ellipse of the whole stroke, 4 pixels long.
+        expect([-22, -19, -17].map(x => isLine(x, inside)), 'the inner edge').toEqual([true, true, false]);
+        expect([-22, -19, -17].map(x => isLine(x, outside)), 'the outer edge').toEqual([true, false, false]);
       }
+    });
+
+    test('draw the short round caps of a gap with more dashes than a pattern holds', async () => {
+      // One dash and one gap of 26 pixels. The caps of the dash are 4 pixels long.
+      const dasharray = new Array(66).fill(0.1);
+      const paint = {'line-width': 8, 'line-gap-width': 24, 'line-dasharray': dasharray};
+      const line = {path: [[-33, 0], [50, 0]]};
+      const image = await drawLines([line], paint, {'line-cap': 'round'});
+      for (const y of [-16, 15]) {
+        const reds = [-20, -10, 0, 10, 30].map(x => pixel(image, SIZE / 2 + x, SIZE / 2 + y)[0]);
+        expect(reds.map(red => red < 60)).toEqual([true, true, false, false, true]);
+      }
+    });
+
+    test('draw round dashes smaller than a pixel as a part of the line', async () => {
+      // Dots of 0.4 pixels cover 44 % of their period at 3.5 pixels from the center. The line covers
+      // 40 % of that row of pixels.
+      const paint = {'line-width': 0.4, 'line-gap-width': 6, 'line-dasharray': [0, 1]};
+      const image = await drawLines([{path: [[-50, 0], [50, 0]]}], paint, {'line-cap': 'round'});
+      for (const y of [-4, 3]) {
+        const [red] = pixel(image, SIZE / 2, SIZE / 2 + y);
+        expect(Math.abs(red / 255 - (1 - 0.4 * 0.44))).toBeLessThan(0.03);
+      }
+    });
+
+    test.each(['bevel', 'round', 'miter'])('draw a gap the same in both directions of a %s join', async join => {
+      // Both corners reach the pixels of the short segment.
+      const path = [[-2, 40], [-2, -10], [2, -10], [2, 40]];
+      const paint = {'line-width': 8, 'line-gap-width': 4};
+      const image = await drawLines([{path}], paint, {'line-join': join});
+      const reversed = await drawLines([{path: [...path].reverse()}], paint, {'line-join': join});
+      expect(countDifferences(image, new Uint8Array(4 * SIZE * SIZE).fill(255))).toBeGreaterThan(1000);
+      expect(countDifferences(reversed, image.data)).toBe(0);
     });
 
     test.each<PaintCase>([

@@ -179,13 +179,13 @@ describe('draw order across tiles', () => {
   test('draws each style layer across all tiles before the next', () => {
     const tileA = [layer('a-fill', 0), layer('a-road', 1), layer('a-label', 2)];
     const tileB = [layer('b-fill', 0), layer('b-label', 2)];
-    const tileC = [layer('c-road', 1), layer('c-road-gap', 1), layer('c-label', 2)];
+    const tileC = [layer('c-road-round', 1), layer('c-road-butt', 1), layer('c-label', 2)];
     expect(sortTileSubLayers([tileA, null, tileB, undefined, tileC]).map(l => l.id)).toEqual([
       'a-fill',
       'b-fill',
       'a-road',
-      'c-road',
-      'c-road-gap',
+      'c-road-round',
+      'c-road-butt',
       'a-label',
       'b-label',
       'c-label'
@@ -202,42 +202,38 @@ describe('draw order across tiles', () => {
         sources: SOURCES,
         layers: [
           {id: 'water', type: 'fill', source: 'tiles', 'source-layer': 'water'},
-          // A gap draws two sublayers for one style layer.
+          // A per-feature cap draws a sublayer for each line shape.
           {
             id: 'roads',
             type: 'line',
             source: 'tiles',
             'source-layer': 'road',
-            paint: {'line-gap-width': 2}
+            layout: {'line-cap': ['get', 'cap']}
           },
           {id: 'places', type: 'symbol', source: 'tiles', 'source-layer': 'place', layout: {}}
         ]
       } as any
     }).find((l: any) => l.id === 'test-tiles');
 
-    const feature = (layerName: string, geometry: unknown) => ({
+    const feature = (layerName: string, geometry: unknown, cap?: string) => ({
       type: 'Feature',
       geometry,
-      properties: {layerName, name: 'n'}
+      properties: {layerName, name: 'n', cap}
     });
+    const road = {type: 'LineString', coordinates: [[0, 0], [1, 1]]};
     const subLayers = tileLayer.props.renderSubLayers({
       id: 'tile',
       data: [
-        feature('road', {
-          type: 'LineString',
-          coordinates: [
-            [0, 0],
-            [1, 1]
-          ]
-        }),
+        feature('road', road, 'round'),
+        feature('road', road, 'butt'),
         feature('place', {type: 'Point', coordinates: [0, 0]})
       ],
       tile: {index: {x: 0, y: 0, z: 8}}
     });
-    // No water features, so no water sublayer; the road and its gap both record index 1.
-    expect(subLayers.map((l: any) => [l.id, l.props.styleLayerIndex])).toEqual([
-      ['tile-"roads"', 1],
-      ['tile-"roads"-gap', 1],
+    // No water features, so no water sublayer; both line shapes of the roads record index 1.
+    expect(subLayers.flat().map((l: any) => [l.id, l.props.styleLayerIndex])).toEqual([
+      ['tile-"roads"-true-false-1', 1],
+      ['tile-"roads"-false-false-1', 1],
       ['tile-"places"', 2]
     ]);
   });
@@ -266,15 +262,14 @@ describe('style layer index of tile sublayers', () => {
         sources: SOURCES,
         layers: [
           {id: 'water', type: 'fill', source: 'tiles', 'source-layer': 'water'},
-          // A per-feature cap groups the features by line shape, and a gap draws each group
-          // twice, with the rings of round caps: one style layer makes a nested list of sublayers.
+          // A per-feature cap groups the features by line shape: one style layer makes a nested
+          // list of sublayers.
           {
             id: 'roads',
             type: 'line',
             source: 'tiles',
             'source-layer': 'road',
-            layout: {'line-cap': ['get', 'cap']},
-            paint: {'line-gap-width': 2}
+            layout: {'line-cap': ['get', 'cap']}
           }
         ]
       } as any
@@ -290,12 +285,12 @@ describe('style layer index of tile sublayers', () => {
           tile: {index: {x: 0, y: 0, z: 8}}
         })
         .flat(Infinity);
-      // Nothing is cloned, the gap side of a line included.
+      // Nothing is cloned.
       expect(clone).not.toHaveBeenCalled();
     } finally {
       clone.mockRestore();
     }
-    expect(subLayers).toHaveLength(5);
+    expect(subLayers).toHaveLength(2);
     for (const subLayer of subLayers) {
       expect(subLayer.props.styleLayerIndex).toBe(1);
     }

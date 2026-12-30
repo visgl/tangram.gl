@@ -137,18 +137,6 @@ export function hasDashedLineProgress(layer: Layer): boolean {
   return (layer.props?.extensions ?? []).some(hasLineProgress);
 }
 
-/**
- * Whether the offset of a layer carries the gap edge and the blur of each path, as that of
- * `GapCapOffsetExtension`. The offset of a `PathStyleExtension` of the application does not.
- */
-export function hasPackedOffset(layer: Layer): boolean {
-  return (layer.props?.extensions ?? []).some(
-    extension =>
-      extension instanceof LinePathStyleExtension &&
-      extension.getPackedAttributes().some(({name}) => name === 'instanceOffsets')
-  );
-}
-
 /** Declares a packed input in place of the attribute of `PathStyleExtension`. */
 function replaceVertexInput(
   plugin: ShaderPlugin,

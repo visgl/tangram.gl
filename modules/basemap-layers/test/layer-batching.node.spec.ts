@@ -356,7 +356,7 @@ describe('style layers that draw alone', () => {
     ['a gap', {'line-gap-width': 2}, {}]
   ])('a line with %s', (_, paint, layout) => {
     const layers = renderTile([line('a', {}), line('b', paint, layout)], [road]);
-    expect(idsOf(layers.filter(layer => !layer.id.endsWith('-gap')))).toEqual(['a', 'b']);
+    expect(idsOf(layers)).toEqual(['a', 'b']);
   });
 
   test.each([

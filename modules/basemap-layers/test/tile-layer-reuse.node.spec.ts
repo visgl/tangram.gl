@@ -135,16 +135,6 @@ describe('tile sublayers across a zoom step', () => {
     }
   });
 
-  test('keep both sides of a line with a gap', () => {
-    const first = renderAt(8.1);
-    const second = renderAt(8.3, first.state);
-    const gapIds = [...second.layers.keys()].filter(id => id.endsWith('-gap'));
-    expect(gapIds).toEqual(['test-tiles-a-"path"-gap', 'test-tiles-b-"path"-gap']);
-    for (const id of gapIds) {
-      expect(second.layers.get(id)).toBe(first.layers.get(id));
-    }
-  });
-
   test('are new when a style value changes', () => {
     const first = renderAt(8.1);
     const styleLayers = STYLE_LAYERS.map(layer =>

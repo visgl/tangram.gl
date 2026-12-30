@@ -402,7 +402,14 @@ describe('line-dasharray', () => {
     const [period, marker] = getDashArray(pattern);
     expect(period).toBe(6 * MAX_DASH_INTERVALS);
     expect(getDashPattern(-marker - 1)?.intervals).toHaveLength(MAX_DASH_INTERVALS);
-    expect(getDashArray([...pattern, 1])).toEqual([2 * (MAX_DASH_INTERVALS + 1), 4 * MAX_DASH_INTERVALS]);
+    // One dash and one gap, which are a pattern too.
+    const dash = MAX_DASH_INTERVALS + 1;
+    const gap = 2 * MAX_DASH_INTERVALS;
+    expect(getDashArray([...pattern, 1])).toEqual(getDashArray([dash, gap]));
+    const [, merged] = getDashArray([...pattern, 1]);
+    expect(getDashPattern(-merged - 1)).toEqual({
+      period: 2 * (dash + gap), intervals: [[0, 2 * dash]], dashLength: 2 * dash
+    });
   });
 
   test('keeps the dash atlas row on WebGPU, keeping scale and update triggers', () => {

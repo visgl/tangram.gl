@@ -74,11 +74,10 @@ const STYLE_LAYERS = [
     ...line('road', {'line-gap-width': 4}),
     layout: {'line-cap': ['match', ['get', 'kind'], 'a', 'round', 'butt']}
   },
-  line('road-true-false-1-gap'),
+  line('road-true-false-1'),
   line('road-true-false-1-linestrings'),
   line('rail', {'line-gap-width': 4}),
-  line('rail-gap'),
-  line('rail-gap-linestrings'),
+  line('rail-linestrings'),
   {id: 'place', type: 'symbol', source: 'tiles', layout: {'text-field': '{name}'}},
   line('place-text'),
   line('place-geojson'),
@@ -155,9 +154,9 @@ function renderLayerIds(): Promise<string[]> {
 describe('tile sublayer ids in the browser', () => {
   test("no layer deck.gl draws shares an id, whatever the style layers' ids", async () => {
     const ids = await renderLayerIds();
-    // Labels, lines with a gap and line shape groups, extrusions and their deck.gl sublayers.
+    // Labels, line shape groups, extrusions and their deck.gl sublayers.
     expect(ids.some(id => id.endsWith('-text-characters'))).toBe(true);
-    expect(ids.some(id => id.endsWith('-gap-linestrings'))).toBe(true);
+    expect(ids.some(id => id.endsWith('-true-false-1-linestrings'))).toBe(true);
     expect(ids.some(id => id.endsWith('-polygons-fill'))).toBe(true);
     expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([]);
   });
