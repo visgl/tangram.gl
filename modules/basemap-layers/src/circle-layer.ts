@@ -10,6 +10,7 @@ import {LayerExtension, project} from '@deck.gl/core';
 import type {Accessor, DefaultProps, Layer, UpdateParameters, Viewport} from '@deck.gl/core';
 import {ScatterplotLayer, type ScatterplotLayerProps} from '@deck.gl/layers';
 import type {ShaderPlugin} from '@luma.gl/shaders';
+import {recordOwnAttributes, updateExtensionState} from './extension-state';
 import {
   FillTranslateExtension,
   type FillTranslateExtensionProps,
@@ -264,8 +265,14 @@ class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleZoomPaintPro
     return shaders;
   }
 
+  initializeState(): void {
+    super.initializeState();
+    recordOwnAttributes(this);
+  }
+
   /** Updates the attribute layout before a style edit switches the model's shader. */
   updateState(params: UpdateParameters<this>): void {
+    updateExtensionState(this);
     const enabled = Boolean(params.props.circleZoomPaint);
     const manager = this.getAttributeManager();
     const hadAttributes = Boolean(manager?.getAttributes().instanceNextCircleSize);

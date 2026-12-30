@@ -4,6 +4,7 @@
 
 import type {Layer, LayerExtension} from '@deck.gl/core';
 import type {Feature, LineString, MultiLineString, Position} from 'geojson';
+import {getFillRings} from './fill-rings';
 import {PATH_TILE_LIMIT, pathRangeClip} from './path-range-clip';
 
 type Line = Feature<LineString | MultiLineString>;
@@ -50,13 +51,13 @@ const getDashes = (row: Row) => row.dash;
 const outlineStyles = new Set(['landuse_pitch', 'landuse_school', 'water']);
 const getTileLimit = (layer: Input) => layer.props.mapFill ? 16 : PATH_TILE_LIMIT;
 
-/** Use the persistent fill's rings directly. Do not connect holes or adjacent polygons. */
+/** Use the rings that the persistent fill draws. Do not connect holes or adjacent polygons. */
 function createOutlineRows(features: Feature[]): Line[] | null {
   const lines: Line[] = [];
   for (const feature of features) {
     const g = feature.geometry;
     if (g?.type !== 'Polygon' && g?.type !== 'MultiPolygon') return null;
-    const coordinates = g.type === 'Polygon' ? g.coordinates : g.coordinates.flat();
+    const coordinates = g.type === 'Polygon' ? getFillRings(g.coordinates) : g.coordinates.flatMap(getFillRings);
     lines.push({type: 'Feature', properties: feature.properties, geometry: {type: 'MultiLineString', coordinates}});
   }
   return lines;

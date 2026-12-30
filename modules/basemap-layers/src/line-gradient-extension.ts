@@ -4,8 +4,8 @@
 
 import type {ShaderPlugin} from '@luma.gl/shaders';
 import {LayerExtension} from '@deck.gl/core';
-import type {Layer} from '@deck.gl/core';
-import {createSegmentAttributeUpdate} from './line-metrics';
+import type {Layer, UpdateParameters} from '@deck.gl/core';
+import {createSegmentAttributeUpdate, getAccessorValue, updateSharedConstants} from './line-metrics';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {getCompiledStyleProperty} from './style-expression';
 
@@ -152,14 +152,19 @@ export class LineGradientExtension extends LayerExtension {
       instanceLineProgress: {
         size: 2,
         accessor: ['getPath', 'getLineClip'],
-        update: createSegmentAttributeUpdate(({start, end, length}, object, objectInfo) => {
-          const clip = (this.props as any).getLineClip;
-          const lineClip = typeof clip === 'function' ? clip(object, objectInfo) : clip;
+        update: createSegmentAttributeUpdate(({start, end, length}, row) => {
+          const lineClip = getAccessorValue(row.props.getLineClip, row);
           return [getProgress(start, length, lineClip), getProgress(end, length, lineClip)];
         }),
         noAlloc: false
       }
     });
+  }
+
+  updateState(this: Layer<any>, params: UpdateParameters<Layer<any>>, extension: this) {
+    if (extension.isEnabled(this)) {
+      updateSharedConstants(this, params, ['getLineClip']);
+    }
   }
 
   draw(this: Layer<any>, params: unknown, extension: this) {

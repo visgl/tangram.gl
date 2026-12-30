@@ -175,6 +175,7 @@ describe('circle layers', () => {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 15, ['get', 'size'], 16, 8]
     })], [point({size: 4})], 15);
     layer.context = {viewport: new WebMercatorViewport(), device: {type: 'webgpu'}, defaultShaderModules: []};
+    layer.state = {};
     const attributeManager = {getAttributes: () => ({}), addInstanced: vi.fn()};
     const getAttributeManager = vi.spyOn(layer, 'getAttributeManager').mockReturnValue(attributeManager);
     const updateState = vi.spyOn(ScatterplotLayer.prototype, 'updateState').mockImplementation(() => {});
@@ -541,7 +542,7 @@ describe('circle layers', () => {
     ];
     expect(render(layers).map(layer => layer.id)).toEqual([
       'test-tiles-tile-"fill"',
-      'test-tiles-tile-"circles"',
+      'test-tiles-tile-"circles"-circle',
       'test-tiles-tile-"line"'
     ]);
   });

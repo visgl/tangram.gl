@@ -648,7 +648,7 @@ export function defineFillStyleTests(options: BackendPaintTestOptions): void {
       };
       await render(layers, {zoom: 5}, undefined, {inspect});
       expect(picked.map(info => info?.sourceLayer?.id.replace(/^.*-polygons/, 'polygons'))).toEqual([
-        'polygons-stroke',
+        'polygons-stroke-outline',
         'polygons-fill'
       ]);
       const [outline, fill] = picked.map(info => info.coordinate);
@@ -892,7 +892,7 @@ export function defineFillStyleTests(options: BackendPaintTestOptions): void {
             await deck.pickObjectAsync({x: CENTER, y, unproject3D: true}),
             await deck.pickObjectAsync({x: CENTER + 2, y, unproject3D: true})
           ];
-          expect(outline.sourceLayer.id).toMatch(/polygons-stroke$/);
+          expect(outline.sourceLayer.id).toMatch(/polygons-stroke-outline$/);
           expect(fill.sourceLayer.id).toMatch(/polygons-fill$/);
           const [, latitude, height] = outline.coordinate.map(
             (value: number, axis: number) => value - fill.coordinate[axis]

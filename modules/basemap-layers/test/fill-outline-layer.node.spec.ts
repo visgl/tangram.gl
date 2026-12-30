@@ -122,7 +122,7 @@ function initialize(paint: Record<string, unknown>): Drawn {
           },
           onAfterUpdate: ({subLayers}: {subLayers: any[]}) => {
             for (const sublayer of subLayers) {
-              const id = SUBLAYER_IDS.find(suffix => sublayer.id.endsWith(suffix));
+              const id = SUBLAYER_IDS.find(kind => sublayer.id.includes(`-${kind}`));
               drawn.sublayers[id ?? sublayer.id] = sublayer;
             }
           }
@@ -143,6 +143,16 @@ describe('FillOutlineLayer', () => {
     class CustomLineLayer extends PathLayer {}
     const custom = geometry.clone({_subLayerProps: {linestrings: {type: CustomLineLayer}}});
     expect(custom.getSubLayerClass('linestrings', PathLayer)).toBe(CustomLineLayer);
+  });
+
+  test('has another id than a line, and gives a pick the feature type of a polygon', () => {
+    const geometry = fillLayerFor({'fill-color': '#ff0000'});
+    const outline = initialize({'fill-color': '#ff0000'}).sublayers['polygons-stroke'];
+    expect(outline.id).not.toBe(`${geometry.id}-polygons-stroke`);
+    const info = {index: 0, picked: true, layer: geometry, sourceLayer: outline};
+    expect(
+      geometry.getPickingInfo({info, mode: 'hover', sourceLayer: outline}).featureType
+    ).toBe('polygons');
   });
 
   test('draws each edge of each ring as two triangles, in one draw without instances', () => {

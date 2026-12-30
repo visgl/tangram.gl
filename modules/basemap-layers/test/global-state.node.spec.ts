@@ -229,7 +229,7 @@ function render(tileLayer: any, state?: any) {
 /** The sublayer that draws a style layer: its own, or a batch of style layers. */
 function findSubLayer(layers: any[], styleLayerId: string): any {
   return layers.find(layer =>
-    [JSON.parse(layer.id.replace(/^test-tiles-a-/, ''))].flat().includes(styleLayerId)
+    [JSON.parse(layer.id.replace(/^test-tiles-a-|-circle$/g, ''))].flat().includes(styleLayerId)
   );
 }
 

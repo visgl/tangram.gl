@@ -293,20 +293,30 @@ export type LayerNode = {id: string; parent: LayerNode | null};
  * that draw together.
  *
  * A background, raster or hillshade style layer has no JSON id: `BasemapLayer` gives the sublayer
- * that it renders for the style layer the id `<BasemapLayer id>-<style layer id>`. The
+ * that it renders for the style layer the id `<BasemapLayer id>-<style layer id>`. After an edit of
+ * the type of the style layer, `<BasemapLayer id>:<number>:` can come before that id. The
  * `BasemapLayer` must be a top-level layer.
  */
 export function getStyleLayerIds(layer: LayerNode): string[] {
-  const ids = layer.id.match(STYLE_LAYER_IDS)?.pop();
-  if (ids) {
-    return [JSON.parse(ids) as string | string[]].flat();
-  }
   let sublayer = layer;
   while (sublayer.parent?.parent) {
     sublayer = sublayer.parent;
   }
   const basemap = sublayer.parent;
-  return basemap && sublayer.id.startsWith(`${basemap.id}-`)
-    ? [sublayer.id.slice(basemap.id.length + 1)]
-    : [];
+  if (!basemap) {
+    return [];
+  }
+  const ids = getNameInBasemap(layer.id, basemap.id)?.match(STYLE_LAYER_IDS)?.pop();
+  if (ids) {
+    return [JSON.parse(ids) as string | string[]].flat();
+  }
+  const name = getNameInBasemap(sublayer.id, basemap.id);
+  return name === null ? [] : [name];
+}
+
+/** The part of a layer id after the id of its `BasemapLayer`, or null for the id of another layer. */
+function getNameInBasemap(id: string, basemapId: string): string | null {
+  const prefix = `${basemapId}-`;
+  const start = id.startsWith(`${basemapId}:`) ? id.indexOf(prefix, basemapId.length) : 0;
+  return start >= 0 && id.startsWith(prefix, start) ? id.slice(start + prefix.length) : null;
 }

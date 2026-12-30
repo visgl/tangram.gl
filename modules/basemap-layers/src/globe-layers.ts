@@ -2735,6 +2735,19 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   }
 
   /**
+   * Gives the outline of a fill another id than a line. A style edit can change the type of a style
+   * layer, and deck.gl gives a layer the state of the layer that had its id, also of another class.
+   */
+  protected getSubLayerProps(sublayerProps?: any): any {
+    const props = super.getSubLayerProps(sublayerProps);
+    if (props.type === FillOutlineLayer) {
+      // `GeoJsonLayer` finds the `featureType` of a pick from the start of the id.
+      props.id = `${props.id}-outline`;
+    }
+    return props;
+  }
+
+  /**
    * `TileLayer` clones each tile sublayer to add the tile's own props. A sublayer kept from the
    * tile's previous sublayers has them already, and stays the same instance.
    */
@@ -2789,7 +2802,9 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     const state = this.state as {
       binary?: boolean;
       layerProps?: any;
+      isFill?: boolean;
       fillRows?: any[];
+      outlineRows?: any[];
       fillProjection?: string | null;
       pathRows?: {lines?: any[]; polygonsOutline?: any[]};
       pathProjection?: string | null;
@@ -2801,17 +2816,18 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     const dataChanged = Boolean(params.changeFlags.dataChanged);
     if (dataChanged) {
       layerProps.polygons.getPolygon = getFillPolygon;
-      const outline = layerProps.polygonsOutline;
-      if (this.props.isFill && outline?.data) {
-        const data = getFillOutlineRows(outline.data, layerProps.polygons.data);
-        if (data !== outline.data) {
-          outline.data = data;
-          // The rows of a partial update no longer match the filtered rows: update all of them.
-          delete outline._dataDiff;
-        }
-      }
       state.fillRows = layerProps.polygons.data;
-      state.pathRows = {lines: layerProps.lines?.data, polygonsOutline: outline?.data};
+      state.outlineRows = layerProps.polygonsOutline?.data;
+      state.pathRows = {lines: layerProps.lines?.data};
+    }
+    // A style edit can change a fill into a line of the same features.
+    const {isFill} = this.props;
+    const outlineChanged = dataChanged || isFill !== state.isFill;
+    if (outlineChanged) {
+      const {fillRows, outlineRows, pathRows} = state;
+      state.isFill = isFill;
+      pathRows!.polygonsOutline =
+        isFill && outlineRows ? getFillOutlineRows(outlineRows, fillRows!) : outlineRows;
     }
     // A projected view of another projection draws the same rows from other positions.
     const projection = this.getWorkerTrianglesProjection();
@@ -2820,7 +2836,7 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
       this.updateFillTriangles(layerProps.polygons, state.fillRows, projection);
     }
     const pathProjection = this.getWorkerPathsProjection();
-    if (dataChanged || pathProjection !== state.pathProjection) {
+    if (outlineChanged || pathProjection !== state.pathProjection) {
       state.pathProjection = pathProjection;
       for (const key of ['lines', 'polygonsOutline'] as const) {
         if (layerProps[key]) {
@@ -3268,7 +3284,8 @@ function createStyledVectorSubLayer({
   if (styleLayer.type === 'circle') {
     return createCircleSubLayer({
       baseProps: {...getSubLayerBaseProps(props), [STYLE_LAYER_IDS]: [styleLayer.id]},
-      id: getStyleSubLayerId(props.id, styleLayer.id),
+      // A fill or a line has the plain id, and a style edit can change it into a circle.
+      id: `${getStyleSubLayerId(props.id, styleLayer.id)}-circle`,
       styleLayer,
       globeBounds: mode === 'globe' ? props.tile?.bbox : undefined,
       wrapped,

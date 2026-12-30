@@ -277,7 +277,7 @@ function initializeProjectedPaths(
   const onAfterUpdate = ({subLayers}: {subLayers: any[]}) => {
     const paths: (typeof updates)[number] = {};
     for (const sublayer of subLayers) {
-      const suffix = ['linestrings', 'polygons-stroke'].find(id => sublayer.id.endsWith(id));
+      const suffix = ['linestrings', 'polygons-stroke'].find(id => sublayer.id.includes(`-${id}`));
       if (suffix && sublayer.state.pathTesselator) {
         paths[suffix] = {props: sublayer.props, tesselation: getTesselation(sublayer)};
       }

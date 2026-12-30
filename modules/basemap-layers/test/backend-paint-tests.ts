@@ -3,8 +3,8 @@
 // Copyright (c) vis.gl contributors
 
 import {Deck, MapView, OrthographicView, type Layer, type View} from '@deck.gl/core';
-import type {Adapter} from '@luma.gl/core';
-import {afterEach, describe, expect, test, vi} from 'vitest';
+import {luma, type Adapter, type Device} from '@luma.gl/core';
+import {afterAll, afterEach, describe, expect, test, vi} from 'vitest';
 import {SolidPolygonLayer} from '@deck.gl/layers';
 import {BasemapLayer} from '../src/basemap-layer';
 import {getBasemapLayers} from '../src/index';
@@ -259,21 +259,43 @@ export async function finishBackendTest({
 /**
  * Returns a function that draws layers on the backend of `options`, and registers the clean-up
  * of each test: the frame's errors must be empty, and the last frame is kept.
+ *
+ * With `isDeviceShared`, all frames use one GPU device, which compiles each shader once. The
+ * software GPU of the test lanes takes most of the time of a frame to compile its shaders.
  */
-export function createBackendRenderer({deviceType, adapters, saveFrame}: BackendPaintTestOptions) {
+export function createBackendRenderer(
+  {deviceType, adapters, saveFrame}: BackendPaintTestOptions,
+  {isDeviceShared = false}: {isDeviceShared?: boolean} = {}
+) {
   let deck: Deck<any> | null = null;
   let canvas: HTMLCanvasElement | null = null;
+  let device: Device | null = null;
   let frames = 0;
   let capture: ((image: string) => void) | null = null;
   let lastFrame: string | null = null;
   let errors: string[] = [];
 
+  const createCanvas = () => {
+    const element = document.createElement('canvas');
+    element.style.cssText = `position: absolute; left: 0; top: 0; width: ${SIZE}px; height: ${SIZE}px;`;
+    document.body.append(element);
+    return element;
+  };
+
   const release = () => {
     deck?.finalize();
     deck = null;
-    canvas?.remove();
-    canvas = null;
+    if (!device) {
+      canvas?.remove();
+      canvas = null;
+    }
   };
+
+  afterAll(() => {
+    device?.destroy();
+    device = null;
+    canvas?.remove();
+  });
 
   afterEach(async () => {
     const frame = lastFrame;
@@ -366,18 +388,28 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       return updated;
     }
     release();
-    canvas = document.createElement('canvas');
-    canvas.style.cssText = `position: absolute; left: 0; top: 0; width: ${SIZE}px; height: ${SIZE}px;`;
-    document.body.append(canvas);
+    canvas ??= createCanvas();
+    if (isDeviceShared) {
+      device ??= await luma.createDevice({
+        type: deviceType,
+        adapters,
+        webgl: {preserveDrawingBuffer: true},
+        createCanvasContext: {canvas, useDevicePixels: false, autoResize: true}
+      });
+    }
     frames = 0;
     capture = null;
     const target = canvas;
     deck = new Deck({
-      canvas,
+      ...(device
+        ? {device}
+        : {
+            canvas,
+            deviceProps: {type: deviceType, adapters, webgl: {preserveDrawingBuffer: true}} as any
+          }),
       width: SIZE,
       height: SIZE,
       useDevicePixels: pixelRatio,
-      deviceProps: {type: deviceType, adapters, webgl: {preserveDrawingBuffer: true}} as any,
       onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       views: view,
       initialViewState: viewState as any,
