@@ -9,6 +9,7 @@ import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
 import {Matrix4} from '@math.gl/core/matrix';
 import {isGlobeViewport} from './is-globe-viewport';
 import {MERCATOR_WORLD_SIZE} from './projected-viewport';
+import {FRAGMENT_STAGE} from './shader-stages';
 
 // The features of a vector tile go on past its edges, in a buffer that covers part of the next tile.
 // On a map, `ClipExtension` cuts them at the edges, with coordinates that the GPU interpolates in each
@@ -153,6 +154,7 @@ fn globeTileClip_isInTile(position: vec3<f32>, longitude: f32) -> bool {
 
 const globeTileClipModule: ShaderModule = {
   name: 'globeTileClip',
+  bindingLayout: [{name: 'globeTileClip', group: 0, visibility: FRAGMENT_STAGE}],
   fs: FRAGMENT_GLSL,
   source: WGSL,
   uniformTypes: UNIFORMS

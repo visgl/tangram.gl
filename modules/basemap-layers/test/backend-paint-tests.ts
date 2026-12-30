@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, MapView, OrthographicView, type DeckProps, type Layer, type View} from '@deck.gl/core';
+import {Deck, MapView, OrthographicView, type DeckProps, type Effect, type Layer, type View} from '@deck.gl/core';
 import type {Adapter} from '@luma.gl/core';
 import {afterAll, afterEach, describe, expect, test, vi} from 'vitest';
 import {SolidPolygonLayer} from '@deck.gl/layers';
@@ -208,8 +208,10 @@ export type RenderView = {
   viewState?: Record<string, unknown>;
   /** The device pixels per CSS pixel: 1 by default. */
   pixelRatio?: number;
-  /** Replaces the layers of the last frame in the same Deck, with its view and view state. */
+  /** Replaces the layers of the last frame in the same Deck, with its view, view state and effects. */
   update?: boolean;
+  /** For example a light with shadows. */
+  effects?: Effect[];
   /** Reads the Deck of the stable frame, for example to pick. */
   inspect?: (deck: Deck<any>) => void | Promise<void>;
 };
@@ -397,6 +399,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       viewState = {target: [0, 0, 0], zoom: 0},
       pixelRatio = 1,
       update = false,
+      effects = [],
       inspect
     }: RenderView = {}
   ): Promise<ImageData> {
@@ -406,6 +409,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       props.views = view;
       props.initialViewState = viewState as any;
       props.useDevicePixels = pixelRatio;
+      props.effects = effects;
     }
     hasDrawn = true;
     frames = 0;

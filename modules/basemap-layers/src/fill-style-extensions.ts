@@ -27,6 +27,7 @@ import {createOutlineCoordinatesPlugin} from './fill-outline-layer';
 import {getStyleZoom} from './projected-viewport';
 import {SDF_ICON_EDGE} from './sdf-icon-extension';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
+import {FRAGMENT_STAGE, VERTEX_STAGE} from './shader-stages';
 
 /** Whether a layer's device runs the GLSL injections of these extensions. */
 function isGLSLDevice(layer: Layer): boolean {
@@ -78,6 +79,7 @@ vec4 fillTranslate_getPosition(vec4 position) {
 /** The WGSL uniform and common-space offset shared by fill and circle translation. */
 export const fillTranslateModuleWGSL: ShaderModule = {
   name: 'fillTranslate',
+  bindingLayout: [{name: 'fillTranslate', group: 0, visibility: VERTEX_STAGE}],
   dependencies: [project],
   source: /* wgsl */ `\
 struct FillTranslateUniforms {
@@ -405,6 +407,28 @@ function getImagePatternPlugin(plugin: ShaderPlugin): ShaderPlugin {
     imagePatternPlugins.set(plugin, result);
   }
   return result;
+}
+
+/**
+ * Tells luma.gl which stage reads these blocks of deck.gl in a layer with a pattern, on WebGPU (see
+ * `shader-stages.ts`). With a terrain and the shadows of a light, such a layer has up to 14 blocks.
+ */
+function createPatternStagesPlugin(layer: Layer): ShaderPlugin {
+  const {clipByInstance} = layer.props as {clipByInstance?: boolean};
+  return {
+    name: 'patternStages',
+    module: {
+      name: 'patternStages',
+      bindingLayout: [
+        // The vertex shader computes the light of a polygon.
+        {name: 'solidPolygon', group: 0, visibility: VERTEX_STAGE},
+        {name: 'gouraudMaterial', group: 3, visibility: VERTEX_STAGE},
+        {name: 'shadow', group: 2, visibility: FRAGMENT_STAGE},
+        // With `clipByInstance`, the vertex shader cuts, not the fragment shader.
+        ...(clipByInstance ? [] : [{name: 'clip', group: 2, visibility: FRAGMENT_STAGE}])
+      ]
+    }
+  };
 }
 
 /** The coordinates of the images, which follow the line on the outline of a fill. */
@@ -799,7 +823,8 @@ export class FillPatternExtension extends FillStyleExtension {
         ]
       : [
           ...patternPlugins,
-          ...(crossfade ? [fillFadeWGSL] : [])
+          ...(crossfade ? [fillFadeWGSL] : []),
+          createPatternStagesPlugin(this)
         ];
     if (!extension.isPatternedOutline(this)) {
       return {...shaders, plugins};

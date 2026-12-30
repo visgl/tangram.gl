@@ -7,6 +7,8 @@
 // Copyright (c) vis.gl contributors
 
 import {
+  DirectionalLight,
+  LightingEffect,
   MapView,
   FirstPersonView,
   WebMercatorViewport,
@@ -841,6 +843,38 @@ export function defineFillStyleTests(options: BackendPaintTestOptions): void {
       const wall = await drawLevel([getWall()]);
       const image = await drawLevel([getTerrain(), getWall(), getOutline()]);
       expect(countDifferentPixels(image, wall)).toBe(0);
+    });
+
+    // With more uniform blocks than a shader stage of WebGPU permits, the complete frame stays empty.
+    test('draws the image with a terrain and the shadows of a light', async () => {
+      const terrain = new SolidPolygonLayer({
+        id: 'terrain',
+        operation: 'terrain',
+        data: [box(-2, -2, 2, 2).geometry.coordinates],
+        getPolygon: (d: any) => d,
+        // Without shadows of the terrain and an outline, a software GPU has fewer shaders to compile.
+        shadowEnabled: false
+      });
+      const paint = {'fill-pattern': 'quadrants', 'fill-antialias': false, 'fill-translate': [8, 0]};
+      const fill = fillTile(paint, WORLD, {
+        zoom: 5,
+        spriteAtlases: [await createQuadrantSprite(8)],
+        // The layer of the tiles cuts each tile with a `ClipExtension`.
+        props: {
+          extensions: [new TerrainExtension(), new ClipExtension()],
+          terrainDrawMode: 'offset',
+          clipBounds: [-2, -2, 2, 2]
+        }
+      });
+      const light = new DirectionalLight({direction: [0, 0, -1], castShadows: true});
+      const image = await draw([terrain, fill], {
+        view: new MapView({id: 'shadows'}),
+        viewState: {longitude: 0, latitude: 0, zoom: 5},
+        effects: [new LightingEffect({light})]
+      });
+      expectPatternColor(pixel(image, CENTER + 4, CENTER + 4), BLUE);
+      expectPatternColor(pixel(image, CENTER + 12, CENTER + 4), RED);
+      expectPatternColor(pixel(image, CENTER + 4, CENTER + 12), BLACK);
     });
 
     // In a view that is almost level, each row of pixels shows much more of the ground than the next one.

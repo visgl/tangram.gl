@@ -33,6 +33,10 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw every line of a `BasemapLayer` on WebGPU with a deck.gl `MaskExtension`,
   a `TerrainExtension` or shadows. Before, a dashed line with an offset or a gap
   used more vertex outputs than WebGPU permits, and the frame was empty.
+- Draw the `fill-pattern` and the `fill-extrusion-pattern` of a `BasemapLayer` on
+  WebGPU with a terrain and the shadows of a deck.gl light. Before, the shaders
+  had more uniform buffers than WebGPU permits, and the frame was empty. A moved
+  pattern with a terrain and a deck.gl `MaskExtension` had the same fault.
 - Draw no label at the point features of a `BasemapLayer` symbol layer with
   `symbol-placement: line` or `line-center`, as in MapLibre. Before, the
   Americana style showed the names of road junctions at low zooms.
