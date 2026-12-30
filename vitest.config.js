@@ -53,6 +53,8 @@ const config = getVitestConfig({
       'sinon', '@luma.gl/engine/webxr', '@luma.gl/engine/text/fonts', '@deck.gl/mesh-layers',
       // Surface queries must not reload a browser test during lazy dependency discovery.
       '@math.gl/geometry/culling', '@math.gl/tasks', 'quickselect',
+      // The worker task of projected fills imports this package during the tests.
+      '@math.gl/geospatial/projection',
       // Archive/parser conformance imports must not reload unrelated tests mid-run.
       '@loaders.gl/tiles/pmtiles', '@loaders.gl/tiles/mvt-geojson-loader',
       '@loaders.gl/tiles',
