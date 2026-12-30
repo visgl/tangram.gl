@@ -8,6 +8,7 @@ import {
   DEFAULT_FILL_EXTRUSION_LIGHT,
   getFillExtrusionLightDirection
 } from '../src/fill-extrusion-lighting-extension';
+import {groupExtrusions} from '../src/extrusion-depth-extension';
 import {getBasemapLayers} from '../src/index';
 import type {SpriteAtlas} from '../src/sprite';
 import {type BackendPaintTestOptions, createBackendRenderer, pixel, SIZE} from './backend-paint-tests';
@@ -49,7 +50,7 @@ function extrusionTile(
     } as any
   });
   const vectorLayer: any = layers.find(layer => layer.id === 'test-tiles');
-  return [
+  const sublayers = [
     vectorLayer.props.renderSubLayers({
       pickable: false,
       visible: true,
@@ -66,6 +67,9 @@ function extrusionTile(
       tile: {index: {x: 0, y: 0, z: ZOOM}}
     })
   ].flat();
+  // As the tile layer does for the sublayers of all its tiles.
+  groupExtrusions(sublayers);
+  return sublayers;
 }
 
 /** A sprite with `solid`, an 8 x 8 image of one color. */

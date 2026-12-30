@@ -93,6 +93,7 @@ import {
   type FillTranslateAnchor
 } from './fill-style-extensions';
 import {DrapedPathLayer, DrapedPolygonLayer} from './draped-geometry';
+import {ExtrusionDepthExtension, groupExtrusions} from './extrusion-depth-extension';
 import {FillOutlineLayer} from './fill-outline-layer';
 import {GlobeTileClipExtension} from './globe-tile-clip-extension';
 import {LineBlurExtension, getBlurredLineWidth} from './line-blur-extension';
@@ -422,7 +423,10 @@ function getBackgroundParameters(mode: BasemapMode) {
  */
 /** The deck.gl depth bias step between two layers (`LAYER_DEPTH_BIAS_STEP` in deck.gl). */
 const MAP_FLAT_DEPTH_BIAS = -100;
-/** On a map, all extrusions share one depth bias (see `getTileParameters`). */
+/**
+ * On a map, all extrusions share one depth bias (see `getTileParameters`). `ExtrusionDepthExtension`
+ * moves those after a translucent extrusion by some units, a small part of the step.
+ */
 const MAP_EXTRUSION_DEPTH_BIAS = 0;
 
 function getTileParameters(mode: BasemapMode, depthTested = false) {
@@ -572,26 +576,19 @@ const EXTRUSION_PARAMETERS = {
 } as any;
 
 /**
- * As in MapLibre GL JS, the faces that look away from the camera are not drawn. deck.gl winds the
- * faces in the data's coordinates: where the model matrix mirrors them, as in a map's tile
- * coordinates, whose y grows south, a face that looks out turns clockwise on the screen.
+ * The parameters of extrusions that color only their closest surface. As in MapLibre GL JS, the
+ * faces that look away from the camera are not drawn. deck.gl winds the faces in the data's
+ * coordinates: where the model matrix mirrors them, as in a map's tile coordinates, whose y grows
+ * south, a face that looks out turns clockwise on the screen.
  */
-const PATTERN_EXTRUSION_PARAMETERS = {
+const CLOSEST_SURFACE_PARAMETERS = {
   ...EXTRUSION_PARAMETERS,
   cullMode: 'back',
   frontFace: 'ccw'
 } as any;
-const MIRRORED_PATTERN_EXTRUSION_PARAMETERS = {
-  ...PATTERN_EXTRUSION_PARAMETERS,
+const MIRRORED_CLOSEST_SURFACE_PARAMETERS = {
+  ...CLOSEST_SURFACE_PARAMETERS,
   frontFace: 'cw'
-} as any;
-/**
- * The first pass of a patterned extrusion, which writes only depth (see `createExtrusionSubLayers`).
- */
-const PATTERN_EXTRUSION_DEPTH_PARAMETERS = {...PATTERN_EXTRUSION_PARAMETERS, colorMask: 0} as any;
-const MIRRORED_PATTERN_EXTRUSION_DEPTH_PARAMETERS = {
-  ...MIRRORED_PATTERN_EXTRUSION_PARAMETERS,
-  colorMask: 0
 } as any;
 
 /** Whether a column-major model matrix mirrors the ground plane: its x-y part has a negative determinant. */
@@ -1816,8 +1813,10 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     const paths = useMapFills ? (this.state.mapPaths ??= new MapPathBatches()) : null;
     const geometry =
       paths && shownIds ? paths.collect(sorted, tile => shownIds.has(tile.id), isSameProps) : sorted;
+    const drawn = this.detachGeometryLayers(geometry);
+    groupExtrusions(drawn);
     return [
-      ...this.detachGeometryLayers(geometry),
+      ...drawn,
       ...this.renderHeatmapLayers(tiles),
       ...this.renderLabelLayers(tiles)
     ];
@@ -5540,12 +5539,6 @@ type ExtrusionSubLayerOptions = {
  * Draws a `fill-extrusion` style layer. With `fill-extrusion-pattern`, it draws a sublayer per
  * sprite of the features' images (see `getFillPatternGroups`), and nothing for features whose
  * image is in no loaded sprite, as in MapLibre GL JS; it draws nothing while the sprites load.
- *
- * A pattern's images can be translucent. As MapLibre does, a patterned extrusion draws in two
- * passes, so that only the closest surface is colored, in any draw order: a sublayer per sprite
- * that writes only depth, before the drawn sublayers of the style layer in every tile (see
- * `sortTileSubLayers`), then the drawn sublayers. Through a transparent pixel, the map below shows,
- * and not the buildings behind.
  */
 function createExtrusionSubLayers(options: ExtrusionSubLayerOptions) {
   const {styleLayer, features, zoom, spriteAtlases} = options;
@@ -5559,10 +5552,8 @@ function createExtrusionSubLayers(options: ExtrusionSubLayerOptions) {
     spriteAtlases,
     'fill-extrusion-pattern'
   );
-  return [true, false].flatMap(depthOnly =>
-    groups.map(pattern =>
-      createExtrusionSubLayer({...options, features: pattern.features}, pattern, depthOnly)
-    )
+  return groups.map(pattern =>
+    createExtrusionSubLayer({...options, features: pattern.features}, pattern)
   );
 }
 
@@ -5571,6 +5562,10 @@ function createExtrusionSubLayers(options: ExtrusionSubLayerOptions) {
  * `fill-extrusion-height`, in meters. `fill-extrusion-opacity` applies to the whole layer, as in
  * MapLibre, and the alpha of `fill-extrusion-color` is ignored. With a `pattern`, the roofs and
  * walls draw its images in place of `fill-extrusion-color`, shaded by the light.
+ *
+ * As in MapLibre, only the closest surface gets a color with an opacity below 1 and with a
+ * pattern, whose images can be translucent (see `ExtrusionDepthExtension`): through a transparent
+ * pixel, the map below shows, and not the buildings behind.
  */
 function createExtrusionSubLayer(
   {
@@ -5583,9 +5578,7 @@ function createExtrusionSubLayer(
     light = DEFAULT_FILL_EXTRUSION_LIGHT,
     featureState
   }: ExtrusionSubLayerOptions,
-  pattern?: FillPatternGroup,
-  /** Whether the sublayer is the first pass of a patterned extrusion, which writes only depth. */
-  depthOnly = false
+  pattern?: FillPatternGroup
 ) {
   const paint = getPaint(styleLayer, zoom);
   const color = getStyleAccessor(
@@ -5622,15 +5615,11 @@ function createExtrusionSubLayer(
   // A pattern's colors come from the style light's shading (see `FILL_EXTRUSION_PATTERN`), so a
   // patterned extrusion keeps the style light, also with deck.gl lights.
   const styleLighting = !deckLighting || Boolean(pattern);
+  // As for raster tiles: deck.gl draws with `opacity ** (1 / 2.2)`.
+  const opacity = (baseProps.opacity ?? 1) * (paint['fill-extrusion-opacity'] ?? 1) ** 2.2;
   let parameters = EXTRUSION_PARAMETERS;
-  if (pattern) {
-    parameters = depthOnly
-      ? mirrored
-        ? MIRRORED_PATTERN_EXTRUSION_DEPTH_PARAMETERS
-        : PATTERN_EXTRUSION_DEPTH_PARAMETERS
-      : mirrored
-        ? MIRRORED_PATTERN_EXTRUSION_PARAMETERS
-        : PATTERN_EXTRUSION_PARAMETERS;
+  if (opacity < 1 || pattern) {
+    parameters = mirrored ? MIRRORED_CLOSEST_SURFACE_PARAMETERS : CLOSEST_SURFACE_PARAMETERS;
   }
   if (mode === 'map' && !depthTested) {
     parameters = {...parameters, depthBias: MAP_EXTRUSION_DEPTH_BIAS};
@@ -5640,15 +5629,12 @@ function createExtrusionSubLayer(
     ...baseProps,
     // A patterned sublayer never takes the id of a plain one: deck.gl adds an extension's
     // attributes only to a new layer, so a style that adds a pattern needs a new sublayer.
-    id: pattern ? `${id}-pattern-${pattern.atlasIndex}${depthOnly ? '-depth' : ''}` : id,
-    // The depth pass draws before the drawn sublayers of its style layer in all tiles. Its vertex
-    // shader is the drawn sublayer's, so that both passes compute the same depth.
-    ...(depthOnly
-      ? {[STYLE_LAYER_INDEX]: (baseProps[STYLE_LAYER_INDEX] ?? 0) - 0.5, pickable: false}
-      : {}),
+    id: pattern ? `${id}-pattern-${pattern.atlasIndex}` : id,
     [STYLE_LAYER_IDS]: [styleLayer.id],
     data: getRaisedFeatures(features, styleLayer, base),
-    opacity: (baseProps.opacity ?? 1) * (paint['fill-extrusion-opacity'] ?? 1),
+    opacity,
+    extrusionGroup: styleLayer.id,
+    isExtrusionTranslucent: Boolean(pattern),
     extruded: true,
     filled: true,
     stroked: false,
@@ -5673,9 +5659,12 @@ function createExtrusionSubLayer(
     getPointRadius: 0,
     pointRadiusMinPixels: 0,
     parameters,
-    // With deck.gl lights, the drawn extrusions cast deck.gl shadows; the depth pass does not.
-    ...(deckLighting ? {shadowEnabled: !depthOnly} : {}),
+    // Extrusions cast deck.gl shadows, but not those that the style fades out.
+    ...(deckLighting || opacity === 0 ? {shadowEnabled: opacity > 0} : {}),
     extensions: [
+      // Always present: a new list of extensions makes deck.gl compute all attributes again, and
+      // the opacity can change with the zoom.
+      EXTRUSION_DEPTH_EXTENSION,
       ...(baseProps.extensions || []),
       // The pattern before the light, which shades it in the fragment stage on WebGPU.
       ...(pattern ? [EXTRUSION_FILL_PATTERN_EXTENSION] : []),
@@ -5701,6 +5690,7 @@ function createExtrusionSubLayer(
 
 /** Shared by every extrusion sublayer, so deck.gl does not see their extensions change. */
 const FILL_EXTRUSION_LIGHTING_EXTENSION = new FillExtrusionLightingExtension();
+const EXTRUSION_DEPTH_EXTENSION = new ExtrusionDepthExtension();
 /** The color of a patterned extrusion, which the light shades and the pattern multiplies. */
 const PATTERN_EXTRUSION_COLOR = [255, 255, 255, 255];
 /** `fill-extrusion-pattern`'s walls and light, shared by every patterned extrusion. */

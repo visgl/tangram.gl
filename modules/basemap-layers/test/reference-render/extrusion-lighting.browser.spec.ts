@@ -12,9 +12,9 @@
  * drew them in other colors, which in the split view example stood out more than any other
  * difference.
  *
- * Each case renders OpenFreeMap Liberty's `building-3d` alone, opaque on black, at pitch 60 over
- * the street grid of `new-york-positron-z14.2`, with both renderers, and compares the colors of
- * the pixels that both draw a building on. With `VITE_EXTRUSION_LIGHTING_OUTPUT=1`, a comparison
+ * Each case renders OpenFreeMap Liberty's `building-3d` alone on black, opaque in most cases, at
+ * pitch 60 over the street grid of `new-york-positron-z14.2`, with both renderers, and compares the
+ * colors of the pixels that both draw a building on. With `VITE_EXTRUSION_LIGHTING_OUTPUT=1`, a comparison
  * image of each case and the measured colors are written to `__output__/`.
  */
 
@@ -47,6 +47,13 @@ const CASES: LightingCase[] = [
   {id: "Liberty's buildings, default light"},
   {id: 'saturated color', paint: {'fill-extrusion-color': '#c04020'}},
   {id: 'without the vertical gradient', paint: {'fill-extrusion-vertical-gradient': false}},
+  // MapLibre colors only the closest surface: the walls behind a building do not show.
+  {id: 'half opacity', paint: {'fill-extrusion-opacity': 0.5}},
+  {
+    id: 'half opacity, saturated color, map turned 120°',
+    paint: {'fill-extrusion-opacity': 0.5, 'fill-extrusion-color': '#c04020'},
+    bearing: 120
+  },
   // A light anchored to the viewport turns with the map, so the same walls face it.
   {id: 'default light, map turned 120°', bearing: 120},
   {
@@ -75,7 +82,7 @@ const MEAN_TOLERANCE = 6;
  */
 const MEDIAN_PIXEL_TOLERANCE = 6;
 
-/** Liberty's `building-3d` alone on a black background, opaque. */
+/** Liberty's `building-3d` alone on a black background, opaque if `paint` has no opacity. */
 function getBuildingStyle(style: any, {paint = {}, light}: LightingCase): any {
   const building = style.layers.find((layer: any) => layer.id === 'building-3d');
   return {
