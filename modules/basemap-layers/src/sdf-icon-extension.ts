@@ -106,8 +106,8 @@ export const getSdfIconWGSLPatches = (layer: Layer): [RegExp, string][] => [
   let haloBlur = sdfIcon.w * 1.19 / ${SHADER_PIXELS};
   outp.sdfParams = vec4<f32>(sdfIcon.x, edgeGamma * scale.y, haloEdge, (haloBlur + edgeGamma) * scale.y);
   outp.haloColor = inp.instanceSdfIconHaloColors;`],
-  [/let rgb = mix\(texColor.rgb, inp.vColor.rgb, inp.vColorMode\);\s+let a = texColor.a \* layer.opacity \* inp.vColor.a;/,
-  /* wgsl */ `var rgb = mix(texColor.rgb, inp.vColor.rgb, inp.vColorMode);
+  [/let rgb = mix\(texColor.rgb, inp.vColor.rgb, inp.vColorMode.x\);\s+let a = texColor.a \* layer.opacity \* inp.vColor.a;/,
+  /* wgsl */ `var rgb = mix(texColor.rgb, inp.vColor.rgb, inp.vColorMode.x);
   var a = texColor.a * layer.opacity * inp.vColor.a;
   if (inp.sdfParams.x > 0.5) {
     let edge = ${SHADER_EDGE};

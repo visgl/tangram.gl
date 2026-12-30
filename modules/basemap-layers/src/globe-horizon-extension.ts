@@ -5,8 +5,13 @@
 import {getSdfIconWGSLPatches, SdfIconExtension} from './sdf-icon-extension';
 import {LayerExtension, project} from '@deck.gl/core';
 import {IconLayer, _TextBackgroundLayer as TextBackgroundLayer} from '@deck.gl/layers';
-import type {Layer} from '@deck.gl/core';
+import type {DefaultProps, Layer, LayerDrawOptions} from '@deck.gl/core';
+import type {DataFilterExtensionProps} from '@deck.gl/extensions';
+import type {IconLayerProps} from '@deck.gl/layers';
+import type {ShaderModule} from '@luma.gl/shaders';
+import {ICON_SAMPLING_PATCHES, iconSamplingModule, isDrawnPixelByPixel} from './icon-sampling';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
+import {getViewMotion} from './view-motion';
 
 /**
  * Hides every vertex of an instance whose anchor (`geometry.worldPosition`) lies beyond the
@@ -108,19 +113,79 @@ export function patchIconShader(source: string, patches: [RegExp, string][]): st
   }, source);
 }
 
-export class LabelIconLayer<DataT = unknown, ExtraProps extends {} = {}> extends IconLayer<DataT, ExtraProps> {
+/** Adds `isNearest` to the uniform block of deck.gl's `IconLayer`. Other modules stay the same. */
+function withNearestUniform(module: ShaderModule): ShaderModule {
+  if (module.name !== 'icon') {
+    return module;
+  }
+  return {
+    ...module,
+    vs: patchIconShader(module.vs!, ICON_SAMPLING_PATCHES.uniforms),
+    fs: patchIconShader(module.fs!, ICON_SAMPLING_PATCHES.uniforms),
+    uniformTypes: {...module.uniformTypes, isNearest: 'f32'}
+  };
+}
+
+/** Props of {@link LabelIconLayer}. */
+export type LabelIconLayerProps<DataT = unknown> = IconLayerProps<DataT> & {
+  /**
+   * The pixel ratio of the screen on which a pixel of the images is as large as a pixel of the
+   * screen. On such a screen, the icons take the nearest pixel of their image, and are as sharp as
+   * it, while the map does not zoom or turn and has no pitch. The default, 0, is for icons that
+   * are drawn at another size or turned.
+   */
+  imagePixelRatio?: number;
+};
+
+const labelIconDefaultProps: DefaultProps<LabelIconLayerProps> = {
+  imagePixelRatio: {type: 'number', value: 0, min: 0},
+  // Leaves out only transparent pixels, so that a pointer does not pick them. deck.gl's default,
+  // 0.05, also leaves out the faint pixels of an image.
+  alphaCutoff: {type: 'number', value: 1 / 512, min: 0, max: 1}
+};
+
+/**
+ * The icons of labels: an `IconLayer` that reads images as MapLibre GL JS does (see
+ * `iconSamplingModule`). WebGL and WebGPU.
+ */
+export class LabelIconLayer<DataT = unknown, ExtraProps extends {} = {}> extends IconLayer<
+  DataT,
+  Required<Pick<LabelIconLayerProps<DataT>, 'imagePixelRatio'>> & ExtraProps
+> {
   static layerName = 'LabelIconLayer';
+  static defaultProps: DefaultProps = labelIconDefaultProps;
 
   getShaders() {
     const shaders = super.getShaders();
+    const modules = [...shaders.modules.map(withNearestUniform), iconSamplingModule];
     if (this.context.device.type !== 'webgpu') {
-      return shaders;
+      return {
+        ...shaders,
+        vs: patchIconShader(shaders.vs, ICON_SAMPLING_PATCHES.vs),
+        fs: patchIconShader(shaders.fs, ICON_SAMPLING_PATCHES.fs),
+        modules
+      };
     }
-    let source = withGlobeHorizonWGSL(shaders.source);
+    let source = patchIconShader(withGlobeHorizonWGSL(shaders.source), ICON_SAMPLING_PATCHES.wgsl);
     if (this.props.extensions.some(extension => extension instanceof SdfIconExtension)) {
       source = patchIconShader(source, getSdfIconWGSLPatches(this));
     }
-    return {...shaders, source};
+    return {...shaders, source, modules};
+  }
+
+  draw(options: LayerDrawOptions): void {
+    const {imagePixelRatio, filterEnabled, filterSoftRange, filterTransformSize} = this
+      .props as LabelIconLayer['props'] & Partial<DataFilterExtensionProps>;
+    const devicePixelRatio = options.shaderModuleProps?.project?.devicePixelRatio ?? 1;
+    // Each frame counts, also one that does not use the result.
+    const viewMotion = getViewMotion(this.context);
+    const isNearest =
+      (viewMotion === 'none' || viewMotion === 'pan') &&
+      isDrawnPixelByPixel(imagePixelRatio, devicePixelRatio, this.context.viewport) &&
+      // deck.gl's `DataFilterExtension` makes icons smaller in the soft part of its range.
+      !(filterEnabled && filterSoftRange && filterTransformSize);
+    this.setShaderModuleProps({icon: {isNearest: isNearest ? 1 : 0}});
+    super.draw(options);
   }
 }
 

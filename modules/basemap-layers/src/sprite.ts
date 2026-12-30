@@ -315,7 +315,8 @@ const stretchIconMappings = new WeakMap<SpriteAtlas, Record<string, SpriteIconMa
 /**
  * A sprite's mapping with an entry for each part that `icon-text-fit` cuts a stretchable image
  * into (`getIconPartName`), besides each image's own. The parts are the same whatever the icon is
- * fitted to: only their sizes on screen change.
+ * fitted to: only their sizes on screen change. The outer parts reach one pixel over the image (see
+ * `IconQuad`).
  */
 export function getStretchIconMapping(atlas: SpriteAtlas): Record<string, SpriteIconMappingEntry> {
   let mapping = stretchIconMappings.get(atlas);

@@ -405,6 +405,16 @@ describe('icon size, color and offset', () => {
     ]);
   });
 
+  test('an icon with an icon-opacity below 0.1 is not drawn', () => {
+    const getAlphas = (opacity: number) => {
+      const halo = {'icon-halo-color': '#00ff00', 'icon-halo-width': 1};
+      const layer = iconLayer({'icon-image': 'star-15'}, {...halo, 'icon-opacity': opacity});
+      return [layer.getIconColor(feature({}))[3], layer.getIconHaloColor(feature({}))[3]];
+    };
+    expect(getAlphas(0.099)).toEqual([0, 0]);
+    expect(getAlphas(0.1)).toEqual([26, 26]);
+  });
+
   test('SDF icons take icon-halo-color, icon-halo-width and icon-halo-blur per feature', () => {
     const layout = {'icon-image': 'star-15', 'icon-size': ['get', 'size']};
     const paint = {

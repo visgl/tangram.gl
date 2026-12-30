@@ -5,6 +5,8 @@
 import {afterEach, beforeEach, expect, test} from 'vitest';
 import {commands} from 'vitest/browser';
 import {Deck, OrthographicView} from '@deck.gl/core';
+import {getIconQuadSides} from '../../modules/basemap-layers/src/icon-text-fit';
+import type {IconQuad} from '../../modules/basemap-layers/src/icon-text-fit';
 import {StretchIconLayer} from '../../modules/basemap-layers/src/stretch-icon-layer';
 import {RenderingHarness, readCanvasPixels, DEVICE_TYPE} from './harness';
 
@@ -28,16 +30,16 @@ afterEach(async () => {
   }
 });
 
-/** An 8 by 4 pixel image: red on the left half, blue on the right. */
+/** A 10 by 6 pixel image: red on the left half, blue on the right. */
 function createAtlas(): string {
   const canvas = document.createElement('canvas');
-  canvas.width = 8;
-  canvas.height = 4;
+  canvas.width = 10;
+  canvas.height = 6;
   const context = canvas.getContext('2d')!;
   context.fillStyle = '#ff0000';
-  context.fillRect(0, 0, 4, 4);
+  context.fillRect(0, 0, 5, 6);
   context.fillStyle = '#0000ff';
-  context.fillRect(4, 0, 4, 4);
+  context.fillRect(5, 0, 5, 6);
   return canvas.toDataURL('image/png');
 }
 
@@ -65,7 +67,10 @@ test(`${DEVICE_TYPE}: StretchIconLayer stretches each icon before turning it`, a
   await harness.initializeDevice();
   const errors = harness.errors;
   const canvas = harness.canvas;
-  // At size 20 the 8 by 4 image is 40 by 20 pixels; stretched 3 times across, 120 by 20.
+  // The part is 8 by 4 pixels in the middle of the image, so that the image goes on beyond each of
+  // its sides. At size 20 it is 40 by 20 pixels; stretched 3 times across, 120 by 20.
+  const bar = {x: 1, y: 1, width: 8, height: 4};
+  const sides = getIconQuadSides({image: bar} as IconQuad, {width: 10, height: 6, pixelRatio: 1});
   const data: {position: [number, number]; angle: number}[] = [
     {position: [-150, 0], angle: 0},
     {position: [100, 0], angle: 90}
@@ -77,9 +82,9 @@ test(`${DEVICE_TYPE}: StretchIconLayer stretches each icon before turning it`, a
     onError: error => {errors.push(error.message);},
     layers: [new StretchIconLayer<{position: [number, number]; angle: number}>({
       id: 'stretched', data, iconAtlas: createAtlas(),
-      iconMapping: {bar: {x: 0, y: 0, width: 8, height: 4}},
+      iconMapping: {bar},
       getIcon: () => 'bar', getPosition: d => d.position, getAngle: d => d.angle,
-      getSize: 20, sizeUnits: 'pixels', getIconStretch: [3, 1]
+      getSize: 20, sizeUnits: 'pixels', getIconStretch: [3, 1, sides]
     })]
   });
   let bounds: (number[] | null)[] = [];
