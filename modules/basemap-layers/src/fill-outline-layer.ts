@@ -6,6 +6,7 @@ import {AttributeManager, type Attribute, type Layer, type UpdateParameters} fro
 import {PathLayer} from '@deck.gl/layers';
 import {getPathSubdivisionStep, shouldSkipDrapedGeometry} from './draped-geometry';
 import {Model} from '@luma.gl/engine';
+import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
 
 // Each segment of a path is drawn on its own as an aliased line, one device pixel across, as
 // `gl.LINES` draws it on a canvas without multisampling. The OpenGL ES 3.0 specification, section
@@ -36,8 +37,165 @@ import {Model} from '@luma.gl/engine';
 // MapLibre GL JS's outline shader also fades each pixel with its distance d from the line, in
 // pixels, to an opacity of 1 - smoothstep(0, 1, d): so does this one.
 //
+// The strip of a segment on the ground of a map lies on the ground too: each pixel has the depth of the
+// ground at its center, as the pixels of the fill have. In a pitched view the ground is nearer to the
+// camera half a pixel below the line, so with the depth of the line, a layer on the ground that writes
+// its depth would hide a part of the outline. The strip of another segment has the depths of its line,
+// from end to end.
+//
 // Positions are measured in device pixels of the viewport, from its lower left corner: pixel
 // centers are at half-integers.
+
+/**
+ * The vertices of a strip are not at the ends of their segment: they reach a pixel past them, and stay in
+ * front of the camera. The strip has the perspective, 1 / w, of the ends. A varying that has the value of
+ * its end at each vertex, as those of the extensions, is then up to a pixel from its place on the line.
+ *
+ * For the exact place, a vertex sends a varying times a perspective, and this perspective: in the fragment
+ * shader, their quotient is the varying. The vertex shader sets the values for two kinds of varyings.
+ * Where `own` is the value at the vertex's own end, and `other` that at the other end, send:
+ *
+ * - for one that follows the line, `own * fillOutline_perspective + (own - other) * fillOutline_step`, and
+ *   `fillOutline_perspective`;
+ * - for the position in common space, `own * fillOutline_positionPerspective + fillOutline_positionOffset`,
+ *   and `fillOutline_positionPerspective`. On the ground of a map, a pixel has the position of its center.
+ *   Elsewhere, it has a position between the ends: in the pixel past an end, the line can already be
+ *   behind the horizon.
+ */
+const fillOutlineModule: ShaderModule = {
+  name: 'fillOutline',
+  vs: `
+float fillOutline_perspective;
+float fillOutline_step;
+float fillOutline_positionPerspective;
+vec2 fillOutline_positionOffset;
+// Whether a terrain moved the ends from the ground.
+bool fillOutline_isRaised = false;
+`,
+  source: `
+var<private> fillOutline_perspective: f32;
+var<private> fillOutline_step: f32;
+var<private> fillOutline_positionPerspective: f32;
+var<private> fillOutline_positionOffset: vec2<f32>;
+var<private> fillOutline_isRaised: bool;
+`
+};
+
+/**
+ * Places the coordinates `name`, a `vec2` that an extension sets in the position hook, on the strips
+ * of `FillOutlineLayer`. The position hook runs for the segment's other end first, then for the
+ * vertex's own end; the color hook follows both. The plugin sends the coordinates to the fragment
+ * shader itself: `name` must be a variable of each shader, not one between the stages.
+ */
+export function createOutlineCoordinatesPlugin(name: string): ShaderPlugin {
+  const own = `${name}Own`;
+  const other = `${name}Other`;
+  const onLine = `${name}OnLine`;
+  const keep = `
+  ${other} = ${own};
+  ${own} = ${name};
+`;
+  const getOnLine = (vec3: string) => `
+  ${onLine} = ${vec3}(
+    ${own} * fillOutline_perspective + (${own} - ${other}) * fillOutline_step,
+    fillOutline_perspective
+  );
+`;
+  const divide = `
+  ${name} = ${onLine}.xy / ${onLine}.z;
+`;
+  return {
+    name: `${name}Outline`,
+    module: {
+      name: `${name}Outline`,
+      vs: `vec2 ${own};\nvec2 ${other};\n`,
+      source: `var<private> ${own}: vec2<f32>;\nvar<private> ${other}: vec2<f32>;\n`
+    },
+    interStageVariables: {[onLine]: {type: 'vec3<f32>'}},
+    injections: [
+      // After the extensions, which set the coordinates at order 3 at the latest.
+      {stage: 'vertex', target: 'DECKGL_FILTER_GL_POSITION', order: 4, glsl: keep, wgsl: keep},
+      {stage: 'vertex', target: 'DECKGL_FILTER_COLOR', glsl: getOnLine('vec3')},
+      {stage: 'vertex', target: 'DECKGL_FILTER_PATH_COLOR_VERTEX', wgsl: getOnLine('vec3<f32>')},
+      // Before the extensions read the coordinates.
+      {stage: 'fragment', target: '#main-start', order: -200, glsl: divide, wgsl: divide}
+    ]
+  };
+}
+
+/** The variable of `ClipExtension` that cuts a layer at the edges of its tile. */
+const CLIP_COORDINATES = 'clip_commonPosition';
+const getClipPosition = (vec3: string) => `
+  fillOutline_clipPosition = ${vec3}(
+    ${CLIP_COORDINATES} * fillOutline_positionPerspective + fillOutline_positionOffset,
+    fillOutline_positionPerspective
+  );
+`;
+const DIVIDE_CLIP_POSITION = `
+  ${CLIP_COORDINATES} = fillOutline_clipPosition.xy / fillOutline_clipPosition.z;
+`;
+
+/**
+ * Cuts the strips on the ground of a map at the edges of a tile by the place of each pixel's center, as
+ * the stencil of MapLibre GL JS does. So each pixel belongs to one tile, and a pixel at a vertex next to
+ * the edge draws. The plugin sends the coordinates to the fragment shader itself, in place of the plugin
+ * of `ClipExtension`.
+ */
+const clipCoordinatesPlugin: ShaderPlugin = {
+  name: 'fillOutlineClip',
+  module: {
+    name: 'fillOutlineClip',
+    vs: `vec2 ${CLIP_COORDINATES};\n`,
+    fs: `vec2 ${CLIP_COORDINATES};\n`,
+    source: `var<private> ${CLIP_COORDINATES}: vec2<f32>;\n`
+  },
+  interStageVariables: {fillOutline_clipPosition: {type: 'vec3<f32>'}},
+  injections: [
+    {stage: 'vertex', target: 'DECKGL_FILTER_COLOR', glsl: getClipPosition('vec3')},
+    {
+      stage: 'vertex',
+      target: 'DECKGL_FILTER_PATH_COLOR_VERTEX',
+      wgsl: getClipPosition('vec3<f32>')
+    },
+    // Before the first test of the coordinates.
+    {
+      stage: 'fragment',
+      target: '#main-start',
+      order: -200,
+      glsl: DIVIDE_CLIP_POSITION,
+      wgsl: DIVIDE_CLIP_POSITION
+    }
+  ]
+};
+
+const FIND_RAISED = `  fillOutline_isRaised = terrain.mode == TERRAIN_MODE_USE_HEIGHT_MAP;\n`;
+
+/** Finds the outlines that `TerrainExtension` moves to the height of a terrain (`terrainDrawMode: 'offset'`). */
+const terrainHeightPlugin: ShaderPlugin = {
+  name: 'fillOutlineTerrain',
+  injections: [
+    {stage: 'vertex', target: 'DECKGL_FILTER_GL_POSITION', glsl: FIND_RAISED, wgsl: FIND_RAISED}
+  ]
+};
+
+/** The plugins of the extensions of a layer, as the strips need them. */
+function getOutlinePlugins(plugins: ShaderPlugin[], isWGSL: boolean): ShaderPlugin[] {
+  return plugins.flatMap(plugin => {
+    const {
+      [CLIP_COORDINATES]: clipCoordinates,
+      mask_texCoords: maskCoordinates,
+      ...interStageVariables
+    } = plugin.interStageVariables ?? {};
+    if (clipCoordinates) {
+      return [{...plugin, interStageVariables}, clipCoordinatesPlugin];
+    }
+    if (maskCoordinates && isWGSL) {
+      // Only the GLSL of `MaskExtension` uses them, and WebGPU guarantees 16 locations between the stages.
+      return [{...plugin, interStageVariables}];
+    }
+    return plugin.name === 'terrain' ? [plugin, terrainHeightPlugin] : [plugin];
+  });
+}
 
 /**
  * The vertex shader. The four vertices of a segment are, by their index modulo 4: its start below
@@ -86,11 +244,17 @@ vec4 fillOutline_getClipPosition(vec3 position, vec3 position64Low) {
   return clipPosition;
 }
 
+/** The part of the segment from \`other\` to a point that is in front of the camera, of 1. */
+float fillOutline_getVisibleRatio(vec4 position, vec4 other) {
+  return position.w < EPSILON ? (EPSILON - other.w) / (position.w - other.w) : 1.0;
+}
+
 /** Moves a point behind the camera along the segment to just in front of it. */
 vec4 fillOutline_clip(vec4 position, vec4 other) {
   if (position.w < EPSILON) {
-    float ratio = (EPSILON - other.w) / (position.w - other.w);
-    return other + (position - other) * ratio;
+    vec4 clipped = other + (position - other) * fillOutline_getVisibleRatio(position, other);
+    // Rounding can make the interpolated w zero or negative.
+    return vec4(clipped.xyz, EPSILON);
   }
   return position;
 }
@@ -99,9 +263,29 @@ vec2 fillOutline_toPixels(vec4 clipPosition) {
   return (clipPosition.xy / clipPosition.w * 0.5 + 0.5) * project.viewportSize;
 }
 
+bool fillOutline_isGlobe() {
+  return project.projectionMode == PROJECTION_MODE_GLOBE || project.projectionMode == PROJECTION_MODE_GLOBE_METER_OFFSETS;
+}
+
+/**
+ * The step on the ground of a flat map, in common space, from a point to the place that shows \`pixels\`
+ * next to it, but without the change of the perspective, 1 / w, on the way.
+ */
+vec2 fillOutline_getGroundStep(vec4 clipPosition, vec2 pixels) {
+  vec2 offset = pixels / project.viewportSize * 2.0 * clipPosition.w;
+  // The step x, y solves stepX * x + stepY * y = offset.
+  mat4 matrix = project.viewProjectionMatrix;
+  vec2 stepX = matrix[0].xy - clipPosition.xy / clipPosition.w * matrix[0].w;
+  vec2 stepY = matrix[1].xy - clipPosition.xy / clipPosition.w * matrix[1].w;
+  float area = stepX.x * stepY.y - stepX.y * stepY.x;
+  // The area is 0 where the camera looks along the ground.
+  return area == 0.0 ? vec2(0.0) :
+    vec2(offset.x * stepY.y - offset.y * stepY.x, stepX.x * offset.y - stepX.y * offset.x) / area;
+}
+
 /** Whether the ground under a common position faces away from the camera, on a globe. */
 bool fillOutline_isFarSide(vec3 commonPosition) {
-  if (project.projectionMode != PROJECTION_MODE_GLOBE && project.projectionMode != PROJECTION_MODE_GLOBE_METER_OFFSETS) {
+  if (!fillOutline_isGlobe()) {
     return false;
   }
   vec3 normal = normalize(commonPosition);
@@ -132,9 +316,14 @@ void main() {
   );
   // Both ends give the same sum, so the four vertices of a strip agree.
   bool isFarSide = fillOutline_isFarSide(geometry.position.xyz + otherCommon);
-  bool isVisible = own.w >= EPSILON || other.w >= EPSILON;
+  // In front of the camera, and between the near and the far plane, at least in part.
+  bool isVisible = (own.w >= EPSILON || other.w >= EPSILON) &&
+    (own.z >= -own.w || other.z >= -other.w) && (own.z <= own.w || other.z <= other.w);
+  float ownRatio = fillOutline_getVisibleRatio(own, other);
+  float otherRatio = fillOutline_getVisibleRatio(other, own);
   own = fillOutline_clip(own, other);
   other = fillOutline_clip(other, own);
+  vec3 commonStep = geometry.position.xyz - otherCommon;
 
   float widthPixels = clamp(
     project_size_to_pixel(instanceStrokeWidths * path.widthScale, path.widthUnits),
@@ -158,15 +347,36 @@ void main() {
   vec2 along = delta / max(majorLength, EPSILON) * FILL_OUTLINE_REACH;
   vec2 offsetPixels = along * (isEnd ? 1.0 : -1.0) + minorAxis * side * FILL_OUTLINE_REACH;
 
-  gl_Position = own + vec4(offsetPixels / project.viewportSize * 2.0 * own.w, 0.0, 0.0);
+  // The depth, z / w, and the perspective, 1 / w, change linearly on the screen. Above the horizon, the
+  // perspective is negative: divide by it in the pixels, which are below, and not here.
+  float reachRatio = FILL_OUTLINE_REACH / max(majorLength, EPSILON) * own.w / other.w;
+  fillOutline_perspective = 1.0 - (own.w - other.w) / own.w * reachRatio;
+  fillOutline_step = ownRatio * otherRatio * reachRatio - (1.0 - ownRatio) * fillOutline_perspective;
+  fillOutline_positionPerspective = 1.0;
+  fillOutline_positionOffset = vec2(0.0);
+  float depthOffset = 0.0;
+  bool isOnGround = !fillOutline_isGlobe() && !fillOutline_isRaised && commonStep.z == 0.0 &&
+    geometry.position.z + project.commonOrigin.z == 0.0;
+  if (isOnGround) {
+    vec2 groundStep = fillOutline_getGroundStep(own, offsetPixels);
+    vec4 groundClip = project.viewProjectionMatrix * vec4(groundStep, 0.0, 0.0);
+    fillOutline_positionPerspective = 1.0 - groundClip.w / own.w;
+    fillOutline_positionOffset = groundStep;
+    depthOffset = groundClip.z - groundClip.w * own.z / own.w;
+  }
+  // The end is in front of the camera.
+  fillOutline_positionOffset -= commonStep.xy * (1.0 - ownRatio) * fillOutline_positionPerspective;
+  gl_Position = own + vec4(offsetPixels / project.viewportSize * 2.0 * own.w, depthOffset, 0.0);
+  // The position hook set the depth of the segment's end.
+  picking_setPickingAttribute(gl_Position.z / gl_Position.w);
   vPixel = vec3((ownPixels + offsetPixels) * gl_Position.w, gl_Position.w);
   vEnds = vec4(startPixels, endPixels);
 
   vColor = vec4(instanceColors.rgb, instanceColors.a * layer.opacity);
   DECKGL_FILTER_COLOR(vColor, geometry);
 
-  // Outside the clip volume: a line without width, a segment of no length on screen, or one behind
-  // the camera.
+  // Outside the clip volume: a line without width, a segment of no length on screen, or one that is not
+  // visible.
   if (size.x <= 0.0 || majorLength == 0.0 || !isVisible) {
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
   }
@@ -266,10 +476,17 @@ fn fillOutline_getClipPosition(position: vec3<f32>, position64Low: vec3<f32>) ->
   return clipPosition;
 }
 
+fn fillOutline_getVisibleRatio(position: vec4<f32>, other: vec4<f32>) -> f32 {
+  if (position.w < EPSILON) {
+    return (EPSILON - other.w) / (position.w - other.w);
+  }
+  return 1.0;
+}
+
 fn fillOutline_clip(position: vec4<f32>, other: vec4<f32>) -> vec4<f32> {
   if (position.w < EPSILON) {
-    let ratio = (EPSILON - other.w) / (position.w - other.w);
-    return other + (position - other) * ratio;
+    let clipped = other + (position - other) * fillOutline_getVisibleRatio(position, other);
+    return vec4<f32>(clipped.xyz, EPSILON);
   }
   return position;
 }
@@ -278,8 +495,24 @@ fn fillOutline_toPixels(clipPosition: vec4<f32>) -> vec2<f32> {
   return (clipPosition.xy / clipPosition.w * 0.5 + 0.5) * project.viewportSize;
 }
 
+fn fillOutline_isGlobe() -> bool {
+  return project.projectionMode == PROJECTION_MODE_GLOBE || project.projectionMode == PROJECTION_MODE_GLOBE_METER_OFFSETS;
+}
+
+fn fillOutline_getGroundStep(clipPosition: vec4<f32>, pixels: vec2<f32>) -> vec2<f32> {
+  let offset = pixels / project.viewportSize * 2.0 * clipPosition.w;
+  let matrix = project.viewProjectionMatrix;
+  let stepX = matrix[0].xy - clipPosition.xy / clipPosition.w * matrix[0].w;
+  let stepY = matrix[1].xy - clipPosition.xy / clipPosition.w * matrix[1].w;
+  let area = stepX.x * stepY.y - stepX.y * stepY.x;
+  if (area == 0.0) {
+    return vec2<f32>(0.0);
+  }
+  return vec2<f32>(offset.x * stepY.y - offset.y * stepY.x, stepX.x * offset.y - stepX.y * offset.x) / area;
+}
+
 fn fillOutline_isFarSide(commonPosition: vec3<f32>) -> bool {
-  if (project.projectionMode != PROJECTION_MODE_GLOBE && project.projectionMode != PROJECTION_MODE_GLOBE_METER_OFFSETS) {
+  if (!fillOutline_isGlobe()) {
     return false;
   }
   let normal = normalize(commonPosition);
@@ -331,9 +564,13 @@ fn vertexMain(attributes: Attributes) -> Varyings {
     select(attributes.outlineStartPositions64Low, attributes.outlineEndPositions64Low, isEnd)
   );
   let isFarSide = fillOutline_isFarSide(geometry.position.xyz + otherCommon);
-  let isVisible = own.w >= EPSILON || other.w >= EPSILON;
+  let isVisible = (own.w >= EPSILON || other.w >= EPSILON) &&
+    (own.z >= 0.0 || other.z >= 0.0) && (own.z <= own.w || other.z <= other.w);
+  let ownRatio = fillOutline_getVisibleRatio(own, other);
+  let otherRatio = fillOutline_getVisibleRatio(other, own);
   own = fillOutline_clip(own, other);
   other = fillOutline_clip(other, own);
+  let commonStep = geometry.position.xyz - otherCommon;
 
   let widthPixels = clamp(
     project_unit_size_to_pixel(attributes.instanceStrokeWidths * path.widthScale, path.widthUnits),
@@ -355,7 +592,25 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   let along = delta / max(majorLength, EPSILON) * FILL_OUTLINE_REACH;
   let offsetPixels = along * select(-1.0, 1.0, isEnd) + minorAxis * side * FILL_OUTLINE_REACH;
 
-  varyings.position = own + vec4<f32>(offsetPixels / project.viewportSize * 2.0 * own.w, 0.0, 0.0);
+  let reachRatio = FILL_OUTLINE_REACH / max(majorLength, EPSILON) * own.w / other.w;
+  fillOutline_perspective = 1.0 - (own.w - other.w) / own.w * reachRatio;
+  fillOutline_step = ownRatio * otherRatio * reachRatio - (1.0 - ownRatio) * fillOutline_perspective;
+  fillOutline_positionPerspective = 1.0;
+  fillOutline_positionOffset = vec2<f32>(0.0);
+  var depthOffset = 0.0;
+  let isOnGround = !fillOutline_isGlobe() && !fillOutline_isRaised && commonStep.z == 0.0 &&
+    geometry.position.z + project.commonOrigin.z == 0.0;
+  if (isOnGround) {
+    let groundStep = fillOutline_getGroundStep(own, offsetPixels);
+    let groundClip = project.viewProjectionMatrix * vec4<f32>(groundStep, 0.0, 0.0);
+    fillOutline_positionPerspective = 1.0 - groundClip.w / own.w;
+    fillOutline_positionOffset = groundStep;
+    // The depth of WebGPU, as in \`project_common_position_to_clipspace\`.
+    depthOffset = (groundClip.z + groundClip.w) * 0.5 - groundClip.w * own.z / own.w;
+  }
+  fillOutline_positionOffset -= commonStep.xy * (1.0 - ownRatio) * fillOutline_positionPerspective;
+  varyings.position =
+    own + vec4<f32>(offsetPixels / project.viewportSize * 2.0 * own.w, depthOffset, 0.0);
   varyings.vPixel = ownPixels + offsetPixels;
   varyings.vEnds = vec4<f32>(startPixels, endPixels);
   varyings.vColor = vec4<f32>(attributes.instanceColors.rgb, attributes.instanceColors.a * layer.opacity);
@@ -387,7 +642,7 @@ fn fragmentMain(varyings: Varyings) -> @location(0) vec4<f32> {
     }
     var extensionColor = vec4<f32>(varyings.pickingColor, 1.0);
     DECKGL_FILTER_COLOR(&extensionColor, fragmentGeometry);
-    return vec4<f32>(varyings.pickingColor, 1.0);
+    return picking_getFragmentOutput(varyings.pickingColor, varyings.position);
   }
   var color = varyings.vColor;
   color.a *= fillOutline_getFade(start, end);
@@ -642,7 +897,16 @@ export class FillOutlineLayer extends PathLayer<any> {
 
   getShaders() {
     const tiled = 'getPathTile' in this.props;
-    return {...super.getShaders(), vs: outlineVS(tiled), fs: FILL_OUTLINE_FS, source: outlineWGSL(tiled)};
+    const shaders = super.getShaders();
+    const isWGSL = this.context.device.type === 'webgpu';
+    return {
+      ...shaders,
+      modules: [...shaders.modules, fillOutlineModule],
+      plugins: getOutlinePlugins(shaders.plugins ?? [], isWGSL),
+      vs: outlineVS(tiled),
+      fs: FILL_OUTLINE_FS,
+      source: outlineWGSL(tiled)
+    };
   }
 
   /** This layer draws no instances: each attribute, also of an extension, holds a value per vertex. */

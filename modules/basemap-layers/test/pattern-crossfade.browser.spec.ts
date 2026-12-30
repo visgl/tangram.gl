@@ -79,14 +79,15 @@ async function renderZooms(
   now: number,
   pattern: unknown = STEPPED_PATTERN,
   sprite?: SpriteAtlas,
-  type: 'fill' | 'background' = 'fill'
+  type: 'fill' | 'background' = 'fill',
+  paint: Record<string, unknown> = {}
 ): Promise<ImageData> {
   release();
   const spriteAtlases = [sprite ?? (await createSolidSprite())];
   const layersAt = (zoom: number) =>
     withProps(
       type === 'fill'
-        ? fillTile({'fill-pattern': pattern}, WORLD, {zoom, spriteAtlases})
+        ? fillTile({...paint, 'fill-pattern': pattern}, WORLD, {zoom, spriteAtlases})
         : backgroundLayers(pattern, zoom, spriteAtlases),
       {fillPatternFadeClock: () => now}
     );
@@ -97,6 +98,8 @@ async function renderZooms(
   const copy = document.createElement('canvas');
   copy.width = copy.height = SIZE;
   const context = copy.getContext('2d')!;
+  // Each frame replaces the one before, also where it is transparent.
+  context.globalCompositeOperation = 'copy';
   const viewStateAt = (zoom: number) => ({longitude: 0, latitude: 0, zoom, bearing: 0, pitch: 0});
   const current = new Deck({
     canvas,
@@ -181,6 +184,31 @@ describe( `${deviceType}: pattern cross-fade`, () => {
     expectColorNear(pixel(image, CENTER + 13, CENTER + 3), [153, 0, 102]);
     // Red in the "to" image, blue in the "from" image.
     expectColorNear(pixel(image, CENTER + 25, CENTER + 3), [102, 0, 153]);
+  });
+
+  test('SDF images cross-fade the coverage of their shapes', async () => {
+    const image = new ImageData(16, 8);
+    for (let index = 0; index < 128; index++) {
+      // Inside of the shape on the left, and half the distance to its edge on the right.
+      image.data[index * 4 + 3] = index % 16 < 8 ? 255 : 96;
+    }
+    const entry = {y: 0, width: 8, height: 8, mask: true, pixelRatio: 1};
+    const sprite: SpriteAtlas = {
+      id: 'default',
+      image: await createImageBitmap(image),
+      mapping: {full: {x: 0, ...entry}, empty: {x: 8, ...entry}}
+    };
+    const pattern = ['step', ['zoom'], 'full', 5, 'empty', 6, 'full'];
+    const paint = {'fill-color': 'rgb(255, 0, 0)'};
+    const getAlpha = async (zooms: number[]) => {
+      const pixels = await renderZooms(zooms, 1000, pattern, sprite, 'fill', paint);
+      return pixels.data[(CENTER * SIZE + CENTER) * 4 + 3];
+    };
+    expect(await getAlpha([4.9])).toBe(255);
+    expect(await getAlpha([5.4])).toBe(0);
+    // Zooming in, 0.6 of the shape at zoom 4; zooming out, 0.4 of the shape at zoom 6.
+    expect(Math.abs((await getAlpha([4.9, 5.4])) - 153)).toBeLessThanOrEqual(2);
+    expect(Math.abs((await getAlpha([6.2, 5.4])) - 102)).toBeLessThanOrEqual(2);
   });
 
   test('background-pattern cross-fades the same way', async () => {

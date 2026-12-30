@@ -6,6 +6,7 @@ import {LayerExtension} from '@deck.gl/core';
 import type {Layer} from '@deck.gl/core';
 import type {ShaderInjection, ShaderPlugin} from '@luma.gl/shaders';
 import type {FillPatternGroup} from './fill-pattern';
+import {FILL_PATTERN_BUFFER_GROUP} from './fill-style-extensions';
 import {isGlobeViewport} from './is-globe-viewport';
 import type {StyleFeature} from './style-expression';
 
@@ -268,56 +269,6 @@ var<private> fillExtrusionPattern_height: f32;
   ]
 };
 
-/** The vertex buffer that the attributes of a patterned extrusion share on WebGPU. */
-const PATTERN_BUFFER_GROUP = 'fill-extrusion-pattern';
-
-/** `FillPatternExtension`'s attributes, which it adds before this extension's. */
-const PATTERN_ATTRIBUTES = [
-  'fillPatternFrames',
-  'fillPatternScales',
-  'fillPatternOffsets',
-  'fillPatternBackgroundColors'
-];
-
-/**
- * `FillStyleExtension`'s pattern attributes (deck.gl `fill-style-extension.ts`), in one buffer
- * group. `transform` is its frame lookup, bound to the layer.
- */
-function getGroupedPatternAttributes(transform: unknown): Record<string, any> {
-  const bufferGroup = PATTERN_BUFFER_GROUP;
-  return {
-    fillPatternFrames: {
-      size: 4,
-      stepMode: 'dynamic',
-      accessor: 'getFillPattern',
-      transform,
-      bufferGroup
-    },
-    fillPatternScales: {
-      size: 1,
-      stepMode: 'dynamic',
-      accessor: 'getFillPatternScale',
-      defaultValue: 1,
-      bufferGroup
-    },
-    fillPatternOffsets: {
-      size: 2,
-      stepMode: 'dynamic',
-      accessor: 'getFillPatternOffset',
-      bufferGroup
-    },
-    fillPatternBackgroundColors: {
-      size: 4,
-      type: 'unorm8',
-      semanticType: 'color',
-      stepMode: 'dynamic',
-      accessor: 'getFillPatternBackgroundColor',
-      defaultValue: [0, 0, 0, 255],
-      bufferGroup
-    }
-  };
-}
-
 function isExtrudedPolygonLayer(layer: Layer): boolean {
   const state = layer.state as Record<string, unknown> | undefined;
   return Boolean(state && 'polygonTesselator' in state && (layer.props as any).extruded);
@@ -361,17 +312,10 @@ export class FillExtrusionPatternExtension extends LayerExtension {
         stepMode: 'dynamic',
         accessor: 'getPolygon',
         update: calculateWallDistances,
-        ...(webgpu ? {bufferGroup: PATTERN_BUFFER_GROUP} : {})
+        // The buffer of the pattern's attributes: the walls would read more vertex buffers than a
+        // device must support (8).
+        ...(webgpu ? {bufferGroup: FILL_PATTERN_BUFFER_GROUP} : {})
       }
     });
-    if (webgpu) {
-      // The walls would read more vertex buffers than a device must support (8): the pattern's
-      // attributes, as `FillStyleExtension` adds them, share one buffer with the distances.
-      const transform = attributeManager.attributes.fillPatternFrames?.settings.transform;
-      if (transform) {
-        attributeManager.remove(PATTERN_ATTRIBUTES);
-        attributeManager.add(getGroupedPatternAttributes(transform));
-      }
-    }
   }
 }

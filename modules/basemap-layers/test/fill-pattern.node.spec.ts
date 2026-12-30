@@ -66,11 +66,15 @@ function polygon(properties: Record<string, unknown> = {}) {
 function renderFills(
   paint: Record<string, unknown>,
   features: unknown[] = [polygon()],
-  {zoom = 12, spriteAtlases = SPRITES}: {zoom?: number; spriteAtlases?: SpriteAtlas[] | null} = {}
+  {
+    zoom = 12,
+    mode = 'map',
+    spriteAtlases = SPRITES
+  }: {zoom?: number; mode?: 'map' | 'globe'; spriteAtlases?: SpriteAtlas[] | null} = {}
 ): any[] {
   const vectorLayer: any = getBasemapLayers({
     idPrefix: 'test',
-    mode: 'map',
+    mode,
     zoom,
     spriteAtlases,
     styleDefinition: {
@@ -91,6 +95,12 @@ function renderFills(
       tile: {index: {x: 0, y: 0, z: Math.floor(zoom)}}
     })
   ].flat(2);
+}
+
+/** Whether the outline of a fill draws the pattern. */
+function drawsPatternOutline(layer: any): boolean {
+  const extension = layer.props.extensions.find((item: unknown) => item instanceof FillPatternExtension);
+  return extension.isEnabled({getAttributeManager: () => ({}), state: {pathTesselator: {}}});
 }
 
 function evaluate(accessor: unknown, feature: unknown) {
@@ -132,6 +142,39 @@ describe('fill-pattern', () => {
     expect(evaluate(layer.props.getFillColor, features[1])).toEqual([255, 255, 255, 255]);
   });
 
+  test('an SDF image is a mask that fill-color colors', () => {
+    const sprite = {...DEFAULT_SPRITE, mapping: {dots: {...entry(), mask: true}}};
+    const features = [polygon({color: '#ff0000'}), polygon({color: '#0000ff'})];
+    const paint = {'fill-pattern': 'dots', 'fill-opacity': 0.5};
+    const [layer] = renderFills({...paint, 'fill-color': ['get', 'color']}, features, {
+      spriteAtlases: [sprite]
+    });
+    expect(layer.props.fillPatternMask).toBe(true);
+    expect(layer.props.fillPatternSdf).toBe(true);
+    expect(evaluate(layer.props.getFillColor, features[0])).toEqual([255, 0, 0, 128]);
+    expect(evaluate(layer.props.getFillColor, features[1])).toEqual([0, 0, 255, 128]);
+    // The default `fill-color` is black.
+    const [plain] = renderFills(paint, features, {spriteAtlases: [sprite]});
+    expect(plain.props.getFillColor).toEqual([0, 0, 0, 128]);
+  });
+
+  test('only fill-pattern draws an SDF image as a mask, as in MapLibre', () => {
+    const sprite = {...DEFAULT_SPRITE, mapping: {dots: {...entry(), mask: true}}};
+    const perFeature = ['coalesce', ['get', 'image'], 'dots'];
+    for (const [property, value, sdf] of [
+      ['fill-pattern', 'dots', true],
+      ['fill-pattern', perFeature, true],
+      ['line-pattern', 'dots', false],
+      ['line-pattern', perFeature, false],
+      ['fill-extrusion-pattern', perFeature, false],
+      ['background-pattern', 'dots', false]
+    ] as const) {
+      const styleLayer = {type: 'fill', paint: {[property]: value}};
+      const [group] = getFillPatternGroups([polygon()], styleLayer, 12, [sprite], property);
+      expect(group.sdf, `${property}: ${value}`).toBe(sdf);
+    }
+  });
+
   test('a missing image, or sprites still loading, draw no fill', () => {
     for (const layer of [
       ...renderFills({'fill-pattern': 'missing', 'fill-color': '#ff0000'}),
@@ -155,7 +198,8 @@ describe('fill-pattern', () => {
       polygon({pattern: 'base:hatched'}),
       polygon({pattern: 'base:striped'})
     ];
-    const layers = renderFills({'fill-pattern': ['get', 'pattern']}, features);
+    const paint = {'fill-pattern': ['get', 'pattern'], 'fill-antialias': false};
+    const layers = renderFills(paint, features);
     expect(layers.map(layer => layer.id)).toEqual([
       'test-tile-"fill"-pattern-0',
       'test-tile-"fill"-pattern-1'
@@ -187,7 +231,8 @@ describe('fill-pattern', () => {
       polygon({pattern: 'sand'}),
       polygon({pattern: 'base:striped'})
     ];
-    const layers = renderFills({'fill-pattern': ['get', 'pattern']}, features);
+    const paint = {'fill-pattern': ['get', 'pattern'], 'fill-antialias': false};
+    const layers = renderFills(paint, features);
     expect(layers.map(layer => layer.id)).toEqual([
       'test-tile-"fill"-pattern-0',
       'test-tile-"fill"-pattern-1',
@@ -201,6 +246,31 @@ describe('fill-pattern', () => {
       DEFAULT_SPRITE.image,
       BASE_SPRITE.image
     ]);
+  });
+
+  test('interleaved sprites draw all fills, then the outline of each run with its images', () => {
+    const features = [
+      polygon({pattern: 'wetland'}),
+      polygon({pattern: 'base:hatched'}),
+      polygon({pattern: 'missing'}),
+      polygon({pattern: 'sand'})
+    ];
+    const layers = renderFills({'fill-pattern': ['get', 'pattern']}, features);
+    const runs = ['0', '1', '0-1'];
+    expect(layers.map(layer => layer.id)).toEqual([
+      ...runs.map(run => `test-tile-"fill"-pattern-${run}`),
+      ...runs.map(run => `test-tile-"fill"-pattern-${run}-outline`)
+    ]);
+    const [fills, outlines] = [layers.slice(0, 3), layers.slice(3)];
+    for (const layer of fills) {
+      expect([layer.props.filled, layer.props.stroked]).toEqual([true, false]);
+    }
+    for (const layer of outlines) {
+      expect([layer.props.filled, layer.props.stroked]).toEqual([false, true]);
+    }
+    for (const prop of ['data', 'fillPatternAtlas']) {
+      expect(outlines.map(layer => layer.props[prop])).toEqual(fills.map(layer => layer.props[prop]));
+    }
   });
 
   test('interleaved sprites draw all fills, then all outlines in tile order', () => {
@@ -238,13 +308,49 @@ describe('fill-pattern', () => {
     ]);
   });
 
-  test('one sprite keeps the sublayer id and the tile features', () => {
+  test('one sprite draws one sublayer of the tile features', () => {
     const features = [polygon({pattern: 'wetland'}), polygon({pattern: 'sand'})];
-    const [layer] = renderFills({'fill-pattern': ['get', 'pattern']}, features);
-    expect(layer.id).toBe('test-tile-"fill"');
-    expect(layer.props.data).toEqual(features);
+    const layers = renderFills({'fill-pattern': ['get', 'pattern']}, features);
+    expect(layers.map(layer => layer.id)).toEqual(['test-tile-"fill"-pattern-0']);
+    expect(layers[0].props.data).toEqual(features);
     const [constant] = renderFills({'fill-pattern': 'wetland'}, features);
     expect(constant.props.data).toBe(features);
+  });
+
+  test('a style edit that changes what draws the pattern makes a new sublayer', () => {
+    // deck.gl initializes an extension's attributes only on a new layer: a fill or an outline that
+    // keeps its id would draw the pattern without them.
+    const [plain, patterned, outlined] = [
+      {'fill-color': '#ff0000'},
+      {'fill-pattern': 'wetland'},
+      {'fill-pattern': 'wetland', 'fill-outline-color': '#ff0000'}
+    ].map(paint => renderFills(paint));
+    expect([patterned[0], outlined[0]].map(drawsPatternOutline)).toEqual([true, false]);
+    const ids = [plain, patterned, outlined].flat().map(layer => layer.id);
+    expect(ids).toHaveLength(3);
+    expect(new Set(ids).size).toBe(3);
+    // An edit of the zoom or of another property keeps the sublayer.
+    const [edited] = renderFills({'fill-pattern': 'sand', 'fill-opacity': 0.5}, undefined, {zoom: 13});
+    expect(edited.id).toBe(patterned[0].id);
+  });
+
+  test.each([
+    ['on an SDF image', {'fill-color': ['get', 'color']}],
+    ['of the outline', {'fill-outline-color': ['get', 'color']}]
+  ])('an opacity of 0 draws nothing, also with a data-driven color %s', (_title, colors) => {
+    const sprite = {...DEFAULT_SPRITE, mapping: {dots: {...entry(), mask: true}}};
+    const features = [polygon({color: '#ff0000'})];
+    const paint = {'fill-pattern': 'dots', ...colors};
+    const render = (opacity: unknown, zoom = 12) =>
+      renderFills({...paint, 'fill-opacity': opacity}, features, {zoom, spriteAtlases: [sprite]})
+        .filter(Boolean)
+        .map(layer => layer.id);
+    expect(render(0)).toEqual([]);
+    const byZoom = ['interpolate', ['linear'], ['zoom'], 12, 0, 13, 1];
+    expect(render(byZoom, 12)).toEqual([]);
+    expect(render(byZoom, 12.5)).toHaveLength(1);
+    // MapLibre GL JS leaves out a layer whose opacity is a constant 0 only.
+    expect(render(['case', ['has', 'color'], 0, 1])).toHaveLength(1);
   });
 
   test('fill-pattern is evaluated at the integer zoom', () => {
@@ -295,6 +401,31 @@ describe('fill-pattern', () => {
     });
     expect(layer.props.stroked).toBe(true);
     expect(layer.props.getLineColor).toEqual([255, 0, 0, 255]);
+    expect(drawsPatternOutline(layer)).toBe(false);
+  });
+
+  test('a pattern draws its own outline without fill-outline-color, as in MapLibre', () => {
+    const paint = {'fill-pattern': 'wetland', 'fill-opacity': 0.4};
+    const [layer] = renderFills(paint);
+    expect([layer.props.filled, layer.props.stroked]).toEqual([true, true]);
+    // The image gives the color, and `fill-opacity` the opacity, as in the fill.
+    expect(layer.props.getLineColor).toEqual([255, 255, 255, 102]);
+    expect(drawsPatternOutline(layer)).toBe(true);
+    const [aliased] = renderFills({...paint, 'fill-antialias': false});
+    expect([aliased.props.filled, aliased.props.stroked]).toEqual([true, false]);
+    const [globe] = renderFills(paint, undefined, {mode: 'globe'});
+    expect([globe.props.filled, globe.props.stroked]).toEqual([true, true]);
+    expect(drawsPatternOutline(globe)).toBe(true);
+  });
+
+  test('an SDF image draws its outline in fill-color', () => {
+    const [layer] = renderFills(
+      {'fill-pattern': 'disc', 'fill-color': '#ff0000', 'fill-opacity': 0.4},
+      undefined,
+      {spriteAtlases: [{...DEFAULT_SPRITE, mapping: {disc: {...entry(), mask: true}}}]}
+    );
+    expect(layer.props.getLineColor).toEqual([255, 0, 0, 102]);
+    expect(drawsPatternOutline(layer)).toBe(true);
   });
 });
 
@@ -477,8 +608,12 @@ describe('fill-pattern in the style draw order', () => {
       ['test-tiles-b-"building-3d"', 1],
       ['test-tiles-a-"landuse"-pattern-0', 2],
       ['test-tiles-a-"landuse"-pattern-1', 2],
+      ['test-tiles-a-"landuse"-pattern-0-outline', 2],
+      ['test-tiles-a-"landuse"-pattern-1-outline', 2],
       ['test-tiles-b-"landuse"-pattern-0', 2],
       ['test-tiles-b-"landuse"-pattern-1', 2],
+      ['test-tiles-b-"landuse"-pattern-0-outline', 2],
+      ['test-tiles-b-"landuse"-pattern-1-outline', 2],
       ['test-tiles-a-"roads"', 3],
       ['test-tiles-b-"roads"', 3]
     ]);
@@ -492,19 +627,16 @@ describe('fill-pattern in the style draw order', () => {
         cullMode: 'back'
       });
     }
-    // Each sprite's sublayer draws only its own images, from the tile's shared features.
-    expect(patterned.map(layer => layer.props.data)).toEqual([
-      [content[2]],
-      [content[3]],
-      [content[2]],
-      [content[3]]
-    ]);
+    // Each sprite's sublayers draw only its own images, from the tile's shared features.
+    expect(patterned.map(layer => layer.props.data)).toEqual(
+      [2, 3, 2, 3, 2, 3, 2, 3].map(index => [content[index]])
+    );
   });
 
   test('before the extrusion, the per-sprite sublayers draw without depth on a globe', () => {
     const layers = renderTwoTiles('globe', [WATER, LANDUSE, BUILDINGS, ROADS]);
     const patterned = layers.filter(layer => layer.id.includes('"landuse"'));
-    expect(patterned.map(layer => layer.props.styleLayerIndex)).toEqual([1, 1, 1, 1]);
+    expect(patterned.map(layer => layer.props.styleLayerIndex)).toEqual(Array(8).fill(1));
     for (const layer of patterned) {
       expect(layer.props.parameters).toMatchObject({depthCompare: 'always', depthWriteEnabled: false});
     }
@@ -548,7 +680,8 @@ describe('fill-pattern in the style draw order', () => {
   test('on a map, the per-sprite sublayers are depth-tested', () => {
     const layers = renderTwoTiles('map', [WATER, BUILDINGS, LANDUSE, ROADS]);
     const patterned = layers.filter(layer => layer.id.includes('"landuse"'));
-    expect(patterned).toHaveLength(4);
+    // The fills of two sprites, then their outlines, in each of two tiles.
+    expect(patterned).toHaveLength(8);
     for (const layer of patterned) {
       expect(layer.props.parameters).toMatchObject({depthCompare: 'less-equal', depthWriteEnabled: false});
     }
@@ -578,7 +711,7 @@ describe('missing pattern images', () => {
   test('add no layer without fill-outline-color', () => {
     const features = [polygon({pattern: 'wetland'}), polygon({pattern: 'missing'})];
     const layers = renderFills({'fill-pattern': ['get', 'pattern']}, features);
-    expect(layers.map(layer => layer.id)).toEqual(['test-tile-"fill"']);
+    expect(layers.map(layer => layer.id)).toEqual(['test-tile-"fill"-pattern-0']);
   });
 });
 
