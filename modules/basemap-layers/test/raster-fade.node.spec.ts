@@ -511,7 +511,7 @@ describe('RasterFadeTileLayer', () => {
 
 describe('raster-fade-duration in a style', () => {
   function renderTile(rasterLayer: any) {
-    rasterLayer.context = {device: {type: 'webgl'}};
+    rasterLayer.context = {device: {type: 'webgl', features: new Set()}};
     return rasterLayer.props.renderSubLayers({
       ...rasterLayer.props,
       ...rasterLayer.getSubLayerProps({id: 'tile'}),

@@ -461,6 +461,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the images of the `raster`, `hillshade` and `color-relief` layers of a
   `BasemapLayer` on the pixel grid while a map rests, as MapLibre does. Before, a
   raster basemap was blurred at an integer zoom.
+- Keep the raster tiles of `BasemapLayer` sharp far from the camera on a pitched map or
+  globe, as MapLibre does, if the device has an anisotropic filter for them. Before, they
+  were blurred.
 - Draw the background of `BasemapLayer` when a projected view changes to a map or
   a globe. Before, deck.gl reported an error, and the background was missing. A
   `background-pattern` could keep the scale of the view before the change.

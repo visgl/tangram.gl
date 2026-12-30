@@ -12,9 +12,10 @@ import type {
   Viewport
 } from '@deck.gl/core';
 import {_Tile2DLayer as Tile2DLayer} from '@deck.gl/geo-layers';
+import type {BitmapLayerProps} from '@deck.gl/layers';
 import type {Tile2D, Tileset2D} from '@loaders.gl/tiles/tileset-2d';
 import type {ShaderPlugin} from '@luma.gl/shaders';
-import {Texture} from '@luma.gl/core';
+import {type Device, type SamplerProps, Texture} from '@luma.gl/core';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {isGlobeViewport} from './is-globe-viewport';
 import {isLayerDrawnIn} from './layer-visibility';
@@ -275,10 +276,35 @@ export type RasterFadeTileLayerProps = {
   rasterFadeDuration?: number;
   /** The clock the fade is measured on. Default: `performance.now`. */
   rasterFadeClock?: RasterFadeClock;
+  /** The filters of the tiles' textures. The layer adds an anisotropic filter to them. */
+  textureParameters?: BitmapLayerProps['textureParameters'];
 };
 
 /** The tiles in the cache for each selected tile, as in a deck.gl `TileLayer`. */
 const CACHE_SCALE = 5;
+
+/**
+ * The anisotropic filter of the raster tiles: without it, a tile that is far away on a pitched map
+ * is blurred. MapLibre GL JS uses the filter at a pitch of more than 20 degrees. On a flat map
+ * without a pitch, the filter changes almost no pixel, so the tiles have it at each pitch, and no
+ * texture changes while the pitch does. WebGL and WebGPU lower the anisotropy to the limit of the
+ * device. The linear filter between mipmaps also replaces the one that deck.gl sets for a
+ * compressed image, which WebGPU does not permit here.
+ */
+const ANISOTROPIC_FILTER = {mipmapFilter: 'linear', maxAnisotropy: 16} as const;
+
+/** Whether a device permits an anisotropic filter with some texture parameters. */
+function canFilterAnisotropically(device: Device, textureParameters?: SamplerProps | null): boolean {
+  const {minFilter, magFilter, mipmapFilter} = {
+    minFilter: 'linear',
+    magFilter: 'linear',
+    mipmapFilter: 'linear',
+    ...textureParameters
+  };
+  return device.type === 'webgpu'
+    ? [minFilter, magFilter, mipmapFilter].every(filter => filter === 'linear')
+    : device.features.has('texture-filterable-anisotropic-webgl');
+}
 
 /** The props whose change keeps the tile sublayers (see `RasterFadeTileLayer.updateState`). */
 const TILE_KEEPING_PROPS = new Set(['opacity', 'hidden', 'rasterFadeDuration', 'updateTriggers']);
@@ -395,6 +421,16 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
       // No view has this zoom.
       visibleMinZoom: hidden ? Infinity : visibleMinZoom
     };
+  }
+
+  /** Adds the anisotropic filter to the textures of the tiles, where the device permits it. */
+  getSubLayerProps(sublayerProps?: any): any {
+    const props = super.getSubLayerProps(sublayerProps);
+    // `_subLayerProps` of a tile can have `null`, for the filters of deck.gl.
+    const {textureParameters = this.props.textureParameters} = props;
+    return canFilterAnisotropically(this.context.device, textureParameters)
+      ? {...props, textureParameters: {...ANISOTROPIC_FILTER, ...textureParameters}}
+      : props;
   }
 
   /**

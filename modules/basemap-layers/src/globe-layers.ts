@@ -1352,6 +1352,7 @@ function createRasterLayer({
     opacity: getRasterPaintValue(paint, 'raster-opacity') ** 2.2,
     // The color adjustments and texture filter are passed down to each tile's bitmap layer.
     ...(isColorAdjusted ? {extensions: [RASTER_COLOR_EXTENSION], rasterColorAdjustments} : {}),
+    // `RasterFadeTileLayer` adds the anisotropic filter.
     textureParameters: isNearest ? NEAREST_TEXTURE_PARAMETERS : null,
     // MapLibre fades raster tiles into each other when the zoom changes.
     rasterFadeDuration: getRasterFadeDuration(paint),
