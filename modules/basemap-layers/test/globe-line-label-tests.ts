@@ -52,6 +52,8 @@ const LABELS: Label[] = [
   {color: '#0000ff', position: [-88, 0], translate: [0, 0]}
 ];
 
+const LETTERS = 'HHHHHHHH';
+
 /** The height of the ground in the DEM tiles, in meters. */
 const GROUND = 1000;
 
@@ -93,7 +95,7 @@ export function getStyle(labels: Label[]): any {
         source: color,
         layout: {
           'symbol-placement': 'line-center',
-          'text-field': 'HHHHHHHH',
+          'text-field': LETTERS,
           'text-size': 7,
           // On the screen, the end of a label behind the globe can be right of its start.
           'text-keep-upright': false,
@@ -161,6 +163,32 @@ export function getBoxOnGlobe(
     }
   }
   return result;
+}
+
+/**
+ * The part of the map that a label with `size` covers along a line to the north. `points` are the part
+ * that it covers along a line to the east. As in MapLibre GL JS, the distances between the letters are
+ * those of a map, and each letter has the same size on the sphere.
+ */
+function turnLettersNorth(
+  viewport: any,
+  {position}: Label,
+  points: [number, number][],
+  size: number
+): [number, number][] {
+  const place: number[] = viewport.projectPosition([...position, 0]);
+  const zoom = getGlobePlaneZoom(place, viewport.scale);
+  const x = points.map(point => point[0]);
+  const [left, right] = [Math.min(...x), Math.max(...x)];
+  const advance = (right - left) / LETTERS.length;
+  return points.map(([along, down]) => {
+    const letter = Math.min(LETTERS.length - 1, Math.floor((along - left) / advance));
+    const center = left + (letter + 0.5) * advance;
+    const [px, py] = getGlobePlanePoint(place, [0, -center * size], zoom);
+    // A pixel of the map covers more of the sphere nearer to the equator.
+    const scale = Math.hypot(px, py) / Math.hypot(place[0], place[1]);
+    return [(down * size) / scale, -(center + (along - center) / scale) * size];
+  });
 }
 
 /** Compares the box of the label with a color of a picture to `expected`, and returns it. */
@@ -308,8 +336,9 @@ export function defineGlobeLineLabelTests(options: BackendPaintTestOptions): voi
         line: [[0, 20], [0, 80]]
       };
       const {image, deck} = await draw(getStyle([label]), {view: globeView, props});
-      const northPoints = points.map(([x, y]) => [y / 2, -x / 2] as [number, number]);
-      expectBox(image, 1, getBoxOnGlobe(deck.getViewports()[0], label, northPoints));
+      const viewport = deck.getViewports()[0];
+      const northPoints = turnLettersNorth(viewport, label, points, 0.5);
+      expectBox(image, 1, getBoxOnGlobe(viewport, label, northPoints));
     });
 
     test('hide each other by the priorities of a CollisionFilterExtension', async () => {
