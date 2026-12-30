@@ -161,6 +161,8 @@ All notable changes to the Tangram layers packages are documented here.
   was always false, and `distance` gave no number.
 - Move the heatmaps of a `BasemapLayer` to the height of the style's `terrain`, and
   read `["feature-state"]` in `heatmap-radius` and `heatmap-weight`.
+- Hide the lines on the far side of the globe of a `BasemapLayer`. Before, parts
+  of coasts and of other lines with short segments showed through the globe.
 - Hide the heatmap points behind the globe. Before, they were visible through it.
 - Pick a circle of a `BasemapLayer` also where it reaches over the edge of its
   tile.

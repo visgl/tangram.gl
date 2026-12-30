@@ -19,8 +19,10 @@ export type ScreenRays = {
   ray: Vector3;
   rayX: Vector3;
   rayY: Vector3;
-  /** The w of a clip space position on the near plane, and its step along a ray. */
+  /** The depth on the near plane, and its step along a ray: w, or z for an orthographic camera. */
   depths: [number, number];
+  /** 1 for an orthographic camera, which has the same w at each depth. */
+  isOrthographic: number;
 };
 
 const screenRays = new WeakMap<Viewport, ScreenRays>();
@@ -47,8 +49,9 @@ export function getScreenRays(viewport: Viewport): ScreenRays {
     const [ray, rayX, rayY] = far.map((point, index) =>
       point.map((value, axis) => (value - near[index][axis]) / length) as Vector3
     );
-    const nearW = getW(-1);
-    const step = (getW(1) - nearW) / length;
+    // The w of an orthographic camera does not change with the depth.
+    const isOrthographic = matrix[11] === 0;
+    const getDepth = (depth: number) => (isOrthographic ? depth : getW(depth));
     rays = {
       origin: near[0],
       originX: near[1],
@@ -56,8 +59,8 @@ export function getScreenRays(viewport: Viewport): ScreenRays {
       ray,
       rayX,
       rayY,
-      // An orthographic camera has the same w at each depth, which cannot show the far side.
-      depths: step > 1e-6 ? [nearW, step] : [2 * nearW, 0]
+      depths: [getDepth(-1), (getDepth(1) - getDepth(-1)) / length],
+      isOrthographic: isOrthographic ? 1 : 0
     };
     screenRays.set(viewport, rays);
   }
