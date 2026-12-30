@@ -399,10 +399,10 @@ export function defineRasterPixelGridTests({
 
     test.each([
       {resampling: 'linear', isAnisotropic: true},
-      // WebGPU does not permit an anisotropic filter with the nearest texel.
-      {resampling: 'nearest', isAnisotropic: deviceType === 'webgl'}
+      // No anisotropic filter goes with the nearest texel (see `RasterFadeTileLayer`).
+      {resampling: 'nearest', isAnisotropic: false}
     ])(
-      '$resampling: the far tiles of a pitched map are sharp',
+      '$resampling: the far tiles of a pitched map are sharp: $isAnisotropic',
       async ({resampling, isAnisotropic}) => {
         const viewState = getView([0, 0], {pitch: 55});
         await draw('raster', {viewState, paint: {'raster-resampling': resampling}});

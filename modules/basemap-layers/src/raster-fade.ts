@@ -293,7 +293,10 @@ const CACHE_SCALE = 5;
  */
 const ANISOTROPIC_FILTER = {mipmapFilter: 'linear', maxAnisotropy: 16} as const;
 
-/** Whether a device permits an anisotropic filter with some texture parameters. */
+/**
+ * Whether a device draws an anisotropic filter with some texture parameters. With a filter that is not
+ * linear, WebGPU makes no sampler, and some WebGL drivers use the linear filter in its place at each pitch.
+ */
 function canFilterAnisotropically(device: Device, textureParameters?: SamplerProps | null): boolean {
   const {minFilter, magFilter, mipmapFilter} = {
     minFilter: 'linear',
@@ -301,9 +304,10 @@ function canFilterAnisotropically(device: Device, textureParameters?: SamplerPro
     mipmapFilter: 'linear',
     ...textureParameters
   };
-  return device.type === 'webgpu'
-    ? [minFilter, magFilter, mipmapFilter].every(filter => filter === 'linear')
-    : device.features.has('texture-filterable-anisotropic-webgl');
+  return (
+    [minFilter, magFilter, mipmapFilter].every(filter => filter === 'linear') &&
+    (device.type === 'webgpu' || device.features.has('texture-filterable-anisotropic-webgl'))
+  );
 }
 
 /** The props whose change keeps the tile sublayers (see `RasterFadeTileLayer.updateState`). */

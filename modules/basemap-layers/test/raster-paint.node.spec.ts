@@ -212,15 +212,10 @@ describe('raster-resampling', () => {
     expect(tile.props.textureParameters).toEqual({mipmapFilter: 'linear', maxAnisotropy: 16});
   });
 
-  test('nearest tiles have an anisotropic filter on WebGL only', () => {
+  // WebGPU makes no sampler with both, and some WebGL drivers then magnify with the linear filter.
+  test.each(['webgl', 'webgpu'])('nearest tiles have no anisotropic filter on %s', deviceType => {
     const rasterLayer = getRasterLayer({'raster-resampling': 'nearest'});
-    expect(renderTile(rasterLayer, 'webgl').props.textureParameters).toEqual({
-      magFilter: 'nearest',
-      mipmapFilter: 'linear',
-      maxAnisotropy: 16
-    });
-    // WebGPU makes no sampler with both.
-    expect(renderTile(rasterLayer, 'webgpu').props.textureParameters).toEqual({
+    expect(renderTile(rasterLayer, deviceType).props.textureParameters).toEqual({
       magFilter: 'nearest'
     });
   });
@@ -229,11 +224,11 @@ describe('raster-resampling', () => {
     expect(renderTile(getRasterLayer(undefined), 'webgl', []).props.textureParameters).toBeNull();
   });
 
-  test.each(['minFilter', 'mipmapFilter'])(
-    'tiles have no anisotropic filter on WebGPU with a %s that is not linear',
-    name => {
+  test.each(['webgl', 'webgpu'].flatMap(type => ['minFilter', 'mipmapFilter'].map(name => [type, name])))(
+    'tiles have no anisotropic filter on %s with a %s that is not linear',
+    (deviceType, name) => {
       const rasterLayer = getRasterLayer(undefined).clone({textureParameters: {[name]: 'nearest'}});
-      expect(renderTile(rasterLayer, 'webgpu').props.textureParameters).toEqual({[name]: 'nearest'});
+      expect(renderTile(rasterLayer, deviceType).props.textureParameters).toEqual({[name]: 'nearest'});
     }
   );
 

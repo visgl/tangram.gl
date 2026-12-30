@@ -26,8 +26,6 @@ type GridCase = {
   type: 'raster' | 'hillshade' | 'color-relief' | 'image' | 'warped image';
   zoom: number;
   options?: RenderOptions;
-  /** Paint properties of the layer of the images. */
-  paint?: Record<string, unknown>;
   /** Whether each pixel is the same. */
   isSame?: boolean;
 };
@@ -50,13 +48,6 @@ const CASES: GridCase[] = [
   {name: 'raster, pitch 15', type: 'raster', zoom: 6.4, options: {pitch: 15, bearing: 30}},
   // Without an anisotropic filter, the mean difference is more than 10.
   {name: 'raster, pitch 45', type: 'raster', zoom: 6.4, options: {pitch: 45, bearing: 30}},
-  {
-    name: 'nearest raster, pitch 45',
-    type: 'raster',
-    zoom: 6.4,
-    options: {pitch: 45, bearing: 30},
-    paint: {'raster-resampling': 'nearest'}
-  },
   {name: 'warped image', type: 'warped image', zoom: 6}
 ];
 
@@ -104,7 +95,7 @@ function getSource(gridCase: GridCase): object {
 }
 
 function getStyle(gridCase: GridCase): any {
-  const {type, paint = {}} = gridCase;
+  const {type} = gridCase;
   const ramp = ['interpolate', ['linear'], ['elevation'], 0, '#ffffff', 100, '#000000'];
   return {
     version: 8,
@@ -115,7 +106,7 @@ function getStyle(gridCase: GridCase): any {
         id: 'images',
         type: type.endsWith('image') ? 'raster' : type,
         source: 'images',
-        paint: type === 'color-relief' ? {'color-relief-color': ramp} : paint
+        paint: type === 'color-relief' ? {'color-relief-color': ramp} : {}
       }
     ]
   };
