@@ -33,7 +33,9 @@ export default getVitestConfig({
         '@deck.gl/geo-layers', '@deck.gl/mesh-layers', '@loaders.gl/raster/terrain', '@loaders.gl/images', '@loaders.gl/images/image', 'mjolnir.js',
         // The optional CPU query index is imported after other test pages load.
         // Prebundle its CommonJS helper before that import can invalidate URLs.
-        'quickselect', 'maplibre-gl'],
+        'quickselect', 'maplibre-gl',
+        // The worker task of projected fills imports this package during the tests.
+        '@math.gl/geospatial/projection'],
       exclude: ['@tangram.gl/tangram-renderer', '@tangram.gl/tangram-layers']
     }
   },
