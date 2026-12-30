@@ -714,14 +714,14 @@ describe('circle layers', () => {
 
   test('the translate extension adds the fill and globe GLSL plugins on WebGL', () => {
     const extension = new CircleTranslateExtension();
-    const layer: any = {context: {device: {type: 'webgl'}}};
+    const layer: any = {props: {extensions: [extension]}, context: {device: {type: 'webgl'}}};
     const {plugins} = extension.getShaders.call(layer);
     expect(plugins.map(plugin => plugin.name)).toEqual(['fillTranslate', 'circleTranslateGlobe']);
   });
 
   test('the translate extension adds the circle WGSL plugin on WebGPU', () => {
     const extension = new CircleTranslateExtension();
-    const layer: any = {context: {device: {type: 'webgpu'}}};
+    const layer: any = {props: {extensions: [extension]}, context: {device: {type: 'webgpu'}}};
     const {plugins} = extension.getShaders.call(layer);
     expect(plugins.map(plugin => plugin.name)).toEqual(['circleTranslate']);
     const [plugin] = plugins;
@@ -807,7 +807,7 @@ describe('circle layers', () => {
 
   test.each([
     ['webgl', 'glsl', /size \*= circlePitchScale_center\.w \/ project\.focalDistance;/],
-    ['webgpu', 'wgsl', /\*size = \*size \* \(center\.w \/ project\.focalDistance\);/]
+    ['webgpu', 'wgsl', /\*size = \*size \* \(circlePitchScale_center\.w \/ project\.focalDistance\);/]
   ] as const)('a viewport circle-pitch-scale scales the size by the depth of the center on %s', (
     type,
     language,
@@ -823,7 +823,7 @@ describe('circle layers', () => {
     const [extension] = pitchScale({'circle-pitch-scale': 'viewport'});
     // Every sublayer shares one instance, so its extensions do not change between tiles.
     expect(pitchScale({'circle-pitch-scale': 'viewport', 'circle-radius': 3})[0]).toBe(extension);
-    const layer: any = {context: {device: {type}}};
+    const layer: any = {props: {extensions: [extension]}, context: {device: {type}}};
     const {plugins} = extension.getShaders.call(layer, extension);
     expect(plugins.map((plugin: any) => plugin.name)).toEqual(['circlePitchScaleViewport']);
     expect(plugins[0].injections).toContainEqual(

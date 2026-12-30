@@ -3,6 +3,8 @@
 // Copyright (c) vis.gl contributors
 
 import {MapView, _GlobeView as GlobeView, type Layer, type View} from '@deck.gl/core';
+import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
+import {SolidPolygonLayer} from '@deck.gl/layers';
 import {describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
@@ -235,6 +237,74 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
       expectMoved(translated.centroid, reference.centroid, [0, 0], tolerance);
       expect(Math.abs(translated.width - reference.width)).toBeLessThanOrEqual(1);
       expect(Math.abs(translated.height - reference.height)).toBeLessThanOrEqual(1);
+    });
+
+    test.each([
+      {name: 'a map', mode: 'map' as const, alignment: 'viewport'},
+      {name: 'a map, on the ground', mode: 'map' as const, alignment: 'map'},
+      {name: 'a globe', mode: 'globe' as const, alignment: 'viewport'}
+    ])('circle-translate moves a circle to the height of the ground at its new place on $name', async ({
+      mode,
+      alignment
+    }) => {
+      const zoom = 10;
+      const degreesPerPixel = 360 / (512 * 2 ** zoom);
+      const metersPerPixel = 40_075_017 / (512 * 2 ** zoom);
+      const radius = 10;
+      /** The ground between two places in the east, in pixels from the center, with its height in pixels. */
+      const getGround = (west: number, east: number, height: number) =>
+        [[west, -200], [east, -200], [east, 200], [west, 200], [west, -200]].map(([x, y]) => [
+          x * degreesPerPixel,
+          y * degreesPerPixel,
+          height * metersPerPixel
+        ]);
+      const terrain = new SolidPolygonLayer({
+        id: 'terrain',
+        operation: 'terrain+draw',
+        getFillColor: [255, 255, 255],
+        data: [getGround(-200, 0, 10), getGround(0, 200, 48)],
+        getPolygon: (d: any) => d
+      });
+      const drawCircle = async (x: number, translate: number[]) => {
+        const layers = vectorTile(
+          {
+            type: 'circle',
+            paint: {
+              'circle-color': '#000000',
+              'circle-radius': radius,
+              'circle-pitch-alignment': alignment,
+              'circle-pitch-scale': 'viewport',
+              'circle-translate': translate
+            }
+          },
+          [feature({type: 'Point', coordinates: [x * degreesPerPixel, 0]})],
+          deviceType,
+          zoom,
+          mode
+        ).map(layer =>
+          layer.clone({
+            extensions: [...layer.props.extensions, new TerrainExtension()],
+            hiddenOnTerrainBy: 'ground',
+            parameters: {depthCompare: 'less-equal', depthWriteEnabled: false}
+          })
+        );
+        const view = mode === 'map' ? new MapView({id: 'ground-map'}) : new GlobeView({id: 'ground-globe'});
+        return getFootprint(
+          await draw([terrain, layers], {view, viewState: {longitude: 0, latitude: 0, zoom, pitch: 40}})
+        );
+      };
+      // The place in the east is 48 pixels high, and the camera is 192 pixels away from the ground.
+      const reference = await drawCircle(20, [0, 0]);
+      const seaLevel = SIZE / 2;
+      expect(seaLevel - reference.centroid[1], 'height on the screen').toBeGreaterThan(30);
+      expect(Math.abs(reference.width - 2 * radius), `width ${reference.width}`).toBeLessThanOrEqual(2);
+      const expectSame = (translated: typeof reference, expected: typeof reference) => {
+        expectMoved(translated.centroid, expected.centroid, [0, 0]);
+        expect(Math.abs(translated.width - expected.width)).toBeLessThanOrEqual(1);
+        expect(Math.abs(translated.height - expected.height)).toBeLessThanOrEqual(1);
+      };
+      expectSame(await drawCircle(-20, [40, 0]), reference);
+      expectSame(await drawCircle(20, [-40, 0]), await drawCircle(-20, [0, 0]));
     });
 
     test('circle-translate hides a billboard moved behind the globe', async () => {

@@ -45,6 +45,7 @@ import {
   withOpacity
 } from './style-accessor';
 import {getStylePropertyDefault, getZoomInterpolationFactor} from './style-expression';
+import {hasTerrainExtension} from './terrain-layer';
 import type {ResolvedBasemapStyleLayer as BasemapStyleLayer} from './style-resolver';
 import {setFeatureOrigin} from './tile-geometry';
 
@@ -895,6 +896,58 @@ function getCircleSizeAndBlur(
 }
 
 /**
+ * The height of the ground at a point in common space, as deck.gl's terrain adds it to a circle: 0 without
+ * a height map and past its edges. On a globe, `direction` is the vector that the height goes along. The functions need the terrain of deck.gl in the shader, so only a layer
+ * with a `TerrainExtension` can have this plugin (see `hasTerrainExtension`).
+ */
+const circleGroundPlugin: ShaderPlugin = {
+  name: 'circleGround',
+  module: {
+    name: 'circleGround',
+    dependencies: [project],
+    source: /* wgsl */ `
+fn circleGround_getOffset(point: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
+  if (terrain.mode != TERRAIN_MODE_USE_HEIGHT_MAP) {
+    return vec3<f32>(0.0);
+  }
+  if (project.projectionMode == PROJECTION_MODE_GLOBE ||
+      project.projectionMode == PROJECTION_MODE_GLOBE_METER_OFFSETS) {
+    let height = terrain_get_height(vec3<f32>(terrain_globe_to_mercator(point), 0.0));
+    return normalize(direction) * height * terrain_globe_latitude_scale(point) * PI;
+  }
+  return vec3<f32>(0.0, 0.0, terrain_get_height(point));
+}
+`
+  },
+  injections: [
+    {
+      stage: 'vertex',
+      target: '#decl',
+      // After the terrain of deck.gl.
+      order: 100,
+      glsl: /* glsl */ `
+vec3 circleGround_getOffset(vec3 point, vec3 direction) {
+  if (terrain.mode != TERRAIN_MODE_USE_HEIGHT_MAP) {
+    return vec3(0.0);
+  }
+  bool isGlobe = project.projectionMode == PROJECTION_MODE_GLOBE ||
+    project.projectionMode == PROJECTION_MODE_GLOBE_METER_OFFSETS;
+  vec2 place = isGlobe ? terrain_globe_to_mercator(point) : point.xy;
+  vec2 texCoords = (place - terrain.bounds.xy) / terrain.bounds.zw;
+  if (clamp(texCoords, 0.0, 1.0) != texCoords) {
+    return vec3(0.0);
+  }
+  float height = texture(terrain_map, texCoords).r;
+  return isGlobe
+    ? normalize(direction) * height * terrain_globe_latitude_scale(point) * PI
+    : vec3(0.0, 0.0, height);
+}
+`
+    }
+  ]
+};
+
+/**
  * After `fillTranslateModule` (both `order: -1`, in that order). On a globe, a circle that faces the
  * viewer gets the depth adjustment of deck.gl's billboards at the moved center, and that center decides if
  * the globe hides it. The square of a circle on the ground turns with the ground from the old center to the
@@ -996,6 +1049,45 @@ fn circleTranslate_getCorner(corner: vec4<f32>, worldPosition: vec3<f32>) -> vec
 };
 
 /**
+ * After deck.gl's terrain, which raises a circle by the height of the ground at its original center: gives a
+ * translated circle the height of the ground at its moved center, as MapLibre GL JS does.
+ */
+const circleTranslateGroundPlugin: ShaderPlugin = {
+  name: 'circleTranslateGround',
+  injections: [
+    {
+      stage: 'vertex',
+      target: 'DECKGL_FILTER_GL_POSITION',
+      order: 1,
+      glsl: /* glsl */ `
+  if (fillTranslate.offset != vec2(0.0)) {
+    vec3 circleGround_center = project_position(vec3(geometry.worldPosition.xy, 0.0));
+    vec3 circleGround_moved = fillTranslate_getPosition(vec4(circleGround_center, 1.0)).xyz;
+    // The terrain raised the translated position.
+    vec3 circleGround_up = geometry.position.xyz;
+    position += project.viewProjectionMatrix * vec4(
+      circleGround_getOffset(circleGround_moved, circleGround_up) -
+        circleGround_getOffset(circleGround_center, circleGround_up),
+      0.0
+    );
+  }
+`,
+      wgsl: /* wgsl */ `
+  if (any(fillTranslate.offset != vec2<f32>(0.0))) {
+    let center = project_position_vec3_f32(vec3<f32>(geometry.worldPosition.xy, 0.0));
+    let moved = fillTranslate_getPosition(vec4<f32>(center, 1.0)).xyz;
+    // The terrain raised the original position. The difference of two positions has the depth range of WebGPU.
+    let raised = moved + circleGround_getOffset(center, center);
+    let ground = moved + circleGround_getOffset(moved, moved);
+    *position += project_common_position_to_clipspace(vec4<f32>(ground, 1.0)) -
+      project_common_position_to_clipspace(vec4<f32>(raised, 1.0));
+  }
+`
+    }
+  ]
+};
+
+/**
  * `circle-translate` and `circle-translate-anchor` for a `ScatterplotLayer`: the offset of
  * `FillTranslateExtension`, which moves a circle's center on the ground, turned with the map or
  * with the viewport, as MapLibre GL JS moves it in tile units, on WebGL and WebGPU.
@@ -1004,69 +1096,59 @@ export class CircleTranslateExtension extends FillTranslateExtension {
   static extensionName = 'CircleTranslateExtension';
 
   getShaders(this: Layer) {
+    const groundPlugins = hasTerrainExtension(this.props.extensions) ? [circleGroundPlugin, circleTranslateGroundPlugin] : [];
     if (this.context.device.type === 'webgpu') {
-      return {plugins: [circleTranslatePluginWGSL]};
+      return {plugins: [circleTranslatePluginWGSL, ...groundPlugins]};
     }
     const {plugins} = FillTranslateExtension.prototype.getShaders.call(this);
-    return {plugins: [...plugins, circleTranslateGlobeModule]};
+    return {plugins: [...plugins, circleTranslateGlobeModule, ...groundPlugins]};
   }
 }
 
 const CIRCLE_TRANSLATE_EXTENSION = new CircleTranslateExtension();
 
 /**
- * `circle-pitch-scale: viewport`. ScatterplotLayer sizes a circle in pixels at the focal distance,
- * and the perspective divide then shrinks it with its depth, which is the `map` scale. Multiplying
- * the offset by the clip-space w of the center over the focal distance cancels that, for a circle
- * that faces the viewer and for one that lies on the map or the globe, as MapLibre GL JS keeps the
- * size in screen pixels at the center of the circle. With `translated`, the center is moved by
- * `circle-translate` first, as MapLibre GL JS adds the translation to the center before it
- * projects it: the circle is drawn at the moved center, so its depth there sets its size.
+ * `circle-pitch-scale: viewport`. ScatterplotLayer sizes a circle in pixels at the focal distance, and the
+ * perspective divide then shrinks it with its depth, which is the `map` scale. The clip-space w of the
+ * center over the focal distance cancels that: the circle keeps its size in screen pixels. `translated`
+ * reads the center where `fillTranslate_getPosition` of `CircleTranslateExtension` moves it, and
+ * `onTerrain` reads it at the height of the ground there.
  */
-function createCirclePitchScaleViewportModule(translated: boolean) {
-  return createShaderInjectionPlugin({
-    name: translated ? 'circlePitchScaleViewportTranslated' : 'circlePitchScaleViewport',
-    dependencies: [project],
-    inject: {
-      'vs:DECKGL_FILTER_SIZE': /* glsl */ `
-  vec4 circlePitchScale_common = project_position(vec4(geometry.worldPosition, 1.0));
-  ${translated ? 'circlePitchScale_common = fillTranslate_getPosition(circlePitchScale_common);' : ''}
-  vec4 circlePitchScale_center = project_common_position_to_clipspace(circlePitchScale_common);
-  size *= circlePitchScale_center.w / project.focalDistance;
-`
-    }
-  });
-}
-
-/**
- * The WGSL of `createCirclePitchScaleViewportModule`. The translated plugin calls
- * `fillTranslate_getPosition`, which `CircleTranslateExtension` supplies.
- */
-function createCirclePitchScaleViewportPluginWGSL(translated: boolean): ShaderPlugin {
+function createCirclePitchScaleViewportPlugin(translated: boolean, onTerrain: boolean): ShaderPlugin {
+  const change = [
+    translated ? 'circlePitchScale_common = fillTranslate_getPosition(circlePitchScale_common);' : '',
+    onTerrain
+      ? 'circlePitchScale_common += vec4(circleGround_getOffset(circlePitchScale_common.xyz, circlePitchScale_common.xyz), 0.0);'
+      : ''
+  ].join('\n  ');
   return {
-    name: translated ? 'circlePitchScaleViewportTranslated' : 'circlePitchScaleViewport',
+    name: `circlePitchScaleViewport${translated ? 'Translated' : ''}${onTerrain ? 'OnTerrain' : ''}`,
+    module: {name: 'circlePitchScaleViewport', dependencies: [project]},
     injections: [
       {
         stage: 'vertex',
         target: 'DECKGL_FILTER_SIZE',
+        glsl: /* glsl */ `
+  vec4 circlePitchScale_common = project_position(vec4(geometry.worldPosition, 1.0));
+  ${change}
+  vec4 circlePitchScale_center = project_common_position_to_clipspace(circlePitchScale_common);
+  size *= circlePitchScale_center.w / project.focalDistance;
+`,
         wgsl: /* wgsl */ `
-  {
-    var circlePitchScale_common = vec4<f32>(project_position_vec3_f32(geometry.worldPosition), 1.0);
-    ${translated ? 'circlePitchScale_common = fillTranslate_getPosition(circlePitchScale_common);' : ''}
-    let center = project_common_position_to_clipspace(circlePitchScale_common);
-    *size = *size * (center.w / project.focalDistance);
-  }
+  var circlePitchScale_common = vec4<f32>(project_position_vec3_f32(geometry.worldPosition), 1.0);
+  ${change}
+  let circlePitchScale_center = project_common_position_to_clipspace(circlePitchScale_common);
+  *size = *size * (circlePitchScale_center.w / project.focalDistance);
 `
       }
     ]
   };
 }
 
-/** The shaders of `CirclePitchScaleViewportExtension`, by backend and by translation. */
-const CIRCLE_PITCH_SCALE_VIEWPORT_SHADERS = {
-  glsl: [createCirclePitchScaleViewportModule(false), createCirclePitchScaleViewportModule(true)],
-  wgsl: [createCirclePitchScaleViewportPluginWGSL(false), createCirclePitchScaleViewportPluginWGSL(true)]
-};
+/** The plugins of `CirclePitchScaleViewportExtension`, by translation and then by terrain. */
+const CIRCLE_PITCH_SCALE_VIEWPORT_PLUGINS = [false, true].map(translated =>
+  [false, true].map(onTerrain => createCirclePitchScaleViewportPlugin(translated, onTerrain))
+);
 
 /** The options of `CirclePitchScaleViewportExtension`. */
 type CirclePitchScaleViewportOptions = {
@@ -1090,14 +1172,8 @@ class CirclePitchScaleViewportExtension extends LayerExtension<CirclePitchScaleV
   }
 
   getShaders(this: Layer, extension: this) {
-    const variant = Number(extension.opts.translated);
-    return {
-      plugins: [
-        this.context.device.type === 'webgpu'
-          ? CIRCLE_PITCH_SCALE_VIEWPORT_SHADERS.wgsl[variant]
-          : CIRCLE_PITCH_SCALE_VIEWPORT_SHADERS.glsl[variant]
-      ]
-    };
+    const plugins = CIRCLE_PITCH_SCALE_VIEWPORT_PLUGINS[Number(extension.opts.translated)];
+    return {plugins: hasTerrainExtension(this.props.extensions) ? [circleGroundPlugin, plugins[1]] : [plugins[0]]};
   }
 }
 

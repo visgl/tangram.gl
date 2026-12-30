@@ -386,6 +386,9 @@ All notable changes to the Tangram layers packages are documented here.
   the wrong place far from the center of the view.
 - Keep the size of a `BasemapLayer` circle that `circle-translate` moves on a
   globe, and hide it by its moved place only.
+- Use the height of a terrain for the circles of `BasemapLayer`: a circle with
+  `circle-pitch-scale: viewport` has the correct size on high ground, and a circle
+  that `circle-translate` moves has the height of the ground at its moved place.
 - Move texts, icons and circles of `BasemapLayer` on a terrain with WebGL by
   `text-translate`, `icon-translate` and `circle-translate`. Before, these
   properties had no effect there.
