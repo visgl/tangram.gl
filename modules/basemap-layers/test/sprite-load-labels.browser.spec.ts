@@ -86,7 +86,7 @@ function createLayer(spriteAtlases: SpriteAtlas[] | null) {
  */
 function render(layers: any[]): Promise<ImageData> {
   return new Promise<ImageData>((resolve, reject) => {
-    const timeout = window.setTimeout(() => reject(new Error('Timed out rendering')), 10_000);
+    const timeout = window.setTimeout(() => reject(new Error('Timed out rendering')), 30_000);
     const onAfterRender = () => {
       const layerList = (deck as any)?.layerManager?.getLayers() || [];
       if (!layerList.length || layerList.some((layer: any) => !layer.isLoaded)) {

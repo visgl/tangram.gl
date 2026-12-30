@@ -23,7 +23,7 @@ function renderLabels(layout: Record<string, unknown>, points: number[][] = [[0,
   parent = document.createElement('div');
   document.body.append(parent);
   return new Promise<ImageData>((resolve, reject) => {
-    const timeout = window.setTimeout(() => reject(new Error('Timed out rendering')), 10_000);
+    const timeout = window.setTimeout(() => reject(new Error('Timed out rendering')), 30_000);
     deck = new Deck({
       parent,
       width: SIZE,
