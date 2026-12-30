@@ -48,7 +48,10 @@ export type FittedIcon = SymbolBox & {
  * the label and scales with `icon-size`, the `px` part keeps the fixed zones at their size.
  */
 export type IconQuad = {
-  /** The part of the image, in image pixels from its top left corner. */
+  /**
+   * The part of the image, in whole image pixels from its top left corner. The outer quads also have
+   * the border around the image (see `IMAGE_BORDER`).
+   */
   image: {x: number; y: number; width: number; height: number};
   em: SymbolBox;
   px: SymbolBox;
@@ -158,22 +161,25 @@ function sumWithinRange(ranges: [number, number][], min: number, max: number): n
 }
 
 /**
- * The edges between the fixed and the stretched zones of one axis. MapLibre also widens the first
- * and last by a pixel of the padding it puts around each image in its atlas; a sprite sheet has
- * none, so here the outer edges are the image's own.
+ * MapLibre puts a border of one transparent pixel around each image in its atlas, and draws it with
+ * the image. Then the antialiasing of the quads does not fade the image. A sprite has no border:
+ * `iconSamplingModule` reads its pixels as transparent.
  */
+const IMAGE_BORDER = 1;
+
+/** The edges between the fixed and the stretched zones of one axis, and of the border. */
 function stretchZonesToCuts(
   zones: [number, number][],
   fixedSize: number,
   stretchSize: number
 ): Cut[] {
-  const cuts: Cut[] = [{fixed: 0, stretch: 0}];
+  const cuts: Cut[] = [{fixed: -IMAGE_BORDER, stretch: 0}];
   for (const [start, end] of zones) {
     const last = cuts[cuts.length - 1];
     cuts.push({fixed: start - last.stretch, stretch: last.stretch});
     cuts.push({fixed: start - last.stretch, stretch: last.stretch + (end - start)});
   }
-  cuts.push({fixed: fixedSize, stretch: stretchSize});
+  cuts.push({fixed: fixedSize + IMAGE_BORDER, stretch: stretchSize});
   return cuts;
 }
 
@@ -181,7 +187,8 @@ function stretchZonesToCuts(
  * MapLibre's `getIconQuads` for an icon fitted with {@link fitIconToText}: the rectangles that draw
  * it. An image without stretch zones is one rectangle, its `content` (or all of it) stretched over
  * the box. An image with `stretchX` / `stretchY` is cut at the zones' edges: the stretched zones
- * share what the box adds, and the fixed zones keep their size. Empty rectangles are left out.
+ * share what the box adds, and the fixed zones and the border keep their size. Empty rectangles are
+ * left out.
  */
 export function getIconQuads(image: StretchableImage, fitted: FittedIcon): IconQuad[] {
   const {width: imageWidth, height: imageHeight, pixelRatio, content} = image;
@@ -236,6 +243,13 @@ export function getIconQuads(image: StretchableImage, fitted: FittedIcon): IconQ
     if (!(x2 > x1 && y2 > y1)) {
       return null;
     }
+    // The vertices of MapLibre have only whole pixels of the image: a part that ends in a pixel ends
+    // at the start of it. A part inside one pixel has no width there, and MapLibre reads the edge
+    // before this pixel: the same if an icon takes the nearest pixel. Here the part has this pixel.
+    // The sums have a rounding error.
+    const toPixel = (edge: number) => Math.floor(edge + 1e-6);
+    const x = toPixel(x1);
+    const y = toPixel(y1);
     const emX = (cut: Cut) =>
       getEmOffset(cut.stretch - stretchOffsetX, stretchContentWidth, iconWidth, icon.left);
     const emY = (cut: Cut) =>
@@ -247,7 +261,7 @@ export function getIconQuads(image: StretchableImage, fitted: FittedIcon): IconQ
       getPxOffset(cut.fixed - fixedOffsetY, fixedContentHeight, cut.stretch, stretchHeight) /
       pixelRatio;
     return {
-      image: {x: x1, y: y1, width: x2 - x1, height: y2 - y1},
+      image: {x, y, width: Math.max(1, toPixel(x2) - x), height: Math.max(1, toPixel(y2) - y)},
       em: {left: emX(left), top: emY(top), right: emX(right), bottom: emY(bottom)},
       px: {left: pxX(left), top: pxY(top), right: pxX(right), bottom: pxY(bottom)},
       minScale
@@ -256,10 +270,10 @@ export function getIconQuads(image: StretchableImage, fitted: FittedIcon): IconQ
 
   if (!stretchX && !stretchY) {
     const quad = makeQuad(
-      {fixed: 0, stretch: 0},
-      {fixed: 0, stretch: 0},
-      {fixed: 0, stretch: imageWidth},
-      {fixed: 0, stretch: imageHeight}
+      {fixed: 0, stretch: -IMAGE_BORDER},
+      {fixed: 0, stretch: -IMAGE_BORDER},
+      {fixed: 0, stretch: imageWidth + IMAGE_BORDER},
+      {fixed: 0, stretch: imageHeight + IMAGE_BORDER}
     );
     return quad ? [quad] : [];
   }
@@ -275,6 +289,25 @@ export function getIconQuads(image: StretchableImage, fitted: FittedIcon): IconQ
     }
   }
   return quads;
+}
+
+/**
+ * What is beyond the sides of a quad, for the shader of `StretchIconLayer`. Two bits for each of the
+ * left, top, right and bottom side: 0 when the last pixel of the quad there is the border of the
+ * image, 1 when the image ends there, and 2 when it goes on in the next quad. So 0 is the quad of a
+ * whole image.
+ */
+export function getIconQuadSides({image: part}: IconQuad, image: StretchableImage): number {
+  const pixelsBeyond = [
+    part.x,
+    part.y,
+    image.width - part.x - part.width,
+    image.height - part.y - part.height
+  ];
+  return pixelsBeyond.reduce(
+    (sides, pixels, index) => sides + (Math.max(-1, Math.min(1, pixels)) + 1) * 4 ** index,
+    0
+  );
 }
 
 /** Where a quad is drawn at `icon-size`, as MapLibre's icon shader places its corners. */

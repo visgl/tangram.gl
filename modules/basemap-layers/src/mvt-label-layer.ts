@@ -53,7 +53,8 @@ import {
   fitIconToText,
   getFittedIconCollisionBox,
   getIconQuadBox,
-  getIconQuads
+  getIconQuads,
+  getIconQuadSides
 } from './icon-text-fit';
 import type {FittedIcon, IconTextFit} from './icon-text-fit';
 import {StretchIconLayer} from './stretch-icon-layer';
@@ -735,8 +736,11 @@ type FittedIconPart = {
   name: string;
   /** Height in pixels. */
   size: number;
-  /** `getIconStretch`: the width over the image part's aspect ratio at `size`. */
-  stretch: [number, number];
+  /**
+   * `getIconStretch`: the width over the image part's aspect ratio at `size`, and what is beyond the
+   * sides of the part.
+   */
+  stretch: [number, number, number];
   /** The quad's center in pixels from the anchor, before the icon turns. */
   offset: [number, number];
 };
@@ -2081,6 +2085,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       ? 'rotated-'
       : '';
     const iconSize = this.getSymbolSizeProps('icon');
+    const imagePixelRatio = this.getImagePixelRatio(icons);
     // Sprite ids are arbitrary strings, so `${id}${idSuffix}` (and a copy's `-overlap`) can repeat
     // another sprite's id; a repeated id gets a number.
     const ids = new Set<string>();
@@ -2106,6 +2111,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         };
         const props = {
           data: labelRows,
+          imagePixelRatio,
           iconAtlas: this.getIconAtlas(atlas) as any,
           loadOptions: iconLoadOptions || undefined,
           billboard,
@@ -2214,7 +2220,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
               getPart(piece)?.name ?? icons[piece.rowIndex]!.name) as any,
             getSize: ((piece: FittedIconPiece, info: {index: number}) =>
               getPart(piece)?.size ?? onRow(getIconSize)(piece, info)) as any,
-            getIconStretch: (piece: FittedIconPiece) => getPart(piece)?.stretch ?? [1, 1],
+            getIconStretch: (piece: FittedIconPiece) => getPart(piece)?.stretch ?? [1, 1, 0],
             getPixelOffset: withIconAngle(
               (piece, info) =>
                 getPart(piece as FittedIconPiece)?.offset ??
@@ -2232,6 +2238,27 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         ];
       })
     );
+  }
+
+  /**
+   * The `imagePixelRatio` of the layers that draw `icons`, one for each row: the pixel ratio of
+   * their images, or 0 when MapLibre GL JS always samples them linearly. It does so for images that
+   * do not all have one ratio, also from several sprites, for an `icon-rotate` other than 0, for an
+   * `icon-size` or an `icon-rotate` that depends on the data, and for icons in the plane of the map.
+   * MapLibre GL JS compares the images of a tile, and this those of all tiles of the layer. The
+   * layers compare the `icon-size` of each frame with 1 (see `LabelIconLayer`).
+   */
+  getImagePixelRatio(icons: (ResolvedSpriteIcon | null)[]): number {
+    const isTurned =
+      this.getStyleProperty('icon-rotate')?.isFeatureDependent ||
+      Number(this.evaluateStyleProperty('icon-rotate') ?? 0) !== 0;
+    const pixelRatio = icons.find(Boolean)?.entry.pixelRatio ?? 0;
+    return !this.getStyleProperty('icon-size')?.isFeatureDependent &&
+      !isTurned &&
+      this.getAlignment('icon').pitch === 'viewport' &&
+      icons.every(icon => !icon || icon.entry.pixelRatio === pixelRatio)
+      ? pixelRatio
+      : 0;
   }
 
   /**
@@ -2437,7 +2464,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return atlas.image;
     }
     if (!this.state.iconTextures) {
-      this.state.iconTextures = new SharedTextureSet(device);
+      // The shaders of the icons read the image itself (see `iconSamplingModule`).
+      this.state.iconTextures = new SharedTextureSet(device, {maxMipLevels: 1});
     }
     return this.state.iconTextures.get(atlas.image);
   }
@@ -3441,14 +3469,15 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       const stretchable = isStretchableIcon(icon.entry);
       return quads.map((quad, quadIndex): FittedIconPart => {
         const box = getIconQuadBox(quad, iconSize);
-        const width = box.right - box.left;
-        const height = box.bottom - box.top;
-        // `IconLayer` sizes an icon by its height, keeping its image's aspect ratio unless stretched.
-        const imageAspect = quad.image.width / quad.image.height;
+        // The size of a pixel of the image.
+        const scaleX = Math.max(0, box.right - box.left) / quad.image.width;
+        const scaleY = Math.max(0, box.bottom - box.top) / quad.image.height;
         return {
           name: stretchable ? getIconPartName(icon.name, quadIndex) : icon.name,
-          size: Math.max(0, height),
-          stretch: [height > 0 ? Math.max(0, width) / height / imageAspect : 1, 1],
+          // `IconLayer` sizes an icon by the height of its mapping, keeping its aspect ratio unless
+          // stretched. The mapping of a whole image does not have the border that the quad has.
+          size: scaleY * (stretchable ? quad.image.height : icon.entry.height),
+          stretch: [scaleY > 0 ? scaleX / scaleY : 1, 1, getIconQuadSides(quad, icon.entry)],
           offset: [(box.left + box.right) / 2, (box.top + box.bottom) / 2]
         };
       });

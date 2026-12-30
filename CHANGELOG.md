@@ -325,6 +325,14 @@ All notable changes to the Tangram layers packages are documented here.
   filters and layout use zoom 0.
 - Draw the `video` sources of a style in `BasemapLayer`, as MapLibre GL JS draws
   them.
+- Draw the icons of a `BasemapLayer` as sharp as MapLibre GL JS does. In a layer
+  with an `icon-size` of 1 and no `icon-rotate`, an icon that faces the viewer has
+  the same pixels as its image, if the images have the pixel ratio of the screen,
+  and while the map does not zoom or turn and has no pitch. Before, each icon was a
+  mix of these pixels, and a thin line was soft. Other icons do not show the next
+  image of the sprite at their edges, and translucent edges are not darker. Faint
+  pixels of an image are drawn too. An icon with an `icon-opacity` below 0.1 is not
+  drawn.
 - Keep the characters of the absolute `url` of an `image` source. Before, `%25`
   became `%`, which can be the URL of another file.
 - Draw the background of `BasemapLayer` when a projected view changes to a map or

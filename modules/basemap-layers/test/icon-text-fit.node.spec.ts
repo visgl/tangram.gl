@@ -21,6 +21,7 @@ import {
   getFittedIconCollisionBox,
   getIconQuadBox,
   getIconQuads,
+  getIconQuadSides,
   isValidStretchMetadata
 } from '../src/icon-text-fit.ts';
 import type {IconQuad, StretchableImage, SymbolBox} from '../src/icon-text-fit.ts';
@@ -44,6 +45,13 @@ const getBoxes = (quads: IconQuad[], iconSize: number) =>
   quads.map(quad => asArray(getIconQuadBox(quad, iconSize)));
 const getParts = (quads: IconQuad[]) =>
   quads.map(({image}) => [image.x, image.y, image.width, image.height]);
+
+/**
+ * The `sides` of a part of an image: its last pixel on the left, top, right and bottom side is the
+ * `border`, the image ends there (`end`), or it goes on there (`more`).
+ */
+const getSides = (...sides: ('border' | 'end' | 'more')[]) =>
+  sides.reduce((sum, side, index) => sum + ['border', 'end', 'more'].indexOf(side) * 4 ** index, 0);
 
 describe('fitIconToText', () => {
   test.each([
@@ -72,42 +80,66 @@ describe('fitIconToText', () => {
 
 describe('getIconQuads', () => {
   test('an image without stretch zones is one quad, all of it stretched over the box', () => {
-    const image: StretchableImage = {width: 16, height: 12, pixelRatio: 1};
+    const image: StretchableImage = {width: 17, height: 13, pixelRatio: 1};
     const quads = getIconQuads(image, fitIconToText(image, TEXT, 'both', PADDING, [0, 0]));
-    expect(getParts(quads)).toEqual([[0, 0, 16, 12]]);
-    expect(getBoxes(quads, 1)).toEqual([[-35, -12, 33, 14]]);
+    // The image has a border of one pixel, which stretches with it: by 4 and by 2.
+    expect(getParts(quads)).toEqual([[-1, -1, 19, 15]]);
+    expect(getBoxes(quads, 1)).toEqual([[-35 - 4, -12 - 2, 33 + 4, 14 + 2]]);
     // `icon-size` scales the whole box about the anchor.
-    expect(getBoxes(quads, 2)).toEqual([[-70, -24, 66, 28]]);
+    expect(getBoxes(quads, 2)).toEqual([[-78, -28, 74, 32]]);
   });
 
   test('stretch zones cut the image in nine; the fixed zones keep their size', () => {
     const quads = getIconQuads(SHIELD, fitIconToText(SHIELD, TEXT, 'both', PADDING, [0, 0]));
+    // The outer parts have the border of one pixel around the image.
     expect(getParts(quads)).toEqual([
-      [0, 0, 4, 4],
-      [0, 4, 4, 12],
-      [0, 16, 4, 4],
-      [4, 0, 12, 4],
+      [-1, -1, 5, 5],
+      [-1, 4, 5, 12],
+      [-1, 16, 5, 5],
+      [4, -1, 12, 5],
       [4, 4, 12, 12],
-      [4, 16, 12, 4],
-      [16, 0, 4, 4],
-      [16, 4, 4, 12],
-      [16, 16, 4, 4]
+      [4, 16, 12, 5],
+      [16, -1, 5, 5],
+      [16, 4, 5, 12],
+      [16, 16, 5, 5]
     ]);
     expect(getBoxes(quads, 1)).toEqual([
-      [-35, -12, -31, -8],
-      [-35, -8, -31, 10],
-      [-35, 10, -31, 14],
-      [-31, -12, 29, -8],
+      [-36, -13, -31, -8],
+      [-36, -8, -31, 10],
+      [-36, 10, -31, 15],
+      [-31, -13, 29, -8],
       [-31, -8, 29, 10],
-      [-31, 10, 29, 14],
-      [29, -12, 33, -8],
-      [29, -8, 33, 10],
-      [29, 10, 33, 14]
+      [-31, 10, 29, 15],
+      [29, -13, 34, -8],
+      [29, -8, 34, 10],
+      [29, 10, 34, 15]
     ]);
-    // At `icon-size` 2 the box doubles, and the 4 pixel corners stay 4 pixels.
+    // At `icon-size` 2 the box doubles, and the 5 pixel corners stay 5 pixels.
     const corners = getBoxes(quads, 2);
-    expect(corners[0]).toEqual([-70, -24, -66, -20]);
-    expect(corners[8]).toEqual([62, 24, 66, 28]);
+    expect(corners[0]).toEqual([-71, -25, -66, -20]);
+    expect(corners[8]).toEqual([62, 24, 67, 29]);
+  });
+
+  test('a stretch zone at the edge of the image does not stretch the border', () => {
+    const image: StretchableImage = {width: 8, height: 8, pixelRatio: 1, stretchX: [[0, 8]]};
+    const quads = getIconQuads(image, fitIconToText(image, TEXT, 'width', [0, 0, 0, 0], [0, 0]));
+    // Column by column, from the top down. The middle row has all the rows of the image.
+    const middle = quads.filter((_, index) => index % 3 === 1);
+    expect(getParts(middle)).toEqual([
+      [-1, 0, 1, 8],
+      [0, 0, 8, 8],
+      [8, 0, 1, 8]
+    ]);
+    expect(getBoxes(middle, 1)).toEqual([
+      [-31, -4, -30, 4],
+      [-30, -4, 30, 4],
+      [30, -4, 31, 4]
+    ]);
+    expect(middle.map(quad => getIconQuadSides(quad, image))).toEqual([
+      getSides('border', 'end', 'more', 'end'),
+      getSides('end', 'end', 'end', 'end'),
+      getSides('more', 'end', 'border', 'end')
+    ]);
   });
 
   test('a fitted box smaller than the fixed zones collapses the stretched zone, not below zero', () => {
@@ -115,9 +147,49 @@ describe('getIconQuads', () => {
     // The 8 fixed pixels of 68: the least scale on x.
     expect(quads[0].minScale[0]).toBeCloseTo(8 / 68, 12);
     const [left, middle, right] = getBoxes(quads, 0.05).filter((_, i) => i % 3 === 1);
-    expect(left[2] - left[0]).toBeCloseTo(4, 12);
+    expect(left[2] - left[0]).toBeCloseTo(5, 12);
     expect(middle[2] - middle[0]).toBeCloseTo(0, 12);
-    expect(right[2] - right[0]).toBeCloseTo(4, 12);
+    expect(right[2] - right[0]).toBeCloseTo(5, 12);
+  });
+
+  test('the parts tell what is beyond their sides', () => {
+    const getAllSides = (image: StretchableImage) =>
+      getIconQuads(image, fitIconToText(image, TEXT, 'both', PADDING, [0, 0])).map(quad =>
+        getIconQuadSides(quad, image)
+      );
+    // Column by column, from the top down.
+    expect(getAllSides(SHIELD)).toEqual([
+      getSides('border', 'border', 'more', 'more'),
+      getSides('border', 'more', 'more', 'more'),
+      getSides('border', 'more', 'more', 'border'),
+      getSides('more', 'border', 'more', 'more'),
+      getSides('more', 'more', 'more', 'more'),
+      getSides('more', 'more', 'more', 'border'),
+      getSides('more', 'border', 'border', 'more'),
+      getSides('more', 'more', 'border', 'more'),
+      getSides('more', 'more', 'border', 'border')
+    ]);
+    // A whole image.
+    expect(getAllSides({width: 20, height: 20, pixelRatio: 1})).toEqual([0]);
+  });
+
+  test('a zone that ends in a pixel ends at the start of it in the image', () => {
+    const image: StretchableImage = {...SHIELD, stretchX: [[4.5, 16.25], [17.2, 17.8]]};
+    const quads = getIconQuads(image, fitIconToText(image, TEXT, 'width', [0, 0, 0, 0], [0, 0]));
+    const middle = quads.filter((_, index) => index % 3 === 1);
+    // The second zone is inside one pixel, and has this pixel.
+    expect(getParts(middle).map(([x, , width]) => [x, width])).toEqual([
+      [-1, 5],
+      [4, 12],
+      [16, 1],
+      [17, 1],
+      [17, 4]
+    ]);
+    // On the screen, the zones have their own size: they share what the box adds.
+    const [left, zone, between] = getBoxes(middle, 1).map(([x1, , x2]) => x2 - x1);
+    expect(left).toBeCloseTo(5.5, 12);
+    expect(zone).toBeCloseTo((11.75 * (60 - 20 + 12.35)) / 12.35, 12);
+    expect(between).toBeCloseTo(0.95, 12);
   });
 
   test('several stretch zones share what the box adds by their sizes', () => {
@@ -132,30 +204,31 @@ describe('getIconQuads', () => {
       ]
     };
     const quads = getIconQuads(image, fitIconToText(image, TEXT, 'width', [0, 0, 0, 0], [0, 0]));
-    // Rows of no height (above and below the default vertical zone) are left out.
-    expect(getParts(quads)).toEqual([
-      [0, 0, 2, 10],
+    // The rows above and below the default vertical zone have only the border.
+    const middle = quads.filter((_, index) => index % 3 === 1);
+    expect(getParts(middle)).toEqual([
+      [-1, 0, 3, 10],
       [2, 0, 2, 10],
       [4, 0, 6, 10],
       [10, 0, 6, 10],
-      [16, 0, 4, 10]
+      [16, 0, 5, 10]
     ]);
-    // 60 pixels: 12 fixed, 48 shared by the 2 and 6 pixel zones as 12 and 36.
-    expect(getBoxes(quads, 1).map(([x1, , x2]) => x2 - x1)).toEqual([2, 12, 6, 36, 4]);
-    expect(getBoxes(quads, 1)[0][0]).toBe(-30);
+    // 60 pixels: 12 fixed, 48 shared by the 2 and 6 pixel zones as 12 and 36. The border adds 2.
+    expect(getBoxes(middle, 1).map(([x1, , x2]) => x2 - x1)).toEqual([3, 12, 6, 36, 5]);
+    expect(getBoxes(middle, 1)[0][0]).toBe(-31);
   });
 
   test('content is what covers the box; the image outside it extends beyond', () => {
     const image: StretchableImage = {width: 30, height: 20, pixelRatio: 2, content: [6, 4, 24, 16]};
     const quads = getIconQuads(image, fitIconToText(image, TEXT, 'both', [0, 0, 0, 0], [0, 0]));
-    expect(getParts(quads)).toEqual([[0, 0, 30, 20]]);
-    // 18 content pixels across 60 CSS pixels: the 6 pixels outside each side are 20 CSS pixels.
+    expect(getParts(quads)).toEqual([[-1, -1, 32, 22]]);
+    // 18 content pixels across 60 CSS pixels: the 7 pixels outside each side are 70 / 3 CSS pixels.
     const [[left, top, right, bottom]] = getBoxes(quads, 1);
-    expect(left).toBeCloseTo(-50, 12);
-    expect(right).toBeCloseTo(50, 12);
-    // 12 content pixels across 20: the 4 pixels above and below are 20 / 3.
-    expect(top).toBeCloseTo(-10 - 20 / 3, 12);
-    expect(bottom).toBeCloseTo(10 + 20 / 3, 12);
+    expect(left).toBeCloseTo(-30 - 70 / 3, 12);
+    expect(right).toBeCloseTo(30 + 70 / 3, 12);
+    // 12 content pixels across 20: the 5 pixels above and below are 25 / 3.
+    expect(top).toBeCloseTo(-10 - 25 / 3, 12);
+    expect(bottom).toBeCloseTo(10 + 25 / 3, 12);
   });
 
   test('content with stretch zones: the fixed zones outside the content keep their size', () => {
@@ -169,9 +242,9 @@ describe('getIconQuads', () => {
     };
     const quads = getIconQuads(image, fitIconToText(image, TEXT, 'both', [0, 0, 0, 0], [0, 0]));
     const boxes = getBoxes(quads, 1);
-    // The content's 2 fixed pixels inside each border lie inside the box; the 2 outside it beyond.
-    expect(boxes[0]).toEqual([-32, -12, -28, -8]);
-    expect(boxes[8]).toEqual([28, 8, 32, 12]);
+    // The content's 2 fixed pixels lie inside the box; the 2 outside it, and the border, beyond.
+    expect(boxes[0]).toEqual([-33, -13, -28, -8]);
+    expect(boxes[8]).toEqual([28, 8, 33, 13]);
   });
 });
 
@@ -183,7 +256,8 @@ describe('applyTextFit', () => {
     const fit = {...image, textFitWidth: 'proportional', textFitHeight: 'proportional'} as const;
     expect(asArray(applyTextFit(fit, fitted))).toEqual([-20, -10, 20, 10]);
     const quads = getIconQuads(fit, fitted);
-    expect(getBoxes(quads, 1)).toEqual([[-20, -10, 20, 10]]);
+    // The border of one pixel is twice as large, as the image.
+    expect(getBoxes(quads, 1)).toEqual([[-22, -12, 22, 12]]);
   });
 
   test('proportional width with stretchOnly height grows the height', () => {
@@ -338,10 +412,26 @@ describe('MVTLabelLayer icon-text-fit', () => {
         getPixelOffset(piece, info(index))
       ];
     });
-    // The fitted box is [-14, -7, 12, 9]: the corners keep 4 pixels, the middle stretches.
-    expect(drawn[0]).toEqual([getIconPartName('shield', 0), 4, [1, 1], [-12, -5]]);
-    expect(drawn[4]).toEqual([getIconPartName('shield', 4), 8, [18 / 8, 1], [-1, 1]]);
-    expect(drawn[8]).toEqual([getIconPartName('shield', 8), 4, [1, 1], [10, 7]]);
+    // The fitted box is [-14, -7, 12, 9]: the corners keep 4 pixels, and one of the border. The
+    // middle stretches.
+    expect(drawn[0]).toEqual([
+      getIconPartName('shield', 0),
+      5,
+      [1, 1, getSides('border', 'border', 'more', 'more')],
+      [-12.5, -5.5]
+    ]);
+    expect(drawn[4]).toEqual([
+      getIconPartName('shield', 4),
+      8,
+      [18 / 8, 1, getSides('more', 'more', 'more', 'more')],
+      [-1, 1]
+    ]);
+    expect(drawn[8]).toEqual([
+      getIconPartName('shield', 8),
+      5,
+      [1, 1, getSides('more', 'more', 'border', 'border')],
+      [10.5, 7.5]
+    ]);
   });
 
   test('overlapping icons are drawn whole, one after the other, not interleaved', () => {
@@ -378,7 +468,7 @@ describe('MVTLabelLayer icon-text-fit', () => {
     expect(icons.props.getIcon(piece, info(0))).toBe('plain');
     expect(icons.props.getSize(piece, info(0))).toBe(16);
     // 26 by 16 pixels from an image of aspect ratio 2.
-    expect(icons.props.getIconStretch(piece, info(0))).toEqual([26 / 16 / 2, 1]);
+    expect(icons.props.getIconStretch(piece, info(0))).toEqual([26 / 16 / 2, 1, 0]);
     expect(icons.props.getPixelOffset(piece, info(0))).toEqual([-1, 1]);
   });
 
@@ -391,7 +481,7 @@ describe('MVTLabelLayer icon-text-fit', () => {
     expect(order[9]).toEqual([1, 'shield']);
     const {data, getSize, getIconStretch} = iconLayers[0].props;
     expect(getSize(data[9], info(9))).toBe(12);
-    expect(getIconStretch(data[9], info(9))).toEqual([1, 1]);
+    expect(getIconStretch(data[9], info(9))).toEqual([1, 1, 0]);
   });
 
   test('the data is kept while the rows and parts stay the same', () => {
@@ -476,10 +566,11 @@ describe('sprite stretch metadata', () => {
       const {x, y, width, height} = mapping[getIconPartName('shield', index)];
       return [x, y, width, height];
     };
+    // The corners have the border of one pixel.
     expect([0, 4, 8].map(part)).toEqual([
-      [24, 0, 4, 4],
+      [23, -1, 5, 5],
       [28, 4, 4, 4],
-      [32, 8, 4, 4]
+      [32, 8, 5, 5]
     ]);
     expect(mapping[getIconPartName('shield', 9)]).toBeUndefined();
   });
@@ -487,31 +578,36 @@ describe('sprite stretch metadata', () => {
 
 describe('StretchIconLayer shaders', () => {
   test('stretch the icon quad before it turns, in GLSL and in both WGSL variants', () => {
-    const getShaders = (state: Record<string, unknown>) => {
+    const getShaders = (type: 'webgl' | 'webgpu', state: Record<string, unknown> = {}) => {
       const layer: any = new StretchIconLayer({id: 'icons', data: []});
       layer.state = state;
       layer.context = {
-        device: {type: 'webgpu'},
+        device: {type},
         viewport: {},
         defaultShaderModules: [],
         defaultShaderPlugins: []
       };
       return layer.getShaders();
     };
-    const shaders = getShaders({});
-    expect(shaders.vs).toContain('in vec2 instanceIconStretch;');
-    expect(shaders.vs).toContain(
-      'vec2 pixelOffset = positions / 2.0 * iconSize * instanceIconStretch + instanceOffsets;'
-    );
-    expect(shaders.source).toContain('label_isOccluded(anchorCommon)');
-    expect(shaders.source).toContain('@location(11) instanceIconStretch: vec2<f32>,');
-    expect(shaders.source).toContain(
-      'var pixelOffset = inp.positions / 2.0 * iconSize * inp.instanceIconStretch + inp.instanceOffsets;'
-    );
+    const {vs} = getShaders('webgl');
+    expect(vs).toContain('in vec3 instanceIconStretch;');
+    expect(vs).toContain('float iconBorder = iconSides == 0 ? 1.0 : 0.0;');
+    expect(vs).toContain('vec2 pixelOffset = iconCorner * instanceIconStretch.xy + instanceOffsets;');
+    const {source} = getShaders('webgpu');
+    expect(source).toContain('label_isOccluded(anchorCommon)');
+    expect(source).toContain('@location(11) instanceIconStretch: vec3<f32>,');
     // Arrow columns draw the quad from the vertex index.
-    expect(getShaders({columns: {}}).source).toContain(
-      'var pixelOffset = quadPosition / 2.0 * iconSize * inp.instanceIconStretch + inp.instanceOffsets;'
-    );
+    for (const [state, corner] of [
+      [{}, 'inp.positions'],
+      [{columns: {}}, 'quadPosition']
+    ] as const) {
+      const shader = getShaders('webgpu', state).source;
+      expect(shader).toContain('let iconBorder = select(0.0, 1.0, iconSides == 0u);');
+      expect(shader).toContain(`let iconCorner = ${corner} / 2.0 * (iconSize + 2.0 * iconBorder);`);
+      expect(shader).toContain(
+        'var pixelOffset = iconCorner * inp.instanceIconStretch.xy + inp.instanceOffsets;'
+      );
+    }
   });
 
   test('a shader that no longer matches throws', () => {

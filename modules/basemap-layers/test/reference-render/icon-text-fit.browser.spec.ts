@@ -66,10 +66,9 @@ const COLORS = [
 
 /**
  * The least share of the pixels either renderer draws an image part on that both draw the same
- * part on: 0.97 to 0.98 measured. `BasemapLayer` samples sprites linearly, where MapLibre samples
- * icons at rest by nearest texel, so the edges between colors blend over a stretched texel.
+ * part on: 0.9998 to 1 measured.
  */
-const MIN_OVERLAP = 0.9;
+const MIN_OVERLAP = 0.99;
 
 async function getStyle(layout: Record<string, unknown>): Promise<any> {
   const reference = await loadReferenceStyle(SCENE.style);
