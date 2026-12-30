@@ -3,15 +3,14 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
+import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
+import {NullDevice} from '@luma.gl/core/test-utils';
 import {describe, expect, test} from 'vitest';
 import {getBasemapLayers} from '../src/index.ts';
-import {
-  RasterFadeExtension,
-  RasterFadeTileLayer,
-  getFadingAncestor,
-  getRasterFadeParent,
-  getRasterFadeValues
-} from '../src/raster-fade.ts';
+import {RasterFadeExtension, RasterFadeTileLayer, getRasterFadeValues} from '../src/raster-fade.ts';
+import type {RasterFade} from '../src/raster-tile-refinement.ts';
+
+const TILES_URL = 'https://tiles.example.com/{z}/{x}/{y}.png';
 
 /** The tile layer that draws one raster style layer. */
 function getRasterLayer(paint?: Record<string, unknown>): any {
@@ -21,7 +20,7 @@ function getRasterLayer(paint?: Record<string, unknown>): any {
     zoom: 5,
     styleDefinition: {
       version: 8,
-      sources: {raster: {type: 'raster', tiles: ['https://tiles.example.com/{z}/{x}/{y}.png']}},
+      sources: {raster: {type: 'raster', tiles: [TILES_URL]}},
       layers: [{id: 'imagery', type: 'raster', source: 'raster', ...(paint ? {paint} : {})}]
     } as any
   });
@@ -37,14 +36,25 @@ function createClock(time = 0) {
   return clock;
 }
 
-/** A stub bitmap sublayer that records its fade uniforms and redraw requests. */
+/** A texture as a `BitmapLayer` makes it from the image of a tile. */
+const createTexture = () => new NullDevice({}).createTexture({width: 1, height: 1});
+
+/** The fade of a tile into or from the bottom left quarter of the image of another tile. */
+function createFade(props: Partial<RasterFade>, texture: unknown = createTexture()): RasterFade {
+  const tile: any = {layers: [{props: {image: texture}}]};
+  const parent: RasterFade['parent'] = {tile, topLeft: [0, 0.5], scale: 0.5};
+  return {start: 1000, duration: 300, parent, isDeparting: false, ...props};
+}
+
+/** A stub bitmap sublayer that records its fade uniforms and its requests. */
 function createFadeSublayer(props: Record<string, unknown>, deviceType = 'webgl') {
-  const calls = {uniforms: null as any, redraws: 0};
+  const calls = {uniforms: null as any, redraws: 0, updates: 0};
   const layer = {
     context: {device: {type: deviceType}},
     props: {image: 'tile-texture', ...props},
     state: {},
     isLoaded: true,
+    parent: {setNeedsUpdate: () => calls.updates++},
     setShaderModuleProps: (moduleProps: any) => {
       calls.uniforms = moduleProps.rasterFade;
     },
@@ -56,151 +66,103 @@ function createFadeSublayer(props: Record<string, unknown>, deviceType = 'webgl'
 }
 
 describe('getRasterFadeValues', () => {
-  test('a tile with an ancestor cross-fades from it, staying opaque', () => {
-    expect(getRasterFadeValues(0, 300, true)).toEqual({opacity: 1, mix: 1});
-    expect(getRasterFadeValues(75, 300, true)).toEqual({opacity: 1, mix: 0.75});
-    expect(getRasterFadeValues(150, 300, true)).toEqual({opacity: 1, mix: 0.5});
-    expect(getRasterFadeValues(300, 300, true)).toEqual({opacity: 1, mix: 0});
-    expect(getRasterFadeValues(1000, 300, true)).toEqual({opacity: 1, mix: 0});
+  const getValues = (props: Partial<RasterFade>, elapsed: number) =>
+    getRasterFadeValues(createFade(props), 1000 + elapsed);
+
+  test('a tile cross-fades from its parent, staying opaque', () => {
+    expect(getValues({}, 0)).toEqual({opacity: 1, mix: 1});
+    expect(getValues({}, 75)).toEqual({opacity: 1, mix: 0.75});
+    expect(getValues({}, 150)).toEqual({opacity: 1, mix: 0.5});
+    expect(getValues({}, 300)).toEqual({opacity: 1, mix: 0});
+    expect(getValues({}, 1000)).toEqual({opacity: 1, mix: 0});
   });
 
-  test('a tile without an ancestor fades in from transparent', () => {
-    expect(getRasterFadeValues(0, 300, false)).toEqual({opacity: 0, mix: 0});
-    expect(getRasterFadeValues(75, 300, false)).toEqual({opacity: 0.25, mix: 0});
-    expect(getRasterFadeValues(150, 300, false)).toEqual({opacity: 0.5, mix: 0});
-    expect(getRasterFadeValues(300, 300, false)).toEqual({opacity: 1, mix: 0});
+  test('a tile that departs cross-fades into its parent, staying opaque', () => {
+    expect(getValues({isDeparting: true}, 0)).toEqual({opacity: 1, mix: 0});
+    expect(getValues({isDeparting: true}, 75)).toEqual({opacity: 1, mix: 0.25});
+    expect(getValues({isDeparting: true}, 300)).toEqual({opacity: 1, mix: 1});
+  });
+
+  test('a tile without a parent fades in from transparent', () => {
+    expect(getValues({parent: null}, 0)).toEqual({opacity: 0, mix: 0});
+    expect(getValues({parent: null}, 75)).toEqual({opacity: 0.25, mix: 0});
+    expect(getValues({parent: null}, 150)).toEqual({opacity: 0.5, mix: 0});
+    expect(getValues({parent: null}, 300)).toEqual({opacity: 1, mix: 0});
     // A clock that runs back, as a test's can, does not make the tile more than transparent.
-    expect(getRasterFadeValues(-10, 300, false)).toEqual({opacity: 0, mix: 0});
+    expect(getValues({parent: null}, -10)).toEqual({opacity: 0, mix: 0});
   });
 
-  test('a duration of 0 draws the tile at once', () => {
-    expect(getRasterFadeValues(0, 0, true)).toEqual({opacity: 1, mix: 0});
-    expect(getRasterFadeValues(0, 0, false)).toEqual({opacity: 1, mix: 0});
-  });
-});
-
-describe('the ancestor a tile fades from', () => {
-  test('the part of the ancestor that covers the tile', () => {
-    expect(getRasterFadeParent({x: 5, y: 6, z: 3}, {x: 2, y: 3, z: 2})).toEqual({
-      topLeft: [0.5, 0],
-      scale: 0.5
-    });
-    expect(getRasterFadeParent({x: 7, y: 5, z: 3}, {x: 1, y: 1, z: 1})).toEqual({
-      topLeft: [0.75, 0.25],
-      scale: 0.25
-    });
-  });
-
-  test('the nearest loaded ancestor, at most 5 levels up', () => {
-    const tile = (z: number, parent: any, loaded = true) => ({
-      index: {x: 0, y: 0, z},
-      parent,
-      isLoaded: loaded,
-      content: loaded ? {z} : null
-    });
-    const root = tile(1, null);
-    const unloaded = tile(2, root, false);
-    expect(getFadingAncestor(tile(3, unloaded) as any)).toBe(root);
-    expect(getFadingAncestor(tile(6, unloaded) as any)).toBe(root);
-    expect(getFadingAncestor(tile(7, unloaded) as any)).toBeNull();
-    expect(getFadingAncestor(tile(3, null) as any)).toBeNull();
+  test('a duration of 0 is the end of the fade', () => {
+    expect(getValues({duration: 0}, 0)).toEqual({opacity: 1, mix: 0});
+    expect(getValues({duration: 0, parent: null}, 0)).toEqual({opacity: 1, mix: 0});
   });
 });
 
 describe('RasterFadeExtension', () => {
-  /** Draws the extension on a stub layer and returns its uniforms and redraw requests. */
+  /** Draws the extension on a stub layer and returns its uniforms and requests. */
   function draw(props: Record<string, unknown>, deviceType = 'webgl') {
     const sublayer = createFadeSublayer(props, deviceType);
     sublayer.draw();
     return sublayer.calls;
   }
 
-  const parent = {topLeft: [0.5, 0], scale: 0.5};
-
-  test('mixes the ancestor in, read from the clock, and redraws until the fade ends', () => {
+  test('mixes the texture of the parent in, and redraws until the fade ends', () => {
     const clock = createClock(1000);
-    const props = {
-      rasterFadeDuration: 300,
-      rasterFadeClock: clock,
-      rasterFade: {start: 1000, parent},
-      rasterFadeParentImage: 'parent-texture'
-    };
+    const texture = createTexture();
+    const props = {rasterFadeClock: clock, rasterFade: createFade({}, texture)};
     const start = draw(props);
     expect(start.uniforms).toEqual({
-      parentTopLeft: [0.5, 0],
+      parentTopLeft: [0, 0.5],
       parentScale: 0.5,
       parentMix: 1,
+      coveredCells: [0, 0],
       opacity: 1,
-      rasterFadeParentTexture: 'parent-texture'
+      rasterFadeParentTexture: texture
     });
-    expect(start.redraws).toBe(1);
+    expect(start).toMatchObject({redraws: 1, updates: 0});
     clock.set(1150);
     const middle = draw(props);
     expect(middle.uniforms.parentMix).toBe(0.5);
-    expect(middle.redraws).toBe(1);
+    expect(middle).toMatchObject({redraws: 1, updates: 0});
     clock.set(1300);
     const end = draw(props);
-    expect(end.uniforms.parentMix).toBe(0);
-    expect(end.uniforms.opacity).toBe(1);
-    expect(end.redraws).toBe(0);
+    expect(end.uniforms).toMatchObject({parentMix: 0, opacity: 1});
+    // The tile layer renders again: it lets go of the parent, or hides a tile that departed.
+    expect(end).toMatchObject({redraws: 0, updates: 1});
   });
 
-  test('asks the tile layer to render again when a cross-fade ends', () => {
-    const clock = createClock(1000);
-    let updates = 0;
-    const props = {
-      rasterFadeDuration: 300,
-      rasterFadeClock: clock,
-      rasterFade: {start: 1000, parent},
-      rasterFadeParentImage: 'parent-texture'
-    };
-    const drawInLayer = (layerProps: Record<string, unknown>) => {
-      const layer = {
-        context: {device: {type: 'webgl'}},
-        props: {image: 'tile-texture', ...layerProps},
-        state: {},
-        parent: {setNeedsUpdate: () => updates++},
-        setShaderModuleProps: () => {},
-        setNeedsRedraw: () => {}
-      };
-      RasterFadeExtension.prototype.draw.call(layer as any);
-    };
-    drawInLayer(props);
-    expect(updates).toBe(0);
-    clock.set(1300);
-    drawInLayer(props);
-    expect(updates).toBe(1);
-    // Once the image is gone, nothing is left to release.
-    drawInLayer({...props, rasterFade: {start: 1000, parent: null}, rasterFadeParentImage: null});
-    expect(updates).toBe(1);
+  test('draws the tile alone if the parent has no texture', () => {
+    const destroyed = createTexture();
+    destroyed.destroy();
+    for (const fade of [
+      createFade({}, destroyed),
+      createFade({}, 'https://tiles.example.com/0/0/0.png'),
+      createFade({parent: {tile: {layers: null} as any, topLeft: [0, 0], scale: 0.5}})
+    ]) {
+      const {uniforms} = draw({rasterFadeClock: createClock(1000), rasterFade: fade});
+      expect(uniforms).toMatchObject({parentMix: 0, opacity: 1, rasterFadeParentTexture: 'tile-texture'});
+    }
   });
 
-  test('fades a tile without an ancestor in from transparent', () => {
+  test('fades a tile without a parent in from transparent', () => {
     const clock = createClock(1150);
-    const {uniforms, redraws} = draw({
-      rasterFadeDuration: 300,
-      rasterFadeClock: clock,
-      rasterFade: {start: 1000, parent: null}
-    });
-    expect(uniforms).toMatchObject({parentMix: 0, opacity: 0.5});
+    const props = {rasterFadeClock: clock, rasterFade: createFade({parent: null})};
+    const {uniforms, redraws} = draw(props);
     // The tile's own texture fills the unused binding.
-    expect(uniforms.rasterFadeParentTexture).toBe('tile-texture');
+    expect(uniforms).toMatchObject({
+      parentMix: 0,
+      opacity: 0.5,
+      rasterFadeParentTexture: 'tile-texture'
+    });
     expect(redraws).toBe(1);
+    clock.set(1300);
+    expect(draw(props)).toMatchObject({redraws: 0, updates: 0});
   });
 
-  test('draws a tile without a fade, or with a duration of 0, at once', () => {
-    expect(draw({rasterFadeDuration: 300, rasterFade: null}).uniforms).toMatchObject({
-      parentMix: 0,
-      opacity: 1
-    });
-    const zero = draw({
-      rasterFadeDuration: 0,
-      rasterFadeClock: createClock(1000),
-      rasterFade: {start: 1000, parent},
-      rasterFadeParentImage: 'parent-texture'
-    });
-    expect(zero.uniforms).toMatchObject({parentMix: 0, opacity: 1});
-    expect(zero.redraws).toBe(0);
+  test('draws a tile without a fade at once', () => {
+    const calls = draw({rasterFade: null, rasterCoveredCells: [15, 0]});
+    expect(calls.uniforms).toMatchObject({parentMix: 0, opacity: 1, coveredCells: [15, 0]});
+    expect(calls).toMatchObject({redraws: 0, updates: 0});
   });
 
   test.each(['webgl', 'webgpu'])('mixes the parent before color adjustments on %s', type => {
@@ -209,121 +171,176 @@ describe('RasterFadeExtension', () => {
     const hook = (plugins[0].injections as any[])[0];
     expect(hook.order).toBe(-1);
     expect(type === 'webgpu' ? hook.wgsl : hook.glsl).toContain('rasterFade.parentMix');
-    const result = draw({
-      rasterFadeDuration: 300,
-      rasterFadeClock: createClock(150),
-      rasterFade: {start: 0, parent},
-      rasterFadeParentImage: 'parent-texture'
-    }, type);
-    expect(result.uniforms.parentMix).toBe(0.5);
-    expect(result.redraws).toBe(1);
   });
 });
 
 describe('RasterFadeTileLayer', () => {
-  /** A tile layer with stub tiles, on a WebGL device. */
-  function createLayer(duration: number, clock: () => number, tiles: any[]) {
-    const layer = new RasterFadeTileLayer({
-      id: 'fade',
-      data: 'https://tiles.example.com/{z}/{x}/{y}.png',
-      rasterFadeDuration: duration,
-      rasterFadeClock: clock
-    });
-    (layer as any).context = {
-      device: {
-        type: 'webgl',
-        createTexture: (props: {id: string}) => ({
-          id: props.id,
-          destroyed: false,
-          destroy() {
-            this.destroyed = true;
-          }
-        })
-      }
+  /** A tile that is loaded and selected, with the layer that `RasterFadeExtension` draws. */
+  function createTile(z: number, x = 0, parent: any = null) {
+    const tile = {
+      index: {x, y: 0, z},
+      parent,
+      children: [] as unknown[],
+      isLoaded: true,
+      isSelected: true,
+      isVisible: false,
+      content: 'image' as string | null,
+      layers: [] as ReturnType<typeof createFadeSublayer>['layer'][]
     };
-    (layer as any).internalState = {};
-    (layer as any).state = {tileset: {selectedTiles: tiles}};
-    return layer;
+    parent?.children.push(tile);
+    return tile;
   }
 
-  const root = {index: {x: 0, y: 0, z: 0}, parent: null, isLoaded: true, content: 'root-image'};
-  const child = (x = 1) => ({
-    index: {x, y: 0, z: 1},
-    parent: root,
-    isLoaded: true,
-    content: 'child-image',
-    layers: [] as ReturnType<typeof createFadeSublayer>['layer'][]
-  });
+  /** A tile layer with stub tiles, after its first update. */
+  function createLayer(props: Record<string, unknown>, tiles: ReturnType<typeof createTile>[]) {
+    const layer: any = new RasterFadeTileLayer({
+      id: 'fade',
+      data: TILES_URL,
+      renderSubLayers: () => null,
+      ...props
+    });
+    layer.initializeState();
+    Object.assign(layer.state, {
+      normalizedTileColors: false,
+      tileset: {
+        tiles,
+        get selectedTiles() {
+          return tiles.filter(tile => tile.isSelected);
+        }
+      }
+    });
+    layer._updateTileset = () => layer.state.refinement.update(tiles);
+    const update = () =>
+      layer.updateState({props: layer.props, oldProps: layer.props, changeFlags: {}});
+    update();
+    return {layer: layer as RasterFadeTileLayer, update};
+  }
 
-  /** Attaches a tile's drawing sublayer and starts its fade. */
-  function addFadeSublayer(layer: RasterFadeTileLayer, tile: ReturnType<typeof child>) {
+  /** Attaches a tile's drawing sublayer, as `renderLayers` does. */
+  function addFadeSublayer(layer: RasterFadeTileLayer, tile: ReturnType<typeof createTile>) {
     const sublayer = createFadeSublayer({
       ...layer.props,
       ...layer.getSubLayerPropsByTile(tile as any),
-      image: tile.content
+      image: createTexture()
     });
-    tile.layers.push(sublayer.layer);
+    tile.layers = [sublayer.layer];
     return sublayer;
   }
 
-  test('a tile fades from the ancestor loaded when it is first drawn, once', () => {
+  /** A layer after a zoom in from one tile to two of its children, at 500 ms on its clock. */
+  function zoomIn(props: Record<string, unknown> = {}) {
     const clock = createClock(500);
-    const tile = child();
-    const layer = createLayer(300, clock, [tile]);
-    const props = layer.getSubLayerPropsByTile(tile as any) as any;
+    const root = createTile(0);
+    const tiles = [root];
+    const {layer, update} = createLayer(
+      {rasterFadeDuration: 300, rasterFadeClock: clock, ...props},
+      tiles
+    );
+    root.isSelected = false;
+    tiles.push(createTile(1, 0, root), createTile(1, 1, root));
+    update();
+    return {layer, update, clock, root, tiles: tiles.slice(1)};
+  }
+
+  test('the layers of a tile take its fade, its covered parts and the opacity', () => {
+    const {layer, clock, update, root, tiles} = zoomIn();
+    const props = layer.getSubLayerPropsByTile(tiles[1] as any) as any;
     expect(props).toEqual({
-      rasterFade: {start: 500, parent: {topLeft: [0.5, 0], scale: 0.5}},
-      rasterFadeParentImage: 'root-image',
+      rasterFade: {
+        start: 500,
+        duration: 300,
+        parent: {tile: root, topLeft: [0.5, 0], scale: 0.5},
+        isDeparting: false
+      },
+      rasterCoveredCells: [0, 0],
       opacity: 1
     });
     clock.set(700);
+    update();
     // The same object, so that `TileLayer` does not clone the tile's layers at every render.
-    expect(layer.getSubLayerPropsByTile(tile as any)).toBe(props);
+    expect(layer.getSubLayerPropsByTile(tiles[1] as any)).toBe(props);
+    clock.set(800);
+    update();
+    expect(layer.getSubLayerPropsByTile(tiles[1] as any)).toEqual({...props, rasterFade: null});
   });
 
-  test('a tile lets go of the ancestor image when its fade ends', () => {
-    const clock = createClock(500);
-    const tile = child();
-    const layer = createLayer(300, clock, [tile]);
-    expect((layer.getSubLayerPropsByTile(tile as any) as any).rasterFadeParentImage).toBe(
-      'root-image'
-    );
+  test('a tile takes a new opacity without a new fade', () => {
+    const {layer, tiles} = zoomIn();
+    const props = layer.getSubLayerPropsByTile(tiles[0] as any) as any;
+    (layer as any).props = {...layer.props, opacity: 0.5};
+    const next = layer.getSubLayerPropsByTile(tiles[0] as any) as any;
+    expect(next).toEqual({...props, opacity: 0.5});
+    expect(next.rasterFade).toBe(props.rasterFade);
+    expect(layer.getSubLayerPropsByTile(tiles[0] as any)).toBe(next);
+  });
+
+  test('is loaded once the end of all fades has been drawn', () => {
+    const {layer, clock, tiles} = zoomIn();
+    const [first, second] = tiles.map(tile => addFadeSublayer(layer, tile));
+    expect(layer.isLoaded).toBe(false);
     clock.set(799);
-    expect((layer.getSubLayerPropsByTile(tile as any) as any).rasterFadeParentImage).toBe(
-      'root-image'
-    );
+    first.draw();
+    second.draw();
+    expect(layer.isLoaded).toBe(false);
     clock.set(800);
-    const done = layer.getSubLayerPropsByTile(tile as any) as any;
-    // Not `null`: deck.gl's `image` prop type fails on `null` after an image. The tile's layer
-    // takes the tile layer's 1 by 1 texture, and releases the texture of the ancestor's image.
-    expect(done).toEqual({
-      rasterFade: {start: 500, parent: null},
-      rasterFadeParentImage: {id: 'fade-released-parent-image', destroyed: false, destroy: expect.any(Function)},
-      opacity: 1
-    });
-    // The fade's own record keeps no ancestor image either.
-    expect((layer.state as any).tileFades.get(tile).rasterFadeParentImage).toBe(
-      done.rasterFadeParentImage
-    );
-    expect(layer.getSubLayerPropsByTile(tile as any)).toBe(done);
-    addFadeSublayer(layer, tile).draw();
+    // The clock is at the end of the fades, and the last frame is not.
+    expect(layer.isLoaded).toBe(false);
+    first.draw();
+    expect(layer.isLoaded).toBe(false);
+    second.draw();
     expect(layer.isLoaded).toBe(true);
   });
 
-  test('all tiles share one released image, which the tile layer deletes', () => {
-    const clock = createClock(500);
-    const tiles = [child(0), child(1)];
-    const layer = createLayer(300, clock, tiles);
-    tiles.forEach(tile => layer.getSubLayerPropsByTile(tile as any));
-    clock.set(800);
-    const [first, second] = tiles.map(
-      tile => (layer.getSubLayerPropsByTile(tile as any) as any).rasterFadeParentImage
-    );
-    expect(second).toBe(first);
-    (layer.state as any).tileset.finalize = () => {};
-    layer.finalizeState();
-    expect(first.destroyed).toBe(true);
-    expect(layer.state.releasedParentImage).toBeUndefined();
+  test('is loaded with its tiles if deck.gl does not draw them', () => {
+    const {layer, tiles} = zoomIn();
+    tiles.forEach(tile => addFadeSublayer(layer, tile));
+    expect(layer.isLoaded).toBe(false);
+    // An application hides the basemap.
+    layer.parent = {props: {visible: false}} as any;
+    expect(layer.isLoaded).toBe(true);
+    layer.parent = null;
+    expect(layer.isLoaded).toBe(false);
+    // Below the lowest zoom level of the source, the tiles have no layers.
+    tiles.forEach(tile => {
+      tile.layers = [];
+    });
+    expect(layer.isLoaded).toBe(true);
+  });
+
+  test('is not loaded while a tile fades out', () => {
+    const {layer, clock, update, root, tiles} = zoomIn();
+    clock.set(1000);
+    update();
+    tiles.forEach(tile => addFadeSublayer(layer, tile).draw());
+    expect(layer.isLoaded).toBe(true);
+    root.isSelected = true;
+    tiles.forEach(tile => {
+      tile.isSelected = false;
+    });
+    update();
+    expect(tiles.map(tile => tile.isVisible)).toEqual([true, true]);
+    const sublayers = tiles.map(tile => addFadeSublayer(layer, tile));
+    sublayers.forEach(sublayer => sublayer.draw());
+    expect(layer.isLoaded).toBe(false);
+    clock.set(1300);
+    sublayers.forEach(sublayer => sublayer.draw());
+    expect(layer.isLoaded).toBe(true);
+    update();
+    expect(tiles.map(tile => tile.isVisible)).toEqual([false, false]);
+  });
+
+  test.each([
+    ['a duration of 0', {rasterFadeDuration: 0}],
+    ['a terrain', {extensions: [new TerrainExtension()]}]
+  ])('tiles do not fade with %s', (_, props) => {
+    const {layer, tiles} = zoomIn(props);
+    expect(layer.getSubLayerPropsByTile(tiles[0] as any)).toMatchObject({rasterFade: null});
+    expect(layer.isLoaded).toBe(true);
+  });
+
+  test('a tile that has not loaded takes no props', () => {
+    const {layer, tiles} = zoomIn();
+    expect(layer.getSubLayerPropsByTile({...tiles[0], content: null} as any)).toBeNull();
   });
 
   test('finalizeState works before the tile layer is initialized', () => {
@@ -332,103 +349,36 @@ describe('RasterFadeTileLayer', () => {
     expect(() => layer.finalizeState()).not.toThrow();
   });
 
-  test('a tile without an ancestor keeps a null image to the end of its fade', () => {
-    const clock = createClock(500);
-    const tile = {...child(), parent: null};
-    const layer = createLayer(300, clock, [tile]);
-    const props = layer.getSubLayerPropsByTile(tile as any);
-    clock.set(800);
-    expect(layer.getSubLayerPropsByTile(tile as any)).toBe(props);
-    expect((props as any).rasterFadeParentImage).toBeNull();
-  });
-
-  test('is loaded once its selected tiles have been drawn faded in', () => {
-    const clock = createClock(500);
-    const tile = child();
-    const otherTile = child(0);
-    const layer = createLayer(300, clock, [tile, otherTile]);
-    // Neither tile has a fade record yet.
-    expect(layer.isLoaded).toBe(true);
-    const first = addFadeSublayer(layer, tile);
-    const second = addFadeSublayer(layer, otherTile);
-    clock.set(799);
-    first.draw();
-    second.draw();
-    expect(layer.isLoaded).toBe(false);
-    clock.set(800);
-    first.draw();
-    expect(layer.isLoaded).toBe(false);
-    second.draw();
-    expect(layer.isLoaded).toBe(true);
-  });
-
-  test('stays loading when the clock reaches the end of a fade between draws', () => {
-    const clock = createClock(500);
-    const tile = child();
-    const layer = createLayer(300, clock, [tile]);
-    const sublayer = addFadeSublayer(layer, tile);
-    clock.set(750);
-    sublayer.draw();
-    expect(sublayer.calls.uniforms.parentMix).toBeCloseTo(1 - 250 / 300);
-    clock.set(800);
-    expect(layer.isLoaded).toBe(false);
-    sublayer.draw();
-    expect(sublayer.calls.uniforms).toMatchObject({opacity: 1, parentMix: 0});
-    expect(layer.isLoaded).toBe(true);
-  });
-
-  test('a duration of 0 adds no fade', () => {
-    const tile = child();
-    const layer = createLayer(0, createClock(500), [tile]);
-    expect(layer.getSubLayerPropsByTile(tile as any)).toEqual({opacity: 1});
-    expect(layer.isLoaded).toBe(true);
-  });
-
-  test('a tile takes a new opacity without a new fade', () => {
-    const clock = createClock(500);
-    const tile = child();
-    const layer = createLayer(300, clock, [tile]);
-    const props = layer.getSubLayerPropsByTile(tile as any) as any;
-    expect(layer.getSubLayerPropsByTile(tile as any)).toBe(props);
-    (layer as any).props = {...layer.props, opacity: 0.5};
-    const next = layer.getSubLayerPropsByTile(tile as any) as any;
-    expect(next).toEqual({...props, opacity: 0.5});
-    expect(next.rasterFade).toBe(props.rasterFade);
-    expect(layer.getSubLayerPropsByTile(tile as any)).toBe(next);
-  });
-
   describe('updateState keeps the tile sublayers', () => {
     /** Runs `updateState` from `oldProps` to `props`, and tells whether the tile kept its layers. */
     function keepsTileLayers(oldProps: Record<string, unknown>, props: Record<string, unknown>) {
-      const tile = {layers: ['tile-layer']};
+      const tile = {...createTile(0), layers: ['tile-layer']};
       const options: unknown[] = [];
       const calls: string[] = [];
-      const layer = new RasterFadeTileLayer({id: 'fade', data: 'https://tiles.example.com/{z}/{x}/{y}.png'});
-      (layer as any).state = {
-        tileset: {
-          tiles: [tile],
-          setOptions: (value: unknown) => {
-            options.push(value);
-            calls.push('setOptions');
-          },
-          reloadAll: () => {}
-        }
-      };
-      (layer as any)._updateTileset = () => calls.push('updateTileset');
-      (layer as any).usesNormalizedColors = () => false;
-      (layer as any).state.normalizedTileColors = false;
-      (layer as any)._getTilesetOptions = () => ({hidden: props.hidden});
-      const base = {...layer.props, renderSubLayers: () => null};
+      const layer: any = createLayer({}, [tile as any]).layer;
+      Object.assign(layer.state.tileset, {
+        setOptions: (value: unknown) => {
+          options.push(value);
+          calls.push('setOptions');
+        },
+        reloadAll: () => {}
+      });
+      layer._updateTileset = () => calls.push('updateTileset');
+      layer._getTilesetOptions = () => ({hidden: props.hidden});
       layer.updateState({
-        props: {...base, ...props},
-        oldProps: {...base, ...oldProps},
+        props: {...layer.props, ...props},
+        oldProps: {...layer.props, ...oldProps},
         changeFlags: {propsChanged: 'changed', propsOrDataChanged: 'changed', dataChanged: false, updateTriggersChanged: false}
-      } as any);
+      });
       return {kept: tile.layers !== null, options, calls};
     }
 
     test('when only the opacity changes', () => {
       expect(keepsTileLayers({opacity: 1}, {opacity: 0.5}).kept).toBe(true);
+    });
+
+    test('when only the duration of the fade changes', () => {
+      expect(keepsTileLayers({rasterFadeDuration: 300}, {rasterFadeDuration: 0}).kept).toBe(true);
     });
 
     test('when only hidden changes, and the tiles are selected again', () => {
@@ -449,11 +399,6 @@ describe('RasterFadeTileLayer', () => {
       expect(keepsTileLayers({parameters: {depthTest: false}}, {parameters: {depthTest: true}}).kept).toBe(false);
     });
   });
-
-  test('a tile that has not loaded takes no props', () => {
-    const layer = createLayer(0, createClock(500), []);
-    expect(layer.getSubLayerPropsByTile({...child(), content: null} as any)).toBeNull();
-  });
 });
 
 describe('raster-fade-duration in a style', () => {
@@ -468,20 +413,15 @@ describe('raster-fade-duration in a style', () => {
     });
   }
 
-  test("defaults to MapLibre's 300 ms, with the fade on each tile's layer", () => {
-    const layer = getRasterLayer();
+  test.each([
+    ["MapLibre's 300 ms", undefined, 300],
+    ['the value of the style', {'raster-fade-duration': 0}, 0]
+  ])('is %s', (_, paint, duration) => {
+    const layer = getRasterLayer(paint);
     expect(layer).toBeInstanceOf(RasterFadeTileLayer);
-    expect(layer.props.rasterFadeDuration).toBe(300);
-    const tile = renderTile(layer);
-    expect(tile.props.extensions.some((e: any) => e instanceof RasterFadeExtension)).toBe(true);
-  });
-
-  test('a duration of 0 leaves the tiles without the fade', () => {
-    const layer = getRasterLayer({'raster-fade-duration': 0});
-    expect(layer.props.rasterFadeDuration).toBe(0);
-    const tile = renderTile(layer);
-    expect(
-      (tile.props.extensions || []).some((e: any) => e instanceof RasterFadeExtension)
-    ).toBe(false);
+    expect(layer.props.rasterFadeDuration).toBe(duration);
+    // Also without a fade, the extension leaves out the parts of a tile under other tiles.
+    const {extensions} = renderTile(layer).props;
+    expect(extensions.some((e: any) => e instanceof RasterFadeExtension)).toBe(true);
   });
 });
