@@ -33,7 +33,8 @@ describe('pattern cross-fade', () => {
     const context: any = {layerManager: {getViewports: () => [{id: 'other', zoom: 9}, view]}};
     for (const viewport of [{id: 'map', zoom: 6}, view, {id: 'map', zoom: 6}, view]) {
       context.viewport = viewport;
-      expect(getViewCrossfade(context, 1000, 300)).toMatchObject({zoom: 5.4, t: 1, timeFactor: 1});
+      const layer: any = {context, state: {}};
+      expect(getViewCrossfade(layer, {}, 1000, 300)).toMatchObject({zoom: 5.4, t: 1, timeFactor: 1});
     }
   });
 

@@ -67,6 +67,15 @@ const CASES: LineCase[] = [
     maxDisagreement: 0.01
   },
   {
+    // The miter of the right angle is 1.41 half widths: MapLibre draws a miter. Measured: 0.22%, and
+    // 0.95% with a round join.
+    name: 'round join of an offset line below line-round-limit',
+    lines: RIGHT_ANGLE,
+    layout: {'line-join': 'round', 'line-round-limit': 1.6},
+    paint: {'line-width': 40, 'line-offset': 24},
+    maxDisagreement: 0.005
+  },
+  {
     name: 'bevel join of an offset line',
     lines: RIGHT_ANGLE,
     layout: {'line-join': 'bevel'},

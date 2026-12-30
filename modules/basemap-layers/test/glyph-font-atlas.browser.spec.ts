@@ -15,12 +15,14 @@ import FontAtlasManager from '../../../node_modules/@deck.gl/layers/dist/text-la
 import {getGlyphFontRenderer, getStyleGlyph} from '../src/glyph-font-renderer';
 import type {Glyph} from '../src/glyph-pbf';
 import {GlyphStore} from '../src/glyph-store';
+import {LabelTextLayer} from '../src/label-text-layer';
 import {
   MAX_LOCAL_GLYPH_FONTS,
   MAX_LOCAL_GLYPHS,
   MAX_LOCAL_GLYPHS_PER_FONT
 } from '../src/local-glyphs';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
+import {DRAWN_IMAGE_CHARACTER} from '../src/text-images';
 
 const URL_TEMPLATE = 'https://glyphs.example/{fontstack}/{range}.pbf';
 const STYLE_LAYER = {layout: {'text-field': 'A', 'text-font': ['literal', ['Noto Sans Regular']]}};
@@ -87,6 +89,25 @@ describe('the font atlas of a glyph store', () => {
 
     expect(second.atlas).toBe(first.atlas);
     expect(second.layer.getFontKey()).toBe(first.layer.getFontKey());
+  });
+
+  test('keeps the character of an image, which has no glyph, when it grows', () => {
+    const glyphs = new FixedGlyphStore(10, 8, 100);
+    const layer = new MVTLabelLayer({id: 'labels', styleLayer: STYLE_LAYER, glyphs} as any);
+    const getCharacters = (...characters: string[]) => {
+      const text = new LabelTextLayer({id: 'text', data: []} as any);
+      text.initializeState();
+      const {fontAtlasManager} = text.state;
+      fontAtlasManager.setProps({
+        ...(layer.getFontProps() as any),
+        characterSet: new Set(characters)
+      });
+      return Object.keys(fontAtlasManager.mapping!);
+    };
+
+    expect(getCharacters('A', DRAWN_IMAGE_CHARACTER)).toEqual(['A', DRAWN_IMAGE_CHARACTER]);
+    // Without it, the layer with the images makes the atlas again.
+    expect(getCharacters('B')).toContain(DRAWN_IMAGE_CHARACTER);
   });
 });
 

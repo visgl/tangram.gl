@@ -29,9 +29,13 @@ export function getDrawingLayers(layer: Layer): Layer[] {
  * Whether deck.gl draws `layer` in `viewport`, as its layers pass decides: the layer and its
  * parents are visible, and each parent's `filterSubLayer` keeps it, such as that of a tile layer,
  * which hides the tiles that other tiles replace. The deck's `layerFilter` sees only the topmost
- * parent, which all layers of a group share.
+ * parent, which all layers of a group share. `renderPass` is the name of deck.gl's pass.
  */
-export function isDrawnInViewport(layer: Layer, viewport: Viewport): boolean {
+export function isDrawnInViewport(
+  layer: Layer,
+  viewport: Viewport,
+  renderPass = 'screen'
+): boolean {
   const {visible, operation} = layer.props;
   if (
     !layer.internalState ||
@@ -46,7 +50,7 @@ export function isDrawnInViewport(layer: Layer, viewport: Viewport): boolean {
     layer,
     viewport,
     isPicking: false,
-    renderPass: 'screen',
+    renderPass,
     isLayerGroupDraw: true
   };
   for (let parent = layer.parent as CompositeLayer | null; parent; ) {

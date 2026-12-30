@@ -125,7 +125,7 @@ describe('fractional zoom steps', () => {
 
     test.each([
       ['line-cap', getStep('butt', 'round'), (layer: any) => layer.props.lineCapRounded, false, true],
-      ['line-join', getStep('miter', 'round'), (layer: any) => layer.props.lineJointRounded, false, true],
+      ['line-join', getStep('miter', 'round'), (layer: any) => Boolean(layer.props.lineJointRounded), false, true],
       [
         'line-miter-limit',
         ['interpolate', ['linear'], ['zoom'], 15, 2, 16, 4],

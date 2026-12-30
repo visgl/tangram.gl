@@ -172,6 +172,28 @@ describe('flat path dash distances', () => {
     expect(values).toEqual(freshValues(VIEWS[2], {data: [...PATHS, [[0.2, 0.2], [0.4, 0.7]]]}));
   });
 
+  test('flat paths keep their distances in memory that had paths with height', () => {
+    const raised = PATHS.map(path => path.map(([x, y]) => [x, y, 12]));
+    const calculate = vi.spyOn(DASH_PROTOTYPE, 'calculateDashMetrics');
+    testLayer({
+      Layer: DrapedPathLayer as any,
+      device,
+      viewport: VIEWS[0],
+      draw: true,
+      onError: error => {
+        throw error;
+      },
+      testCases: [
+        {props: props({data: raised})},
+        // The positions of one path do not fill the array of the three paths before it.
+        {updateProps: {data: [PATHS[1]]}, viewport: VIEWS[0]},
+        {updateProps: {}, viewport: VIEWS[1]},
+        {updateProps: {}, viewport: VIEWS[2]}
+      ] as any
+    });
+    expect(calculate.mock.calls.length).toBe(2);
+  });
+
   test('paths with height calculate the distances again', () => {
     const raised = PATHS.map(path => path.map(([x, y]) => [x, y, 12]));
     expectPathLayerUpdates({data: raised});

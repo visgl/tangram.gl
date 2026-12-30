@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {UpdateParameters} from '@deck.gl/core';
+import type {Layer, UpdateParameters, Viewport} from '@deck.gl/core';
 import {BitmapLayer} from '@deck.gl/layers';
 import {subdivideTriangleMesh} from '@math.gl/geometry/polygon';
 import {isGlobeViewport} from './is-globe-viewport';
@@ -12,6 +12,7 @@ import {
   MERCATOR_WORLD_SIZE,
   mercatorWorldToLngLat
 } from './projected-viewport';
+import {getLayerViewport, keepLayerViewport} from './terrain-cover';
 
 /** The cells along each side of the grid a tile's mesh starts from. */
 const SEED_GRID_CELLS = 4;
@@ -344,6 +345,15 @@ export class ProjectedBitmapLayer<ExtraPropsT extends {} = {}> extends BitmapLay
     return this.hasGlobeMesh()
       ? {coordinateConversion: 0, bounds: [0, 0, 0, 0]}
       : super._getCoordinateUniforms();
+  }
+
+  activateViewport(viewport: Viewport): void {
+    super.activateViewport(getLayerViewport(this, viewport));
+  }
+
+  setChangeFlags(flags: Parameters<Layer['setChangeFlags']>[0]): void {
+    keepLayerViewport(this);
+    super.setChangeFlags(flags);
   }
 
   protected _createMesh() {

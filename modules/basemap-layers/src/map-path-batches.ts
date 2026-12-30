@@ -43,8 +43,8 @@ type Batch = {
 function getExtensionName(e: LayerExtension): string {
   return 'extensionName' in e.constructor ? String(e.constructor.extensionName) : '';
 }
-const allowed = new Set(['ClipExtension', 'LineShapeExtension', 'LineBlurExtension',
-  'LineDashExtension', 'ZoomPaintExtension']);
+const allowed = new Set(['ClipExtension', 'LineShapeExtension', 'LineRoundLimitExtension',
+  'LineBlurExtension', 'LineDashExtension', 'ZoomPaintExtension']);
 const invisible = [0, 0, 0, 0];
 const getRowDash = (row: Row) => row.dash;
 

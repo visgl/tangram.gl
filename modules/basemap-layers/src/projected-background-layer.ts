@@ -10,7 +10,7 @@ import {
   type UpdateParameters,
   type Viewport
 } from '@deck.gl/core';
-import {SolidPolygonLayer} from '@deck.gl/layers';
+import {DrapedPolygonLayer} from './draped-geometry';
 import {MAX_MERCATOR_LATITUDE} from './projected-viewport';
 
 /** How many times the longer side of the screen the background reaches from the view center. */
@@ -181,6 +181,6 @@ export class ProjectedBackgroundLayer extends CompositeLayer<ProjectedBackground
       getFillColor: this.props.getFillColor,
       updateTriggers: {getFillColor: this.props.getFillColor}
     });
-    return new SolidPolygonLayer(props);
+    return new DrapedPolygonLayer(props);
   }
 }

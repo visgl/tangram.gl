@@ -88,6 +88,13 @@ export class SymbolSize {
     return this.getSizes(feature).range;
   }
 
+  /** The drawn size of all symbols at the zoom of a view, or null if it depends on the feature. */
+  getLayerSize(zoom: number): number | null {
+    return this.property?.isFeatureDependent
+      ? null
+      : Math.min(this.evaluate(zoom), this.getDataSize());
+  }
+
   /** The scale of the symbols at the zoom of a view. */
   getZoomScale(zoom: number): SymbolZoomScale {
     if (this.zoomScale?.zoom !== zoom) {

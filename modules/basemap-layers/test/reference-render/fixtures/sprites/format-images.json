@@ -1,0 +1,45 @@
+{
+  "bar": {
+    "x": 0,
+    "y": 0,
+    "width": 20,
+    "height": 12,
+    "pixelRatio": 1
+  },
+  "tall": {
+    "x": 22,
+    "y": 0,
+    "width": 32,
+    "height": 48,
+    "pixelRatio": 1
+  },
+  "sharp": {
+    "x": 56,
+    "y": 0,
+    "width": 40,
+    "height": 24,
+    "pixelRatio": 2
+  },
+  "corner": {
+    "x": 98,
+    "y": 0,
+    "width": 24,
+    "height": 24,
+    "pixelRatio": 1
+  },
+  "faded": {
+    "x": 124,
+    "y": 0,
+    "width": 20,
+    "height": 12,
+    "pixelRatio": 1
+  },
+  "disc": {
+    "x": 146,
+    "y": 0,
+    "width": 32,
+    "height": 32,
+    "pixelRatio": 1,
+    "sdf": true
+  }
+}

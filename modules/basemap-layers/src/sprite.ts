@@ -289,12 +289,12 @@ export function resolveSpriteIcon(
   if (separator > 0) {
     const atlas = atlases.find(candidate => candidate.id === iconImage.slice(0, separator));
     const name = iconImage.slice(separator + 1);
-    if (atlas?.mapping[name]) {
+    if (atlas && Object.hasOwn(atlas.mapping, name)) {
       return {atlas, name, entry: atlas.mapping[name]};
     }
   }
   const atlas = atlases.find(candidate => candidate.id === 'default');
-  if (atlas?.mapping[iconImage]) {
+  if (atlas && Object.hasOwn(atlas.mapping, iconImage)) {
     return {atlas, name: iconImage, entry: atlas.mapping[iconImage]};
   }
   return null;
@@ -315,7 +315,8 @@ const stretchIconMappings = new WeakMap<SpriteAtlas, Record<string, SpriteIconMa
 /**
  * A sprite's mapping with an entry for each part that `icon-text-fit` cuts a stretchable image
  * into (`getIconPartName`), besides each image's own. The parts are the same whatever the icon is
- * fitted to: only their sizes on screen change.
+ * fitted to: only their sizes on screen change. The outer parts reach one pixel over the image (see
+ * `IconQuad`).
  */
 export function getStretchIconMapping(atlas: SpriteAtlas): Record<string, SpriteIconMappingEntry> {
   let mapping = stretchIconMappings.get(atlas);
@@ -342,10 +343,18 @@ export function getStretchIconMapping(atlas: SpriteAtlas): Record<string, Sprite
 
 const warnedMissingIcons = new Set<string>();
 
-/** Warns once per icon name that a style references an image no loaded sprite contains. */
-export function warnMissingIcon(iconImage: string): void {
-  if (!warnedMissingIcons.has(iconImage)) {
+/** The most names that are logged and kept: they can come from the tiles. */
+const MAX_MISSING_ICON_WARNINGS = 100;
+
+/** Warns once per image name that a style references an image no loaded sprite contains. */
+export function warnMissingIcon(iconImage: string, usage = 'icon-image'): void {
+  if (
+    warnedMissingIcons.size < MAX_MISSING_ICON_WARNINGS &&
+    !warnedMissingIcons.has(iconImage)
+  ) {
     warnedMissingIcons.add(iconImage);
-    log.warn(`[BasemapLayer] icon-image "${iconImage}" is not in the style's sprite; skipped`)();
+    log.warn(
+      `[BasemapLayer] ${usage} "${iconImage}" is not in the style's sprite; skipped`
+    )();
   }
 }

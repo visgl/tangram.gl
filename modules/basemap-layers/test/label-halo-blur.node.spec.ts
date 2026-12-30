@@ -105,8 +105,8 @@ describe('label halo blur', () => {
     );
   });
 
-  test('a zoom-dependent blur is re-evaluated at a new zoom step', () => {
-    const paint = {...WHITE_HALO, 'text-halo-blur': ['step', ['zoom'], 0, 10, 2]};
+  test('a zoom-dependent blur of the feature is re-evaluated at a new zoom step', () => {
+    const paint = {...WHITE_HALO, 'text-halo-blur': ['step', ['zoom'], 0, 10, ['get', 'rank']]};
     const layer = haloLayer(paint, 8, [feature]);
     expect(renderTextLayers(layer)[0].props.textHaloBlurGamma).toBe(0);
     const zoomed = haloLayer(paint, 11, [feature]);

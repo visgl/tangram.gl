@@ -9,6 +9,7 @@
 import {LayerExtension, project} from '@deck.gl/core';
 import type {
   AttributeManager,
+  CompositeLayer,
   DefaultProps,
   Layer,
   LayerContext,
@@ -29,6 +30,7 @@ import {getPatternUnitScale} from './projected-viewport';
 import {SDF_ICON_EDGE} from './sdf-image';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {VERTEX_STAGE} from './shader-stages';
+import {getDrawBearing, getDrawView, requestFadeFrame} from './terrain-cover';
 
 /** Whether a layer's device runs the GLSL injections of these extensions. */
 function isGLSLDevice(layer: Layer): boolean {
@@ -193,6 +195,31 @@ export function getFillTranslateOffset(
   return [x * cos - y * sin, x * sin + y * cos];
 }
 
+/** The part of a tile that deck.gl reads to find the covers of a terrain that a layer shows in. */
+type TileBounds = {boundingBox: [number[], number[]]};
+
+/** The latest box of the moved content of each tile. */
+const translatedTiles = new WeakMap<TileBounds, TileBounds & {distance: number}>();
+
+/**
+ * The box of a tile with content that moves by `distance` pixels in any direction. A tile has 512
+ * pixels at its own zoom level, and is not shown with less than 256 pixels once the view is loaded.
+ */
+function getTranslatedTile(tile: TileBounds, distance: number): TileBounds {
+  let translated = translatedTiles.get(tile);
+  if (translated?.distance !== distance) {
+    const [min, max] = tile.boundingBox;
+    const margins = min.map((value, axis) => ((max[axis] - value) * distance) / 256);
+    const boundingBox: TileBounds['boundingBox'] = [
+      min.map((value, axis) => value - margins[axis]),
+      max.map((value, axis) => value + margins[axis])
+    ];
+    translated = {boundingBox, distance};
+    translatedTiles.set(tile, translated);
+  }
+  return translated!;
+}
+
 /**
  * What `fillTranslate_getPosition` needs of an offset in pixels, x east and y south, on a globe at a
  * zoom. A shader has 32 bits for a number: these values are exact for a small offset too, so the only
@@ -248,11 +275,26 @@ export class FillTranslateExtension extends LayerExtension {
     return {plugins: [isGLSLDevice(this) ? fillTranslateModule : fillTranslatePluginWGSL]};
   }
 
-  draw(this: Layer<FillTranslateExtensionProps>) {
+  /** The sublayers also show in the covers of a terrain that their content moves into. */
+  getSubLayerProps(this: CompositeLayer<FillTranslateExtensionProps>, extension: this) {
+    const {tile, fillTranslate = [0, 0]} = this.props as FillTranslateExtensionProps & {
+      tile?: Partial<TileBounds>;
+    };
+    return {
+      ...LayerExtension.prototype.getSubLayerProps.call(this, extension),
+      ...(tile?.boundingBox && {
+        tile: getTranslatedTile(tile as TileBounds, Math.hypot(...fillTranslate))
+      })
+    };
+  }
+
+  draw(this: Layer<FillTranslateExtensionProps>, options: any) {
     const {fillTranslate = [0, 0], fillTranslateAnchor = 'map'} = this.props;
-    const {viewport} = this.context;
-    const {bearing = 0} = viewport as {bearing?: number};
+    // Only this anchor needs the bearing: a cover of a terrain draws again when the bearing changes.
+    const bearing = fillTranslateAnchor === 'viewport' ? getDrawBearing(this, options) : 0;
     const offset = getFillTranslateOffset(fillTranslate, fillTranslateAnchor, bearing);
+    // The view of the pass: the cover of a terrain has a flat one.
+    const {viewport} = getDrawView(this, options);
     const globe = isGlobeViewport(viewport) ? getGlobeTranslate(offset, viewport.zoom) : [0, 0, 0];
     this.setShaderModuleProps({fillTranslate: {offset, globe}});
   }
@@ -332,8 +374,8 @@ export class SymbolTranslateExtension extends FillTranslateExtension {
     return {plugins: isGLSLDevice(this) ? [fillTranslateModule, symbolTranslateGlobeModule] : [symbolTranslatePluginWGSL]};
   }
 
-  draw(this: Layer<FillTranslateExtensionProps & {billboard?: boolean}>) {
-    FillTranslateExtension.prototype.draw.call(this);
+  draw(this: Layer<FillTranslateExtensionProps & {billboard?: boolean}>, options: any) {
+    FillTranslateExtension.prototype.draw.call(this, options);
     this.setShaderModuleProps({
       fillTranslate: {isBillboard: this.props.billboard === false ? 0 : 1}
     });
@@ -1039,12 +1081,12 @@ export class FillPatternExtension extends FillStyleExtension {
     }
     if (extension.perPixel) {
       // The view of the pass: the cover of a terrain has a flat one.
-      const viewport = params.shaderModuleProps?.project?.viewport ?? this.context.viewport;
+      const {viewport} = getDrawView(this, params);
       const frame = this.state.commonFrame as [number, number] | null;
       this.setShaderModuleProps({globePattern: getGlobePatternUniforms(viewport, frame)});
     }
     const now = (this.props.fillPatternFadeClock || defaultPatternFadeClock)();
-    const fade = getViewCrossfade(this.context, now, this.props.fillPatternFadeDuration);
+    const fade = getViewCrossfade(this, params, now, this.props.fillPatternFadeDuration);
     const enabled = Boolean(this.props.getFillPatternFadeIn);
     this.setShaderModuleProps({
       fillFade: {
@@ -1056,7 +1098,7 @@ export class FillPatternExtension extends FillStyleExtension {
       }
     } as any);
     if (enabled && fade.timeFactor < 1) {
-      this.setNeedsRedraw();
+      requestFadeFrame(this, params);
     }
   }
 }

@@ -77,7 +77,13 @@ import {
 import {MapStyleLoader, type MapStyleLoaderOptions} from './map-style-loader';
 import {BasemapStyleSchema, ResolvedBasemapStyleSchema} from './map-style-schema';
 import {type DemTileHeader, getDemUnpackVector} from './hillshade-layer';
-import {addTerrainExtension, getStyleTerrain, TerrainTileLayer} from './terrain-layer';
+import {
+  addTerrainExtension,
+  getStyleTerrain,
+  hasTerrainExtension,
+  LOST_TERRAIN_EFFECT,
+  TerrainTileLayer
+} from './terrain-layer';
 import {hasTranslucentFog} from './terrain-fog-extension';
 import {getTileLoadOptions} from './pmtiles-source';
 import {getStyleZoomKey} from './style-accessor';
@@ -1618,6 +1624,11 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
 
     const insertLayers = this.getValidInsertions(styleWithSourceData);
     const styleConfig = this.getStyleConfig();
+    const styleLayerProps = getDrawnStyleLayerProps(
+      this.getStyleLayerPropsMap(styleWithSourceData),
+      styleWithSourceData,
+      resolvedStyle
+    );
     const layers = getBasemapLayers({
       insertLayers,
       idPrefix: this.props.id,
@@ -1644,22 +1655,24 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       projected: isProjectedViewport(viewport),
       firstPerson: isGeographicFirstPersonViewport(viewport),
       projectedMaxStretch: this.props.projectedMaxStretch,
-      styleLayerProps: getDrawnStyleLayerProps(
-        this.getStyleLayerPropsMap(styleWithSourceData),
-        styleWithSourceData,
-        resolvedStyle
-      )
+      styleLayerProps
     });
     this.setInsertedLayers(insertLayers);
     const terrainLayer = this.getTerrainLayer(resolvedStyle, layers);
     const {extensions} = this.props;
+    const styleLayerExtensions = Array.from(styleLayerProps?.values() ?? [], props => props.extensions);
+    if (terrainLayer || [extensions, ...styleLayerExtensions].some(value => hasTerrainExtension(value))) {
+      // For the layers that lose the terrain later. A deck adds the same effect only once.
+      this.context.deck?._addDefaultEffect(LOST_TERRAIN_EFFECT);
+    }
     // The inserted layers are the app's: they do not take the extensions of the basemap, and stay
     // the same objects, which picking finds (see `getPickingInfo`).
     const basemapLayers = layers.map(layer => {
       if (this.state.insertedLayers.has(layer)) return layer;
       const separate = this.getSeparateLayer(layer);
       const extended = extensions.length ? this.addExtensions(separate) : separate;
-      return terrainLayer ? addTerrainExtension(extended) : extended;
+      // The sky is not on the ground.
+      return !terrainLayer || layer instanceof BasemapSkyLayer ? extended : addTerrainExtension(extended);
     });
     if (terrainLayer) {
       // The surface is drawn over the sky, which is the first layer of a style that has one, and

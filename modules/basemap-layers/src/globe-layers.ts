@@ -35,6 +35,7 @@ import {getTileTaskPool, triangulateTileFills} from './fill-worker';
 import {isTileBytes, loadTileWithTask, VectorTileLoader} from './tile-task-loader';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
+import {getPassZoom, redrawCovers} from './terrain-cover';
 import {getTerrainFilterContext} from './terrain-culling';
 import {getSourceTileBounds, getSourceTileTemplates, WORLD_TILE_EXTENT} from './source-tiles';
 import {
@@ -65,7 +66,15 @@ import {
 } from './image-source-layer';
 import {BasemapSkyLayer, type BasemapSkyLayerProps} from './atmosphere-layer';
 import {isCircleTileInCullRect} from './circle-culling';
-import {createCircleSubLayer, getCircleFeature, isCircleSubLayer} from './circle-layer';
+import {
+  canMergeCircles,
+  createCircleSubLayer,
+  getCircleFeature,
+  isCircleSubLayer,
+  isSortedCircleLayer,
+  type MergedCircles,
+  mergeCircleSubLayers
+} from './circle-layer';
 import {
   createHeatmapSubLayer,
   getHeatmapPoints,
@@ -122,7 +131,12 @@ import {
 } from './line-gradient-extension';
 import {LineOffsetExtension} from './line-offset-extension';
 import {LinePatternExtension} from './line-pattern-extension';
-import {LineShapeExtension, MAX_LINE_SHAPE_MITER_RATIO} from './line-shape-extension';
+import {LineRoundLimitExtension} from './line-round-limit-extension';
+import {
+  getPathShapeProps,
+  LineShapeExtension,
+  MAX_LINE_SHAPE_MITER_RATIO
+} from './line-shape-extension';
 import {
   HillshadeTileLayer,
   createSharedDemTileset,
@@ -541,6 +555,7 @@ const LINE_SHAPE_EXTENSION = new LineShapeExtension();
 const TILE_CLIP_EXTENSION = new TileClipExtension();
 const GLOBE_TILE_CLIP_EXTENSION = new GlobeTileClipExtension();
 const PROJECTED_TILE_CLIP_EXTENSION = new ProjectedTileClipExtension();
+const LINE_ROUND_LIMIT_EXTENSION = new LineRoundLimitExtension();
 /** `line-blur`, shared for the same reason: by layer, and per feature. */
 const LINE_BLUR_EXTENSION = new LineBlurExtension();
 const LINE_BLUR_PER_FEATURE_EXTENSION = new LineBlurExtension({perFeature: true});
@@ -1103,11 +1118,10 @@ function createBackgroundLayer({
       parameters
     });
   }
-  return new SolidPolygonLayer({
+  return new DrapedPolygonLayer({
     id,
     data,
     getPolygon: d => d,
-    stroked: false,
     filled: true,
     ...patternProps,
     getFillColor,
@@ -1563,6 +1577,14 @@ type SourceTilesetOwner = {tileset: VectorTileset; consumers: Set<StyledMVTLayer
 type VectorTile = Tile2D<any[]>;
 
 /**
+ * The order in which MapLibre GL JS draws the tiles of a layer (the reverse of `compareTileId`): the
+ * highest zoom level first, then from north to south, then from west to east.
+ */
+function compareTileOrder({index: a}: VectorTile, {index: b}: VectorTile): number {
+  return b.z - a.z || a.y - b.y || a.x - b.x;
+}
+
+/**
  * The id of the style layer a tile or label sublayer drew its feature `index` with: the sublayer's
  * one style layer, or, in a sublayer of several, the style layer of that feature.
  */
@@ -1653,6 +1675,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     projectionMode?: number;
     hoveredFeatureId?: string | number | null;
     hoveredFeatureLayerName?: string | null;
+    hoveredTile?: VectorTile;
     highlightColor?: number[];
     sourceTilesetOwner?: SourceTilesetOwner;
     /** The sublayers last generated for each tile, by tile id. */
@@ -1702,6 +1725,10 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     >;
     /** The label layers last rendered, by view and style layer index. */
     labelLayers?: Map<string, Map<number, RenderedLabelLayers>>;
+    /** The layers of a tile with circles that have a `circle-sort-key`, by tile id (see `renderSortedCircles`). */
+    tileSortedCircles?: Map<string, Layer[]>;
+    /** The layers last rendered for the sorted circles of all tiles, by id. */
+    sortedCircles?: Map<string, MergedCircles>;
     /** The layers last rendered that draw a style layer as a whole, by style layer index. */
     layerOpacityLayers?: Map<number, LayerOpacityLayer>;
   };
@@ -1737,6 +1764,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       this.state.zoomStep = undefined;
       this.state.tileLabelFeatures?.clear();
       this.state.tileHeatmapPoints?.clear();
+      this.state.tileSortedCircles?.clear();
       this.state.tileMapFills?.clear();
       this.state.mapFillLayers = undefined;
       this.state.mapPaths = undefined;
@@ -1810,7 +1838,11 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     if (!Array.isArray(layers)) {
       return layers;
     }
-    const sorted = sortTileSubLayers([this.collectMapFills(tiles), ...(layers as (Layer[] | null)[])]);
+    const sorted = sortTileSubLayers([
+      this.collectMapFills(tiles),
+      this.renderSortedCircles(tiles),
+      ...(layers as (Layer[] | null)[])
+    ]);
     const paths = useMapFills ? (this.state.mapPaths ??= new MapPathBatches()) : null;
     const geometry =
       paths && shownIds ? paths.collect(sorted, tile => shownIds.has(tile.id), isSameProps) : sorted;
@@ -2152,6 +2184,78 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
   }
 
   /**
+   * The views that have their own layers for the tiles that they draw, by key, with the test of a tile.
+   * A null key stands for the only view.
+   */
+  private getDrawnViews(): [string | null, (tile: VectorTile) => boolean][] {
+    const views = this.state.tilesetViews;
+    return !views || views.size <= 1
+      ? [[null, tile => this.isTileShown(tile)]]
+      : [...views].map(([viewKey, view]) => [viewKey, tile => view.isTileVisible(tile)]);
+  }
+
+  /**
+   * The circles of the style layers with a `circle-sort-key` from the data, one layer for each style layer
+   * and view: MapLibre GL JS sorts the circles of all tiles. As with the other circles, a tile does not draw
+   * its circles where the view draws a tile of a higher zoom level (see `TileCovers`).
+   */
+  private renderSortedCircles(tiles: readonly VectorTile[]): Layer[] {
+    const {tileSortedCircles, sortedCircles: previous, waitingTiles} = this.state;
+    if (!tileSortedCircles?.size) {
+      this.state.sortedCircles = undefined;
+      return [];
+    }
+    const zoom = getStyleZoom(this.context.viewport);
+    const next = new Map<string, MergedCircles>();
+    this.state.sortedCircles = next;
+    const sortedTiles = tiles
+      .filter(tile => tile.content && tileSortedCircles.has(tile.id))
+      .sort(compareTileOrder);
+    for (const [viewKey, isShown] of this.getDrawnViews()) {
+      const covers = this.getTileCovers().getCovers(viewKey ?? '');
+      const layersByStyleLayer = new Map<string, Map<VectorTile, Layer>>();
+      for (const tile of sortedTiles.filter(isShown)) {
+        for (const layer of tileSortedCircles.get(tile.id)!) {
+          const styleLayerId = JSON.stringify((layer.props as any)[STYLE_LAYER_IDS][0]);
+          const layers = layersByStyleLayer.get(styleLayerId) ?? new Map<VectorTile, Layer>();
+          layersByStyleLayer.set(styleLayerId, layers.set(tile, layer));
+        }
+      }
+      for (const [styleLayerId, layers] of layersByStyleLayer) {
+        const sources = [...layers].map(([tile, layer]) => ({tile, layer}));
+        const near = sources.filter(source => canMergeCircles(sources[0], source, zoom));
+        const far = sources.filter(source => !near.includes(source));
+        const nearId = `${this.id}-circles-${styleLayerId}${viewKey === null ? '' : `-view-${viewKey}`}`;
+        for (const [id, group] of [[nearId, near], [`${nearId}-far`, far]] as const) {
+          if (group.length === 0) continue;
+          const current = group.find(({tile}) => !waitingTiles?.has(tile.id)) ?? group[0];
+          const merged = mergeCircleSubLayers(id, group, current.layer, covers, previous?.get(id));
+          const highlight = this.getSubLayerPropsByTile(current.tile, merged.layer);
+          const props = merged.layer.props as Record<string, unknown>;
+          if (Object.entries(highlight).some(([name, value]) => props[name] !== value)) {
+            merged.layer = merged.layer.clone(highlight as any);
+          }
+          labelLayerViews.set(merged.layer, viewKey);
+          next.set(id, merged);
+        }
+      }
+    }
+    return [...next.values()].map(({layer}) => layer);
+  }
+
+  /** Takes the sorted circles out of the new sublayers of a tile, for `renderSortedCircles`. */
+  private keepSortedCircles(tile: VectorTile, subLayers: Layer | null | LayersList): Layer | null | LayersList {
+    const circles = Array.isArray(subLayers) ? (subLayers as Layer[]).filter(isSortedCircleLayer) : [];
+    if (circles.length === 0) {
+      this.state.tileSortedCircles?.delete(tile.id);
+      return subLayers;
+    }
+    this.state.tileSortedCircles ??= new Map();
+    this.state.tileSortedCircles.set(tile.id, circles);
+    return (subLayers as Layer[]).filter(layer => !circles.includes(layer));
+  }
+
+  /**
    * The heatmaps of all drawn tiles, one layer per heatmap style layer and view: MapLibre GL JS
    * sums the kernels of all tiles into one density before it colors it. A heatmap style layer has
    * a run of its own (see `getStyleLayerRuns`), so it draws in style order. Where a drawn tile's
@@ -2163,14 +2267,9 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     if (!render) {
       return [];
     }
-    const views = this.state.tilesetViews;
-    const entries: [string | null, (tile: VectorTile) => boolean][] =
-      !views || views.size <= 1
-        ? [[null, tile => this.isTileShown(tile)]]
-        : [...views].map(([viewKey, view]) => [viewKey, tile => view.isTileVisible(tile)]);
     this.state.heatmapLayers ||= new Map();
     const layers: Layer[] = [];
-    for (const [viewKey, isShown] of entries) {
+    for (const [viewKey, isShown] of this.getDrawnViews()) {
       const drawn = tiles.filter(
         tile => tile.content && isShown(tile) && this.state.tileHeatmapPoints?.has(tile.id)
       );
@@ -2486,6 +2585,8 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     const state = this.state;
     const explicit = highlightedFeatureId !== null && highlightedFeatureId !== undefined;
     const featureId = explicit ? highlightedFeatureId : state.hoveredFeatureId;
+    /** The tile of a feature, in a layer for the circles of all tiles, which highlights one feature. */
+    const {getRowTile} = (layer?.props ?? {}) as {getRowTile?: ((index: number) => unknown) | null};
     // The content of a tile that the tile worker decoded is a `TileFeatures`, not an array.
     const getData = (): any[] =>
       Array.isArray(layer?.props.data) ? layer.props.data : getAllTileFeatures(tile.content) || [];
@@ -2493,10 +2594,12 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       featureId === null || featureId === undefined
         ? -1
         : getData().findIndex(
-            feature =>
+            (feature, index) =>
               (uniqueIdProperty ? feature.properties?.[uniqueIdProperty] : feature.id) ===
                 featureId &&
-              (explicit || feature.properties?.layerName === state.hoveredFeatureLayerName)
+              (explicit ||
+                (feature.properties?.layerName === state.hoveredFeatureLayerName &&
+                  (!getRowTile || getRowTile(index) === state.hoveredTile)))
           );
     return {
       clipBounds: CLIP_BOUNDS,
@@ -2531,6 +2634,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
           : feature.id
         : null,
       hoveredFeatureLayerName: feature?.properties?.layerName,
+      hoveredTile: (info as {sourceTile?: VectorTile}).sourceTile,
       highlightColor
     });
   }
@@ -2627,10 +2731,13 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       [AUTO_HIGHLIGHT]: Boolean(this.props.autoHighlight)
     } as typeof props;
     if (isProjectedViewport(this.context.viewport)) {
-      return this.renderProjectedSubLayers(styledProps);
+      return this.keepSortedCircles(props.tile, this.renderProjectedSubLayers(styledProps));
     }
     // A tile without content draws nothing, but it still records its map fills below.
-    const layers = props.data ? this.renderTileSubLayers(styledProps) : null;
+    const layers = this.keepSortedCircles(
+      props.tile,
+      props.data ? this.renderTileSubLayers(styledProps) : null
+    );
     if (mapFills) {
       // A parent tile can be drawn briefly at the next style zoom while its children load.
       // Retain its old fill ranges without drawing them, until reuse, style change or eviction.
@@ -2746,6 +2853,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     this.state.staleTiles?.delete(tile.id);
     this.state.tileLabelFeatures?.delete(tile.id);
     this.state.tileHeatmapPoints?.delete(tile.id);
+    this.state.tileSortedCircles?.delete(tile.id);
     this.state.tileMapFills?.delete(tile.id);
   }
 
@@ -2933,7 +3041,7 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
     return (
       (!deferredZoomPaint ||
         Boolean(zoomPaint?.isVisible(
-          getZoomPaintZoom(getStyleZoom(context.viewport), zoomPaintGeneration?.zoom),
+          getZoomPaintZoom(getPassZoom(this.context, context), zoomPaintGeneration?.zoom),
           zoomPaintBucket ?? undefined,
           filled,
           stroked
@@ -3390,9 +3498,14 @@ function getTileGeoJsonLayer(
   const inputs = previous && tileLayerInputs.get(previous);
   if (inputs && isSameProps(props, inputs)) {
     const generation = previous.props.zoomPaintGeneration;
-    if (generation && zoomPaintGenerationZoom !== undefined) {
+    if (
+      generation &&
+      zoomPaintGenerationZoom !== undefined &&
+      generation.zoom !== zoomPaintGenerationZoom
+    ) {
       // The drawing layers share this value, so reusing them still updates their fallback zoom.
       generation.zoom = zoomPaintGenerationZoom;
+      redrawCovers(previous, tileProps.tile.index);
     }
     keptTileLayers.add(previous);
     return previous;
@@ -3498,12 +3611,14 @@ function createStyledVectorSubLayer({
       fontFamily,
       glyphs,
       labelPlacement,
-      stableLineLabels
+      stableLineLabels,
+      featureState
     });
   }
 
   if (styleLayer.type === 'circle') {
     const isGlobe = mode === 'globe';
+    const isGeographic = isGlobe || props.coordinateSystem === 'lnglat';
     const isOnTerrain = [props.extensions, styleProps?.extensions].some(hasTerrainExtension);
     const circleDepthTest = getCircleDepthTest(mode, depthTest, isOnTerrain);
     const baseProps = getSubLayerBaseProps(props);
@@ -3520,7 +3635,8 @@ function createStyledVectorSubLayer({
       id: `${getStyleSubLayerId(props.id, styleLayer.id)}-circle`,
       styleLayer,
       isGlobe,
-      globeBounds: isGlobe || props.projectedTile ? props.tile?.bbox : undefined,
+      // On a map, the clip of the tile keeps one copy of the circles in the buffers of the tiles.
+      globeBounds: isGeographic ? props.tile?.bbox : undefined,
       wrapped,
       features,
       tileFeatures: props.data,
@@ -3792,7 +3908,8 @@ function createVectorLayerGroup({
           fontFamily,
           glyphs,
           labelPlacement,
-          stableLineLabels
+          stableLineLabels,
+          featureState: featureStates[styleLayerIndex]
         });
         return withStyleLayerProps(labelLayer, styleLayerProps?.get(styleLayer));
       })) as RenderLabelLayers,
@@ -4196,6 +4313,7 @@ function createSymbolSubLayer({
   glyphs,
   labelPlacement,
   stableLineLabels,
+  featureState,
   tiles
 }: {
   props: any;
@@ -4218,6 +4336,8 @@ function createSymbolSubLayer({
   labelPlacement?: LabelPlacement | null;
   /** Keeps line labels in place past the source `maxzoom` (see `BasemapLayerProps`). */
   stableLineLabels?: boolean;
+  /** The states that `["feature-state", ...]` reads in the paint. */
+  featureState?: FeatureStateLookup;
 }) {
   return new MVTLabelLayer({
     ...getSubLayerBaseProps(props),
@@ -4235,6 +4355,7 @@ function createSymbolSubLayer({
     labelPlacement,
     stableLineLabels,
     tileFeatures: props.data ?? null,
+    featureState,
     // Polygon labels outside the tile's own extent are left to the neighbouring tile.
     tileBoundingBox: props.tile?.bbox ?? null,
     // The source limit and tile zoom are both in tile-index zoom.
@@ -4307,31 +4428,53 @@ export function getLineOffset(
     : [0, 0, blur];
 }
 
-/** deck.gl path props for a line's `line-cap`, `line-join` and `line-miter-limit`. */
+/**
+ * A line's `line-cap`, `line-join`, `line-miter-limit` and `line-round-limit`. `getPathShapeProps`
+ * gives deck.gl's path props for it.
+ */
 export type LineShape = {
   lineCapRounded: boolean;
-  /** Whether WebGL extends the flat cap past each path endpoint. */
+  /** Whether the flat cap extends past each path endpoint. */
   lineCapSquare: boolean;
   lineJointRounded: boolean;
   lineMiterLimit: number;
+  /**
+   * For a round join, `line-round-limit`: a join whose miter is shorter, in half widths, is a
+   * miter. 0 for other joins, and for a limit that no miter is below.
+   */
+  lineRoundLimit: number;
 };
 
 /**
- * Converts `line-cap`, `line-join` and `line-miter-limit` into deck.gl path props.
+ * The largest round limit. The shaders of an offset line measure a miter of at most 100 half widths,
+ * and a line that turns back must stay round.
+ */
+const MAX_LINE_ROUND_LIMIT = 64;
+
+/**
+ * Converts `line-cap`, `line-join`, `line-miter-limit` and `line-round-limit` into the shape of a
+ * line.
  *
  * LineShapeExtension extends square caps and bevels corners that exceed the miter limit.
  * deck.gl expresses that limit as `miterLimit + 1` half widths. MapLibre uses a limit of
- * 1.05 half widths for an explicit bevel, retaining the miter at shallow turns.
+ * 1.05 half widths for an explicit bevel, retaining the miter at shallow turns. A round join
+ * below `line-round-limit` is a miter in MapLibre, with the miter limit of the line.
  */
-export function getLineShape([cap, join, miterLimit]: unknown[]): LineShape {
+export function getLineShape([cap, join, miterLimit, roundLimit]: unknown[]): LineShape {
   const lineJoin = join ?? getStylePropertyDefault('line-join');
   const limit = Number(miterLimit ?? getStylePropertyDefault('line-miter-limit'));
-  const deckMiterLimit = lineJoin === 'miter' && Number.isFinite(limit) ? Math.max(0, limit - 1) : 0;
+  const round = Number(roundLimit ?? getStylePropertyDefault('line-round-limit'));
+  // A miter is one half width or longer.
+  const lineRoundLimit =
+    lineJoin === 'round' && round > 1 ? Math.min(round, MAX_LINE_ROUND_LIMIT) : 0;
+  const hasMiters = lineJoin === 'miter' || lineRoundLimit > 0;
+  const deckMiterLimit = hasMiters && Number.isFinite(limit) ? Math.max(0, limit - 1) : 0;
   return {
     lineCapRounded: (cap ?? getStylePropertyDefault('line-cap')) === 'round',
     lineCapSquare: cap === 'square',
     lineJointRounded: lineJoin === 'round',
-    lineMiterLimit: lineJoin === 'bevel' ? 0.05 : deckMiterLimit
+    lineMiterLimit: lineJoin === 'bevel' ? 0.05 : deckMiterLimit,
+    lineRoundLimit
   };
 }
 
@@ -4405,7 +4548,7 @@ function createLineSubLayers({
 function getLineShapeAccessor(styleLayer: BasemapStyleLayer, zoom: number) {
   return getStyleAccessor(
     styleLayer,
-    ['line-cap', 'line-join', 'line-miter-limit'],
+    ['line-cap', 'line-join', 'line-miter-limit', 'line-round-limit'],
     zoom,
     getLineShape
   );
@@ -4474,6 +4617,7 @@ function getLineShapeGroups(
     styleLayer.layout?.['line-cap'],
     styleLayer.layout?.['line-join'],
     styleLayer.layout?.['line-miter-limit'],
+    styleLayer.layout?.['line-round-limit'],
     lineShape.updateTrigger
   ];
   let byStyleLayer = lineShapeGroupCache.get(features);
@@ -5031,11 +5175,22 @@ function getLineShapeKey({
   lineCapRounded,
   lineCapSquare,
   lineJointRounded,
-  lineMiterLimit
+  lineMiterLimit,
+  lineRoundLimit
 }: LineShape): string {
   // Keep the existing sublayer ID suffixes for butt and round caps.
   const cap = lineCapSquare ? 'square' : lineCapRounded;
-  return `${cap}-${lineJointRounded}-${lineMiterLimit}`;
+  if (!lineJointRounded) {
+    return `${cap}-false-${lineMiterLimit}`;
+  }
+  // The shader reads the round limit as a 32-bit float: limits that are equal there share a key.
+  const roundLimit = Math.fround(lineRoundLimit);
+  // Keep the suffixes of round joins too, which have the default round limit and miter limit.
+  const isDefaultRound =
+    roundLimit === Math.fround(Number(getStylePropertyDefault('line-round-limit'))) &&
+    lineMiterLimit === Number(getStylePropertyDefault('line-miter-limit')) - 1;
+  // Without a round limit, the limit is 0 and so is the miter limit.
+  return isDefaultRound ? `${cap}-true-0` : `${cap}-true-${lineMiterLimit}-${roundLimit}`;
 }
 
 /** Whether features include polygons and lines, per tile content and style layer. */
@@ -5342,10 +5497,14 @@ function createGeometrySubLayer({
   const translatesLine = !isFill && hasLineTranslate;
   // LineOffsetExtension draws the joins of an offset line. The default miter limit is reachable, so
   // sharp turns of other lines still need the shape shader to change the join to a flip bevel.
+  // A round join whose miter is shorter than `line-round-limit` is that miter. The shape shader bevels
+  // it when it is longer than the miter limit, which only a round limit above that limit allows.
+  const hasRoundLimit = Boolean(fadesLines && lineShape?.lineRoundLimit && !lineOffset);
   const needsLineShape =
     fadesLines && lineShape &&
     (lineShape.lineCapSquare ||
-      (!lineOffset && !lineShape.lineJointRounded && lineShape.lineMiterLimit + 1 < MAX_LINE_SHAPE_MITER_RATIO));
+      (!lineOffset && !lineShape.lineJointRounded && lineShape.lineMiterLimit + 1 < MAX_LINE_SHAPE_MITER_RATIO) ||
+      (hasRoundLimit && lineShape.lineRoundLimit > lineShape.lineMiterLimit + 1));
   const geometryExtensions =
     lineDash || lineOffset || fadesLines || zoomPaint || translatesLine
       ? [
@@ -5362,6 +5521,7 @@ function createGeometrySubLayer({
               ]
             : []),
           ...(needsLineShape ? [LINE_SHAPE_EXTENSION] : []),
+          ...(hasRoundLimit ? [LINE_ROUND_LIMIT_EXTENSION] : []),
           ...(lineGradient ? [LINE_GRADIENT_EXTENSION] : []),
           ...(linePattern ? [LINE_PATTERN_EXTENSION] : []),
           ...(translatesLine ? [FILL_TRANSLATE_EXTENSION] : [])
@@ -5505,6 +5665,7 @@ function createGeometrySubLayer({
     lineCapRounded: false,
     lineJointRounded: false,
     ...lineShape,
+    ...(lineShape ? getPathShapeProps(lineShape) : {}),
     getPointRadius: 0,
     pointRadiusMinPixels: 0,
     parameters: getTileParameters(mode, depthTest)
@@ -6603,11 +6764,10 @@ function getGlobePreLayers({
   );
   if (mode === 'globe' && !hasBackground) {
     layers.push(
-      new SolidPolygonLayer({
+      new DrapedPolygonLayer({
         id: `${idPrefix}-background-fallback`,
         data: GLOBE_BACKGROUND_DATA,
         getPolygon: d => d,
-        stroked: false,
         filled: true,
         getFillColor: GLOBE_FALLBACK_COLOR,
         parameters: getBackgroundParameters(mode)
@@ -6634,11 +6794,10 @@ function getGlobePostLayers({
   const {poleColor} = config;
   if (mode === 'globe' && config.basemap && poleColor) {
     layers.push(
-      new SolidPolygonLayer({
+      new DrapedPolygonLayer({
         id: `${idPrefix}-background-north-pole`,
         data: BACKGROUND_NORTH_POLE_DATA,
         getPolygon: d => d,
-        stroked: false,
         filled: true,
         getFillColor: [poleColor[0], poleColor[1], poleColor[2], poleColor[3] ?? 255],
         parameters: getBackgroundParameters(mode)

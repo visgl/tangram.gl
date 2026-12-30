@@ -105,6 +105,26 @@ describe('format expressions in text-field', () => {
     expect(colors[9][3]).toBeCloseTo(colors[0][3]);
   });
 
+  test('keep the colors of the sections with a text-color that depends on the zoom', () => {
+    const paint = {
+      'text-color': ['step', ['zoom'], '#000000', 8, '#0000ff'],
+      'text-opacity': ['step', ['zoom'], 1, 8, 0.5]
+    };
+    const layer = createLabelLayer({'text-field': FORMAT}, paint);
+    const colors = layer.getCharacterColors(FEATURE) as number[][];
+    expect([colors[0], colors[9]]).toEqual([
+      [0, 0, 255, 255],
+      [255, 0, 0, 255]
+    ]);
+    expect(layer.getLabelUpdateTriggers().getColor).toMatch(/^8/);
+    // The shaders have one color for all characters. They take the opacity only.
+    const uniforms = layer.getSymbolPaint('text')!.getUniforms(8);
+    expect(uniforms).toMatchObject({color: [0, 0, 0, -1], opacity: 0.5});
+    const plain = createLabelLayer({'text-field': ['format', ['get', 'name'], {}]}, paint);
+    expect(plain.getLabelColor(FEATURE)).toEqual([0, 0, 0, 255]);
+    expect(plain.getSymbolPaint('text')!.getUniforms(8).color).toEqual([0, 0, 1, 1]);
+  });
+
   test('measure the label by the sizes of its characters', () => {
     const layer = createLabelLayer({'text-field': FORMAT, 'text-size': 10});
     // Paris: 5 characters of half an em. The lines: 1.2 and 0.6 ems.

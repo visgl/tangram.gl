@@ -29,9 +29,10 @@ import type {OverlapMode} from './grid-index';
 import {GeoJsonLayer} from '@deck.gl/layers';
 import {bindLabelAnchor, LabelTextLayer} from './label-text-layer';
 import type {LabelTextJustify} from './label-text-layer';
+import type {FeatureStateLookup} from './feature-state';
 import {SharedTextureSet} from './shared-texture';
 import {isSameList} from './util';
-import {getZoomBucket, withOpacity} from './style-accessor';
+import {getLayoutZoom, getZoomBucket, withOpacity} from './style-accessor';
 import {
   colorToArray,
   getBoundGlobalStateId,
@@ -52,7 +53,8 @@ import {
   fitIconToText,
   getFittedIconCollisionBox,
   getIconQuadBox,
-  getIconQuads
+  getIconQuads,
+  getIconQuadSides
 } from './icon-text-fit';
 import type {FittedIcon, IconTextFit} from './icon-text-fit';
 import {StretchIconLayer} from './stretch-icon-layer';
@@ -65,6 +67,12 @@ import {
 } from './fill-style-extensions';
 import type {FillTranslateExtensionProps} from './fill-style-extensions';
 import {GlobeLineAngleExtension, isPointingLeft} from './globe-line-angle-extension';
+import {
+  getSymbolOpacity,
+  getSymbolPaintDataValue,
+  SYMBOL_PAINT_NAMES,
+  SymbolPaint
+} from './symbol-paint';
 import {
   getPlanePerspective,
   getScreenPerspective,
@@ -118,10 +126,21 @@ import {
   wrapText
 } from './text-layout';
 import type {WrapBudget} from './text-layout';
+import {ImageTextLayer} from './text-image-layer';
+import {
+  getSpriteRevision,
+  getTextImage,
+  hasImageExpression,
+  MIN_TEXT_SIZE,
+  replaceImageCharacters
+} from './text-images';
 import {
   getFormattedText,
+  getSectionAdvance,
   getSectionsHeight,
+  getSectionsText,
   hasFormatExpression,
+  hasSectionColor,
   reorderTextSections,
   type FormattedText,
   type TextSections
@@ -248,6 +267,8 @@ export type MVTLabelLayerProps = {
   styleLayer?: StyleLayerLike;
   /** Zoom level used to evaluate style expressions. */
   zoom?: number;
+  /** The states that `["feature-state", ...]` reads in the paint of `styleLayer`. */
+  featureState?: FeatureStateLookup | null;
   /** Text fill color. */
   textColor?: number[];
   /**
@@ -399,6 +420,11 @@ const pointWraps = new WeakMap<FeatureLike, PointWrap>();
 /** Whether each compiled `text-field` has a `format` expression (see `hasFormattedText`). */
 const formattedProperties = new WeakMap<CompiledStyleProperty, boolean>();
 
+/** Whether a section of each compiled `text-field` may have its own color (see `hasSectionColors`). */
+const coloredProperties = new WeakMap<CompiledStyleProperty, boolean>();
+/** Whether each compiled `text-field` can have images (see `hasTextImages`). */
+const imageProperties = new WeakMap<CompiledStyleProperty, boolean>();
+
 /** Adds a value to the set of a key. */
 function addToSet(sets: Map<string, Set<string>>, key: string, value: string): void {
   const set = sets.get(key);
@@ -463,26 +489,6 @@ export function combineTileRows(tiles: LabelTile[], tileRows: LabelRow[][]): Lab
     }
   });
   return combined;
-}
-
-/**
- * The rows whose anchor lies on a tile of `tiles`. A tile of a low zoom holds labels of places far
- * outside it, and a projected view draws only the tiles in the projection's area of use: an anchor
- * on no drawn tile is off the drawn map. One on another drawn tile is kept, as a tile of a mixed
- * selection may not hold the labels of its own area, which the buffer of a deeper tile does.
- * Rows are in longitude/latitude.
- */
-export function filterRowsOnDrawnTiles(tiles: LabelTile[], rows: LabelRow[]): LabelRow[] {
-  const keys = new Set(tiles.map(({index: {x, y, z}}) => getTileKey(x, y, z)));
-  const zooms = [...new Set(tiles.map(tile => tile.index.z))];
-  return rows.filter(row => {
-    const [wx, wy] = lngLatToWorld(row.position);
-    return zooms.some(z => {
-      const scale = 2 ** z;
-      const x = getTileNumber(wx, z);
-      return keys.has(getTileKey(((x % scale) + scale) % scale, getTileNumber(wy, z), z));
-    });
-  });
 }
 
 /**
@@ -702,7 +708,7 @@ const [GLOBE_LINE_ANGLE_EXTENSIONS, MAP_LINE_ANGLE_EXTENSIONS] = [{}, {mercator:
   })
 );
 
-/** Size symbols by the zoom and by the depth of their anchor (see `getSymbolSizeProps`). */
+/** Draw symbols by the zoom and by the depth of their anchor (see `getSymbolSizeProps`). */
 const SYMBOL_PERSPECTIVE_EXTENSIONS = {
   damped: new SymbolPerspectiveExtension(),
   constant: new SymbolPerspectiveExtension({isConstant: true}),
@@ -730,8 +736,11 @@ type FittedIconPart = {
   name: string;
   /** Height in pixels. */
   size: number;
-  /** `getIconStretch`: the width over the image part's aspect ratio at `size`. */
-  stretch: [number, number];
+  /**
+   * `getIconStretch`: the width over the image part's aspect ratio at `size`, and what is beyond the
+   * sides of the part.
+   */
+  stretch: [number, number, number];
   /** The quad's center in pixels from the anchor, before the icon turns. */
   offset: [number, number];
 };
@@ -895,15 +904,22 @@ type MVTLabelLayerState = {
   /** The sprite textures of the icon layers, shared with other label layers. */
   iconTextures?: SharedTextureSet;
   /**
-   * Style property values by compiled property, for the zoom step they were evaluated at, by
-   * feature (see `evaluateStyleProperty`).
+   * Style property values by compiled property, for the zoom and the feature states they were
+   * evaluated with, by feature (see `evaluateStyleProperty`).
    */
   styleValues?: WeakMap<
     CompiledStyleProperty,
-    {zoom: number; values: WeakMap<FeatureLike, unknown>}
+    {
+      zoom: number;
+      stateToken: number;
+      images?: string[];
+      values: WeakMap<FeatureLike, unknown>;
+    }
   >;
   /** See `getSymbolSize`. */
   symbolSizes?: {text?: SymbolSize; icon?: SymbolSize};
+  /** See `getSymbolPaint`. */
+  symbolPaints?: {text?: SymbolPaint; icon?: SymbolPaint};
   /** In a `tiles` layer: each tile's anchors, by tile index, and the tiles they were combined for. */
   tileRows?: Map<string, TileRows>;
   rowTiles?: LabelTile[];
@@ -931,11 +947,17 @@ export type LabelHalo = {
 };
 
 type LabelHalos = {
-  /** The halo of all labels; null when they have none, or not the same. */
+  /** The halo of all labels; null when they have none, or when `table` has their halos. */
   halo: LabelHalo | null;
-  /** The halo of each label for `LabelHaloExtension`, when they are not all the same. */
+  /**
+   * The halo of each label for `LabelHaloExtension`, when they are not all the same, or when a new
+   * feature state can change one of them.
+   */
   table: Float32Array | null;
 };
+
+/** The paint properties that give a label its halo. */
+const HALO_PROPERTIES = ['text-halo-color', 'text-halo-width', 'text-halo-blur', 'text-opacity'];
 
 function isSameHalo(a: LabelHalo | null, b: LabelHalo | null): boolean {
   if (!a || !b) {
@@ -1292,7 +1314,7 @@ function getPolygonAnchors(
       continue;
     }
     const anchor = geographic ? worldToLngLat(pole) : pole;
-    if (!bounds || isInsideBounds(anchor, bounds)) {
+    if (!bounds || isAnchorInTile(anchor, bounds, geographic)) {
       anchors.push(anchor);
     }
   }
@@ -1302,6 +1324,23 @@ function getPolygonAnchors(
 /** Half-open bounds test, so a point on a shared tile edge belongs to exactly one tile. */
 function isInsideBounds([x, y]: number[], [minX, minY, maxX, maxY]: number[]): boolean {
   return x >= minX && x < maxX && y >= minY && y < maxY;
+}
+
+/**
+ * Whether an anchor is in the tile with `bounds` (see `getTileBounds`). An anchor on the edge of two
+ * tiles is in the tile to the east or south of the edge, as in MapLibre GL JS. For longitude and
+ * latitude, the rule is that of `getTileNumber`.
+ */
+function isAnchorInTile(anchor: number[], bounds: number[], geographic: boolean): boolean {
+  if (!geographic) {
+    return isInsideBounds(anchor, bounds);
+  }
+  const [west, south, east, north] = bounds;
+  const [minX, minY] = lngLatToWorld([west, north]);
+  const [maxX, maxY] = lngLatToWorld([east, south]);
+  const tolerance = TILE_EDGE_TOLERANCE * (maxX - minX);
+  const [x, y] = lngLatToWorld(anchor);
+  return isInsideBounds([x + tolerance, y + tolerance], [minX, minY, maxX, maxY]);
 }
 
 /** Whether a point lies strictly inside bounds, off their edges. */
@@ -1565,7 +1604,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return '';
     }
     const value = iconImage.evaluate(
-      getZoomBucket(this.props.zoom || 0),
+      this.getPropertyZoom(iconImage),
       feature,
       getSpriteImageNames(this.props.spriteAtlases)
     );
@@ -1600,7 +1639,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    */
   getSymbolSize(part: 'text' | 'icon'): SymbolSize {
     const property = this.getStyleProperty(`${part}-size`);
-    const zoom = Math.floor(this.props.zoom || 0);
+    const zoom = getLayoutZoom(this.props.zoom || 0);
     let size = this.state?.symbolSizes?.[part];
     if (!size || size.property !== property || size.zoom !== zoom) {
       size = new SymbolSize(property, Number(getStylePropertyDefault(`${part}-size`)), zoom);
@@ -1630,7 +1669,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * their own colors), with `icon-opacity` as alpha.
    */
   getIconColor(feature: FeatureLike): number[] {
-    const opacity = Number(this.evaluateStyleProperty('icon-opacity', feature) ?? 1);
+    const opacity = getSymbolOpacity(this.evaluateStyleProperty('icon-opacity', feature));
     const icon = this.getIcon(feature);
     const color = icon?.entry.mask
       ? (this.evaluateStyleProperty('icon-color', feature) as number[] | undefined) || [0, 0, 0, 1]
@@ -1662,7 +1701,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return [0, 0, 0, 0];
     }
     const color = this.evaluateStyleProperty('icon-halo-color', feature) as number[] | undefined;
-    const opacity = Number(this.evaluateStyleProperty('icon-opacity', feature) ?? 1);
+    const opacity = getSymbolOpacity(this.evaluateStyleProperty('icon-opacity', feature));
     return withOpacity(color, opacity);
   }
 
@@ -1797,33 +1836,33 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     return [variable.offset[0] * size - ax * padding, variable.offset[1] * size - ay * padding];
   }
 
-  /** `text-padding` at the stepped zoom, in pixels. */
+  /** `text-padding`, in pixels. */
   getTextPadding(): number {
-    const zoom = getZoomBucket(this.props.zoom || 0);
     const padding = Number(
-      this.getStyleProperty('text-padding')?.evaluate(zoom) ??
-        getStylePropertyDefault('text-padding')
+      this.evaluateStyleProperty('text-padding') ?? getStylePropertyDefault('text-padding')
     );
     return Math.max(0, padding) || 0;
   }
 
   /**
-   * The zoom that the values of a style property in the layer's data are for: the integer zoom for
-   * `text-size` and `icon-size` (see `getSymbolSize`), and the stepped zoom for the others.
+   * The zoom at which a style property is evaluated for the data: the integer zoom for layout, and
+   * the stepped zoom for paint (see `getZoomBucket`). The shaders draw `text-size` and `icon-size`,
+   * and paint that depends on the zoom only, at the zoom of the view (see `getSymbolSize` and
+   * `getSymbolPaint`).
    */
-  getPropertyZoom(propertyName: string): number {
+  getPropertyZoom(property: CompiledStyleProperty): number {
     const zoom = this.props.zoom || 0;
-    return propertyName === 'text-size' || propertyName === 'icon-size'
-      ? Math.floor(zoom)
-      : getZoomBucket(zoom);
+    return property.isLayout ? getLayoutZoom(zoom) : getZoomBucket(zoom);
   }
 
   /**
    * Update trigger for accessors that read `propertyNames`: the properties' style values, plus the
-   * zoom of those that depend on zoom (see `getPropertyZoom`), and the global state bound to the
-   * style layer when any of them reads `["global-state", ...]` (see `bindStyleGlobalState`). A value
-   * edited in place, a new zoom for a zoom-dependent value, or a new global state for a value that
-   * reads it, re-evaluates the accessor; other zoom changes do not.
+   * zoom of those that depend on zoom (see `getPropertyZoom`), the global state bound to the style
+   * layer when any of them reads `["global-state", ...]` (see `bindStyleGlobalState`), and the
+   * feature states when any of them reads `["feature-state", ...]`. A value edited in place, a new
+   * zoom for a zoom-dependent value, or a new state for a value that reads it, re-evaluates the
+   * accessor; other zoom changes do not. The data of paint that the shaders take at the zoom of the
+   * view does not depend on the zoom (see `getSymbolPaint`).
    */
   getStyleUpdateTrigger(...propertyNames: string[]): string {
     const {styleLayer} = this.props;
@@ -1833,16 +1872,20 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     });
     const zooms = new Set<number>();
     let globalState = '';
+    let featureStates = '';
     for (const name of propertyNames) {
       const property = this.getStyleProperty(name);
-      if (property?.isZoomDependent) {
-        zooms.add(this.getPropertyZoom(name));
+      if (property?.isZoomDependent && this.getPaintDataValue(name, property) === undefined) {
+        zooms.add(this.getPropertyZoom(property));
       }
       if (property?.isGlobalStateDependent) {
         globalState = `global-${getBoundGlobalStateId(styleLayer)}|`;
       }
+      if (property?.isStateDependent) {
+        featureStates = `state-${this.props.featureState?.token ?? 0}|`;
+      }
     }
-    return `${globalState}${[...zooms].join()}|${values.join('|')}`;
+    return `${globalState}${featureStates}${[...zooms].join()}|${values.join('|')}`;
   }
 
   /** Update triggers for the icon accessors (see `getStyleUpdateTrigger`). */
@@ -2018,7 +2061,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         atlases.add(icon.atlas);
       }
     }
-    this.retainIconAtlases(atlases);
+    // The images in the text use the same textures.
+    this.retainIconAtlases(this.hasTextImages() ? new Set(spriteAtlases) : atlases);
     if (!atlases.size) {
       return [];
     }
@@ -2041,6 +2085,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       ? 'rotated-'
       : '';
     const iconSize = this.getSymbolSizeProps('icon');
+    const imagePixelRatio = this.getImagePixelRatio(icons);
     // Sprite ids are arbitrary strings, so `${id}${idSuffix}` (and a copy's `-overlap`) can repeat
     // another sprite's id; a repeated id gets a number.
     const ids = new Set<string>();
@@ -2066,6 +2111,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         };
         const props = {
           data: labelRows,
+          imagePixelRatio,
           iconAtlas: this.getIconAtlas(atlas) as any,
           loadOptions: iconLoadOptions || undefined,
           billboard,
@@ -2124,7 +2170,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
               ...props,
               data: rows
                 ? labelRows
-                : this.getIconData(atlas, JSON.stringify(iconTriggers), getAngle),
+                : this.getIconData(
+                    atlas,
+                    // The accessors that the columns replace. The colors are not among them.
+                    [iconTriggers.getSize, iconTriggers.getAngle, iconTriggers.getPixelOffset].join(),
+                    getAngle
+                  ),
               iconMapping: atlas.mapping,
               getIcon: ((_: LabelRow, {index}: {index: number}) =>
                 isOwnRow(index) ? icons[index]!.name : null) as any,
@@ -2169,7 +2220,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
               getPart(piece)?.name ?? icons[piece.rowIndex]!.name) as any,
             getSize: ((piece: FittedIconPiece, info: {index: number}) =>
               getPart(piece)?.size ?? onRow(getIconSize)(piece, info)) as any,
-            getIconStretch: (piece: FittedIconPiece) => getPart(piece)?.stretch ?? [1, 1],
+            getIconStretch: (piece: FittedIconPiece) => getPart(piece)?.stretch ?? [1, 1, 0],
             getPixelOffset: withIconAngle(
               (piece, info) =>
                 getPart(piece as FittedIconPiece)?.offset ??
@@ -2187,6 +2238,27 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         ];
       })
     );
+  }
+
+  /**
+   * The `imagePixelRatio` of the layers that draw `icons`, one for each row: the pixel ratio of
+   * their images, or 0 when MapLibre GL JS always samples them linearly. It does so for images that
+   * do not all have one ratio, also from several sprites, for an `icon-rotate` other than 0, for an
+   * `icon-size` or an `icon-rotate` that depends on the data, and for icons in the plane of the map.
+   * MapLibre GL JS compares the images of a tile, and this those of all tiles of the layer. The
+   * layers compare the `icon-size` of each frame with 1 (see `LabelIconLayer`).
+   */
+  getImagePixelRatio(icons: (ResolvedSpriteIcon | null)[]): number {
+    const isTurned =
+      this.getStyleProperty('icon-rotate')?.isFeatureDependent ||
+      Number(this.evaluateStyleProperty('icon-rotate') ?? 0) !== 0;
+    const pixelRatio = icons.find(Boolean)?.entry.pixelRatio ?? 0;
+    return !this.getStyleProperty('icon-size')?.isFeatureDependent &&
+      !isTurned &&
+      this.getAlignment('icon').pitch === 'viewport' &&
+      icons.every(icon => !icon || icon.entry.pixelRatio === pixelRatio)
+      ? pixelRatio
+      : 0;
   }
 
   /**
@@ -2334,8 +2406,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /** How the layer's symbols are ordered where they can overlap. */
   getSymbolOrder(): SymbolOrder {
-    const evaluate = (name: string) =>
-      this.getStyleProperty(name)?.evaluate(getZoomBucket(this.props.zoom || 0));
+    const evaluate = (name: string) => this.evaluateStyleProperty(name);
     const canOverlap =
       getOverlapMode(evaluate('text-overlap'), evaluate('text-allow-overlap')) !== 'never' ||
       getOverlapMode(evaluate('icon-overlap'), evaluate('icon-allow-overlap')) !== 'never' ||
@@ -2350,10 +2421,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /** Whether `symbol-z-order` places the lowest symbols on the screen first. */
   private isPlacedByViewportY(): boolean {
-    return (
-      this.getStyleProperty('symbol-z-order')?.evaluate(getZoomBucket(this.props.zoom || 0)) ===
-      'viewport-y'
-    );
+    return this.evaluateStyleProperty('symbol-z-order') === 'viewport-y';
   }
 
   /** Whether the order of the symbols depends on the bearing. */
@@ -2396,7 +2464,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return atlas.image;
     }
     if (!this.state.iconTextures) {
-      this.state.iconTextures = new SharedTextureSet(device);
+      // The shaders of the icons read the image itself (see `iconSamplingModule`).
+      this.state.iconTextures = new SharedTextureSet(device, {maxMipLevels: 1});
     }
     return this.state.iconTextures.get(atlas.image);
   }
@@ -2437,46 +2506,76 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * Evaluates a style property for a feature at the stepped zoom (`getZoomBucket`). The value is
-   * kept for the feature until the zoom step or the property changes: a `tiles` layer makes its
-   * rows again whenever a tile is shown or hidden, and the rows of the other tiles keep their
-   * features, so their values are not evaluated again.
+   * The constant that the data has for paint that the shaders take at the zoom of the view (see
+   * `getSymbolPaintDataValue`), or undefined for a property whose value is in the data. The shaders
+   * have one color for all characters. So `text-color` is in the data when a section of the text may
+   * have a color of its own.
    */
-  private evaluateStyleProperty(propertyName: string, feature: FeatureLike): unknown {
+  private getPaintDataValue(propertyName: string, property: CompiledStyleProperty): unknown {
+    const value = getSymbolPaintDataValue(propertyName, property);
+    return value !== undefined && propertyName === 'text-color' && this.hasSectionColors()
+      ? undefined
+      : value;
+  }
+
+  /**
+   * Evaluates a style property at its zoom (see `getPropertyZoom`), for a feature if it depends on
+   * one. The value is kept for the feature until that zoom, the property or the feature states that
+   * it reads change: a `tiles` layer makes its rows again whenever a tile is shown or hidden, and the
+   * rows of the other tiles keep their features, so their values are not evaluated again. Paint that
+   * the shaders take at the zoom of the view has a constant instead (see `getPaintDataValue`).
+   */
+  private evaluateStyleProperty(propertyName: string, feature?: FeatureLike): unknown {
     const property = this.getStyleProperty(propertyName);
     if (!property) {
       return undefined;
     }
-    const zoom = getZoomBucket(this.props.zoom || 0);
-    if (!this.state || !feature || typeof feature !== 'object') {
-      return property.evaluate(zoom, feature);
+    const paintValue = this.getPaintDataValue(propertyName, property);
+    if (paintValue !== undefined) {
+      return paintValue;
     }
+    const zoom = this.getPropertyZoom(property);
+    // `coalesce` takes the first image that a sprite has.
+    const images =
+      propertyName === 'text-field' && this.props.spriteAtlases && this.hasTextImages()
+        ? getSpriteImageNames(this.props.spriteAtlases)
+        : undefined;
+    const featureState = property.isStateDependent ? this.props.featureState : null;
+    if (!this.state || !feature || typeof feature !== 'object') {
+      return property.evaluate(zoom, feature, images, feature && featureState?.get(feature));
+    }
+    const stateToken = featureState?.token ?? 0;
     this.state.styleValues ||= new WeakMap();
     let cache = this.state.styleValues.get(property);
-    if (!cache || cache.zoom !== zoom) {
-      cache = {zoom, values: new WeakMap()};
+    if (
+      !cache ||
+      cache.zoom !== zoom ||
+      cache.images !== images ||
+      cache.stateToken !== stateToken
+    ) {
+      cache = {zoom, images, stateToken, values: new WeakMap()};
       this.state.styleValues.set(property, cache);
     }
     if (cache.values.has(feature)) {
       return cache.values.get(feature);
     }
-    const value = property.evaluate(zoom, feature);
+    const value = property.evaluate(zoom, feature, images, featureState?.get(feature));
     cache.values.set(feature, value);
     return value;
   }
 
   /**
-   * The CSS font of this layer's labels, from `text-font` at the stepped zoom, or the style
-   * spec's default font when the layer does not set it, with the `fontFamily` override applied.
-   * `TextLayer` takes one CSS font per layer, so a data-driven `text-font` is evaluated for the
-   * first label feature only. With `glyphs`, see `getFontEncoder`.
+   * The CSS font of this layer's labels, from `text-font`, or the style spec's default font when
+   * the layer does not set it, with the `fontFamily` override applied. `TextLayer` takes one CSS
+   * font per layer, so a data-driven `text-font` is evaluated for the first label feature only.
+   * With `glyphs`, see `getFontEncoder`.
    */
   getFont(): LabelFont {
     const textFont = this.getStyleProperty('text-font');
     const row = (this.state?.fontRow ?? this.state?.labelData?.[0]) as
       | (LabelRow & {__source?: {object: FeatureLike}})
       | undefined;
-    const value = textFont?.evaluate(getZoomBucket(this.props.zoom || 0), row?.__source?.object);
+    const value = textFont?.evaluate(this.getPropertyZoom(textFont), row?.__source?.object);
     const fontStack = Array.isArray(value) && value.length ? value.map(String) : DEFAULT_TEXT_FONT;
     return resolveLabelFont(fontStack, this.props.fontFamily);
   }
@@ -2494,7 +2593,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       | (LabelRow & {__source?: {object: FeatureLike}})
       | undefined;
     const value = textFont?.evaluate(
-      getZoomBucket(this.props.zoom || 0),
+      this.getPropertyZoom(textFont),
       feature || row?.__source?.object
     );
     return (Array.isArray(value) && value.length ? value.map(String) : DEFAULT_TEXT_FONT).join(',');
@@ -2551,17 +2650,17 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return texts;
     }
     const labelStack = this.getFontStack(feature);
-    const fonts = this.getFormattedLabel(feature)?.sections?.fonts;
-    if (!fonts?.some(Boolean)) {
+    const sections = this.getFormattedLabel(feature)?.sections;
+    if (!sections?.images && !sections?.fonts.some(Boolean)) {
       // A line break has no glyph.
       return texts.set(labelStack, new Set(text.trim().split(/[\n\r]+/)));
     }
     toGraphemes(text).forEach((grapheme, index) => {
-      if (/^[\n\r]/.test(grapheme)) {
+      if (/^[\n\r]/.test(grapheme) || sections.images?.[index]) {
         return;
       }
       // Each grapheme alone: those of two sections could be a cluster together.
-      const fontStack = fonts[index] || labelStack;
+      const fontStack = sections.fonts[index] || labelStack;
       addToSet(texts, fontStack, grapheme);
     });
     return texts;
@@ -2620,14 +2719,14 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   /**
    * The inputs that choose the glyphs of the label text: the glyph store, as a new one for the same
    * URL has none of the old one's glyphs loaded, the style's glyphs, and `text-field`,
-   * `text-transform` and `text-font`, with the stepped zoom when any of them depends on zoom.
+   * `text-transform` and `text-font`, with the integer zoom when any of them depends on zoom.
    * Point anchors do not depend on them, so rows kept for unchanged anchors check their glyphs
-   * again when this changes: a zoom step can change the text to another glyph range or font stack.
+   * again when this changes: a new zoom can change the text to another glyph range or font stack.
    */
   getGlyphKey(): string {
     const {glyphs} = this.props;
     return glyphs
-      ? `${glyphs.id}|${glyphs.url}|${this.getStyleUpdateTrigger('text-field', 'text-transform', 'text-font')}`
+      ? `${glyphs.id}|${glyphs.url}|${this.getStyleUpdateTrigger('text-field', 'text-transform', 'text-font')}${this.getTextImageKey()}`
       : '';
   }
 
@@ -2827,18 +2926,87 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     return hasFormat;
   }
 
+  /** Whether a section of `text-field` may have a `text-color` of its own. */
+  private hasSectionColors(): boolean {
+    const textField = this.getStyleProperty('text-field');
+    if (!textField) {
+      return false;
+    }
+    let hasColors = coloredProperties.get(textField);
+    if (hasColors === undefined) {
+      hasColors = hasSectionColor(this.props.styleLayer?.layout?.['text-field']);
+      coloredProperties.set(textField, hasColors);
+    }
+    return hasColors;
+  }
+
+  /** Whether the text of the labels can have images (see `ImageTextLayer`). */
+  hasTextImages(): boolean {
+    const textField = this.getStyleProperty('text-field');
+    if (!textField) {
+      return false;
+    }
+    let hasImages = imageProperties.get(textField);
+    if (hasImages === undefined) {
+      hasImages = hasImageExpression(this.props.styleLayer?.layout?.['text-field']);
+      imageProperties.set(textField, hasImages);
+    }
+    return hasImages;
+  }
+
+  /**
+   * What the images in the text depend on, besides the style and the features: the sprites, and
+   * the zoom and the global state of the text size at which they have their own size (see
+   * `getTextImageSize`). Empty for text without images.
+   */
+  getTextImageKey(): string {
+    if (!this.hasTextImages()) {
+      return '';
+    }
+    const {spriteAtlases, styleLayer, zoom} = this.props;
+    const size = this.getStyleProperty('text-size');
+    return [
+      '|images',
+      getSpriteRevision(spriteAtlases),
+      size?.isZoomDependent && Math.floor(zoom || 0),
+      size?.isGlobalStateDependent && getBoundGlobalStateId(styleLayer)
+    ].join(' ');
+  }
+
+  /**
+   * The text size at which the images in a label have their own size. As in MapLibre, it is
+   * `text-size` at the integer zoom: between two integer zooms, the images grow with the text. Where
+   * the text is not visible at that zoom, the images have their own size at the next integer zoom.
+   */
+  getTextImageSize(feature: FeatureLike): number {
+    const property = this.getStyleProperty('text-size');
+    const size = property?.isZoomDependent
+      ? Number(property.evaluate(Math.floor(this.props.zoom || 0), feature))
+      : 0;
+    return size >= MIN_TEXT_SIZE ? size : this.getSymbolSize('text').getLayoutSize(feature);
+  }
+
   /**
    * The label text of a feature whose `text-field` is a `format` expression, before wrapping and
-   * in logical order, and the style of its characters, if any has one of its own.
+   * in logical order, and the style of its characters, if any has one of its own. As in MapLibre,
+   * text that can have images waits for the sprites.
    */
   getFormattedLabel(feature: FeatureLike): FormattedText | null {
     if (!this.hasFormattedText()) {
       return null;
     }
+    const {spriteAtlases} = this.props;
+    const hasImages = this.hasTextImages();
+    if (hasImages && spriteAtlases === null) {
+      return {text: '', sections: null};
+    }
     return getFormattedText(
       this.evaluateStyleProperty('text-field', feature),
       this.evaluateStyleProperty('text-transform', feature),
-      colorToArray
+      colorToArray,
+      hasImages
+        ? name => getTextImage(name, spriteAtlases, this.getTextImageSize(feature))
+        : undefined
     );
   }
 
@@ -2857,20 +3025,37 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       : null;
     const spacing = this.getLetterSpacing(feature, text);
     const encode = this.getFontEncoder(feature, text, sections.fonts);
+    const {images} = sections;
+    // MapLibre breaks the lines at the text size of the next integer zoom, with images of their own
+    // size. In the boxes of the labels, the images have the share of the text that they have here.
+    const layoutSize = images ? this.getSymbolSize('text').getLayoutSize(feature) : 0;
+    const imageScale = layoutSize > 0 ? this.getTextImageSize(feature) / layoutSize : 1;
     let measure: ((character: string) => number) | undefined;
-    const layout = layOutStyledText(
+    let layout = layOutStyledText(
       text,
       maxWidth,
       (grapheme, index) => {
+        const image = images?.[index];
+        if (image) {
+          return image.icon ? image.width * imageScale + spacing : 0;
+        }
         measure ??= this.getCharacterMeasurer();
         const character = encode ? encode(grapheme, index) : grapheme;
         return measure(character) * sections.scales[index] + spacing;
       },
-      this.state?.labelText?.budget
+      this.state?.labelText?.budget,
+      images && (index => Boolean(images[index]))
     );
+    if (images) {
+      layout = replaceImageCharacters(layout, images);
+    }
     const isCentered = this.getTextAnchors(feature) !== null;
     const characters = encode
-      ? layout.graphemes.map((grapheme, i) => encode(grapheme, layout.sources[i]))
+      ? layout.graphemes.map((grapheme, i) => {
+          const source = layout.sources[i];
+          // An image has no font.
+          return images?.[source] ? grapheme : encode(grapheme, source);
+        })
       : layout.graphemes;
     return {
       text: characters.join(''),
@@ -2961,14 +3146,14 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    */
   getLabelColor(feature: FeatureLike): number[] {
     const textColor = this.evaluateStyleProperty('text-color', feature) as number[] | undefined;
-    const opacity = this.evaluateStyleProperty('text-opacity', feature) as number | undefined;
+    const opacity = getSymbolOpacity(this.evaluateStyleProperty('text-opacity', feature));
     if (textColor) {
-      return withOpacity(textColor, opacity ?? 1);
+      return withOpacity(textColor, opacity);
     }
 
     // The style spec's default `text-color` is black.
     const fallbackColor = this.props.textColor || [0, 0, 0, 255];
-    return opacity === undefined ? fallbackColor : withOpacity(fallbackColor, opacity);
+    return opacity === 1 ? fallbackColor : withOpacity(fallbackColor, opacity);
   }
 
   /**
@@ -2977,12 +3162,19 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    */
   getCharacterColors(feature: FeatureLike): number[] | number[][] {
     const color = this.getLabelColor(feature);
-    const colors = this.getLabelSections(feature)?.colors;
-    if (!colors?.some(Boolean) || !this.getLabel(feature)) {
+    const sections = this.getLabelSections(feature);
+    if (!(sections?.images || sections?.colors.some(Boolean)) || !this.getLabel(feature)) {
       return color;
     }
-    const opacity = Number(this.evaluateStyleProperty('text-opacity', feature) ?? 1);
-    return colors.map(sectionColor => (sectionColor ? withOpacity(sectionColor, opacity) : color));
+    const opacity = getSymbolOpacity(this.evaluateStyleProperty('text-opacity', feature));
+    // An image has its own colors, but a distance field has the color of the text.
+    const imageColor = withOpacity([255, 255, 255, 1], opacity);
+    return sections.colors.map((sectionColor, i) => {
+      if (sections.images?.[i]?.icon?.entry.mask === false) {
+        return imageColor;
+      }
+      return sectionColor ? withOpacity(sectionColor, opacity) : color;
+    });
   }
 
   /**
@@ -2998,8 +3190,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return null;
     }
     const color = this.evaluateStyleProperty('text-halo-color', feature) as number[] | undefined;
-    const opacity = this.evaluateStyleProperty('text-opacity', feature) as number | undefined;
-    const outlineColor = withOpacity(color, opacity ?? 1).map(Math.round);
+    const opacity = getSymbolOpacity(this.evaluateStyleProperty('text-opacity', feature));
+    const outlineColor = withOpacity(color, opacity).map(Math.round);
     if (!(outlineColor[3] > 0)) {
       return null;
     }
@@ -3011,14 +3203,27 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     };
   }
 
+  /** Whether a new feature state can change the halo of a label. */
+  private areHalosStateDependent(): boolean {
+    const width = this.getStyleProperty('text-halo-width');
+    // One width of 0 for every label, also the default, leaves them all without a halo.
+    const canHaveHalos =
+      width?.isFeatureDependent || Number(this.evaluateStyleProperty('text-halo-width')) > 0;
+    return (
+      canHaveHalos && HALO_PROPERTIES.some(name => this.getStyleProperty(name)?.isStateDependent)
+    );
+  }
+
   /**
    * The halos of label rows in draw order (see `getRows`): one for all of them or, when they are not
    * the same, the halo of each. A label without a halo never gets one: a hidden label stays hidden.
+   * Halos that read `["feature-state", ...]` are always in a table: the text sublayer then keeps its
+   * extensions, and with them its attributes, when one label gets another halo.
    */
   getLabelHalos(rows: LabelRow[]): LabelHalos {
     const halos = rows.map(row => this.getLabelHalo((row as any).__source?.object ?? row));
     const [halo = null] = halos;
-    if (halos.every(other => isSameHalo(other, halo))) {
+    if (!this.areHalosStateDependent() && halos.every(other => isSameHalo(other, halo))) {
       return {halo, table: null};
     }
     const {radius} = this.getFontSettings();
@@ -3055,7 +3260,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       )}|${fontFamilyKey}${
         // Each store gives the clusters and the characters of other font stacks codes of its own.
         glyphs ? `|${glyphs.id}` : ''
-      }`,
+      }${this.getTextImageKey()}`,
       getSize: getTrigger('text-size'),
       getSizeRange: getTrigger('text-size'),
       // The sections of a `format` expression have colors of their own.
@@ -3104,24 +3309,21 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The layer's `symbol-placement` at the stepped zoom. It is not data-driven, so it is evaluated
-   * once per style layer rather than per feature.
+   * The layer's `symbol-placement`. It is not data-driven, so it is evaluated once per style layer
+   * rather than per feature.
    */
   getSymbolPlacement(): string {
-    const placement = this.getStyleProperty('symbol-placement')?.evaluate(
-      getZoomBucket(this.props.zoom || 0)
-    );
+    const placement = this.evaluateStyleProperty('symbol-placement');
     return typeof placement === 'string' ? placement : 'point';
   }
 
   /**
    * Line height in ems. It is not data-driven in the spec, so one value per style layer and
-   * zoom step is exact.
+   * integer zoom is exact.
    */
   getLineHeight(): number {
     return Number(
-      this.getStyleProperty('text-line-height')?.evaluate(getZoomBucket(this.props.zoom || 0)) ??
-        getStylePropertyDefault('text-line-height')
+      this.evaluateStyleProperty('text-line-height') ?? getStylePropertyDefault('text-line-height')
     );
   }
 
@@ -3138,7 +3340,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const label = this.getLabel(feature) || '';
     const size = this.getSymbolSize('text').getLayoutSize(feature);
     const spacing = this.getLetterSpacing(feature, decodeFontText(this.props.glyphs, label));
-    const scales = this.getLabelSections(feature)?.scales;
+    const sections = this.getLabelSections(feature);
     const lines = label.split('\n');
     let textWidth = 0;
     let index = 0;
@@ -3146,14 +3348,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       const characters = Array.from(line);
       let lineWidth = 0;
       for (const character of characters) {
-        lineWidth += measure(character) * (scales?.[index++] ?? 1);
+        lineWidth += getSectionAdvance(sections, index++, measure(character));
       }
       // The line break.
       index++;
       lineWidth += Math.max(0, characters.length - 1) * spacing;
       textWidth = Math.max(textWidth, lineWidth);
     }
-    const height = scales ? getSectionsHeight(label, scales, lineHeight) : lines.length * lineHeight;
+    const height = sections
+      ? getSectionsHeight(label, sections.scales, lineHeight, sections.images)
+      : lines.length * lineHeight;
     return [textWidth * size, height * size];
   }
 
@@ -3162,24 +3366,25 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     text: string,
     measureText: (text: string, scales?: number[]) => number,
     spacing: number,
-    scales?: number[]
+    sections: TextSections | null
   ): number {
     let width = 0;
     let start = 0;
     for (const line of text.split('\n')) {
       const {length} = Array.from(line);
-      const advance = measureText(line, scales?.slice(start, start + length));
+      let advance = measureText(line, sections?.scales.slice(start, start + length));
+      for (const image of sections?.images?.slice(start, start + length) ?? []) {
+        advance += image?.width ?? 0;
+      }
       width = Math.max(width, advance + Math.max(0, length - 1) * spacing);
       start += length + 1;
     }
     return width;
   }
 
-  /** `icon-text-fit` at the stepped zoom. */
+  /** `icon-text-fit`, or `none` for a value that is not known. */
   getIconTextFit(): IconTextFit {
-    const value = this.getStyleProperty('icon-text-fit')?.evaluate(
-      getZoomBucket(this.props.zoom || 0)
-    );
+    const value = this.evaluateStyleProperty('icon-text-fit');
     return value === 'width' || value === 'height' || value === 'both' ? value : 'none';
   }
 
@@ -3204,11 +3409,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     );
     const left = -(ax + 0.5) * w + dx;
     const top = -(ay + 0.5) * h + dy;
-    const padding = ((this.getStyleProperty('icon-text-fit-padding')?.evaluate(
-      getZoomBucket(this.props.zoom || 0)
-    ) as number[] | undefined) ?? (getStylePropertyDefault('icon-text-fit-padding') as number[])).map(
-      value => Number(value) || 0
-    );
+    const padding = (
+      (this.evaluateStyleProperty('icon-text-fit-padding') ??
+        getStylePropertyDefault('icon-text-fit-padding')) as number[]
+    ).map(value => Number(value) || 0);
     const offset = (this.evaluateStyleProperty('icon-offset', feature) as number[] | undefined) || [
       0, 0
     ];
@@ -3225,7 +3429,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * The parts each label row's icon is drawn in with `icon-text-fit`, in `getRows` order: for a row
    * with text, one per quad of its fitted icon (see `getIconQuads`); `null` for a row whose icon is
    * drawn at its own size (it has no text) or that has no icon. Kept while the rows, their text,
-   * the sprites, the style's layout values, the font's measured widths and the zoom step are the
+   * the sprites, the style's layout values, the font's measured widths and the integer zoom are the
    * same; `revision` changes when they are made again.
    */
   getFittedIconParts(
@@ -3234,7 +3438,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   ): {parts: (FittedIconPart[] | null)[]; revision: number} {
     const {spriteAtlases, styleLayer, fontFamily} = this.props;
     const rows = this.getRows();
-    const zoom = getZoomBucket(this.props.zoom || 0);
+    const zoom = getLayoutZoom(this.props.zoom || 0);
     const key = [
       rows,
       this.state.labelText,
@@ -3265,14 +3469,15 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       const stretchable = isStretchableIcon(icon.entry);
       return quads.map((quad, quadIndex): FittedIconPart => {
         const box = getIconQuadBox(quad, iconSize);
-        const width = box.right - box.left;
-        const height = box.bottom - box.top;
-        // `IconLayer` sizes an icon by its height, keeping its image's aspect ratio unless stretched.
-        const imageAspect = quad.image.width / quad.image.height;
+        // The size of a pixel of the image.
+        const scaleX = Math.max(0, box.right - box.left) / quad.image.width;
+        const scaleY = Math.max(0, box.bottom - box.top) / quad.image.height;
         return {
           name: stretchable ? getIconPartName(icon.name, quadIndex) : icon.name,
-          size: Math.max(0, height),
-          stretch: [height > 0 ? Math.max(0, width) / height / imageAspect : 1, 1],
+          // `IconLayer` sizes an icon by the height of its mapping, keeping its aspect ratio unless
+          // stretched. The mapping of a whole image does not have the border that the quad has.
+          size: scaleY * (stretchable ? quad.image.height : icon.entry.height),
+          stretch: [scaleY > 0 ? scaleX / scaleY : 1, 1, getIconQuadSides(quad, icon.entry)],
           offset: [(box.left + box.right) / 2, (box.top + box.bottom) / 2]
         };
       });
@@ -3481,7 +3686,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             text,
             context.measureText,
             Number.isFinite(letterSpacing) ? letterSpacing : 0,
-            this.getLabelSections(feature)?.scales
+            this.getLabelSections(feature)
           ) * textSize
         : 0;
     // MapLibre measures the icon at `icon-size` 1, or stretched to the text by `icon-text-fit`, and
@@ -3512,15 +3717,21 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // across: globe coordinates, `[0, 1]` across the world, take the overzoom factor only once.
     const scale = geographic ? tileSize * 2 ** tileZoom : tileSize;
     const bounds = this.getTileBounds(geographic);
-    const clipBounds = options.placement === 'line' ? bounds : null;
+    // A line on an edge of the tile can be just outside it after its conversion to longitude and
+    // latitude.
+    const margin = geographic && bounds ? TILE_EDGE_TOLERANCE * (bounds[2] - bounds[0]) : 0;
+    const clipBounds =
+      options.placement === 'line' && bounds
+        ? bounds.map((value, index) => value + (index < 2 ? -margin : margin))
+        : null;
     const toPixel = (point: number[]) => {
       const [x, y] = geographic ? lngLatToWorld(point) : point;
       return [x * scale, y * scale];
     };
     // The tile in pixels, where MapLibre splits it. Latitude and y have opposite directions.
-    const corners = bounds && [toPixel([bounds[0], bounds[1]]), toPixel([bounds[2], bounds[3]])];
+    const corners = clipBounds && [toPixel(clipBounds.slice(0, 2)), toPixel(clipBounds.slice(2))];
     const tileBox =
-      clipBounds && corners && splitLevels > 0
+      corners && splitLevels > 0
         ? [
             corners[0][0],
             Math.min(corners[0][1], corners[1][1]),
@@ -3593,7 +3804,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             // Only anchors in the tile count as placed, as MapLibre's lie in the tile.
             .filter(
               ({position, pixel}) =>
-                (!bounds || isInsideBounds(position, bounds)) &&
+                (!bounds || isAnchorInTile(position, bounds, geographic)) &&
                 (!box || !tileBox || isInsideTilePart(pixel, box, tileBox))
             )
             .filter(
@@ -3616,6 +3827,25 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
+   * The text of a line feature for `getMergedLines`. As in MapLibre, lines with the same text join,
+   * whatever their fonts and images. An image can change the order of the words of right-to-left
+   * text, and the spaces that are trimmed: where labels can have images, the text is not laid out.
+   */
+  private getMergedLineText(feature: FeatureLike): string | undefined {
+    const text = this.hasTextImages()
+      ? getSectionsText(
+          this.evaluateStyleProperty('text-field', feature),
+          this.evaluateStyleProperty('text-transform', feature)
+        )
+      : null;
+    if (text !== null) {
+      return text;
+    }
+    const label = this.getLabel(feature);
+    return label && decodeFontText(this.props.glyphs, label);
+  }
+
+  /**
    * For `symbol-placement: line`, the line features with the same label text whose ends meet,
    * joined as MapLibre does (see `mergeLines`): per feature, the lines to place its labels along,
    * or `null` for a feature joined into another. As in MapLibre, the rings of polygons join as
@@ -3627,11 +3857,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const featureLines = features.map(getLabelLines);
     const firstLines = features.map((feature, index) => {
       const [line] = featureLines[index];
-      // As in MapLibre, lines with the same text join, whatever their fonts.
-      const text = this.getLabel(feature);
-      return line
-        ? {text: text && decodeFontText(this.props.glyphs, text), line}
-        : {text: null, line: []};
+      return line ? {text: this.getMergedLineText(feature), line} : {text: null, line: []};
     });
     return mergeLines(firstLines).map((line, index) => {
       if (!line) {
@@ -3712,9 +3938,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         ? [
             this.getLinePlacementScale(),
             this.getStyleUpdateTrigger('text-field', 'text-transform', 'icon-image'),
+            this.getTextImageKey(),
             (this.props.spriteAtlases || []).map(atlas => atlas.id),
-            // With the stepped zoom when any of them depends on zoom: placements measured at one
-            // step do not fit the next.
+            // With the integer zoom when any of them depends on zoom: placements measured at one
+            // zoom do not fit the next.
             this.getStyleUpdateTrigger(
               'text-size',
               'icon-text-fit',
@@ -3845,9 +4072,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (!isLinePlacement(placement)) {
       return false;
     }
-    const zoom = getZoomBucket(this.props.zoom || 0);
-    const turns = (name: string) =>
-      isAlignedToMap(this.getStyleProperty(name)?.evaluate(zoom), placement);
+    const turns = (name: string) => isAlignedToMap(this.evaluateStyleProperty(name), placement);
     return (
       (Boolean(this.getStyleProperty('text-field')) && turns('text-rotation-alignment')) ||
       (Boolean(this.getStyleProperty('icon-image')) &&
@@ -3860,7 +4085,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   shouldUseMercatorLineBillboard(viewport: unknown = this.context?.viewport): boolean {
     return this.props.billboard !== false &&
       isGeographicFirstPersonViewport(viewport) &&
-      this.getStyleProperty('text-pitch-alignment')?.evaluate(getZoomBucket(this.props.zoom || 0)) === 'viewport';
+      this.evaluateStyleProperty('text-pitch-alignment') === 'viewport';
   }
 
   /**
@@ -3872,8 +4097,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    */
   getLineLabelProps(): Record<string, unknown> {
     const placement = this.getSymbolPlacement();
-    const zoom = getZoomBucket(this.props.zoom || 0);
-    const alignment = this.getStyleProperty('text-rotation-alignment')?.evaluate(zoom);
+    const alignment = this.evaluateStyleProperty('text-rotation-alignment');
     // With `text-rotation-alignment: viewport` the text stays upright on screen, as a billboard.
     if (!isLinePlacement(placement) || !isAlignedToMap(alignment, placement)) {
       return {};
@@ -3882,7 +4106,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // Recorded without setState: this only tracks what the angles were computed for.
     this.state.bearingStep = bearingStep;
     const keepUpright =
-      (this.getStyleProperty('text-keep-upright')?.evaluate(getZoomBucket(this.props.zoom || 0)) ??
+      (this.evaluateStyleProperty('text-keep-upright') ??
         getStylePropertyDefault('text-keep-upright')) !== false;
     const viewport = this.context?.viewport;
     const geographic = isGlobeViewport(viewport);
@@ -3899,11 +4123,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /** The resolved alignment of the text or the icons (see `getResolvedAlignment`). */
   private getAlignment(part: 'text' | 'icon'): SymbolAlignment {
-    const evaluate = (name: string) =>
-      this.getStyleProperty(name)?.evaluate(getZoomBucket(this.props.zoom || 0));
     return getResolvedAlignment(
-      evaluate(`${part}-rotation-alignment`),
-      evaluate(`${part}-pitch-alignment`),
+      this.evaluateStyleProperty(`${part}-rotation-alignment`),
+      this.evaluateStyleProperty(`${part}-pitch-alignment`),
       this.getSymbolPlacement()
     );
   }
@@ -3953,9 +4175,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return false;
     }
     const placement = this.getSymbolPlacement();
-    const alignment = this.getStyleProperty('text-rotation-alignment')?.evaluate(
-      getZoomBucket(this.props.zoom || 0)
-    );
+    const alignment = this.evaluateStyleProperty('text-rotation-alignment');
     return isLinePlacement(placement) && isAlignedToMap(alignment, placement);
   }
 
@@ -4145,8 +4365,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const measure = this.getCharacterMeasurer();
     // Advance centres from the anchor, as MapLibre's shaping places them: `text-anchor` across the
     // text, the letter spacing after every character but the last.
-    const scales = this.getLabelSections(feature)?.scales;
-    const widths = characters.map((character, i) => measure(character) * (scales?.[i] ?? 1) * size);
+    const sections = this.getLabelSections(feature);
+    const widths = characters.map(
+      (character, i) => getSectionAdvance(sections, i, measure(character)) * size
+    );
     // The indexes of the characters of each line of the text, which is centered in the label.
     const textLines: number[][] = [[]];
     characters.forEach((character, i) => {
@@ -4185,7 +4407,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return {count, layout: null, unturned: hidden, turned: null};
     }
     const keepUpright =
-      (this.getStyleProperty('text-keep-upright')?.evaluate(getZoomBucket(this.props.zoom || 0)) ??
+      (this.evaluateStyleProperty('text-keep-upright') ??
         getStylePropertyDefault('text-keep-upright')) !== false;
     const turned = keepUpright ? placeLineGlyphs(line, {...options, flip: true}) : null;
     // MapLibre's collision circles follow the unturned placement, whichever way the label reads.
@@ -4213,9 +4435,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The extension and props that draw the text or the icons at their size at the zoom of the view
-   * (see `getSymbolSize`) and, for symbols sized in pixels, at the depth of their anchor. MapLibre
-   * GL JS draws the symbols of a style layer that sets `icon-offset` at their own size at every depth.
+   * The extension and props that draw the text or the icons at their size and in their paint at the
+   * zoom of the view (see `getSymbolSize` and `getSymbolPaint`) and, for symbols sized in pixels, at
+   * the depth of their anchor. MapLibre GL JS draws the symbols of a style layer that sets
+   * `icon-offset` at their own size at every depth.
    */
   getSymbolSizeProps(part: 'text' | 'icon'): {
     extensions: SymbolPerspectiveExtension[];
@@ -4235,9 +4458,35 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         symbolSize,
         getSizeRange: symbolSize.hasFeatureRanges
           ? (this.getSubLayerAccessor((feature: FeatureLike) => symbolSize.getRange(feature)) as any)
-          : [1, 1]
+          : [1, 1],
+        symbolPaint: this.getSymbolPaint(part)
       }
     };
+  }
+
+  /**
+   * The paint of the text or of the icons that depends on the zoom only, which the shaders take at
+   * the zoom of the view. Null when no paint does. The object stays the same at each zoom, so that a
+   * new zoom does not update the sublayers.
+   */
+  getSymbolPaint(part: 'text' | 'icon'): SymbolPaint | null {
+    const properties = SYMBOL_PAINT_NAMES.map(name => {
+      const property = this.getStyleProperty(`${part}-${name}`);
+      const isInData =
+        !property || this.getPaintDataValue(`${part}-${name}`, property) === undefined;
+      return isInData ? null : property;
+    });
+    if (!properties.some(Boolean)) {
+      return null;
+    }
+    let symbolPaint = this.state?.symbolPaints?.[part];
+    if (!symbolPaint || !isSameList(symbolPaint.properties, properties)) {
+      symbolPaint = new SymbolPaint(properties);
+      if (this.state) {
+        this.state.symbolPaints = {...this.state.symbolPaints, [part]: symbolPaint};
+      }
+    }
+    return symbolPaint;
   }
 
   /**
@@ -4260,8 +4509,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return [];
     }
     const isUpright =
-      (this.getStyleProperty(keepUpright)?.evaluate(getZoomBucket(this.props.zoom || 0)) ??
-        getStylePropertyDefault(keepUpright)) === true;
+      (this.evaluateStyleProperty(keepUpright) ?? getStylePropertyDefault(keepUpright)) === true;
     const {free, upright, uprightText, rotated, rotatedUpright} = isGlobe
       ? GLOBE_LINE_ANGLE_EXTENSIONS
       : MAP_LINE_ANGLE_EXTENSIONS;
@@ -4292,14 +4540,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     drawing: SymbolDrawing;
   } {
     const placement = this.getSymbolPlacement();
-    const zoom = getZoomBucket(this.props.zoom || 0);
     const alignment = this.getAlignment('icon');
     const isMapAligned = alignment.rotation === 'map';
     const turnsWithLine = isLinePlacement(placement) && isMapAligned;
     const iconRotate = this.getStyleProperty('icon-rotate');
     const geographic = isGlobeViewport(this.context?.viewport);
     const keepUpright =
-      (this.getStyleProperty('icon-keep-upright')?.evaluate(zoom) ??
+      (this.evaluateStyleProperty('icon-keep-upright') ??
         getStylePropertyDefault('icon-keep-upright')) === true;
     let drawing: SymbolDrawing = isMapAligned && !geographic ? 'map-plane' : 'billboard';
     let extensions: (GlobeLineAngleExtension | SymbolAlignmentExtension)[] = [];
@@ -4410,13 +4657,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     } else if (data) {
       this.updateDataRows(data, geographic, Boolean(changeFlags.dataChanged));
     }
-    const haloStyle = this.getStyleUpdateTrigger(
-      'text-halo-color',
-      'text-halo-width',
-      'text-halo-blur',
-      'text-opacity',
-      'text-size'
-    );
+    const haloStyle = this.getStyleUpdateTrigger(...HALO_PROPERTIES, 'text-size');
     // The halos are in the units of the font atlas.
     const {fontSize, radius} = this.getFontSettings();
     const drawnRows = this.state.labelData && this.getRows();
@@ -4517,8 +4758,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   /**
    * The rows of a `tiles` layer: each tile's anchors, placed as in a layer of the tile alone and
    * kept while its features and anchor inputs do not change, in longitude/latitude, combined by
-   * `combineTileRows`. Tile-local anchors outside the tile's square are left out, as the tile's
-   * own layer clips them; on a globe, tiles keep the rows they have.
+   * `combineTileRows`. Anchors outside the tile, in its buffer, are left out, as in MapLibre GL JS:
+   * the tile that they lie in labels them.
    */
   updateTileRows(tiles: LabelTile[], geographic: boolean): void {
     const previous = this.state.tileRows || new Map<string, TileRows>();
@@ -4653,6 +4894,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
               const world = [(x + row.position[0]) / scale, (y + row.position[1]) / scale];
               return {...row, position: worldToLngLat(world), world};
             });
+        } else if (!labelBlock) {
+          const bounds = this.getTileBounds(geographic);
+          rows = rows.filter(row => !bounds || isAnchorInTile(row.position, bounds, geographic));
         }
         if (eligible && !labelBlock) {
           const anchors = rows.map(({__source, ...row}) => ({row, index: __source!.index}));
@@ -4725,9 +4969,6 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     this.retainGlyphs(waiting, refusedAny);
     if (changed) {
       let combined = combineTileRows(tiles, tileRows);
-      if (geographic && isProjectedViewport(this.context?.viewport)) {
-        combined = filterRowsOnDrawnTiles(tiles, combined);
-      }
       const fontRow = combined[0];
       // Rows far outside the view do no attribute or layout work (see `LABEL_ROW_MARGIN`).
       // A tile change keeps the area while it holds the view (see `shouldUpdateRowArea`), so that the
@@ -4859,14 +5100,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * offset is independent of feature data. A missing offset returns `null`.
    */
   getSymbolTranslate(part: 'text' | 'icon'): Required<FillTranslateExtensionProps> | null {
-    const translate = this.getStyleProperty(`${part}-translate`);
-    if (!translate) {
+    const name = `${part}-translate`;
+    if (!this.getStyleProperty(name)) {
       return null;
     }
-    const zoom = getZoomBucket(this.props.zoom || 0);
     const anchorName = `${part}-translate-anchor`;
-    const value = translate.evaluate(zoom) as number[] | undefined;
-    const anchor = this.getStyleProperty(anchorName)?.evaluate(zoom);
+    const value = this.evaluateStyleProperty(name) as number[] | undefined;
+    const anchor = this.evaluateStyleProperty(anchorName);
     return {
       fillTranslate: [Number(value?.[0]) || 0, Number(value?.[1]) || 0],
       fillTranslateAnchor: (anchor ?? getStylePropertyDefault(anchorName)) === 'viewport' ? 'viewport' : 'map'
@@ -4962,8 +5202,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /**
    * What placement needs of each row that does not change with the view, kept until the rows, the
-   * label text, the sprites, the style's layout values, the font's measured widths or the zoom
-   * step change: the rules, the placement order, and per row (in `labelData` order) its text box
+   * label text, the sprites, the style's layout values, the font's measured widths or the integer
+   * zoom change: the rules, the placement order, and per row (in `labelData` order) its text box
    * (`x1, y1, w, h` in pixels from the anchor, before padding; `w` NaN without text) and its icon
    * box (`x1, y1, x2, y2` padded, before any turn; `x1` NaN without an icon).
    */
@@ -4973,7 +5213,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (!config.labels || !labelData?.length) {
       return null;
     }
-    const zoom = getZoomBucket(this.props.zoom || 0);
+    const zoom = getLayoutZoom(this.props.zoom || 0);
     // Measured again once the label font has loaded (`forgetCharacterWidths`).
     const widthsRevision = this.getLineGlyphWidthsRevision()();
     const fontKey = this.getFontKey();
@@ -4996,9 +5236,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (cached && isSameList(cached.key, key)) {
       return cached;
     }
-    // Each row's boxes are kept while the text, the sprites, the style, the font and the zoom step
-    // are the same: a `tiles` layer makes its rows again whenever a tile is shown or hidden, and
-    // the rows of the other tiles keep their objects.
+    // Each row's boxes are kept while the text, the sprites, the style, the font and the integer
+    // zoom are the same: a `tiles` layer makes its rows again whenever a tile is shown or hidden,
+    // and the rows of the other tiles keep their objects.
     const rowKey = [this.state.labelText?.key[0], this.state.labelText?.key[2], ...shared];
     let rowBoxes = this.state.placementRowBoxes;
     if (!rowBoxes || !isSameList(rowBoxes.key, rowKey)) {
@@ -5006,7 +5246,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       this.state.placementRowBoxes = rowBoxes;
     }
     const evaluate = (name: string) =>
-      this.getStyleProperty(name)?.evaluate(zoom) ?? getStylePropertyDefault(name);
+      this.evaluateStyleProperty(name) ?? getStylePropertyDefault(name);
     const hasTextData = Boolean(this.getStyleProperty('text-field'));
     // While the sprites load (`null`), each symbol is taken to have its icon, so that its rules do
     // not change when they arrive (see `spriteAtlases`).
@@ -5635,14 +5875,25 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           ? [this.getStyleUpdateTrigger('icon-image'), this.props.spriteAtlases]
           : null;
         // `TextLayer` refreshes its glyphs with the `getText` trigger only, not with `all`: the
-        // group's rows decide which rows have text, so they are part of it.
-        const getTextTrigger = [updateTriggers.getText, ...(groupTrigger || [])];
+        // group's rows decide which rows have text, so they are part of it. Without a group it is a
+        // string: `TextLayer` compares it by identity for the boxes of the labels.
+        const getTextTrigger = groupTrigger
+          ? [updateTriggers.getText, ...groupTrigger]
+          : updateTriggers.getText;
         const lineLabelProps = this.getLineLabelProps();
         const pointText = this.getPointTextAlignmentProps();
         const getTextRotate = this.getTextRotateAngle();
         const lineGlyphs = this.getLineGlyphProps();
         updateTriggers.getLineGlyphs = lineGlyphs.trigger;
         const textTranslate = this.getSymbolTranslateProps('text');
+        // Only the text of some style layers can have images.
+        const imageProps = this.hasTextImages()
+          ? {
+              getImageAtlas: (atlas: SpriteAtlas) => this.getIconAtlas(atlas),
+              loadOptions: this.props.iconLoadOptions || undefined
+            }
+          : null;
+        const TextSubLayer = imageProps ? ImageTextLayer : LabelTextLayer;
         const textSize = this.getSymbolSizeProps('text');
         const textProps = {
           data: this.getRows(),
@@ -5720,9 +5971,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             : 'center'
         };
         layers.push(
-          new LabelTextLayer({
+          new TextSubLayer({
             ...this.getSubLayerProps({id: `text${idSuffix}`}),
             ...textProps,
+            ...imageProps,
             ...(!rows && this.getPointTextConstants()),
             // With a table, any width draws the halos.
             outlineWidth: haloTable ? 1 : (halo?.outlineWidth ?? 0),

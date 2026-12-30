@@ -37,6 +37,8 @@ All notable changes to the Tangram layers packages are documented here.
   with the zoom, and two filters of the application (`DataFilterExtension` and
   `CollisionFilterExtension`). Before, they did not draw where a device has only 16
   vertex attributes.
+- Order the circles of all tiles of a `BasemapLayer` by `circle-sort-key`, as
+  MapLibre does. Before, the key ordered the circles within a tile only.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
 - Turn icons along lines with `icon-rotate` as MapLibre does when they face the
@@ -52,6 +54,15 @@ All notable changes to the Tangram layers packages are documented here.
   as MapLibre GL JS does. Before, `text-size` and `icon-size` changed in steps
   of 0.25 zoom levels. Icons now collide at their size at the next integer
   zoom, as text does.
+- Take the other layout properties of the symbols of `BasemapLayer` at the
+  integer zoom, as the style specification says and MapLibre does. Before, zoom
+  expressions in `text-offset`, `text-letter-spacing`, `text-field` and others
+  changed in steps of 0.25 zoom. The labels are laid out again less frequently
+  while the map zooms. In a view below zoom 0, they use zoom 0.
+- Draw the color, the opacity and the halo of the text and icons of
+  `BasemapLayer` at the zoom of each frame, as MapLibre GL JS does, when they
+  depend on the zoom only. Before, they changed in steps of 0.25 zoom levels.
+  Text and icons with an opacity below 0.1 are not drawn, as in MapLibre GL JS.
 - Draw the heatmap points of a `BasemapLayer` that are on the west or north edge
   of a tile without a buffer. Before, on a globe and in a projected view, some of
   these points were not there.
@@ -76,6 +87,9 @@ All notable changes to the Tangram layers packages are documented here.
   `glyphs`. Before, a `text-font` that depends on the data used the font of the
   first label for all labels of the layer. Sections of a `format` expression
   can also have a `text-font`.
+- Draw the images of a `format` expression in `text-field` of `BasemapLayer`,
+  for example the shield of a road in its name, as in MapLibre. Before, the
+  label had its text only.
 - Draw the characters of a glyph range that does not load with the fonts of the
   browser, as MapLibre does. Most glyph servers have no files for emoji and
   other characters above U+FFFF, for example. Before, these characters were not
@@ -116,6 +130,12 @@ All notable changes to the Tangram layers packages are documented here.
   a `TerrainExtension` and shadows, also with all three together. Before, many
   lines used more vertex outputs than WebGPU permits, and the frame was empty.
   The values of deck.gl's path shader and of all extensions now share them.
+- Read `line-round-limit` in `BasemapLayer`, on WebGL and WebGPU. A round join
+  with a miter shorter than the limit is a miter, as in MapLibre. The default
+  limit is 1.05, so round joins at shallow turns are miters now.
+- Draw dashed lines and lines with a pattern of `BasemapLayer` on WebGPU with a
+  mask, a terrain, shadows and a `DataFilterExtension` together. Before, such a
+  line used 13 uniform buffers, and WebGPU guarantees 12.
 - Draw a line of `BasemapLayer` with a `line-pattern` and an offset or a gap with
   an extension of the application that adds one vertex attribute, such as
   `DataFilterExtension({filterSize: 1})`. Before, the line used more vertex
@@ -162,6 +182,17 @@ All notable changes to the Tangram layers packages are documented here.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.
+- Draw the fills, lines and patterns on a `terrain` of a `BasemapLayer` with
+  their sizes in pixels, as MapLibre GL JS does. Before, a line had about half
+  of its width at most zooms, and was up to 8 times too wide far above the
+  `maxzoom` of the `raster-dem` source, with blurred edges. A pick now finds
+  lines and fills on a `terrain` also from zoom 11.5. While the map zooms, each
+  frame draws the textures of a few tiles of the `terrain`, not of all tiles. A
+  still view no longer draws them in each frame. Before, a `GlobeView` did this,
+  and a `MapView` with dashed lines or patterns.
+- Turn the light of a `hillshade`, and the offset of a `fill-translate` or
+  `line-translate` with the anchor `viewport`, with the view on a `terrain` of a
+  `BasemapLayer`, as MapLibre GL JS does.
 - Draw the labels along lines of a `BasemapLayer` at the same places as MapLibre
   GL JS when the view zooms in past the last zoom of a vector source.
 - Draw the text and the icons of a `BasemapLayer` at the size of MapLibre GL JS
@@ -202,6 +233,9 @@ All notable changes to the Tangram layers packages are documented here.
   host drew no vector tiles there.
 - Draw an SDF image of a `fill-pattern` in the `fill-color` of `BasemapLayer`, as
   in MapLibre. Before, the fill showed the colors of the image.
+- Read `["feature-state"]` from the `featureState` prop of `BasemapLayer` in the
+  colors, opacities and halos of `symbol` layers too, as MapLibre does. Before,
+  each state was empty there.
 - Draw the outline of a `BasemapLayer` fill with its `fill-pattern` when the style
   has no `fill-outline-color`, as MapLibre does. Before, such a fill had no outline.
 - Start the images of a `fill-pattern` of `BasemapLayer` at the north edge of the
@@ -235,6 +269,10 @@ All notable changes to the Tangram layers packages are documented here.
   and the buildings were less transparent than the style says.
 - Fix fully transparent fills on a globe. `BasemapLayer` drew them as opaque
   black areas, for example the water of the Carto Positron style.
+- Fix labels of `BasemapLayer` that were drawn more than one time on a globe and in
+  a projected view. Each tile drew the labels of the points in its buffer too. Near
+  the edges of tiles, texts and translucent icons that can overlap were darker, and
+  a label with `text-variable-anchor` was there two times.
 - Draw the outline of a `BasemapLayer` fill on the same pixels as MapLibre GL JS.
   Before, some pixels of an outline were one pixel away, for example the green dots
   at the edges of parks at low zooms.
@@ -290,11 +328,23 @@ All notable changes to the Tangram layers packages are documented here.
   filters and layout use zoom 0.
 - Draw the `video` sources of a style in `BasemapLayer`, as MapLibre GL JS draws
   them.
+- Draw the icons of a `BasemapLayer` as sharp as MapLibre GL JS does. In a layer
+  with an `icon-size` of 1 and no `icon-rotate`, an icon that faces the viewer has
+  the same pixels as its image, if the images have the pixel ratio of the screen,
+  and while the map does not zoom or turn and has no pitch. Before, each icon was a
+  mix of these pixels, and a thin line was soft. Other icons do not show the next
+  image of the sprite at their edges, and translucent edges are not darker. Faint
+  pixels of an image are drawn too. An icon with an `icon-opacity` below 0.1 is not
+  drawn.
 - Keep the characters of the absolute `url` of an `image` source. Before, `%25`
   became `%`, which can be the URL of another file.
 - Draw the background of `BasemapLayer` when a projected view changes to a map or
   a globe. Before, deck.gl reported an error, and the background was missing. A
   `background-pattern` could keep the scale of the view before the change.
+- Draw a `BasemapLayer` map flat again when its style loses its `terrain`, or
+  when its view becomes a projected view. Before, the background disappeared, and
+  the labels, circles and buildings stayed at the height of the last terrain. On
+  a globe, the fills and lines also disappeared.
 - Draw the fills, lines, circles and rasters after a `fill-extrusion` layer over
   its buildings in `BasemapLayer`, as MapLibre GL JS does. Before, the buildings
   hid them, as they still do on a `terrain`. To keep a layer behind the

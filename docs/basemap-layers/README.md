@@ -222,10 +222,10 @@ paint that depends only on the zoom is evaluated at the exact zoom of each frame
 GPU in a small table or in uniforms, and paint that also depends on the feature is evaluated at
 the two steps around the zoom into vertex attributes and interpolated on the GPU. Zooming within
 a step writes no attributes and makes no sublayers. The size of text and icons follows the zoom
-continuously too: the shaders scale the symbols. Other paint and the other layout of `symbol`
-layers use the zoom rounded down to the step. Filters and the layout of `fill`, `line` and
-`circle` layers use the integer zoom, as the style spec specifies, and layer visibility uses the
-exact zoom.
+continuously too: the shaders scale the symbols. Their color, opacity and halo do the same when
+they depend only on the zoom: the shaders take these values from uniforms. Other paint uses the
+zoom rounded down to the step. Filters and all other layout use the integer zoom, as the style
+spec specifies, and layer visibility uses the exact zoom.
 
 ### Label fonts
 
@@ -289,8 +289,9 @@ style URL, and the array form (`[{id, url}]`) is supported: images from a sprite
 Symbol layers with `icon-image` draw a deck.gl `IconLayer` per sprite under their labels.
 `icon-image` accepts expressions and legacy `{token}` names; `icon-size`, `icon-opacity`,
 `icon-anchor` and `icon-offset` are applied, and SDF images take `icon-color`. An image that no
-sprite contains is skipped with one warning per name, and a sprite that fails to load is skipped
-with a warning.
+sprite contains is skipped with one warning per name, for at most 100 names, and a sprite that
+fails to load is skipped with a warning. An `image` in a `format` expression of `text-field` comes
+from the same sprites and draws in the text of the label.
 
 `text-offset` (in ems of `text-size`) and `text-anchor` position labels relative to their point.
 
@@ -347,6 +348,5 @@ Approximations:
 - Dash patterns have up to 32 dashes and share an atlas of 4,096 distinct patterns per loaded
   module. Longer patterns draw one dash and one gap per period with the same total dash and gap
   lengths. New patterns beyond the atlas limit draw as the pattern that is the most like them.
-- The renderer uses deck.gl's round joins at every angle for `line-join: round`.
 
 [maplibre-style-spec-js]: https://github.com/maplibre/maplibre-style-spec

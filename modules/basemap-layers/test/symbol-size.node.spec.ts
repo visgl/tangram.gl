@@ -42,6 +42,13 @@ describe('the size of a symbol at the zoom of the view, as MapLibre GL JS draws 
     expect(getDrawnSize(BY_ZOOM, 3.5, 4)).toBeCloseTo(10);
   });
 
+  test('the size of all symbols of a layer', () => {
+    expect(new SymbolSize(null, 16, 4).getLayerSize(4.7)).toBe(16);
+    expect(createSize(BY_ZOOM, 4).getLayerSize(4.5)).toBe(15);
+    expect(createSize(SHRINKING, 4).getLayerSize(4.5)).toBe(10);
+    expect(createSize(BY_BOTH, 4).getLayerSize(4.5)).toBeNull();
+  });
+
   test('a size that also depends on the feature is interpolated between two zoom stops', () => {
     for (const zoom of [4, 4.1, 4.24, 4.9]) {
       expect(getDrawnSize(BY_BOTH, zoom)).toBeCloseTo(10 * (zoom - 3));

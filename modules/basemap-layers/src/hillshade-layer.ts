@@ -78,6 +78,7 @@ import {ProjectedBitmapLayer} from './projected-bitmap-layer';
 import {demAdapter} from './projected-tileset';
 import {getSourceTileTemplates} from './source-tiles';
 import {isProjectedViewport} from './projected-viewport';
+import {getDrawBearing} from './terrain-cover';
 import {getTerrainFilterContext} from './terrain-culling';
 import {getBasemapResourceFetch} from './basemap-request';
 import type {BasemapLoadOptions, BasemapSource} from './style-resolver';
@@ -729,7 +730,7 @@ class HillshadeBitmapLayer extends ProjectedBitmapLayer<HillshadeBitmapLayerProp
 
   draw(options: any) {
     const {hillshadeParameters, hillshadeLatRange} = this.props;
-    const bearing = (this.context.viewport as {bearing?: number}).bearing ?? 0;
+    const bearing = hillshadeParameters.viewportAnchored ? getDrawBearing(this, options) : 0;
     for (const model of this.getModels()) {
       model.shaderInputs.setProps({
         hillshade: getHillshadeUniforms(hillshadeParameters, bearing, hillshadeLatRange)
@@ -946,8 +947,9 @@ export class HillshadeTileLayer extends DemTileLayer<HillshadeTileLayerProps> {
   static layerName = 'HillshadeTileLayer';
   static defaultProps = {
     ...DemTileLayer.defaultProps,
-    hillshadeParameters: {type: 'object', value: null, compare: false},
-    hillshadeSubLayerProps: {type: 'object', value: null, compare: false}
+    // A style zoom step gives new objects. With the same values, the tiles stay as they are.
+    hillshadeParameters: {type: 'object', value: null, compare: -1},
+    hillshadeSubLayerProps: {type: 'object', value: null, compare: -1}
   };
 
   renderSubLayers(props: any): Layer | null | LayersList {

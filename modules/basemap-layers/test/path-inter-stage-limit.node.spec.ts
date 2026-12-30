@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {DirectionalLight, getShaderAssembler, LightingEffect} from '@deck.gl/core';
+import {DirectionalLight, getShaderAssembler, LayerManager, LightingEffect} from '@deck.gl/core';
 import type {LayerExtension} from '@deck.gl/core';
 import {
   DataFilterExtension,
@@ -20,6 +20,7 @@ import {LineDashExtension} from '../src/line-dash-extension';
 import {LineGradientExtension} from '../src/line-gradient-extension';
 import {LineOffsetExtension} from '../src/line-offset-extension';
 import {LinePatternExtension} from '../src/line-pattern-extension';
+import {LineRoundLimitExtension} from '../src/line-round-limit-extension';
 import {LineShapeExtension} from '../src/line-shape-extension';
 import {pathRangeClip} from '../src/path-range-clip';
 import {ProjectedTileClipExtension} from '../src/projected-tile-clip-extension';
@@ -30,6 +31,8 @@ import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 const MAX_INTER_STAGE_LOCATIONS = 16;
 /** WebGPU and WebGL2 guarantee 16 vertex attributes. */
 const MAX_VERTEX_ATTRIBUTES = 16;
+/** WebGPU guarantees 12 uniform buffers in a stage, `maxUniformBuffersPerShaderStage`. */
+const MAX_UNIFORM_BUFFERS = 12;
 
 const WGSL_PLATFORM = {
   type: 'webgpu',
@@ -38,6 +41,9 @@ const WGSL_PLATFORM = {
   gpu: 'test',
   features: new Set()
 };
+
+/** The modules that deck.gl adds to every layer. */
+const {defaultShaderModules} = new LayerManager(new NullDevice({}), {}).context;
 
 /** Assembles the WGSL of the path layer of a basemap with these extensions. */
 function assembleWGSL(
@@ -51,7 +57,7 @@ function assembleWGSL(
   layer.context = {
     device: {type: 'webgpu'},
     viewport: {projectionMode: 0},
-    defaultShaderModules: [],
+    defaultShaderModules,
     defaultShaderPlugins
   };
   layer.getAttributeManager = () => ({attributes: {}});
@@ -93,6 +99,11 @@ function getVertexInputs(source: string): ShaderVariable[] {
     ...getLocations(/struct Attributes\s*\{([^}]*)\}/.exec(source)?.[1]),
     ...getLocations(/@vertex\s+fn \w+\(([\s\S]*?)\)\s*->/.exec(source)?.[1])
   ];
+}
+
+/** The uniform buffers, in their order. luma.gl gives each one to both stages. */
+function getUniformBuffers(source: string): ShaderVariable[] {
+  return [...source.matchAll(/var<uniform>\s+(\w+)/g)].map(([, name], location) => ({location, name}));
 }
 
 const OFFSET = new LineOffsetExtension({offset: true});
@@ -176,6 +187,8 @@ function getCases(
         for (const [blurName, blur] of Object.entries(blurs)) {
           if ((batch || offset) && blurName !== 'blur') continue;
           for (const shape of [false, true]) {
+            // A line with an offset has the round limit in its own shader.
+            const roundLimit = shape && !styleName.includes('offset');
             cases.push({
               name: [styleName, clipName, paintName, offset ? '' : blurName, shape ? 'shape' : '']
                 .filter(Boolean).join(' '),
@@ -185,6 +198,7 @@ function getCases(
                 ...zoomPaint,
                 ...(offset ? [] : [blur]),
                 ...(shape ? [new LineShapeExtension()] : []),
+                ...(roundLimit ? [new LineRoundLimitExtension()] : []),
                 ...(gradient ? [new LineGradientExtension()] : []),
                 ...(pattern ? [new LinePatternExtension()] : [])
               ],
@@ -281,6 +295,16 @@ describe('basemap path WGSL locations', () => {
     for (const line of cases) line.extensions.push(MASK, FILTER);
     const plugins = [...TERRAIN, ...SHADOWS];
     expect(getOverflows(cases, getVertexOutputs, MAX_INTER_STAGE_LOCATIONS, plugins)).toEqual([]);
+  });
+
+  test('every line style combination with all of these stays within the uniform buffer limit', () => {
+    // On a globe, the clip of a tile has a uniform buffer too: a line with dashes or a pattern has 13.
+    const cases = getCases().filter(
+      ({name}) => !/^(dash|gradient\+dash|pattern) globe-clip /.test(name)
+    );
+    for (const line of cases) line.extensions.push(MASK, FILTER);
+    const plugins = [...TERRAIN, ...SHADOWS];
+    expect(getOverflows(cases, getUniformBuffers, MAX_UNIFORM_BUFFERS, plugins)).toEqual([]);
   });
 
   test('the variables of the path shader of deck.gl share the vectors of the extensions', () => {

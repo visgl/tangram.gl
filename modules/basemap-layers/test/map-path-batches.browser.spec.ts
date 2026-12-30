@@ -71,6 +71,61 @@ test('a shared path returns the original feature in each of four tiles', async (
   }
 }, 60_000);
 
+test('a shared path draws a round join below line-round-limit as a miter', async () => {
+  /** Draws a right angle near the corner of the south-east tile. Returns the drawn pixels. */
+  async function countInk(layout: Record<string, unknown>): Promise<number> {
+    const parent = document.createElement('div');
+    document.body.append(parent);
+    let deck: Deck<MapView> | undefined;
+    const wait = createStableFrameWait({
+      getDeck: () => deck ?? null, width: 256, minLayers: 2, background: '#ffffff'
+    });
+    const layer = new BasemapLayer({
+      id: 'basemap',
+      mode: 'map',
+      fetch: async () => [{
+        type: 'Feature',
+        properties: {layerName: 'road'},
+        geometry: {type: 'LineString', coordinates: [[0.03, 0.03], [0.12, 0.12], [0.21, 0.03]]}
+      }],
+      style: {
+        version: 8,
+        sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+        layers: [{
+          id: 'street', type: 'line', source: 'tiles', 'source-layer': 'road', layout,
+          paint: {'line-color': '#000000', 'line-width': ['interpolate', ['linear'], ['zoom'], 3, 20, 5, 28]}
+        }]
+      }
+    });
+    try {
+      deck = new Deck({
+        parent, width: 256, height: 256, useDevicePixels: false,
+        deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+        views: new MapView({id: 'map', repeat: false}),
+        initialViewState: {longitude: 0, latitude: 0, zoom: 4},
+        layers: [layer], ...wait.deckProps, onError: error => wait.fail(error)
+      });
+      const image = await wait.waitForStableFrame({frames: 4, timeout: 30_000});
+      expect(countBatches(layer)).toBe(1);
+      let ink = 0;
+      for (let i = 0; i < image.data.length; i += 4) {
+        ink += Number(image.data[i] + image.data[i + 1] + image.data[i + 2] < 600);
+      }
+      return ink;
+    } finally {
+      wait.cancel();
+      deck?.finalize();
+      parent.remove();
+    }
+  }
+  const miter = await countInk({'line-join': 'miter'});
+  const round = await countInk({'line-join': 'round'});
+  const limited = await countInk({'line-join': 'round', 'line-round-limit': 1.5});
+  // The line is 24 pixels wide: the miter has 12 * 12 * (1 - pi / 4) = 31 pixels more.
+  expect(miter - round).toBeGreaterThanOrEqual(22);
+  expect(Math.abs(limited - miter)).toBeLessThanOrEqual(3);
+}, 120_000);
+
 /** Lines across each tile and its edges, a water polygon with an implicit outline and a building. */
 async function panFeatures(url: string) {
   return [

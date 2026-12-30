@@ -305,7 +305,8 @@ describe('TerrainTileLayer meshes', () => {
       expect(props.extensions).toBe(plain.extensions);
       expect(props.extensions.map((extension: any) => extension.constructor.extensionName)).toEqual([
         'TerrainFogExtension',
-        'TerrainGlobeExtension'
+        'TerrainGlobeExtension',
+        'TerrainSurfaceExtension'
       ]);
     }
   });
@@ -621,7 +622,7 @@ describe('BasemapLayer terrain', () => {
     surface.setState = (state: object) => Object.assign(surface.state, state);
     const update = () => surface.updateState({changeFlags: {}});
     const hasFlatSurface = () => surface.renderLayers().flat().some(
-      (layer: {id: string} | undefined) => layer?.id.startsWith('test:terrain-flat-')
+      (layer: any) => layer?.id.startsWith('test:terrain-view-') && layer.props.mesh.header.boundingBox[1][2] === 0
     );
     try {
       update();
@@ -685,6 +686,8 @@ describe('BasemapLayer terrain', () => {
     );
     // The atmosphere is in front of the globe.
     expect(layers.at(-1) === skyLayers.at(-1)).toBe(mode === 'globe');
+    // With a TerrainExtension, deck.gl would drape them on the surface.
+    expect(skyLayers.flatMap(layer => layer.props.extensions)).toEqual([]);
   });
 
   test('the surface has the fog of the sky with atmosphere: true', () => {
@@ -826,18 +829,24 @@ describe('the flat tiles around the DEM tiles', () => {
     return manager.getLayers().filter(layer => layer instanceof SimpleMeshLayer && isDrawn(layer));
   }
 
-  /** The indexes of the DEM tiles and of the flat tiles among `layers`. */
-  function getTileNames(layers: Layer[]): {dem: string[]; flat: string[]} {
-    const names = {dem: [] as string[], flat: [] as string[]};
+  /** The indexes of the DEM tiles, of the flat tiles and of the parts of DEM tiles among `layers`. */
+  type TileNames = {dem: string[]; flat: string[]; parts?: string[]};
+
+  function getTileNames(layers: Layer[]): TileNames {
+    const names = {dem: [] as string[], flat: [] as string[], parts: [] as string[]};
     for (const layer of layers) {
-      const {x, y, z} = (layer.props as any).tile.index;
-      names[layer.id.startsWith('terrain-flat-') ? 'flat' : 'dem'].push(`${z}/${x}/${y}`);
+      const {tile, mesh} = layer.props as any;
+      const {x, y, z} = tile.index;
+      const isRaised = mesh.header.boundingBox[1][2] !== 0;
+      const type = !layer.id.startsWith('terrain-view-') ? 'dem' : isRaised ? 'parts' : 'flat';
+      names[type].push(`${z}/${x}/${y}`);
     }
-    return {dem: names.dem.sort(), flat: names.flat.sort()};
+    const {dem, flat, parts} = names;
+    return {dem: dem.sort(), flat: flat.sort(), ...(parts.length && {parts: parts.sort()})};
   }
 
   /** The tiles that a view draws after the DEM tiles load. */
-  async function getDrawnTiles(viewport: Viewport, props = {}): Promise<{dem: string[]; flat: string[]}> {
+  async function getDrawnTiles(viewport: Viewport, props = {}): Promise<TileNames> {
     updateTerrain(viewport, props);
     for (let index = 0; index < 10; index++) {
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -871,12 +880,13 @@ describe('the flat tiles around the DEM tiles', () => {
     }
   });
 
-  test('stop at the maxzoom of the source, as the DEM tiles', async () => {
+  test('have the zoom of the view above the maxzoom of the source', async () => {
     tileset = new Tileset2D({getTileData: async () => null, maxZoom: 1} as any);
-    expect(await getDrawnTiles(getView(2), {maxZoom: 1})).toEqual({
+    expect(await getDrawnTiles(getView(1), {maxZoom: 1})).toEqual({
       dem: [],
       flat: ['1/0/0', '1/0/1', '1/1/0', '1/1/1']
     });
+    expect(await getDrawnTiles(getView(2), {maxZoom: 1})).toEqual({dem: [], flat: FOUR_TILES});
   });
 
   test('are flat meshes with a skirt, and draw as the meshes of the DEM tiles', async () => {
@@ -1049,6 +1059,269 @@ describe('the flat tiles around the DEM tiles', () => {
     });
     viewports = [getView(2, {longitude: 0.1})];
     updateTerrain(viewports[0]);
-    expect(manager.getLayers().filter(({id}) => id.includes('flat')).map(({id}) => id)).toEqual([]);
+    expect(manager.getLayers().filter(({id}) => id.includes('-view-')).map(({id}) => id)).toEqual([]);
+  });
+
+  describe('above the maxzoom of the source', () => {
+    const DEM_TILES = ['1/0/0', '1/0/1', '1/1/0', '1/1/1'];
+    const PARTS = ['3/3/3', '3/3/4', '3/4/3', '3/4/4'];
+    const props = {maxZoom: 1};
+
+    /** The elevation of a mesh at a point. Its triangles are planes in Web Mercator. */
+    function getElevation(mesh: any, longitude: number, latitude: number): number {
+      const positions = mesh.attributes.POSITION.value;
+      const toPlane = (point: number[]) => new WebMercatorViewport({zoom: 0}).projectFlat(point);
+      const [x, y] = toPlane([longitude, latitude]);
+      for (let i = 0; i < mesh.indices.value.length; i += 3) {
+        const [a, b, c] = [0, 1, 2].map(corner => {
+          const offset = mesh.indices.value[i + corner] * 3;
+          return [...toPlane([positions[offset], positions[offset + 1]]), positions[offset + 2]];
+        });
+        const area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+        const shareB = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (y - a[1])) / area;
+        const shareC = ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / area;
+        // The triangles of a skirt have no area here.
+        if (Math.abs(area) > 1e-9 && shareB > -1e-6 && shareC > -1e-6 && shareB + shareC < 1 + 1e-6) {
+          return a[2] + shareB * (b[2] - a[2]) + shareC * (c[2] - a[2]);
+        }
+      }
+      return NaN;
+    }
+
+    beforeEach(() => {
+      getTileData = () => demOf(4, (x, y) => 100 + 700 * Math.abs(Math.sin(x * 5 + y * 3)));
+      tileset = new Tileset2D({getTileData: async ({index}: any) => getTileData(index), maxZoom: 1} as any);
+    });
+
+    test('a view divides the DEM tiles into tiles of its own zoom', async () => {
+      expect(await getDrawnTiles(getView(1.4), props)).toEqual({dem: DEM_TILES, flat: []});
+      expect(await getDrawnTiles(getView(3), props)).toEqual({dem: [], flat: [], parts: PARTS});
+      // At exactly this zoom, the textures of smaller parts have half of the pixels: see `VIEW_TILE_SIZE`.
+      expect(await getDrawnTiles(getView(3.5), props)).toEqual({dem: [], flat: [], parts: PARTS});
+      const {parts} = await getDrawnTiles(getView(3.51), props);
+      expect(parts).toEqual(['4/7/7', '4/7/8', '4/8/7', '4/8/8']);
+    });
+
+    // Such a tile appears a zoom level earlier, where deck.gl gives it a texture for half of the size.
+    test('a DEM tile of 256 pixels gets another texture where it is larger than that', async () => {
+      const options = {...props, tileSize: 256};
+      tileset = new Tileset2D({getTileData: async ({index}: any) => getTileData(index), ...options} as any);
+      expect(await getDrawnTiles(getView(0.4), options)).toEqual({dem: DEM_TILES, flat: []});
+      const meshes = getDrawnLayers(getView(0.4)).map(layer => (layer.props as any).mesh);
+      expect(await getDrawnTiles(getView(0.6), options)).toEqual({dem: [], flat: [], parts: DEM_TILES});
+      const parts = getDrawnLayers(getView(0.6)).map(layer => (layer.props as any).mesh);
+      expect(parts.map(mesh => meshes.indexOf(mesh)).sort()).toEqual([0, 1, 2, 3]);
+      expect(await getDrawnTiles(getView(3), options)).toEqual({dem: [], flat: [], parts: PARTS});
+    });
+
+    test('the parts have the surface of their DEM tile, and its skirt', async () => {
+      await getDrawnTiles(getView(1), props);
+      const demMeshes = new Map(getDrawnLayers(getView(1)).map(layer => {
+        const {tile, mesh} = layer.props as any;
+        return [`${tile.index.x}/${tile.index.y}`, mesh];
+      }));
+      for (const zoom of [2, 3, 5]) {
+        await getDrawnTiles(getView(zoom), props);
+        const layers = getDrawnLayers(getView(zoom));
+        expect(layers).toHaveLength(4);
+        for (const layer of layers) {
+          const {tile, mesh} = layer.props as any;
+          const demMesh = demMeshes.get(`${tile.index.x >> (zoom - 1)}/${tile.index.y >> (zoom - 1)}`);
+          expect(mesh.header.boundingBox[0][2]).toBe(demMesh.header.boundingBox[0][2]);
+          const {west, south, east, north} = tile.bbox;
+          for (const [u, v] of [[0, 0], [1, 1], [0.1, 0.8], [0.35, 0.3], [0.5, 0.5], [0.9, 0.2]]) {
+            const point = [west + u * (east - west), south + v * (north - south)] as const;
+            const elevation = getElevation(demMesh, ...point);
+            expect(elevation).toBeGreaterThan(100);
+            expect(getElevation(mesh, ...point), `${zoom}: ${u}, ${v}`).toBeCloseTo(elevation, 1);
+          }
+        }
+      }
+    });
+
+    // deck.gl keeps the texture of the draped layers with the id of the layer.
+    test('a part has the id of the flat tile that it replaces', async () => {
+      const view = getView(3);
+      updateTerrain(view, props);
+      const layers = getDrawnLayers(view);
+      expect(getTileNames(layers)).toEqual({dem: [], flat: PARTS});
+      await getDrawnTiles(view, props);
+      const parts = getDrawnLayers(view);
+      expect(getTileNames(parts)).toEqual({dem: [], flat: [], parts: PARTS});
+      expect(parts.map(({id}) => id)).toEqual(layers.map(({id}) => id));
+    });
+
+    test('the parts stay while the view moves, and keep their meshes with other props', async () => {
+      const view = getView(3);
+      await getDrawnTiles(view, props);
+      const layers = getDrawnLayers(view);
+      const moved = getView(3, {longitude: 2});
+      manager.activateViewport(moved);
+      for (const layer of manager.getLayers()) layer.activateViewport(moved);
+      manager.updateLayers();
+      const next = getDrawnLayers(moved);
+      expect(next).toHaveLength(4);
+      expect(next.filter(layer => !layers.includes(layer)).map(({id}) => id)).toEqual([]);
+      updateTerrain(view, {...props, sky: {'fog-ground-blend': 0.2}});
+      const meshes = layers.map(layer => (layer.props as any).mesh);
+      expect(getDrawnLayers(view).map(layer => meshes.indexOf((layer.props as any).mesh))).toEqual([0, 1, 2, 3]);
+    });
+
+    // A DEM tile stays while the view moves over thousands of its parts.
+    test('the parts that a view left do not keep their meshes', async () => {
+      const [view, farView] = [getView(5, {longitude: 20}), getView(5, {longitude: 90})];
+      const getMeshes = async (viewport: Viewport) => {
+        await getDrawnTiles(viewport, props);
+        return getDrawnLayers(viewport).map(layer => (layer.props as any).mesh);
+      };
+      const meshes = await getMeshes(view);
+      expect((await getMeshes(getView(5, {longitude: 20.1}))).map(mesh => meshes.indexOf(mesh))).toEqual([0, 1, 2, 3]);
+      await getMeshes(farView);
+      expect((await getMeshes(view)).map(mesh => meshes.indexOf(mesh))).toEqual([-1, -1, -1, -1]);
+    });
+
+    describe('a view that zooms to the next level', () => {
+      const size = {width: 1024, height: 1024, longitude: 8, latitude: -4};
+
+      /** Moves the view, and gives the layers that each frame draws until the updates end. */
+      async function getFrames(viewport: Viewport): Promise<Layer[][]> {
+        manager.activateViewport(viewport);
+        for (const layer of manager.getLayers()) layer.activateViewport(viewport);
+        const frames: Layer[][] = [];
+        while (manager.needsUpdate()) {
+          manager.updateLayers();
+          frames.push(getDrawnLayers(viewport));
+          await Promise.resolve();
+        }
+        return frames;
+      }
+
+      /** The tiles that have the tiles `names`, one level lower. */
+      const getParents = (names: string[]) =>
+        [...new Set(names.map(name => {
+          const [z, x, y] = name.split('/').map(Number);
+          return `${z - 1}/${x >> 1}/${y >> 1}`;
+        }))].sort();
+
+      test('replaces some parts in each frame, from its center outward', async () => {
+        await getDrawnTiles(getView(3.5, size), props);
+        const shownLayers = getDrawnLayers(getView(3.5, size));
+        const frames = await getFrames(getView(3.51, size));
+        const names = frames.map(layers => getTileNames(layers).parts!);
+        const smaller = names.map(parts => parts.filter(name => name.startsWith('4/')));
+        expect(smaller.map(getParents)).toEqual([
+          ['3/4/4'],
+          ['3/4/3', '3/4/4'],
+          ['3/3/4', '3/4/3', '3/4/4'],
+          PARTS
+        ]);
+        frames.forEach((layers, frame) => {
+          // The surface has no hole, and no part two times.
+          expect(smaller[frame]).toHaveLength(4 * (frame + 1));
+          const larger = names[frame].filter(name => !name.startsWith('4/'));
+          expect([...larger, ...getParents(smaller[frame])].sort()).toEqual(PARTS);
+          // A part that waits keeps its layer, and with it its texture.
+          expect(layers.filter(layer => shownLayers.includes(layer))).toHaveLength(3 - frame);
+        });
+      });
+
+      // With tiles of 256 pixels, a part first has the size of its DEM tile, and a larger texture.
+      test.each([
+        [512, 1.5, 1.51],
+        [256, 0.4, 0.51]
+      ])('replaces some whole DEM tiles of %i pixels in each frame', async (tileSize, from, to) => {
+        const options = {...props, tileSize};
+        tileset = new Tileset2D({getTileData: async ({index}: any) => getTileData(index), ...options} as any);
+        expect(await getDrawnTiles(getView(from), options)).toEqual({dem: DEM_TILES, flat: []});
+        const shownLayers = getDrawnLayers(getView(from));
+        const frames = await getFrames(getView(to, {longitude: 8, latitude: -4}));
+        expect(frames).toHaveLength(4);
+        frames.forEach((layers, frame) => {
+          const {dem, flat, parts} = getTileNames(layers);
+          expect(flat).toEqual([]);
+          expect(parts).toHaveLength(frame + 1);
+          expect([...dem, ...(tileSize === 256 ? parts! : getParents(parts!))].sort()).toEqual(DEM_TILES);
+          expect(layers.filter(layer => shownLayers.includes(layer))).toHaveLength(3 - frame);
+        });
+      });
+
+      test('replaces some flat tiles in each frame', async () => {
+        getTileData = () => null;
+        await getDrawnTiles(getView(3.5, size), props);
+        const frames = await getFrames(getView(3.51, size));
+        expect(frames.map(layers => getTileNames(layers).flat.length)).toEqual([7, 10, 13, 16]);
+      });
+
+      test.each([
+        ['jumps by two levels', 3, 5, {}],
+        ['zooms out', 4, 3, {}],
+        ['also moves away from its tiles', 3.4, 3.6, {longitude: 140}]
+      ])('draws its new tiles at once when it %s', async (_name, from, to, move) => {
+        await getDrawnTiles(getView(from, size), props);
+        const frames = await getFrames(getView(to, {...size, ...move}));
+        const levels = getDrawnLayers(getView(to, {...size, ...move})).map(({props: {tile}}: any) => tile.index.z);
+        expect(new Set(levels)).toEqual(new Set([Math.round(to)]));
+        expect(frames[0]).toHaveLength(levels.length);
+      });
+    });
+
+    test('each of two views has its own parts', async () => {
+      const main = getView(1);
+      const other = getView(3, {id: 'other'});
+      manager.finalize();
+      const deck = {getViewports: () => [main, other], _addDefaultEffect: () => {}};
+      manager = new LayerManager(new NullDevice({}), {viewport: main, deck} as any);
+      expect(await getDrawnTiles(main, props)).toEqual({dem: DEM_TILES, flat: []});
+      expect(getTileNames(getDrawnLayers(other))).toEqual({dem: [], flat: [], parts: PARTS});
+    });
+
+    test('a globe draws all parts that its view selects', async () => {
+      const view = new GlobeViewport({width: 1024, height: 768, longitude: 0, latitude: 0, zoom: 2});
+      const {parts} = await getDrawnTiles(view, props);
+      // The corners of the view are at latitudes of 32 degrees, the edge of the globe is above 68 degrees.
+      expect(parts).toEqual([
+        '2/1/0', '2/1/1', '2/1/2', '2/1/3', '2/2/0', '2/2/1', '2/2/2', '2/2/3'
+      ]);
+    });
+
+    test('a view draws a part where only its skirt shows, beside flat ground', async () => {
+      getTileData = (index: TileIndex) => (index.y < 2 ** (index.z - 1) ? demOf(4, () => 2500) : null);
+      const options = {maxZoom: 11};
+      tileset = new Tileset2D({getTileData: async ({index}: any) => getTileData(index), ...options} as any);
+      const size = {width: 512, height: 512};
+      const view = getView(13, {...size, longitude: 0.01, latitude: -0.01, pitch: 55});
+      const {flat, parts} = await getDrawnTiles(view, options);
+      expect(flat).toContain('13/4096/4096');
+      const [, edge] = view.project([0.01, 0, 0]);
+      const [, top] = view.project([0.01, 0, 2500]);
+      expect(edge).toBeGreaterThan(0);
+      expect(top).toBeLessThan(0);
+      expect(parts).toContain('13/4096/4095');
+    });
+
+    test('a pitched view draws the parts of high ground in front of its flat ground', async () => {
+      getTileData = () => demOf(4, () => 6000);
+      // The ground at sea level starts at the bottom of the view just north of the edge of a tile.
+      const view = getView(11, {pitch: 60, latitude: 46.165, width: 512, height: 512});
+      updateTerrain(view, props);
+      const {flat} = getTileNames(getDrawnLayers(view));
+      const {parts} = await getDrawnTiles(view, props);
+      const isInView = ({x, y, z}: TileIndex) =>
+        Array.from({length: 81}, (_, index) => [(index % 9) / 8, Math.floor(index / 9) / 8]).some(([u, v]) => {
+          const size = 512 / 2 ** z;
+          const [longitude, latitude] = view.unprojectFlat([(x + u) * size, 512 - (y + v) * size]);
+          const [left, top] = view.project([longitude, latitude, 6000]);
+          return left > 0 && left < 512 && top > 0 && top < 512;
+        });
+      const [centerX, centerY] = [1024, 727];
+      const expected: string[] = [];
+      for (let x = centerX - 6; x <= centerX + 6; x++) {
+        for (let y = centerY - 6; y <= centerY + 6; y++) {
+          if (isInView({x, y, z: 11})) expected.push(`11/${x}/${y}`);
+        }
+      }
+      expect(expected.filter(name => !flat.includes(name)).length).toBeGreaterThan(0);
+      expect(expected.filter(name => !parts!.includes(name))).toEqual([]);
+    });
   });
 });

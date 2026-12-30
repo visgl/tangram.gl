@@ -6,11 +6,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, MapView, OrthographicView} from '@deck.gl/core';
+import {Deck, _GlobeView as GlobeView, MapView, OrthographicView} from '@deck.gl/core';
+import {PathStyleExtension} from '@deck.gl/extensions';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {afterEach, describe, expect, test, vi} from 'vitest';
-import {getBasemapLayers} from '../src/index';
+import {BasemapLayer, getBasemapLayers} from '../src/index';
 import {createStableFrameWait} from './stable-frame';
 
 declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
@@ -38,7 +39,12 @@ afterEach(() => {
 });
 
 /** The deck.gl sublayers that one line style layer draws for one tile of features. */
-function styleSublayers(styleLayer: Record<string, unknown>, features: unknown[], zoom = 15) {
+function styleSublayers(
+  styleLayer: Record<string, unknown>,
+  features: unknown[],
+  zoom = 15,
+  tileProps: Record<string, unknown> = {}
+) {
   const layers = getBasemapLayers({
     idPrefix: 'test',
     mode: 'map',
@@ -64,7 +70,8 @@ function styleSublayers(styleLayer: Record<string, unknown>, features: unknown[]
     wrapLongitude: false,
     id: 'test-tiles-tile',
     data: features,
-    tile: {index: {x: 0, y: 0, z: zoom}}
+    tile: {index: {x: 0, y: 0, z: zoom}},
+    ...tileProps
   });
 }
 
@@ -76,11 +83,23 @@ function feature(type: string, coordinates: unknown, properties: Record<string, 
   };
 }
 
-/** Renders layers on a white canvas and returns the first frame drawn after they load. */
-function render(layers: unknown[], view: unknown, viewState: Record<string, unknown>) {
+/**
+ * Renders layers on a white canvas and returns the first frame drawn after they load, and after at
+ * least `minLayers` layers and sublayers are there.
+ */
+function render(
+  layers: unknown[],
+  view: unknown,
+  viewState: Record<string, unknown>,
+  minLayers = 1
+) {
   parent = document.createElement('div');
   document.body.append(parent);
-  const frame = stableFrames.waitForStableFrame({frames: 1, timeout: 30_000});
+  const frame = stableFrames.waitForStableFrame({
+    frames: 1,
+    timeout: 30_000,
+    isReady: current => (current as any).layerManager.getLayers().length >= minLayers
+  });
   deck = new Deck({
     parent,
     width: SIZE,
@@ -276,6 +295,99 @@ describe('line-join in the browser', () => {
     expect(reach).toBeGreaterThanOrEqual(4);
     expect(reach).toBeLessThanOrEqual(5);
   });
+
+  test('a round join above line-round-limit stays round', async () => {
+    // The miter at RIGHT_ANGLE is 1.41 half widths.
+    const reach = jointReach(
+      await renderLine(RIGHT_ANGLE, {'line-join': 'round', 'line-round-limit': 1.4})
+    );
+    expect(reach).toBeGreaterThanOrEqual(4);
+    expect(reach).toBeLessThanOrEqual(5);
+  });
+
+  test('a round join below line-round-limit is a miter with an offset of the application', async () => {
+    const renderJoin = (layout: Record<string, unknown>) => {
+      const paint = {'line-color': '#000000', 'line-width': 20};
+      const line = [feature('LineString', RIGHT_ANGLE)];
+      return renderFlat(
+        styleSublayers({layout, paint}, line, ZOOM, {
+          extensions: [new PathStyleExtension({offset: true})],
+          getOffset: 0.5
+        })
+      );
+    };
+    /** The number of pixels that only one of two frames has. */
+    const countChanges = (a: ImageData, b: ImageData) =>
+      Array.from({length: SIZE * SIZE}, (_, index) => [index % SIZE, Math.floor(index / SIZE)])
+        .filter(([x, y]) => isInked(a, x, y) !== isInked(b, x, y)).length;
+    const frames: ImageData[] = [];
+    for (const layout of [
+      {'line-join': 'miter'},
+      {'line-join': 'round', 'line-round-limit': 1.43},
+      {'line-join': 'round', 'line-round-limit': 1.4}
+    ]) {
+      frames.push(await renderJoin(layout));
+      deck?.finalize();
+      parent?.remove();
+    }
+    const [miter, limited, round] = frames;
+    expect(countChanges(miter, limited)).toBeLessThanOrEqual(1);
+    expect(countChanges(miter, round)).toBeGreaterThan(20);
+  });
+
+  /** The number of drawn pixels. */
+  function countInk(image: ImageData): number {
+    let count = 0;
+    for (let y = 0; y < SIZE; y++) {
+      for (let x = 0; x < SIZE; x++) {
+        count += Number(isInked(image, x, y));
+      }
+    }
+    return count;
+  }
+
+  test('a round join below line-round-limit is a miter on the globe', async () => {
+    // A right angle at the corner of four tiles, with legs of about 37 pixels.
+    const corner = feature('LineString', [
+      [-0.0064, -0.0064],
+      [0, 0],
+      [0.0064, -0.0064]
+    ]);
+    const renderJoin = async (layout: Record<string, unknown>) => {
+      const basemap = new BasemapLayer({
+        id: 'basemap',
+        mode: 'globe',
+        style: {
+          version: 8,
+          sources: {path: {type: 'geojson', data: corner}},
+          layers: [
+            {id: 'background', type: 'background', paint: {'background-color': '#ffffff'}},
+            {
+              id: 'path',
+              type: 'line',
+              source: 'path',
+              layout,
+              paint: {'line-color': '#000000', 'line-width': 30}
+            }
+          ]
+        } as any
+      });
+      const view = new GlobeView({resolution: 10, id: 'globe'});
+      // GlobeView draws a globe up to zoom 12. Each tile draws its part of the join.
+      const viewState = {longitude: 0, latitude: 0, zoom: 12};
+      const ink = countInk(await render([basemap], view, viewState, 3));
+      deck?.finalize();
+      parent?.remove();
+      return ink;
+    };
+    const miter = await renderJoin({'line-join': 'miter'});
+    const round = await renderJoin({'line-join': 'round'});
+    const limited = await renderJoin({'line-join': 'round', 'line-round-limit': 1.5});
+    // The miter has 15 * 15 * (1 - pi / 4) = 48 pixels more than the round join.
+    expect(miter - round).toBeGreaterThanOrEqual(36);
+    expect(Math.abs(limited - miter)).toBeLessThanOrEqual(3);
+    // It draws three globes.
+  }, 120_000);
 
   test('a bevel is cut flat where a round join curves away', async () => {
     // A 30 pixel line: the chord is 15 * sin(45) = 10.6 px above the vertex at both columns,

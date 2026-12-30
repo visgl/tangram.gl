@@ -136,22 +136,24 @@ describe('text-letter-spacing', () => {
     expect(layer.getAnchorKey(false)).not.toBe(anchors);
   });
 
-  test('re-places line labels at a new zoom step when it depends on zoom', () => {
-    const layout = {
-      'text-field': 'A',
-      'symbol-placement': 'line',
-      'text-letter-spacing': ['interpolate', ['linear'], ['zoom'], 14, 0, 15, 1]
+  test('re-places line labels at a new integer zoom when it depends on zoom', () => {
+    // The keys of the anchors of one layer at three zooms, in a tile that keeps its scale.
+    const getKeys = (spacing: unknown) => {
+      const layer = labelLayer({
+        'text-field': 'A',
+        'symbol-placement': 'line',
+        'text-letter-spacing': spacing
+      });
+      return [14, 14.5, 15].map(zoom => {
+        (layer as any).props = {...layer.props, zoom, tileZoom: 14, tileMaxZoom: 16};
+        return layer.getAnchorKey(false);
+      });
     };
-    const layer = labelLayer(layout, 14);
-    const anchors = layer.getAnchorKey(false);
-    // The same layer, updated across a fractional zoom step: the spacing it draws changes.
-    (layer as any).props = {...layer.props, zoom: 14.5};
-    expect(layer.getAnchorKey(false)).not.toBe(anchors);
-    // A constant spacing keeps the placements across the same step.
-    const constant = labelLayer({...layout, 'text-letter-spacing': 0.2}, 14);
-    const constantAnchors = constant.getAnchorKey(false);
-    (constant as any).props = {...constant.props, zoom: 14.5};
-    expect(constant.getAnchorKey(false)).toBe(constantAnchors);
+    const [first, between, next] = getKeys(['interpolate', ['linear'], ['zoom'], 14, 0, 15, 1]);
+    expect(between).toBe(first);
+    expect(next).not.toBe(first);
+    // A constant spacing keeps the placements.
+    expect(new Set(getKeys(0.2)).size).toBe(1);
   });
 
   test('lengthens labels along lines by the spacing between characters', () => {

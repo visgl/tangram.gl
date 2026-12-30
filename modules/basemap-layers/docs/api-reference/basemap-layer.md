@@ -154,10 +154,10 @@ new BasemapLayer({
 
 Pass a new object to change a state: the prop is compared by identity, as deck.gl compares `data`.
 Only the style layers whose paint reads a changed state update, and only their paint attributes:
-the tiles are not loaded again, and their polygons and lines are not tessellated again. The states
-are read in the paint of `fill`, `line`, `circle`, `fill-extrusion` and `heatmap` layers. In `symbol`
-layers they are empty. A `fill-extrusion-height` or `fill-extrusion-base` that reads a state rebuilds the
-extrusions of the style layer when the state changes.
+the tiles are not loaded again, their polygons and lines are not tessellated again, and their text is
+not laid out again. The states are read in the paint of `fill`, `line`, `circle`, `symbol`,
+`fill-extrusion` and `heatmap` layers. A `fill-extrusion-height` or `fill-extrusion-base` that reads a
+state rebuilds the extrusions of the style layer when the state changes.
 
 ### `globalState`
 
@@ -429,6 +429,7 @@ Limits:
 - Of the extensions in this prop, a `heatmap` layer gets only the `_TerrainExtension`.
 - In deck.gl 10.0.0-alpha.1, `MaskExtension` draws its mask in Web Mercator. It does not mask a basemap in a `_CustomProjectionView`.
 - WebGL 2 and WebGPU guarantee 16 vertex attributes for each layer. `DataFilterExtension` needs one for its values (two with `fp64`) and one for its categories. A line has one to three free attributes. But two kinds of lines have none: most lines without a `line-dasharray` whose width, color or opacity depends on both the zoom and the feature, and lines with a `line-gradient`, a `line-dasharray`, and a `line-offset`, a `line-gap-width` or a per-feature `line-blur`. A line without enough free attributes does not draw, and the layer logs a warning. Give the extension to the other style layers only, with [`getStyleLayerProps`](#getstylelayerprops).
+- WebGPU guarantees 12 uniform buffers for each layer. In a `GlobeView`, a line with a `line-dasharray` or a `line-pattern`, but without a `line-offset` or a `line-gap-width`, needs 13 with a mask, a `terrain`, the shadows of a light and a `DataFilterExtension` together. Such a line does not draw on a device with 12.
 
 ### `labels`
 
@@ -599,7 +600,7 @@ example to save power.
 
 ## Draping on terrain (experimental)
 
-A style with a root [`terrain`](https://maplibre.org/maplibre-style-spec/terrain/) draws on a 3D surface, as in MapLibre GL JS. The surface is made from the tiles of the `raster-dem` source that `terrain.source` names, with the elevations multiplied by `terrain.exaggeration`. `BasemapLayer` adds deck.gl's `_TerrainExtension` to its sublayers: fills, lines, rasters, hillshades and color reliefs are drawn into a texture of the surface, and labels, icons, circles, heatmaps and extrusions move to the height of the surface. The ground hides a circle when it is in front of the center of the circle, and does not hide labels and icons. No prop is necessary. To draw the style flat, remove its `terrain`.
+A style with a root [`terrain`](https://maplibre.org/maplibre-style-spec/terrain/) draws on a 3D surface, as in MapLibre GL JS. The surface is made from the tiles of the `raster-dem` source that `terrain.source` names, with the elevations multiplied by `terrain.exaggeration`. `BasemapLayer` adds deck.gl's `_TerrainExtension` to its sublayers: fills, lines, rasters, hillshades and color reliefs are drawn into textures of the surface, and labels, icons, circles, heatmaps and extrusions move to the height of the surface. The ground hides a circle when it is in front of the center of the circle, and does not hide labels and icons. The textures have the size and the bearing of the view, as in MapLibre: a line has its `line-width` in pixels of the screen. They are drawn again at each style zoom step, and 200 ms after the map stops. Each frame then draws some of them, from the center of the view outward. No prop is necessary. To draw the style flat, remove its `terrain`.
 
 ```ts
 const style = {
@@ -614,7 +615,7 @@ const style = {
 new Deck({views: new MapView(), layers: [new BasemapLayer({id: 'basemap', style})]});
 ```
 
-The terrain draws in `MapView` and `GlobeView`, on WebGL and WebGPU. A projected view draws the basemap flat. The layers of `insertLayers` do not get the extension: add it to them to put them on the terrain. The view state does not follow the terrain: its center is at the height that `position` gives, not on the surface as in MapLibre. Where no DEM tile covers the view (while the tiles load, below the source's `minzoom` and outside its `bounds`), the basemap draws flat at sea level, as in MapLibre. A picked `info.coordinate` is the point on the terrain surface, with the elevation in meters as its third value. A draped feature is picked at the pixel where it shows, also on a pitched view: deck.gl culls a tile for a pick by its box at elevation 0, and `BasemapLayer` uses the elevations of the terrain tiles instead. See [Style specification support](../developer-guide/style-specification-support.md#root-properties).
+The terrain draws in `MapView` and `GlobeView`, on WebGL and WebGPU. A projected view draws the basemap flat. The layers of `insertLayers` do not get the extension: add it to them to put them on the terrain. In a `GlobeView`, a layer that the extension drapes on the surface, such as a polygon or a path, makes deck.gl 10.0.0 draw frames all the time, also while nothing changes. The layers of the style do not do this. The view state does not follow the terrain: its center is at the height that `position` gives, not on the surface as in MapLibre. Where no DEM tile covers the view (while the tiles load, below the source's `minzoom` and outside its `bounds`), the basemap draws flat at sea level, as in MapLibre. A picked `info.coordinate` is the point on the terrain surface, with the elevation in meters as its third value. A draped feature is picked at the pixel where it shows, also on a pitched view: deck.gl culls a tile for a pick by its box at elevation 0, and `BasemapLayer` uses the elevations of the terrain tiles instead. See [Style specification support](../developer-guide/style-specification-support.md#root-properties).
 
 To use a terrain that the style does not give, deck.gl's `_TerrainExtension` can drape the sublayers on a `TerrainLayer`. The [Draped on terrain example](/examples/basemap-layers/draped-terrain) adds the extension to the layers in a subclass, and draws data layers in the same depth buffer as the basemap and the terrain.
 ### `sourceData`
@@ -889,7 +890,7 @@ Returns the zoom at which a Web Mercator map has the scale of a projected viewpo
 
 Generates the deck.gl sublayers for an already-resolved style definition. Use this when you want the sublayers without creating a `BasemapLayer` instance.
 
-The `zoom` option defaults to 0 and controls style evaluation. Supported WebGL fill, line and circle paint follows the viewport zoom within the same 0.25 zoom step as the supplied zoom. Outside that step, the paint uses the supplied zoom. Text and icons have their size at the viewport zoom while it is in the same integer zoom level as the supplied zoom.
+The `zoom` option defaults to 0 and controls style evaluation. Supported WebGL fill, line and circle paint follows the viewport zoom within the same 0.25 zoom step as the supplied zoom. Outside that step, the paint uses the supplied zoom. The color, the opacity and the halo of text and icons are those at the viewport zoom when they depend on the zoom only. Text and icons have their size at the viewport zoom while it is in the same integer zoom level as the supplied zoom.
 
 The `poleColor` option sets the north-pole cap color in globe mode and takes the same values as the [`poleColor` prop](#polecolor).
 

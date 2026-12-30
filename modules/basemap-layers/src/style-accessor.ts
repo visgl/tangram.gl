@@ -16,15 +16,15 @@ type StyleLayerLike = {
 };
 
 /**
- * Zoom step at which style values are evaluated. The layout of symbols, stepped paint and the
- * endpoints of composite paint attributes step every `STYLE_ZOOM_STEP` zoom levels. Text and icons
- * have their size at every zoom (see `SymbolSize`).
+ * Zoom step at which style values are evaluated. Stepped paint and the endpoints of composite paint
+ * attributes step every `STYLE_ZOOM_STEP` zoom levels. Layout changes at integer zooms (see
+ * `getLayoutZoom`). The size of text and icons (see `SymbolSize`), and their paint that depends on the
+ * zoom only (see `SymbolPaint`), change at every zoom.
  */
 export const STYLE_ZOOM_STEP = 0.25;
 
 /**
- * Zoom at which stepped paint and the layout of symbols are evaluated: the zoom rounded down to a
- * `STYLE_ZOOM_STEP`.
+ * Zoom at which stepped paint is evaluated: the zoom rounded down to a `STYLE_ZOOM_STEP`.
  *
  * On WebGL, supported composite paint blends attributes evaluated at the enclosing style zoom
  * steps on the GPU. Stepping keeps every tile on the same evaluation zoom, so neighbouring
@@ -42,8 +42,8 @@ export function getZoomPaintZoom(viewportZoom: number, generationZoom?: number):
 }
 
 /**
- * Zoom at which the layout of fills, lines and circles is evaluated: the integer zoom, as the style
- * spec specifies. MapLibre GL JS takes the zoom of the tile, which is never below 0.
+ * Zoom at which layout is evaluated: the integer zoom, as the style spec specifies. MapLibre GL JS
+ * takes the zoom of the tile, which is never below 0.
  */
 export function getLayoutZoom(zoom: number): number {
   return Math.max(0, Math.floor(zoom));
