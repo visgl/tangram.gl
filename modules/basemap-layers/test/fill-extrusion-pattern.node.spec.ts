@@ -279,23 +279,60 @@ describe('getWallDistances', () => {
     positions[index * 3],
     positions[index * 3 + 1]
   ];
+  // A closed rectangle with sides of 0.5 and 0.25, then a second ring: a line and back, with a length of 0.125.
+  const RINGS = [
+    [0.25, 0.25, 0], [0.75, 0.25, 0], [0.75, 0.5, 0], [0.25, 0.5, 0], [0.25, 0.25, 0],
+    [0.5, 0.25, 5], [0.625, 0.25, 5], [0.5, 0.25, 5]
+  ].flat();
+  const RINGS_VALID = [1, 1, 1, 1, 0, 1, 1, 0];
 
-  test('measures each wall from the start of its ring', () => {
-    // A 3 by 4 rectangle, closed, then a second ring.
-    const positions = [0, 0, 0, 3, 0, 0, 3, 4, 0, 0, 4, 0, 0, 0, 0, 10, 10, 5, 11, 10, 5, 10, 10, 5];
-    const vertexValid = [1, 1, 1, 1, 0, 1, 1, 0];
-    expect([...getWallDistances(positions, vertexValid, flat)]).toEqual([
-      0, 3, 3, 7, 7, 10, 10, 14, 14, 14, 0, 1, 1, 2, 2, 2
+  test('measures the walls of a ring one after the other, each one from its end, as MapLibre does', () => {
+    const expected = [0.5, 0, 0.75, 0.5, 1.25, 0.75, 1.5, 1.25, 0, 0, 0.125, 0, 0.25, 0.125, 0, 0];
+    expect([...getWallDistances(RINGS, RINGS_VALID, [0, 8], flat, flat)]).toEqual(expected);
+    // The same rings as two polygons.
+    expect([...getWallDistances(RINGS, RINGS_VALID, [0, 5, 8], flat, flat)]).toEqual(expected);
+  });
+
+  test('measures the walls of a tile on a map from the last to the first', () => {
+    // In the coordinates of a tile, y goes to the south, and the rings turn against those of MapLibre.
+    const distances = getWallDistances(RINGS, RINGS_VALID, [0, 8], flat, null);
+    expect([...distances]).toEqual([
+      1, 1.5, 0.75, 1, 0.25, 0.75, 0, 0.25, 0, 0, 0.125, 0.25, 0, 0.125, 0, 0
     ]);
+  });
+
+  test('gives no length to a wall where a tile was cut, as MapLibre does', () => {
+    const positions = [
+      [0.5, 0.25, 0], [1.25, 0.25, 0], [1.25, 0.5, 0], [0.5, 0.5, 0], [0.5, 0.25, 0]
+    ].flat();
+    // On a map, from its place outside the tile.
+    const onMap = getWallDistances(positions, [1, 1, 1, 1, 0], [0, 5], flat, null);
+    expect([...onMap]).toEqual([1, 1.75, 1, 1, 0.25, 1, 0, 0.25, 0, 0]);
+    // A wall that is not drawn does not start the ring again.
+    const notDrawn = getWallDistances(positions, [1, 0, 1, 1, 0], [0, 5], flat, flat);
+    expect([...notDrawn]).toEqual([0.75, 0, 0.75, 0.75, 1.5, 0.75, 1.75, 1.5, 0, 0]);
   });
 
   test('measures a wall across the antimeridian the short way round', () => {
     // On a globe, positions are measured in Web Mercator from their longitude, which jumps from
     // 180 to -180: x from 512 to 0 common units.
     const positions = [511.5, 0, 0, 0.5, 0, 0, 0.5, 1, 0, 511.5, 1, 0, 511.5, 0, 0];
-    expect([...getWallDistances(positions, [1, 1, 1, 1, 0], flat)]).toEqual([
-      0, 1, 1, 2, 2, 3, 3, 4, 4, 4
+    expect([...getWallDistances(positions, [1, 1, 1, 1, 0], [0, 5], flat, flat)]).toEqual([
+      1, 0, 2, 1, 3, 2, 4, 3, 0, 0
     ]);
+    // The equal parts of a wall stay together there.
+    const parts = [511.5, 0, 0, 0, 0, 0, 0.5, 0, 0, 0.5, 2, 0, 511.5, 0, 0];
+    const distances = getWallDistances(parts, [1, 1, 1, 1, 0], [0, 5], flat, flat);
+    expect([...distances].slice(0, 6)).toEqual([1, 0.5, 0.5, 0, 3, 1]);
+  });
+
+  test('measures the equal parts of a wall together, on a globe and in a projected view', () => {
+    // One wall in three parts, then a wall that goes straight on but has another length, then a corner.
+    const positions = [
+      [0, 0, 0], [2, 0, 0], [4, 0, 0], [6, 0, 0], [7, 0, 0], [7, 4, 0], [0, 0, 0]
+    ].flat();
+    const distances = getWallDistances(positions, [1, 1, 1, 1, 1, 1, 0], [0, 7], flat, flat);
+    expect([...distances].slice(0, 10)).toEqual([6, 4, 4, 2, 2, 0, 7, 6, 11, 7]);
   });
 
   test('reads only the vertices in use of a pooled buffer', () => {
@@ -308,11 +345,13 @@ describe('getWallDistances', () => {
       }
       return flat(values, index);
     };
-    expect([...getWallDistances(positions, vertexValid, project, 3)]).toEqual([0, 3, 3, 6, 6, 6]);
+    expect([...getWallDistances(positions, vertexValid, [0, 3], project, null)]).toEqual([
+      3, 6, 0, 3, 0, 0
+    ]);
   });
 
   test('handles no positions', () => {
-    expect(getWallDistances([], [], flat)).toEqual(new Float32Array(0));
+    expect(getWallDistances([], [], [0], flat, null)).toEqual(new Float32Array(0));
   });
 });
 

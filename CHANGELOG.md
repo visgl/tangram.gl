@@ -13,6 +13,10 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw `fill-extrusion-pattern` values from the data on the buildings of
   `BasemapLayer` with a `fill-extrusion-base` above 0. Before, such a layer
   stopped with an error.
+- Draw the image of a `fill-extrusion-pattern` of `BasemapLayer` along the walls
+  of a building in the same order and direction as MapLibre GL JS. Before, it
+  started at another place on each wall. On a globe and in a projected view, it
+  was also mirrored.
 - Draw the pixels at the center of a blurred round cap or join with the correct
   color. Before, they were too dark on some GPUs.
 - While tiles load, draw each pixel of the fills and lines of `BasemapLayer` from

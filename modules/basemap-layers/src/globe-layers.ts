@@ -182,7 +182,7 @@ import {
   type FillExtrusionLight,
   FillExtrusionLightingExtension
 } from './fill-extrusion-lighting-extension';
-import {FillExtrusionPatternExtension} from './fill-extrusion-pattern-extension';
+import {FillExtrusionPatternExtension, isMirroringMatrix} from './fill-extrusion-pattern-extension';
 import {
   MAX_ZOOM_PAINT_PARTS,
   packNextLinePaint,
@@ -636,11 +636,6 @@ const MIRRORED_CLOSEST_SURFACE_PARAMETERS = {
   ...CLOSEST_SURFACE_PARAMETERS,
   frontFace: 'cw'
 } as any;
-
-/** Whether a column-major model matrix mirrors the ground plane: its x-y part has a negative determinant. */
-function isMirroringMatrix(matrix: ArrayLike<number> | null | undefined): boolean {
-  return Boolean(matrix) && matrix![0] * matrix![5] - matrix![1] * matrix![4] < 0;
-}
 
 /** The latest evaluated paint per style layer, reused across tiles within one zoom step. */
 const paintCache = new WeakMap<

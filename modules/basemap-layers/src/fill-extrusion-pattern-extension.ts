@@ -15,46 +15,139 @@ import {type FlatPositionProjector, getFlatPositionProjector, wrapWorld} from '.
  */
 export const FILL_EXTRUSION_PATTERN_HEIGHT_SCALE = 1 / 65536;
 
+/** Whether a column-major model matrix mirrors the ground plane: its x-y part has a negative determinant. */
+export function isMirroringMatrix(matrix: ArrayLike<number> | null | undefined): boolean {
+  return Boolean(matrix) && matrix![0] * matrix![5] - matrix![1] * matrix![4] < 0;
+}
+
 /**
- * The distance along its ring at the start and at the end of the wall from each vertex to the
- * next, in the units of `project`, two values per vertex. A ring starts at 0, as in MapLibre GL
- * JS, after each vertex whose `vertexValid` is 0 (the end of a ring, or an edge that draws no
- * wall), which has no wall: its start and end are equal. `count` is the number of vertices in use:
- * deck.gl reuses typed arrays, which can hold older values past them.
+ * The distance of the pattern at the start and at the end of the wall from each vertex to the next, in
+ * the units of `project`, two values per vertex. `vertexStarts` has the first vertex of each polygon, and
+ * then the number of vertices in use: deck.gl reuses typed arrays, which can hold older values past them.
+ *
+ * MapLibre GL JS measures the walls of a ring one after the other, clockwise from above for an outer ring.
+ * So the next wall is to the left for a viewer in front of a wall. But it measures each wall from left to
+ * right, or the pattern would be mirrored. The rings of deck.gl are clockwise in the coordinates of the
+ * layer. On a globe and in a projected view, that is the same direction. On a map, the positions are in the
+ * coordinates of a tile, from 0 to 1 with y to the south: there, the rings turn the other way.
+ *
+ * `toMercator` projects a vertex to Web Mercator, on a globe and in a projected view. There, a wall can have
+ * more vertices than in its tile. On a map, it is `null`.
+ *
+ * As in MapLibre GL JS, a wall that is not drawn (`vertexValid` is 0) has no length. On a map, neither has a
+ * wall along the line where the polygons of a tile were cut.
  */
 export function getWallDistances(
   positions: ArrayLike<number>,
   vertexValid: ArrayLike<number>,
+  vertexStarts: ArrayLike<number>,
   project: FlatPositionProjector,
-  count = Math.floor(positions.length / 3)
+  toMercator: FlatPositionProjector | null
 ): Float32Array {
-  const result = new Float32Array(count * 2);
-  let distance = 0;
-  let current = count > 0 ? project(positions, 0) : null;
-  for (let index = 0; index < count; index++) {
-    result[index * 2] = distance;
-    const next = index + 1 < count ? project(positions, index + 1) : null;
-    if (vertexValid[index] && current && next) {
-      distance += Math.hypot(wrapWorld(next[0] - current[0]), next[1] - current[1]);
-    } else {
-      distance = 0;
+  const count = vertexStarts[vertexStarts.length - 1];
+  const lengths = new Float64Array(count);
+  let current = count > 0 ? project(positions, 0) : [];
+  for (let index = 0; index + 1 < count; index++) {
+    const next = project(positions, index + 1);
+    if (vertexValid[index] && (toMercator || !isCutWall(positions, index))) {
+      lengths[index] = Math.hypot(wrapWorld(next[0] - current[0]), next[1] - current[1]);
     }
-    result[index * 2 + 1] = vertexValid[index] ? distance : result[index * 2];
     current = next;
+  }
+
+  const mercator = toMercator && Array.from({length: count}, (_, index) => toMercator(positions, index));
+  const result = new Float32Array(count * 2);
+  /** Measures the walls of the ring from the vertex `start` to the vertex `end`. */
+  const measureRing = (start: number, end: number): void => {
+    let distance = 0;
+    if (!mercator) {
+      // The ring goes from left to right.
+      for (let index = end - 1; index >= start; index--) {
+        result[index * 2] = distance;
+        distance += lengths[index];
+        result[index * 2 + 1] = distance;
+      }
+      return;
+    }
+    let first = start;
+    for (let last = start; last < end; last++) {
+      if (last + 1 < end && isInMiddle(mercator[last + 1], mercator[last], mercator[last + 2])) {
+        continue;
+      }
+      // The wall has the parts from `first` to `last`, from right to left.
+      for (let index = last; index >= first; index--) {
+        result[index * 2 + 1] = distance;
+        distance += lengths[index];
+        result[index * 2] = distance;
+      }
+      first = last + 1;
+    }
+  };
+
+  for (let polygon = 0; polygon + 1 < vertexStarts.length; polygon++) {
+    const polygonEnd = vertexStarts[polygon + 1];
+    let start = vertexStarts[polygon];
+    for (let index = start + 1; index < polygonEnd; index++) {
+      const isRingEnd = !vertexValid[index] && isSamePosition(positions, start, index);
+      if (isRingEnd || index + 1 === polygonEnd) {
+        measureRing(start, index);
+        start = index + 1;
+        index = start;
+      }
+    }
   }
   return result;
 }
 
+/**
+ * Whether a tile was cut along the wall from a vertex to the next one: the wall is on a line outside the
+ * tile. The positions are in the coordinates of the tile.
+ */
+function isCutWall(positions: ArrayLike<number>, index: number): boolean {
+  const x = positions[index * 3];
+  const y = positions[index * 3 + 1];
+  return (
+    (x === positions[index * 3 + 3] && (x < 0 || x > 1)) ||
+    (y === positions[index * 3 + 4] && (y < 0 || y > 1))
+  );
+}
+
+/**
+ * Whether a vertex is in the middle between the one before it and the one after it, in Web Mercator. Then the
+ * walls at both sides are parts of one wall: `getTileFeaturesInLngLat` divides a long wall into equal parts.
+ */
+function isInMiddle(vertex: number[], before: number[], after: number[]): boolean {
+  const [x0, x1] = [before, after].map(other => wrapWorld(other[0] - vertex[0]));
+  const [y0, y1] = [before, after].map(other => other[1] - vertex[1]);
+  return Math.hypot(x0 + x1, y0 + y1) <= 1e-6 * Math.hypot(x1 - x0, y1 - y0);
+}
+
+/** Whether two vertices of a flat array of 3D positions are at the same place. */
+function isSamePosition(positions: ArrayLike<number>, a: number, b: number): boolean {
+  return [0, 1, 2].every(axis => positions[a * 3 + axis] === positions[b * 3 + axis]);
+}
+
+/** The distances of the pattern along the walls of a layer, for an attribute (see `getWallDistances`). */
+export function getLayerWallDistances(layer: Layer): Float32Array {
+  const {polygonTesselator} = layer.state as any;
+  // The attribute of the layer (its name on WebGPU and on WebGL), which is updated before those of its
+  // extensions. The tesselator does not know the walls that a layer hides.
+  const {vertexValid, instanceVertexValid} = layer.getAttributeManager()!.getAttributes();
+  return getWallDistances(
+    polygonTesselator.get('positions'),
+    (vertexValid ?? instanceVertexValid).value!,
+    polygonTesselator.vertexStarts,
+    getFlatPositionProjector(layer),
+    isMirroringMatrix(layer.props.modelMatrix as ArrayLike<number> | null)
+      ? null
+      : getFlatPositionProjector(layer, true)
+  );
+}
+
 /** The attribute updater of `fillExtrusionPatternDistances`, called on the layer. */
 function calculateWallDistances(this: Layer, attribute: any): void {
-  const {polygonTesselator} = this.state as any;
-  attribute.startIndices = polygonTesselator.vertexStarts;
-  attribute.value = getWallDistances(
-    polygonTesselator.get('positions'),
-    polygonTesselator.get('vertexValid'),
-    getFlatPositionProjector(this),
-    polygonTesselator.instanceCount
-  );
+  attribute.startIndices = (this.state as any).polygonTesselator.vertexStarts;
+  attribute.value = getLayerWallDistances(this);
 }
 
 /**

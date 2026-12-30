@@ -305,6 +305,12 @@ describe('getFillPolygonData of projected triangles', () => {
 });
 
 const SOURCES = {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}};
+/** A sprite with the image `bricks`. */
+const SPRITE = {
+  id: 'default',
+  image: {width: 16, height: 16, data: new Uint8Array(16 * 16 * 4)} as any,
+  mapping: {bricks: {x: 0, y: 0, width: 16, height: 16, mask: false, pixelRatio: 1}}
+};
 
 /**
  * Initializes a style layer's tile sublayer for tile-local `features` in a projected view, as
@@ -331,6 +337,7 @@ function initializeProjectedFill(
     mode: 'map',
     projected: true,
     zoom: view.tile.z,
+    spriteAtlases: [SPRITE],
     styleDefinition: {
       version: 8,
       sources: SOURCES,
@@ -367,7 +374,8 @@ function initializeProjectedFill(
           vertexValid: Array.from(tesselator.get('vertexValid')).slice(0, tesselator.instanceCount),
           vertexStarts: Array.from(tesselator.vertexStarts),
           elevations: Array.from(attributes.elevations.value ?? []).slice(0, tesselator.instanceCount)
-        }
+        },
+        wallDistances: attributes.fillExtrusionPatternDistances?.value
       });
     }
   };
@@ -502,6 +510,36 @@ describe('a fill sublayer in a projected view', () => {
       expect(mainThread.walls.vertexValid.filter((valid: number) => valid === 0)).toHaveLength(24);
       expect(extrusion.walls).toEqual(mainThread.walls);
     });
+  }
+
+  for (const view of [...VIEWS, FOOT_VIEW]) {
+    test.each(['the worker', 'the main thread'])(
+      `continues the image of a wall at the vertices added to it, from %s in ${view.title}`,
+      async source => {
+        // Each side of the square is a wall in 8 parts.
+        const geometry = {type: 'Polygon', coordinates: [square(200, 300, 500)]};
+        const features = [{type: 'Feature', id: 0, geometry, properties: {layerName: 'wood'}}];
+        if (source === 'the worker') {
+          await triangulate(features, view);
+        }
+        const paint = {...EXTRUSION.paint, 'fill-extrusion-pattern': 'bricks'};
+        const {props, walls, wallDistances} = initializeProjectedFill(features, {...EXTRUSION, paint}, view);
+        expect(Boolean(props.data.attributes)).toBe(source === 'the worker');
+        expect(walls.vertexStarts).toEqual([0, 33]);
+        // The ring goes to the left, and each wall is measured from its left end.
+        const [rightEnds, leftEnds] = [0, 1].map(end =>
+          Array.from({length: 32}, (_, index) => wallDistances[index * 2 + end] as number)
+        );
+        const expected = leftEnds.map((_, index) =>
+          index % 8 < 7 ? rightEnds[index + 1] : (rightEnds[index - 15] ?? 0)
+        );
+        const [length] = rightEnds;
+        expect(length).toBeGreaterThan(0);
+        leftEnds.forEach((distance, index) => {
+          expect(distance / length, `part ${index}`).toBeCloseTo(expected[index] / length, 5);
+        });
+      }
+    );
   }
 
   test('extrudes the rows on the main thread when the view changes its projection', async () => {
