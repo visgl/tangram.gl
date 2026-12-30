@@ -183,6 +183,37 @@ const clipCoordinatesPlugin: ShaderPlugin = {
   ]
 };
 
+const RANGE_CLIP_VERTEX = `
+  fillOutline_clipPosition =
+    ${CLIP_COORDINATES} * fillOutline_positionPerspective + fillOutline_positionOffset.xyxy;
+  fillOutline_clipPerspective = fillOutline_positionPerspective;
+`;
+
+/**
+ * The same for `pathRangeClip` on WebGPU. There, the coordinates of the outlines of several tiles are
+ * two places: the one in the tile and the one on the map. A hidden path has a place outside every tile.
+ */
+const rangeClipCoordinatesPlugin: ShaderPlugin = {
+  name: 'fillOutlineRangeClip',
+  module: {
+    name: 'fillOutlineRangeClip',
+    source: `var<private> ${CLIP_COORDINATES}: vec4<f32>;\n`
+  },
+  interStageVariables: {
+    fillOutline_clipPosition: {type: 'vec4<f32>'},
+    fillOutline_clipPerspective: {type: 'f32'}
+  },
+  injections: [
+    {stage: 'vertex', target: 'DECKGL_FILTER_PATH_COLOR_VERTEX', wgsl: RANGE_CLIP_VERTEX},
+    {
+      stage: 'fragment',
+      target: '#main-start',
+      order: -200,
+      wgsl: `\n  ${CLIP_COORDINATES} = fillOutline_clipPosition / fillOutline_clipPerspective;\n`
+    }
+  ]
+};
+
 const FIND_RAISED = `  fillOutline_isRaised = terrain.mode == TERRAIN_MODE_USE_HEIGHT_MAP;\n`;
 
 /** Finds the outlines that `TerrainExtension` moves to the height of a terrain (`terrainDrawMode: 'offset'`). */
@@ -202,7 +233,11 @@ function getOutlinePlugins(plugins: ShaderPlugin[], isWGSL: boolean): ShaderPlug
       ...interStageVariables
     } = plugin.interStageVariables ?? {};
     if (clipCoordinates) {
-      return [{...plugin, interStageVariables}, clipCoordinatesPlugin];
+      const hasTwoPlaces = clipCoordinates.type === 'vec4<f32>';
+      return [
+        {...plugin, interStageVariables},
+        hasTwoPlaces ? rangeClipCoordinatesPlugin : clipCoordinatesPlugin
+      ];
     }
     if (maskCoordinates && isWGSL) {
       // Only the GLSL of `MaskExtension` uses them, and WebGPU guarantees 16 locations between the stages.

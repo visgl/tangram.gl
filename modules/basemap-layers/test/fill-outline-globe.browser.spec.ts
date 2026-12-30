@@ -16,10 +16,11 @@
 import {CompositeLayer, Deck, type Layer, MapView, _GlobeView as GlobeView} from '@deck.gl/core';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {webgpuAdapter} from '@luma.gl/core/webgpu';
-import {lngLatToWorld} from '@math.gl/geospatial/web-mercator';
+import {lngLatToWorld, worldToLngLat} from '@math.gl/geospatial/web-mercator';
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import {FillOutlineLayer} from '../src/fill-outline-layer';
+import {pathRangeClip} from '../src/path-range-clip';
 import {PersistentFillLayer} from '../src/persistent-fill-layer';
 import {createStableFrameWait} from './stable-frame';
 
@@ -30,6 +31,8 @@ const SIZE = 256;
 
 let deck: Deck<any> | null = null;
 let parent: HTMLDivElement | null = null;
+/** The errors of the device. WebGPU reports a shader that it does not accept only there. */
+let deviceErrors: string[] = [];
 
 function cleanup() {
   deck?.finalize();
@@ -39,7 +42,12 @@ function cleanup() {
   parent = null;
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  const errors = deviceErrors;
+  deviceErrors = [];
+  expect(errors).toEqual([]);
+});
 
 const stableFrames = createStableFrameWait({
   getDeck: () => deck,
@@ -122,11 +130,15 @@ async function render(
     width: SIZE,
     height: SIZE,
     useDevicePixels: false,
-    deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+    deviceProps: {
+      type: deviceType,
+      adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter],
+      onError: ({message}: Error) => deviceErrors.push(message)
+    } as any,
     onDeviceInitialized: device => expect(device.type).toBe(deviceType),
     views: view as any,
     viewState: {pitch: 0, bearing: 0, ...viewState} as any,
-    layers: [layer] as any,
+    layers: (Array.isArray(layer) ? layer : [layer]) as any,
     ...stableFrames.deckProps,
     onError: error => {
       throw error;
@@ -379,6 +391,92 @@ describe("a fill's outline", () => {
         Math.abs(value - reference.image.data[i]));
     }
     expect(difference).toBeLessThanOrEqual(2);
+  }, 60_000);
+
+  test.each([0, 60])('draws the shared outline of several tiles as one outline per tile at pitch %d', async pitch => {
+    const getDiamond = (x: number, y: number, radius: number) =>
+      [[x, y - radius], [x + radius, y], [x, y + radius], [x - radius, y], [x, y - radius]];
+    // One diamond in the tile, and one around each of its corners, which the edges of the tiles cut.
+    const diamonds = [[0.5, 0.5, 0.2], [0, 0, 0.3], [1, 0, 0.3], [0, 1, 0.3], [1, 1, 0.3]];
+    const getOutlines = (item: Layer): Layer[] => item instanceof CompositeLayer
+      ? item.getSubLayers().flatMap(getOutlines)
+      : item instanceof FillOutlineLayer && item.id.includes('-map-outline-') ? [item] : [];
+    const makeLayer = (id: string) => new BasemapLayer({
+      id: 'basemap',
+      mode: 'map',
+      fetch: async () => diamonds.map(([x, y, radius]) => ({
+        type: 'Feature',
+        properties: {layerName: 'land'},
+        geometry: {type: 'Polygon', coordinates: [getDiamond(x, y, radius)]}
+      })),
+      style: {
+        version: 8,
+        sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+        layers: [{id, type: 'fill', source: 'tiles', 'source-layer': 'land', paint: {'fill-color': '#ff0000'}}]
+      }
+    });
+    const view = new MapView({id: 'map', repeat: false});
+    const start = {longitude: 0, latitude: 0, zoom: 4.6, pitch, bearing: 20};
+    // The view leaves some tiles: the shared outline hides their paths.
+    const end = {...start, longitude: 24, latitude: 10};
+    const getDifference = (a: ImageData, b: ImageData) =>
+      a.data.reduce((most, value, index) => Math.max(most, Math.abs(value - b.data[index])), 0);
+
+    // The basemap shares the outline of `water`, but not that of `lake`.
+    const references = [(await render(makeLayer('lake'), view, start)).image];
+    references.push((await render(makeLayer('lake'), view, end)).image);
+    const layer = makeLayer('water');
+    const {image} = await render(layer, view, start);
+    expect(getOutlines(layer)).toHaveLength(1);
+    expect(getDifference(image, references[0])).toBeLessThanOrEqual(2);
+
+    const moved = stableFrames.waitForStableFrame({frames: 5, afterFrames: 2, timeout: 15_000});
+    deck!.setProps({viewState: end});
+    expect(getDifference(await moved, references[1])).toBeLessThanOrEqual(2);
+  }, 60_000);
+
+  test('cuts each path of a shared outline at its tile and its covers, and hides paths', async () => {
+    // Two tiles of zoom 4, side by side. A tile of zoom 5 covers the east half of the first one.
+    const size = 512 / 2 ** 4;
+    const cover = {west: 0.5 + 1 / 32, north: 0.5, east: 0.5 + 1 / 16, south: 0.5 + 1 / 16};
+    // The latitude in the tile, and the tile: [style part, offset x, offset y, whether it is visible].
+    const paths = [
+      {y: 0.25, tile: [0, 0, 0, 1]},
+      {y: 0.5, tile: [0, size, 0, 1]},
+      {y: 0.75, tile: [0, 0, 0, 0]}
+    ];
+    const layer = new FillOutlineLayer({
+      id: 'outline',
+      data: paths,
+      getPath: ({y}: (typeof paths)[number]) => [[-0.2, y], [1.2, y]] as any,
+      getPathTile: ({tile}: (typeof paths)[number]) => tile,
+      getColor: [255, 0, 0],
+      getWidth: 1,
+      widthUnits: 'pixels',
+      coordinateSystem: 'cartesian',
+      coordinateOrigin: [256, 256, 0],
+      modelMatrix: [size, 0, 0, 0, 0, -size, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      clipBounds: [0, 0, 1, 1],
+      tileCovers: {getCovers: () => [cover]},
+      extensions: [pathRangeClip]
+    } as any);
+    // The frame wait needs two layers.
+    const empty = new FillOutlineLayer({id: 'empty', data: []});
+    // A tile is 96 pixels wide, and the edge between the tiles is at pixel 128.
+    const [longitude, latitude] = worldToLngLat([256 + size, 256 - size / 2]);
+    const {image} = await render([layer, empty], new MapView({id: 'map', repeat: false}), {
+      longitude, latitude, zoom: Math.log2(3)
+    });
+    /** The first and the last red column of the pixel rows near a latitude in the tile. */
+    const getSpan = (y: number) => {
+      const row = Math.round(SIZE / 2 + (y - 0.5) * 96);
+      const columns: number[] = [];
+      for (let index = (row - 2) * SIZE; index < (row + 3) * SIZE; index++) {
+        if (image.data[index * 4] > 60) columns.push(index % SIZE);
+      }
+      return columns.length ? [Math.min(...columns), Math.max(...columns)] : null;
+    };
+    expect(paths.map(({y}) => getSpan(y))).toEqual([[32, 79], [128, 223], null]);
   }, 60_000);
 
   test('draws every edge of a ring on a map', async () => {

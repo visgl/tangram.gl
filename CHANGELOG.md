@@ -187,6 +187,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the characters of labels that the fonts of the browser draw, such as
   Chinese or Japanese ones, at the places of MapLibre. Before, they were 2% of
   the text size too low and too far to the right.
+- Draw the outlines of the fills `water`, `landuse_pitch` and `landuse_school` of
+  a `BasemapLayer` map on WebGPU. Their shader had an error, so WebGPU did not
+  draw them and rejected one frame.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.

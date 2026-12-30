@@ -16,8 +16,10 @@ import {expect, test} from 'vitest';
 import {FillOutlineLayer} from '../src/fill-outline-layer';
 import {FillPatternExtension, FillTranslateExtension} from '../src/fill-style-extensions';
 import {GlobeTileClipExtension} from '../src/globe-tile-clip-extension';
+import {pathRangeClip} from '../src/path-range-clip';
 import {ProjectedTileClipExtension} from '../src/projected-tile-clip-extension';
 import {TileClipExtension} from '../src/tile-clip-extension';
+import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 
 /** WebGPU guarantees 16 inter-stage locations, `maxInterStageShaderVariables`: 0 to 15. */
 const MAX_INTER_STAGE_LOCATIONS = 16;
@@ -34,10 +36,11 @@ const WGSL_PLATFORM = {
 function getVertexOutputs(
   Layer: typeof FillOutlineLayer | typeof SolidPolygonLayer,
   extensions: LayerExtension[],
-  defaultShaderPlugins: unknown[]
+  defaultShaderPlugins: unknown[],
+  props: Record<string, unknown> = {}
 ) {
   const layer: any = Object.create(Layer.prototype);
-  layer.props = {antialiasing: true, clipByInstance: undefined, extensions};
+  layer.props = {antialiasing: true, clipByInstance: undefined, extensions, ...props};
   layer.state = Layer === FillOutlineLayer ? {pathTesselator: {}} : {polygonTesselator: {}};
   layer.context = {
     device: {type: 'webgpu'},
@@ -111,6 +114,31 @@ test.each([
     expect(Math.max(...locations)).toBeLessThan(MAX_INTER_STAGE_LOCATIONS);
   }
 );
+
+test.each([
+  ['colors that change with the zoom', [new ZoomPaintExtension()], {zoomPaint: {}}],
+  ['constant colors', [], {}]
+])('the shared outline of several tiles draws %s within the limit, with a terrain, shadows, a mask and a filter', (_name, paint, props) => {
+  const extensions = [
+    pathRangeClip,
+    ...paint,
+    new MaskExtension(),
+    new DataFilterExtension({filterSize: 1}),
+    new FillTranslateExtension()
+  ];
+  const outputs = getVertexOutputs(FillOutlineLayer, extensions, DEFAULT_PLUGINS, {
+    getPathTile: [0, 0, 0, 1],
+    ...props
+  });
+  const names = outputs.map(output => output.name);
+  expect(names).toEqual(
+    expect.arrayContaining(['fillOutline_clipPosition', 'fillOutline_clipPerspective', 'deckShadowMap_position'])
+  );
+  // The fragment shader gets the coordinates from these two, not from the variable of the clip.
+  expect(names).not.toContain('clip_commonPosition');
+  const locations = outputs.map(output => output.location);
+  expect(Math.max(...locations)).toBeLessThan(MAX_INTER_STAGE_LOCATIONS);
+});
 
 test.each([
   ['the background', []],
