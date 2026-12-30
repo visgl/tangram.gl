@@ -335,7 +335,8 @@ export function layOutStyledText(
   // Text that is not wrapped still ends a line at each line break.
   const breaks =
     (maxWidth === null ? null : getLineBreaks(text, graphemes, maxWidth, measure, budget)) ||
-    graphemes.flatMap((grapheme, index) => (grapheme === '\n' ? [index + 1] : []));
+    // CR and LF are one grapheme.
+    graphemes.flatMap((grapheme, index) => (grapheme.endsWith('\n') ? [index + 1] : []));
   if (breaks[breaks.length - 1] !== graphemes.length) {
     breaks.push(graphemes.length);
   }
