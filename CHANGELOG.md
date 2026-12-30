@@ -28,6 +28,11 @@ All notable changes to the Tangram layers packages are documented here.
   features were too dark in the buffers of the tiles, and below new tiles.
 - Make `TangramLayer` maps with many labels faster while the view moves. The
   label layout reads and places only the labels near the screen.
+- Hide all layers of a `BasemapLayer` when `visible` becomes `false`, and draw all
+  of them when it becomes `true`. Before, some layers kept the `visible` of an
+  earlier render: most of a hidden basemap stayed in the view, and a basemap that
+  started hidden had no labels. After an update, deck.gl now calls the new `onHover`
+  and `onClick` of the basemap and of the layers of `insertLayers`.
 - Publish the types of `@tangram.gl/tangram-layers/experimental/webxr` as
   declarations, and add the types of `@tangram.gl/tangram-renderer/style-schema`.
   Before, TypeScript applications with these imports had type errors.

@@ -444,6 +444,15 @@ Limits:
 - The paint of a line that depends on both the zoom and the features also needs a vertex attribute. Without a free one, all paint of this line changes in steps of 0.25 zoom. In this count, an extension of your own with an `initializeState` method needs two.
 - WebGPU guarantees 12 uniform buffers for each layer. In a `GlobeView`, a line with a `line-dasharray` or a `line-pattern`, but without a `line-offset` or a `line-gap-width`, needs 13 with a mask, a `terrain`, the shadows of a light and a `DataFilterExtension` together. Such a line does not draw on a device with 12.
 
+### `visible`
+
+Type: `boolean`
+
+deck.gl's `visible` prop. With `false`, deck.gl does not draw or pick the basemap and its
+`insertLayers`, and the labels of another basemap can take the places of its labels. The basemap
+keeps its tiles, so it shows again without a new load. Like deck.gl's `TileLayer`, a hidden basemap
+can load new tiles when the view moves. Defaults to `true`.
+
 ### `labels`
 
 Type: `boolean`
