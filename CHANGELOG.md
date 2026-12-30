@@ -50,6 +50,12 @@ All notable changes to the Tangram layers packages are documented here.
   has no `fill-outline-color`, as MapLibre does. Before, such a fill had no outline.
 - Draw the outline of a translucent `BasemapLayer` fill in one color where it
   crosses the edge of a tile on a map. Before, two tiles drew the pixels there.
+- Read `clusterProperties` and `filter` of a `geojson` source of `BasemapLayer`,
+  an object `promoteId`, and the source layer `_geojsonTileLayer`, as in MapLibre.
+  Before, the two properties and the object were ignored: a source with a
+  `filter` can draw fewer features now. A layer with that source layer was empty.
+- Send the points of a large `geojson` source to the worker in smaller parts.
+  Before, the copy of 100,000 points stopped the main thread for about 0.4 s.
 - Draw the outline of a `BasemapLayer` fill over a deck.gl layer on the ground in a
   pitched view. Before, the ground hid a part of the outline.
 - Start `@tangram.gl/tangram-renderer` and `@tangram.gl/tangram-layers` in

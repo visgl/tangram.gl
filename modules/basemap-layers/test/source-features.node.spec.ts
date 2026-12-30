@@ -175,6 +175,15 @@ describe('querySourceFeaturesInTiles', () => {
     // A source layer without a name has no id, as in MapLibre.
     expect('id' in query({road: 'osm'})).toBe(false);
   });
+
+  test('takes the id of a feature of a GeoJSON source from promoteId too', () => {
+    const tiles = [tile(0, 0, 0, [point(null, [0.5, 0.5], {osm: 'n1'}, 4)])];
+    const query = (promoteId: unknown) =>
+      querySourceFeaturesInTiles(tiles, 'shapes', {...GEOJSON, promoteId})[0];
+    expect(query(undefined).id).toBe(4);
+    expect(query('osm').id).toBe('n1');
+    expect(query({_geojsonTileLayer: 'osm'}).id).toBe('n1');
+  });
 });
 
 describe('BasemapLayer.querySourceFeatures', () => {

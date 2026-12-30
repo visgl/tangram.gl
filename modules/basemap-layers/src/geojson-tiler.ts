@@ -61,9 +61,18 @@ export function createTileIndex(
   const clipped = clipToMercatorRange
     ? clipFeaturesToMercatorRange(data, options)
     : {data, outside: 0};
-  // Cut data carries the ids that `generateId` gave the features of the data as it was.
+  // Cut data carries the ids that `generateId` gave the features of the data as it was. The index of
+  // a clustered source has an option of its own, for the points that are not in a cluster. It would
+  // number the points that are left. (It also numbers each position of a MultiPoint; here they all
+  // have the id of their feature.)
   const indexOptions =
-    clipped.data !== data && options.generateId ? {...options, generateId: false} : options;
+    clipped.data !== data && options.generateId
+      ? {
+          ...options,
+          generateId: false,
+          clusterOptions: {...options.clusterOptions, generateId: false}
+        }
+      : options;
   return {index: new GeoJSONVT(clipped.data as GeoJSON.GeoJSON, indexOptions), outside: clipped.outside};
 }
 

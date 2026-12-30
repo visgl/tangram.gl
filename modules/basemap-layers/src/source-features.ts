@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {getFeatureStateId} from './feature-state';
 import {compileStyleFilter} from './style-expression';
 import type {BasemapSource} from './style-resolver';
 import {getAllTileFeatures} from './tile-features';
@@ -109,8 +110,8 @@ export function querySourceFeaturesInTiles(
         source: sourceId,
         tile: {...index}
       };
-      const id = isGeoJson ? feature.id : getVectorFeatureId(feature, properties, source, sourceLayer!);
-      if (id !== undefined && id !== null) {
+      const id = getFeatureStateId({...feature, properties}, source, sourceLayer);
+      if (id !== undefined) {
         sourceFeature.id = id;
       }
       if (sourceLayer) {
@@ -120,32 +121,6 @@ export function querySourceFeaturesInTiles(
     }
   }
   return result;
-}
-
-/**
- * The id of a vector tile feature, as MapLibre GL JS gives it: the property that the source's
- * `promoteId` names (a name, or a name per source layer), else the feature's own id. A boolean id
- * is a number.
- */
-function getVectorFeatureId(
-  feature: {id?: unknown},
-  properties: Record<string, unknown>,
-  source: BasemapSource,
-  sourceLayer: string
-): string | number | undefined {
-  const {promoteId} = source;
-  let id: unknown = feature.id;
-  if (promoteId) {
-    const name =
-      typeof promoteId === 'string'
-        ? promoteId
-        : (promoteId as Record<string, unknown>)[sourceLayer];
-    id = typeof name === 'string' ? properties[name] : undefined;
-    if (typeof id === 'boolean') {
-      id = Number(id);
-    }
-  }
-  return typeof id === 'string' || typeof id === 'number' ? id : undefined;
 }
 
 /** Converts tile-local geometry (0 to 1 across the tile, y down) to longitude and latitude. */

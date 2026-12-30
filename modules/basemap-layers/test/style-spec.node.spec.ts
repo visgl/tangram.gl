@@ -4,6 +4,8 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {describe, expect, test, vi} from 'vitest';
+import {LayerManager, WebMercatorViewport} from '@deck.gl/core';
+import {NullDevice} from '@luma.gl/core/test-utils';
 import {
   Color,
   featureFilter,
@@ -12,6 +14,7 @@ import {
   type FilterSpecification,
   type ExpressionSpecification
 } from '@maplibre/maplibre-gl-style-spec';
+import {BasemapLayer} from '../src/basemap-layer';
 import {colorToArray, filterFeatures, parseProperties} from '../src/mapbox-style';
 import {resolveBasemapStyle} from '../src/style-resolver';
 import {
@@ -106,6 +109,19 @@ describe('style-spec evaluation', () => {
     expect(legacy).toEqual([features[1]]);
   });
 
+  test('["id"] is a number for an id that is a whole number in text', () => {
+    const getIds = (filter: unknown) =>
+      ['12', 12, '-3', '12a', 'a', 1.5, undefined].filter(id =>
+        compileStyleFilter(filter)({zoom: 0}, {type: 1, id, properties: {}})
+      );
+    // MapLibre GL JS reads the ids of a GeoJSON source as numbers.
+    expect(getIds(['==', ['id'], 12])).toEqual(['12', 12]);
+    expect(getIds(['==', '$id', 12])).toEqual(['12', 12]);
+    expect(getIds(['==', ['id'], -3])).toEqual(['-3']);
+    // Another text is an id too, which MapLibre does not have.
+    expect(getIds(['==', ['id'], 'a'])).toEqual(['a']);
+  });
+
   test('layers with ref inherit the referenced layer properties', async () => {
     const style = await resolveBasemapStyle({
       version: 8,
@@ -121,6 +137,56 @@ describe('style-spec evaluation', () => {
       source: 'base',
       'source-layer': 'roads'
     });
+  });
+});
+
+describe('the source layer of a GeoJSON source', () => {
+  /** Two layers of a GeoJSON source that name its source layer, and two layers that do not. */
+  const getStyle = (color: string): any => ({
+    version: 8,
+    sources: {
+      shapes: {type: 'geojson', data: {type: 'FeatureCollection', features: []}},
+      base: {type: 'vector', tiles: ['https://example.com/{z}/{x}/{y}.pbf']}
+    },
+    layers: [
+      {
+        id: 'fill',
+        type: 'fill',
+        source: 'shapes',
+        'source-layer': '_geojsonTileLayer',
+        paint: {'fill-color': color}
+      },
+      {id: 'copy', ref: 'fill'},
+      {id: 'other', type: 'fill', source: 'shapes', 'source-layer': 'other'},
+      {id: 'vector', type: 'fill', source: 'base', 'source-layer': '_geojsonTileLayer'}
+    ]
+  });
+  const getSourceLayers = (style: any) => style.layers.map((layer: any) => layer['source-layer']);
+  const EXPECTED = [undefined, undefined, 'other', '_geojsonTileLayer'];
+
+  test('can be named, as in MapLibre GL JS', async () => {
+    const style = await resolveBasemapStyle(getStyle('#ff0000'));
+    expect(getSourceLayers(style)).toEqual(EXPECTED);
+  });
+
+  test('can be named after a style update too', async () => {
+    const manager = new LayerManager(new NullDevice({}), {
+      viewport: new WebMercatorViewport({width: 64, height: 64, zoom: 2})
+    });
+    const fetch = () => new Promise(() => {});
+    const update = (color: string) =>
+      manager.setLayers([new BasemapLayer({id: 'basemap', style: getStyle(color), fetch} as any)]);
+    const getResolvedStyle = () =>
+      (manager.getLayers({layerIds: ['basemap']})[0] as any).state.resolvedStyle;
+    update('#ff0000');
+    await vi.waitFor(() => expect(getResolvedStyle()).toBeTruthy());
+    const {sources} = getResolvedStyle();
+    update('#0000ff');
+    expect(getResolvedStyle().layers[0].paint).toEqual({'fill-color': '#0000ff'});
+    expect(getResolvedStyle().sources).toBe(sources);
+    expect(getSourceLayers(getResolvedStyle())).toEqual(EXPECTED);
+    manager.setLayers([]);
+    manager.finalize();
   });
 });
 
