@@ -125,6 +125,10 @@ All notable changes to the Tangram layers packages are documented here.
   with their `font-scale`, `text-color` and `vertical-align`, as in MapLibre.
   Before, all the text had the size and the color of the label. The Americana
   style uses `font-scale` for the local names of places.
+- Do not update the labels of a `BasemapLayer` when a new object in a prop gives
+  them the same values, for example a new `featureState` that they do not read, or
+  a new `insertLayers` list. With the Liberty style, such an update takes 35 % to
+  44 % less time.
 - Draw each label of `BasemapLayer` in its own `text-font`, when the style has
   `glyphs`. Before, a `text-font` that depends on the data used the font of the
   first label for all labels of the layer. Sections of a `format` expression

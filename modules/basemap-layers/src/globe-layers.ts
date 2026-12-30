@@ -50,6 +50,7 @@ import {
   type UpdateParameters,
   type PickingInfo,
   type Viewport,
+  _deepEqual as deepEqual,
   log
 } from '@deck.gl/core';
 import {GeoJsonLayer, PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
@@ -1702,12 +1703,65 @@ type VectorProps = {
 /** The label layers of a symbol style layer, and what they were rendered for. */
 type RenderedLabelLayers = {
   props: unknown;
+  /** The style: another object in each frame of a paint transition, which edits style layers. */
+  styleDefinition: unknown;
   /** The zoom step of the layers (see `updateZoomStep`). */
   step: number;
   tiles: LabelTile[];
   isHidden: boolean;
   layers: Layer[];
 };
+
+type Comparison = (value: any, last: any) => boolean;
+
+/** Whether two objects have the same entries: the same values, or equal ones by `comparisons`. */
+function haveEqualEntries(
+  value: Record<string, unknown> | null | undefined,
+  last: Record<string, unknown> | null | undefined,
+  comparisons: Record<string, Comparison> = {}
+): boolean {
+  if (value === last) {
+    return true;
+  }
+  if (!value || !last) {
+    return false;
+  }
+  return [...new Set([...Object.keys(value), ...Object.keys(last)])].every(
+    name => value[name] === last[name] || comparisons[name]?.(value[name], last[name])
+  );
+}
+
+/** Compares two lists by their elements. */
+const haveEqualElements: Comparison = (value, last) => deepEqual(value, last, 1);
+
+/** The props of a label layer that each render can make again, and that are compared by value. */
+const LABEL_PROP_COMPARISONS: Record<string, Comparison> = {
+  config: (value, last) => deepEqual(value, last, 2),
+  textColor: haveEqualElements,
+  collisionPriorityRange: haveEqualElements,
+  extensions: haveEqualElements,
+  // A new lookup in each render: the same token stands for the same states (see `FeatureStateLookup`).
+  featureState: (value, last) => value?.token === last?.token,
+  parameters: (value, last) => haveEqualEntries(value, last),
+  updateTriggers: (value, last) => haveEqualEntries(value, last)
+};
+
+/** Whether the label layers have the same props as the last ones, and so draw the same. */
+function areLabelLayersEqual(layers: Layer[], lastLayers: Layer[]): boolean {
+  return (
+    layers.length === lastLayers.length &&
+    layers.every((layer, index) => {
+      const [props, lastProps]: any[] = [layer.props, lastLayers[index].props];
+      return (
+        haveEqualEntries(props, lastProps, LABEL_PROP_COMPARISONS) &&
+        // deck.gl keeps the async props, which an extension can also have, in these objects.
+        [ASYNC_ORIGINAL_PROPS, ASYNC_RESOLVED_PROPS].every(symbol =>
+          haveEqualEntries(props[symbol], lastProps[symbol])
+        )
+      );
+    })
+  );
+}
 
 /**
  * The most frames that the labels wait for the tiles of a zoom step. In a long zoom gesture on a
@@ -2562,6 +2616,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     // instance that shows it again is compared with this one, so it then takes every change made
     // meanwhile. A new style has no hidden label layers (see above).
     const lastLayers = this.state.labelLayers.get(cacheKey);
+    const {styleDefinition} = this.props as {styleDefinition?: unknown};
     const byStyleLayer = new Map<number, RenderedLabelLayers>();
     const {step, canWait} = this.state.zoomStep!;
     const isCurrent = (last: RenderedLabelLayers, tiles: LabelTile[], isHidden: boolean) =>
@@ -2605,15 +2660,31 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
         !rendered ||
         (!waiting.has(styleLayerIndex) && !isCurrent(rendered, entry.tiles, isHidden))
       ) {
-        const styleLayerLayers = render(
+        let styleLayerLayers = render(
           new Map([[styleLayerIndex, entry.tiles]]),
           id => this.getSubLayerProps({id: viewKey === null ? id : `${id}-view-${viewKey}`}),
           hidden
         );
+        // An application often gives new objects to the basemap that change no label. The last
+        // instances then stay. deck.gl would update new ones, because each has new objects too.
+        if (
+          rendered &&
+          rendered.styleDefinition === styleDefinition &&
+          areLabelLayersEqual(styleLayerLayers, rendered.layers)
+        ) {
+          styleLayerLayers = rendered.layers;
+        }
         for (const layer of styleLayerLayers) {
           labelLayerViews.set(layer, viewKey);
         }
-        rendered = {props: this.props, step, tiles: entry.tiles, isHidden, layers: styleLayerLayers};
+        rendered = {
+          props: this.props,
+          styleDefinition,
+          step,
+          tiles: entry.tiles,
+          isHidden,
+          layers: styleLayerLayers
+        };
       }
       byStyleLayer.set(styleLayerIndex, rendered);
       layers.push(...rendered.layers);
@@ -3402,6 +3473,9 @@ export function setGeometryLayerDetach(enabled: boolean): void {
  */
 const ASYNC_ORIGINAL_PROPS = Symbol.for('asyncPropOriginal');
 
+/** deck.gl keeps an async prop that is given as another value here. */
+const ASYNC_RESOLVED_PROPS = Symbol.for('asyncPropResolved');
+
 /**
  * Whether `layer` must stay in the tree:
  * - deck.gl resolves some props in the internal state that only a layer in the tree has: an async
@@ -3941,6 +4015,8 @@ function createVectorLayerGroup({
     id: `${idPrefix}-${id}`,
     data: tileset || getSourceTileTemplates(source),
     ...{sourceTilesetOwner},
+    // The label layers of another style object are new (see `renderViewLabelLayers`).
+    ...{styleDefinition},
     ...(pickable ? {pickable} : {}),
     // The tile sublayers read it from the tile layer's props (see `getSubLayerBaseProps`).
     ...(extrusionLighting === 'deck' ? {extrusionLighting} : {}),
