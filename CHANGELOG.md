@@ -175,6 +175,11 @@ All notable changes to the Tangram layers packages are documented here.
   and count it as loaded. Before, only the `onError` of the `Deck` received an
   error, without the source, and `isLoaded` stayed `false`. The image loads again
   with another `url`, `loadOptions` or `transformRequest`.
+- Take the layout of the lines, fills and circles of a `BasemapLayer` at the
+  integer zoom, as the style specification says and MapLibre does. This is for
+  zoom expressions in `line-cap`, `line-join`, `line-miter-limit` and the sort
+  keys. Before, they changed in steps of 0.25 zoom. In a view below zoom 0,
+  filters and layout use zoom 0.
 - Keep the characters of the absolute `url` of an `image` source. Before, `%25`
   became `%`, which can be the URL of another file.
 - Draw the background of `BasemapLayer` when a projected view changes to a map or
