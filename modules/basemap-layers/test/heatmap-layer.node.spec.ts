@@ -138,6 +138,23 @@ describe('heatmap points', () => {
     expect(points[0].position).toEqual([90, 66.5]);
   });
 
+  test.each(['globe', 'projected'] as const)('takes the points on the west and north edges of a tile, %s', view => {
+    const getPositions = (positions: number[][], index: {x: number; y: number; z: number}) => {
+      const multiPoint = {...point([]), geometry: {type: 'MultiPoint', coordinates: positions}};
+      const features = [...positions.map(position => point(position)), multiPoint];
+      return getHeatmapPoints(getTileFeaturesInLngLat(features, index, view), index, true).map(
+        ({position}) => position.map(value => value.toFixed(4))
+      );
+    };
+    // Converted to longitude/latitude, both of these edges have a rounding error.
+    const tile = {x: 11, y: 1, z: 4};
+    const edges = [['67.5000', '81.0932'], ['78.7500', '82.6763'], ['67.5000', '82.6763']];
+    expect(getPositions([[0, 0.5], [0.5, 0], [0, 0]], tile)).toEqual([...edges, ...edges]);
+    // Points on the other edges and in the buffer, also north of the world, are not in the tile.
+    expect(getPositions([[1, 0.5], [0.5, 1], [1, 1], [-1 / 8192, 0.5]], tile)).toEqual([]);
+    expect(getPositions([[0.5, -1 / 4096]], {x: 1, y: 0, z: 2})).toEqual([]);
+  });
+
   test('returns the same points for the same features and tile', () => {
     const features = [point([0.5, 0.5])];
     const index = {x: 3, y: 4, z: 5};

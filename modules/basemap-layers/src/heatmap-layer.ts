@@ -641,6 +641,12 @@ type TileIndex = {x: number; y: number; z: number};
 const tilePointCache = new WeakMap<any[], Map<string, HeatmapPoint[]>>();
 
 /**
+ * How far before an edge of a tile a point in longitude/latitude is on the edge, in widths of the
+ * world. The conversion from the coordinates of the tile has rounding errors of up to about 1e-15.
+ */
+const TILE_EDGE_TOLERANCE = 1e-14;
+
+/**
  * The points of a tile's features (each point of a multipoint, and each vertex of a line or polygon)
  * that lie in the tile, with their longitude/latitude. A tile's features include a buffer around it,
  * which its neighbors also hold; MapLibre GL JS leaves out the points outside a tile, so that each
@@ -670,8 +676,8 @@ export function getHeatmapPoints(
       let position: [number, number];
       if (lngLat) {
         const [worldX, worldY] = lngLatToMercatorWorld([coordinates[0], coordinates[1]]);
-        x = (worldX / MERCATOR_WORLD_SIZE) * scale - index.x;
-        y = (1 - worldY / MERCATOR_WORLD_SIZE) * scale - index.y;
+        x = (worldX / MERCATOR_WORLD_SIZE + TILE_EDGE_TOLERANCE) * scale - index.x;
+        y = (1 - worldY / MERCATOR_WORLD_SIZE + TILE_EDGE_TOLERANCE) * scale - index.y;
         position = [coordinates[0], coordinates[1]];
       } else {
         [x, y] = coordinates;
