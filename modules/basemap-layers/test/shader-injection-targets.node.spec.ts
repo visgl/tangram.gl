@@ -13,8 +13,7 @@
 // would silently turn an effect off. These tests assemble the shaders of the deck.gl layers that
 // the extensions are added to, as installed, and check every target and every name the injected
 // code relies on. The pixel regressions in the browser tests check what the effects draw.
-import {VERSION} from '@deck.gl/core';
-import type {LayerExtension} from '@deck.gl/core';
+import {LayerExtension, VERSION} from '@deck.gl/core';
 import {
   CollisionFilterExtension,
   DataFilterExtension,
@@ -34,7 +33,7 @@ import {
 import {testLayer} from '@deck.gl/test-utils/vitest';
 import type {ShaderInjection, ShaderPlugin} from '@luma.gl/shaders';
 import {describe, expect, test} from 'vitest';
-import {CircleBlurExtension, createCircleSubLayer} from '../src/circle-layer';
+import {createCircleSubLayer} from '../src/circle-layer';
 import {FillExtrusionLightingExtension} from '../src/fill-extrusion-lighting-extension';
 import {FillExtrusionPatternExtension} from '../src/fill-extrusion-pattern-extension';
 import {FillOutlineLayer} from '../src/fill-outline-layer';
@@ -861,22 +860,43 @@ describe('shader injection targets in the installed deck.gl', () => {
     expect(resolved).toBeGreaterThan(declaration);
     expect(clamped).toBeGreaterThan(resolved);
     expect(colors).toBeGreaterThan(resolved);
-    expect(vs).toContain('circleBlur_blur = instanceCircleBlur;');
-    expect(fs).toContain('length(geometry.uv)');
+    const main = getMainBody(vs)!;
+    const blurred = vs.indexOf('circleEdge_blur = max(circleEdge_blur, instanceCircleBlur);');
+    expect(blurred).toBeGreaterThan(vs.indexOf('circleEdge_blur = 1.0 /'));
+    expect(blurred).toBeLessThan(main.end);
+    expect(fs).toContain('flat in float circleEdge_blur;');
   });
 
-  test('CircleBlurExtension: ScatterplotLayer', () => {
-    const extension = new CircleBlurExtension();
-    const shaders = getModelShaders(ScatterplotLayer, {extensions: [extension]}, extension);
-    expectInjectionsApplied({
-      extensionName: 'CircleBlurExtension',
-      layerName: 'ScatterplotLayer',
-      injections: shaders.injections,
-      shaders: shaders[0]
-    });
-    // The blur fades by the fragment's distance from the circle's center.
+  test('the edges of circles replace the color of ScatterplotLayer before other changes of it', () => {
+    class FadeExtension extends LayerExtension {
+      static extensionName = 'FadeExtension';
+      getShaders() {
+        return {inject: {'fs:DECKGL_FILTER_COLOR': '  color.a *= 0.5;'}};
+      }
+    }
+    const circle = createCircleSubLayer({
+      baseProps: {extensions: [new FadeExtension()]},
+      id: 'circle-edges',
+      styleLayer: {id: 'circle', type: 'circle', paint: {'circle-stroke-width': 2}},
+      features: [{geometry: {type: 'Point', coordinates: [0, 0]}, properties: {}}],
+      zoom: 15,
+      parameters: {}
+    })!;
+    const [{vs, fs}] = getModelShaders(circle.constructor, {...circle.props, id: 'circle-edges'});
+    const hook = getHookBody(fs, 'DECKGL_FILTER_COLOR');
+    expect(hook).toContain('color = circleEdge_color;');
+    expect(hook.indexOf('color.a *= 0.5;')).toBeGreaterThan(hook.indexOf('color = circleEdge_color;'));
+    // The color is ready before the layer calls the hook, with the radii of the vertex shader.
+    const {start, end} = getMainBody(fs)!;
+    const main = fs.slice(start, end);
+    expect(main.indexOf('circleEdge_color.a =')).toBeGreaterThanOrEqual(0);
+    expect(main.indexOf('circleEdge_color.a =')).toBeLessThan(main.indexOf('DECKGL_FILTER_COLOR('));
+    expect(vs.indexOf('circleEdge_blur = 1.0 /')).toBeGreaterThan(vs.indexOf('outerRadiusPixels +='));
     const [base] = getModelShaders(ScatterplotLayer, {});
-    expectNames('CircleBlurExtension', 'ScatterplotLayer', base, {fs: ['geometry.uv']});
+    expectNames('circleEdgePlugin', 'ScatterplotLayer', base, {
+      vs: ['outerRadiusPixels', 'project.devicePixelRatio'],
+      fs: ['unitPosition', 'innerUnitRadius', 'outerRadiusPixels', 'vFillColor', 'vLineColor']
+    });
   });
 
   test('RasterColorExtension: DECKGL_FILTER_COLOR of BitmapLayer', () => {

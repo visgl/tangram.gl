@@ -149,10 +149,6 @@ vec4 circleZoomPaint_color(vec4 currentColor, vec4 nextColor, vec4 uniformColor,
     'vs:#main-end': /* glsl */ `
   if (outerRadiusPixels <= 0.0) {
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
-  } else if (instanceLineWidths == 0.0 && scatterplot.lineWidthMinPixels == 0.0) {
-    // A zoom-dependent stroke can have width zero while the layer is still marked stroked.
-    // Move its inner edge beyond the antialiasing padding so only the fill draws.
-    innerUnitRadius = 1.0 + 2.0 * SMOOTH_EDGE_RADIUS / outerRadiusPixels;
   }
 `
   }
@@ -190,8 +186,7 @@ fn circleZoomPaint_color(current: vec4<f32>, next: vec4<f32>, constant: vec4<f32
  * local copy of the vertex inputs first. Keep the layer's projection and picking code.
  */
 function applyCircleZoomPaint(source: string): string {
-  return source
-    .replace('fn vertexMain(attributes: Attributes) -> Varyings {', /* wgsl */ `
+  return source.replace('fn vertexMain(attributes: Attributes) -> Varyings {', /* wgsl */ `
 fn vertexMain(input: Attributes) -> Varyings {
   var attributes = input;
   let endpoints = mix(vec2<f32>(input.instanceRadius, input.instanceLineWidths),
@@ -207,12 +202,7 @@ fn vertexMain(input: Attributes) -> Varyings {
     var hidden: Varyings;
     hidden.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
     return hidden;
-  }`)
-    .replace('if (scatterplot.billboard != 0)', /* wgsl */ `
-  if (lineWidthPixels == 0.0) {
-    varyings.innerUnitRadius = 1.0 + 2.0 * SMOOTH_EDGE_RADIUS / varyings.outerRadiusPixels;
-  }
-  if (scatterplot.billboard != 0)`);
+  }`);
 }
 
 /**
@@ -240,41 +230,224 @@ const CIRCLE_ZOOM_ATTRIBUTES = {
   }
 } as const;
 
-/** Draws the installed scatterplot shader with continuous paint when the style needs it. */
-class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleZoomPaintProps> {
+/** `circle-blur`, supplied to the shader only where a style sets it. */
+type CircleBlurProps = {
+  /** Whether the circles have a blur. */
+  hasBlur?: boolean;
+  /**
+   * The part of the radius, with the stroke, over which a circle fades out. A blur of more than 1
+   * makes the center of the circle translucent too.
+   */
+  getBlur?: Accessor<any, number>;
+};
+
+/** The attribute read by the circle blur shader. */
+const CIRCLE_BLUR_ATTRIBUTES = {
+  instanceCircleBlur: {size: 1, accessor: 'getBlur'}
+} as const;
+
+/**
+ * MapLibre GL JS draws no stroke of less than 0.01 pixels. The width of the stroke is a difference of
+ * two radii in the fragment shader, so 0.01 itself is a little less there.
+ */
+const MIN_STROKE_WIDTH = '0.0099';
+
+/**
+ * The color of a pixel of a circle, as MapLibre GL JS's `circle.fragment.glsl` calculates it. All
+ * distances are parts of the radius with the stroke. The circle fades out inside its edge, over the
+ * distance `circleEdge_blur`: one device pixel, or the blur of the circle where that is more. The
+ * fill fades into the stroke over the same distance, inside the inner edge of the stroke. The two
+ * colors mix premultiplied. ScatterplotLayer fades each edge over one CSS pixel instead, with one
+ * half of it outside the edge.
+ *
+ * The layer's varyings are visible only in the main function. So the color is calculated at the
+ * start of the fragment shader, and replaces the color of the layer before all other changes of it.
+ */
+const circleEdgePlugin = createShaderInjectionPlugin({
+  name: 'circleEdge',
+  vs: 'flat out float circleEdge_blur;\n',
+  fs: 'flat in float circleEdge_blur;\nvec4 circleEdge_color;\n',
+  inject: {
+    'vs:#main-end': {
+      order: -1,
+      injection: /* glsl */ `
+  circleEdge_blur = 1.0 / (project.devicePixelRatio * outerRadiusPixels);
+`
+    },
+    'fs:#main-start': /* glsl */ `
+  float circleEdge_distance = length(unitPosition);
+  float circleEdge_stroke = (1.0 - innerUnitRadius) * outerRadiusPixels < ${MIN_STROKE_WIDTH} ? 0.0 :
+    smoothstep(-circleEdge_blur, 0.0, circleEdge_distance - innerUnitRadius);
+  float circleEdge_fillAlpha = scatterplot.filled * vFillColor.a * (1.0 - circleEdge_stroke);
+  float circleEdge_strokeAlpha = vLineColor.a * circleEdge_stroke;
+  float circleEdge_alpha = circleEdge_fillAlpha + circleEdge_strokeAlpha;
+  circleEdge_color.rgb = (vFillColor.rgb * circleEdge_fillAlpha + vLineColor.rgb * circleEdge_strokeAlpha) /
+    max(circleEdge_alpha, 1e-6);
+  circleEdge_color.a = circleEdge_alpha * smoothstep(0.0, circleEdge_blur, 1.0 - circleEdge_distance);
+`,
+    'fs:DECKGL_FILTER_COLOR': {
+      order: -100,
+      injection: /* glsl */ `
+  if (length(geometry.uv) > 1.0) {
+    discard;
+  }
+  color = circleEdge_color;
+`
+    }
+  }
+});
+
+/** The WGSL of `circleEdgePlugin`. */
+const circleEdgePluginWGSL: ShaderPlugin = {
+  name: 'circleEdge',
+  module: {
+    name: 'circleEdge',
+    source: /* wgsl */ `
+var<private> circleEdge_blur: f32;
+var<private> circleEdge_color: vec4<f32>;
+
+fn circleEdge_getColor(
+  fillColor: vec4<f32>, strokeColor: vec4<f32>, centerDistance: f32, innerRadius: f32, strokeWidth: f32
+) -> vec4<f32> {
+  var stroke = 0.0;
+  if (strokeWidth >= ${MIN_STROKE_WIDTH}) {
+    stroke = smoothstep(-circleEdge_blur, 0.0, centerDistance - innerRadius);
+  }
+  let fillAlpha = scatterplot.filled * fillColor.a * (1.0 - stroke);
+  let strokeAlpha = strokeColor.a * stroke;
+  let alpha = fillAlpha + strokeAlpha;
+  let color = (fillColor.rgb * fillAlpha + strokeColor.rgb * strokeAlpha) / max(alpha, 1e-6);
+  return vec4<f32>(color, alpha * smoothstep(0.0, circleEdge_blur, 1.0 - centerDistance));
+}
+`
+  },
+  injections: [
+    {
+      stage: 'fragment',
+      target: '#main-start',
+      order: -1,
+      wgsl: /* wgsl */ `
+  circleEdge_blur = 1.0 / (project.devicePixelRatio * varyings.outerRadiusPixels);
+`
+    },
+    {
+      stage: 'fragment',
+      target: '#main-start',
+      order: 1,
+      wgsl: /* wgsl */ `
+  circleEdge_color = circleEdge_getColor(
+    varyings.vFillColor,
+    varyings.vLineColor,
+    length(varyings.unitPosition),
+    varyings.innerUnitRadius,
+    (1.0 - varyings.innerUnitRadius) * varyings.outerRadiusPixels
+  );
+`
+    },
+    {
+      stage: 'fragment',
+      target: 'DECKGL_FILTER_COLOR',
+      order: -100,
+      wgsl: /* wgsl */ `
+  if (length(geometry.uv) > 1.0) {
+    discard;
+  }
+  *color = circleEdge_color;
+`
+    }
+  ]
+};
+
+/** Raises the blur of `circleEdgePlugin` to the blur of the circle. */
+const circleBlurPlugin: ShaderPlugin = {
+  name: 'circleBlur',
+  vertexInputs: {instanceCircleBlur: 'f32'},
+  injections: [
+    {
+      stage: 'vertex',
+      target: '#main-end',
+      glsl: '  circleEdge_blur = max(circleEdge_blur, instanceCircleBlur);\n'
+    }
+  ]
+};
+
+/** Raises the blur of `circleEdgePluginWGSL` to the blur of the circle. */
+const circleBlurPluginWGSL: ShaderPlugin = {
+  name: 'circleBlur',
+  vertexInputs: {instanceCircleBlur: 'f32'},
+  interStageVariables: {circleBlur_blur: {type: 'f32', interpolation: 'flat'}},
+  injections: [
+    {
+      stage: 'vertex',
+      target: 'DECKGL_FILTER_GL_POSITION',
+      wgsl: '  circleBlur_blur = instanceCircleBlur;\n'
+    },
+    {
+      stage: 'fragment',
+      target: '#main-start',
+      wgsl: '  circleEdge_blur = max(circleEdge_blur, circleBlur_blur);\n'
+    }
+  ]
+};
+
+/** Draws circles with the edges of MapLibre GL JS, and with continuous paint when the style needs it. */
+class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleZoomPaintProps & CircleBlurProps> {
   static layerName = 'ZoomPaintScatterplotLayer';
-  static defaultProps: DefaultProps<ScatterplotLayerProps & CircleZoomPaintProps> = {
+  static defaultProps: DefaultProps<ScatterplotLayerProps & CircleZoomPaintProps & CircleBlurProps> = {
     ...ScatterplotLayer.defaultProps,
     circleZoomPaint: {type: 'function', value: null, optional: true, ignore: false},
     getNextCircleSize: {type: 'accessor', value: [0, 0]},
     getNextCircleFillColor: {type: 'accessor', value: [0, 0, 0, 0]},
-    getNextCircleLineColor: {type: 'accessor', value: [0, 0, 0, 0]}
+    getNextCircleLineColor: {type: 'accessor', value: [0, 0, 0, 0]},
+    hasBlur: false,
+    getBlur: {type: 'accessor', value: 0}
   };
 
-  /** Adds the paint plugin alongside all of the inherited extension shaders. */
+  /** Adds the edge, blur and paint plugins alongside all of the inherited extension shaders. */
   getShaders() {
     const shaders = super.getShaders();
-    if (this.props.circleZoomPaint) {
-      const webgpu = this.context.device.type === 'webgpu';
-      if (webgpu) {
-        shaders.source = applyCircleZoomPaint(shaders.source);
-      }
-      shaders.plugins = [...(shaders.plugins || []), webgpu ? circleZoomPaintPluginWGSL : circleZoomPaintPlugin];
+    const {circleZoomPaint} = this.props;
+    // A layer that draws the columns of an application has no attribute for the blur.
+    const hasBlur = this.props.hasBlur && !this.state?.columns;
+    const webgpu = this.context.device.type === 'webgpu';
+    if (webgpu && circleZoomPaint) {
+      shaders.source = applyCircleZoomPaint(shaders.source);
     }
+    shaders.plugins = [
+      ...(shaders.plugins || []),
+      webgpu ? circleEdgePluginWGSL : circleEdgePlugin,
+      ...(hasBlur ? [webgpu ? circleBlurPluginWGSL : circleBlurPlugin] : []),
+      ...(circleZoomPaint ? [webgpu ? circleZoomPaintPluginWGSL : circleZoomPaintPlugin] : [])
+    ];
     return shaders;
   }
 
   /** Updates the attribute layout before a style edit switches the model's shader. */
   updateState(params: UpdateParameters<this>): void {
-    const enabled = Boolean(params.props.circleZoomPaint);
     const manager = this.getAttributeManager();
-    const hadAttributes = Boolean(manager?.getAttributes().instanceNextCircleSize);
-    if (enabled !== hadAttributes) {
-      if (enabled) {
-        manager?.addInstanced(CIRCLE_ZOOM_ATTRIBUTES);
-      } else {
-        manager?.remove(Object.keys(CIRCLE_ZOOM_ATTRIBUTES));
+    if (!manager) {
+      super.updateState(params);
+      // The application took its columns away, and the layer has attributes again.
+      if (this.getAttributeManager()) this.updateState(params);
+      return;
+    }
+    const {circleZoomPaint, hasBlur} = params.props;
+    let layoutChanged = false;
+    for (const [attributes, enabled] of [
+      [CIRCLE_ZOOM_ATTRIBUTES, Boolean(circleZoomPaint)],
+      [CIRCLE_BLUR_ATTRIBUTES, Boolean(hasBlur)]
+    ] as const) {
+      const names = Object.keys(attributes);
+      if (enabled !== names[0] in manager.getAttributes()) {
+        if (enabled) {
+          manager.addInstanced(attributes);
+        } else {
+          manager.remove(names);
+        }
+        layoutChanged = true;
       }
+    }
+    if (layoutChanged) {
       params = {...params, changeFlags: {...params.changeFlags, extensionsChanged: true}};
     }
     super.updateState(params);
@@ -389,71 +562,6 @@ function getCircleZoomPaint(
     line: composite(line) ? next(CIRCLE_STROKE_COLOR) : null
   };
 }
-
-/**
- * The WGSL of `CircleBlurExtension`: the same fade as its GLSL, with the blur passed from the
- * vertex to the fragment stage by luma.gl's shader plugin interface.
- */
-const circleBlurPluginWGSL: ShaderPlugin = {
-  name: 'circleBlur',
-  vertexInputs: {instanceCircleBlur: 'f32'},
-  interStageVariables: {circleBlur_blur: {type: 'f32', interpolation: 'flat'}},
-  injections: [
-    {
-      stage: 'vertex',
-      target: 'DECKGL_FILTER_GL_POSITION',
-      wgsl: /* wgsl */ `
-  circleBlur_blur = instanceCircleBlur;
-`
-    },
-    {
-      stage: 'fragment',
-      target: 'DECKGL_FILTER_COLOR',
-      wgsl: /* wgsl */ `
-  if (circleBlur_blur > 0.0) {
-    (*color).a *= 1.0 - smoothstep(1.0 - circleBlur_blur, 1.0, length(geometry.uv));
-  }
-`
-    }
-  ]
-};
-
-/**
- * Adds `getBlur` to a `ScatterplotLayer`: per circle, the outer fraction of the circle (stroke
- * included) that fades out, as MapLibre GL JS draws `circle-blur`, on WebGL and WebGPU.
- */
-export class CircleBlurExtension extends LayerExtension {
-  static extensionName = 'CircleBlurExtension';
-  static defaultProps = {getBlur: {type: 'accessor', value: 0}};
-
-  initializeState(this: Layer) {
-    this.getAttributeManager()?.addInstanced({
-      instanceCircleBlur: {size: 1, accessor: 'getBlur', defaultValue: 0}
-    });
-  }
-
-  getShaders(this: Layer) {
-    if (this.context.device.type === 'webgpu') {
-      return {plugins: [circleBlurPluginWGSL]};
-    }
-    // deck.gl appends these to the layer's and other extensions' code for the same hooks.
-    return {
-      inject: {
-        'vs:#decl': 'in float instanceCircleBlur;\nout float circleBlur_blur;',
-        'vs:#main-end': 'circleBlur_blur = instanceCircleBlur;',
-        'fs:#decl': 'in float circleBlur_blur;',
-        'fs:DECKGL_FILTER_COLOR': `
-  if (circleBlur_blur > 0.0) {
-    color.a *= 1.0 - smoothstep(1.0 - circleBlur_blur, 1.0, length(geometry.uv));
-  }
-`
-      }
-    };
-  }
-}
-
-/** Shared by every blurred circle sublayer, so deck.gl does not see their extensions change. */
-const CIRCLE_BLUR_EXTENSION = new CircleBlurExtension();
 
 /**
  * Checks globe visibility and applies deck.gl's billboard depth adjustment at the translated
@@ -808,7 +916,7 @@ export function createCircleSubLayer({
     styleLayer,
     ['circle-blur'],
     zoom,
-    ([value]) => Math.min(1, Math.max(0, Number(value ?? DEFAULT_BLUR) || 0)),
+    ([value]) => Math.max(0, Number(value ?? DEFAULT_BLUR) || 0),
     featureState
   );
   const alignment = getStyleAccessor(styleLayer, ['circle-pitch-alignment'], zoom, ([v]) => v);
@@ -833,7 +941,6 @@ export function createCircleSubLayer({
     ...(zoomPaint?.line ? {getNextCircleLineColor: zoomPaint.line.value} : {}),
     extensions: [
       ...(baseProps.extensions || []),
-      ...(hasBlur ? [CIRCLE_BLUR_EXTENSION] : []),
       ...(translate ? [CIRCLE_TRANSLATE_EXTENSION] : []),
       ...(pitchScale.value === 'viewport'
         ? [
@@ -843,6 +950,7 @@ export function createCircleSubLayer({
           ]
         : [])
     ],
+    hasBlur,
     ...(hasBlur ? {getBlur: blur.value} : {}),
     ...translate,
     billboard,
@@ -863,6 +971,8 @@ export function createCircleSubLayer({
     radiusMinPixels: 0,
     lineWidthMinPixels: 0,
     filled: true,
+    // For the padding of half a pixel around the circle, which covers each sample of the pixels at
+    // its edge. `circleEdgePlugin` draws the edge.
     antialiasing: true,
     parameters
   });
