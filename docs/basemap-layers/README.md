@@ -205,7 +205,7 @@ Overview of each key:
 
 Each supported style layer type is drawn with a deck.gl layer: `background` with a
 `SolidPolygonLayer`, `fill`, `line` and `fill-extrusion` with a `GeoJsonLayer` per vector tile,
-`symbol` with `TextLayer` and `IconLayer`, and `raster` with a `TileLayer` of `BitmapLayer`s.
+`symbol` with `TextLayer` and `IconLayer`, and `raster` with a `_Tile2DLayer` of `BitmapLayer`s.
 See [Style Specification Support](./developer-guide/style-specification-support.md)
 for what is supported in each part of the specification.
 

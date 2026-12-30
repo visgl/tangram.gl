@@ -106,6 +106,10 @@ const VARIANTS: Record<string, Variant> = {
     ],
     props: {...PATTERN, ...OFFSET, ...COMPOSITE}
   },
+  'a pattern with the fade of features': {
+    extensions: [new LinePatternExtension({perFeatureFade: true})],
+    props: {...PATTERN, getLinePatternFades: (row: (typeof DATA)[0]) => [row.blur, 1, row.filter, 2]}
+  },
   'the filter of an application': {
     extensions: [new DataFilterExtension({filterSize: 1}), new MaskExtension()],
     props: {getFilterValue: (row: (typeof DATA)[0]) => row.filter, maskId: 'mask'}
@@ -214,6 +218,19 @@ describe('the attributes of the extensions of a path layer', () => {
       expect(getAttributes(before, after)).toEqual(expected);
     }
   });
+
+  test('of a pattern follow the images that the features fade from to another atlas', () => {
+    const {extensions, props} = VARIANTS['a pattern with the fade of features'];
+    const getVariant = (x: number) => ({
+      extensions,
+      props: {
+        ...props,
+        linePatternMapping: {stripes: {...PATTERN_IMAGE, x}},
+        getLinePatternFades: () => [x, 1, x, 1]
+      }
+    });
+    expect(getAttributes(getVariant(1), getVariant(19))).toEqual(getAttributes(getVariant(19)));
+  });
 });
 
 describe('the attribute of a pattern', () => {
@@ -260,6 +277,32 @@ describe('the attribute of a pattern', () => {
 
 describe('the vertex attributes of a path layer', () => {
   const FILTER = new DataFilterExtension({filterSize: 1});
+  /** Adds an attribute with two inputs. */
+  class PairExtension extends LayerExtension {
+    static extensionName = 'PairExtension';
+
+    initializeState(this: Layer) {
+      this.getAttributeManager()!.addInstanced({
+        pair: {size: 2, accessor: 'getPath', update: () => {}, shaderAttributes: {pairEnd: {size: 1, elementOffset: 1}}}
+      });
+    }
+
+    getShaders() {
+      const plugin = {name: 'pair', vertexInputs: {pair: 'vec2<f32>' as const, pairEnd: 'f32' as const}};
+      return {plugins: [plugin]};
+    }
+  }
+  const PAIR = new PairExtension();
+  /** Adds an attribute for another model, as a `DataFilterExtension` that counts the items. */
+  class CountExtension extends LayerExtension {
+    static extensionName = 'CountExtension';
+
+    initializeState(this: Layer) {
+      // The shader of deck.gl has a local variable with this name.
+      this.getAttributeManager()!.add({pathLength: {size: 1, accessor: 'getPath', update: () => {}}});
+    }
+  }
+  const COUNT = new CountExtension();
   const PATTERN_WITH_OFFSET = {
     extensions: [new LineOffsetExtension({offset: true}), new LinePatternExtension()],
     props: {...PATTERN, ...OFFSET}
@@ -282,41 +325,60 @@ describe('the vertex attributes of a path layer', () => {
   test('leave one for a filter of the application, except with dashes, an offset and a gradient', () => {
     expect(getWarnings(VARIANTS['the zoom paint of features'], FILTER)).toEqual([]);
     expect(getWarnings(PATTERN_WITH_OFFSET, FILTER)).toEqual([]);
+    expect(getWarnings(VARIANTS['a pattern with the fade of features'], FILTER)).toEqual([]);
     expect(getWarnings(VARIANTS['an offset with dashes'], FILTER)).toEqual([]);
     expect(getWarnings(DASHES_WITH_OFFSET_AND_GRADIENT, FILTER)).toEqual([
       expect.stringContaining('The lines of "line" need 17 vertex attributes. This device has 16')
     ]);
   });
 
-  test('do not include one that the shader has no input for', () => {
-    /** Adds an attribute for another model, as a `DataFilterExtension` that counts the items. */
-    class CountExtension extends LayerExtension {
-      static extensionName = 'CountExtension';
-
-      initializeState(this: Layer) {
-        // The shader of deck.gl has a local variable with this name.
-        this.getAttributeManager()!.add({pathLength: {size: 1, accessor: 'getPath', update: () => {}}});
-      }
+  test('of a pattern give that of the fade of features to the other extensions', () => {
+    const {extensions, props} = VARIANTS['a pattern with the fade of features'];
+    const withOffset = {
+      extensions: [new LineOffsetExtension({offset: true}), ...extensions],
+      props: {...props, ...OFFSET}
+    };
+    const withOffsetAndZoomPaint = {
+      extensions: [
+        new LineOffsetExtension({offset: true}),
+        new ZoomPaintExtension({composite: true}),
+        ...extensions
+      ],
+      props: {...props, ...OFFSET, ...COMPOSITE}
+    };
+    const RANGE_AND_CATEGORY_FILTER = new DataFilterExtension({filterSize: 1, categorySize: 1});
+    const FADES = 'instanceLinePatternFades';
+    for (const [variant, others, hasFades] of [
+      [{extensions, props}, [], true],
+      [{extensions, props}, [FILTER], true],
+      [{extensions, props}, [FILTER, COUNT], true],
+      [{extensions, props}, [RANGE_AND_CATEGORY_FILTER], false],
+      [{extensions, props}, [PAIR], false],
+      [withOffset, [], true],
+      [withOffset, [FILTER], false],
+      [withOffsetAndZoomPaint, [], false]
+    ] as const) {
+      expect(getWarnings(variant, ...others)).toEqual([]);
+      const filterProps = {getFilterValue: 1, getFilterCategory: 1};
+      const filtered = {
+        extensions: [...variant.extensions, ...others],
+        props: {...variant.props, ...(others.length ? filterProps : {})}
+      };
+      const names = Object.keys(getAttributes(filtered));
+      expect(names).toContain('instanceLinePatterns');
+      expect(names.includes(FADES), names.join()).toBe(hasFades);
+      // The attribute comes back without the filter.
+      const hasRoom = variant !== withOffsetAndZoomPaint;
+      expect(Object.keys(getAttributes(filtered, variant)).includes(FADES)).toBe(hasRoom);
     }
-    expect(getWarnings(DASHES_WITH_OFFSET_AND_GRADIENT, new CountExtension())).toEqual([]);
+  });
+
+  test('do not include one that the shader has no input for', () => {
+    expect(getWarnings(DASHES_WITH_OFFSET_AND_GRADIENT, COUNT)).toEqual([]);
   });
 
   test('include one with two inputs two times', () => {
-    class PairExtension extends LayerExtension {
-      static extensionName = 'PairExtension';
-
-      initializeState(this: Layer) {
-        this.getAttributeManager()!.addInstanced({
-          pair: {size: 2, accessor: 'getPath', update: () => {}, shaderAttributes: {pairEnd: {size: 1, elementOffset: 1}}}
-        });
-      }
-
-      getShaders() {
-        const plugin = {name: 'pair', vertexInputs: {pair: 'vec2<f32>' as const, pairEnd: 'f32' as const}};
-        return {plugins: [plugin]};
-      }
-    }
-    expect(getWarnings(PATTERN_WITH_OFFSET, new PairExtension())).toEqual([
+    expect(getWarnings(PATTERN_WITH_OFFSET, PAIR)).toEqual([
       expect.stringContaining('The lines of "line" need 17 vertex attributes')
     ]);
   });

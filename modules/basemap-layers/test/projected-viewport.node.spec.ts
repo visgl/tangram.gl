@@ -115,6 +115,18 @@ describe('projected viewport helpers', () => {
     expect(pole).toBeCloseTo(Math.log2(Math.cos((85.05 * Math.PI) / 180) * 0.975), 1);
   });
 
+  test('the Web Mercator zoom of a view in Web Mercator has no rounding error', async () => {
+    // Below an integer zoom by a rounding error, a style draws as at the zoom below.
+    const webMercator = await projectionEngine.getCRS('EPSG:3857');
+    for (const zoom of [3, 8, 15, 19.5]) {
+      const measured = Array.from({length: 50}, (_, index) => {
+        const center = [-120, 10].map(degrees => degrees + index * 0.3 * 2 ** -zoom);
+        return getMercatorZoom(createViewport(webMercator, center, zoom));
+      });
+      expect(new Set(measured)).toEqual(new Set([zoom]));
+    }
+  });
+
   test('the style zoom is the Web Mercator zoom in a projected view only', () => {
     const projected = createViewport(utm, [9, 60], 12);
     expect(getStyleZoom(projected)).toBe(getMercatorZoom(projected));

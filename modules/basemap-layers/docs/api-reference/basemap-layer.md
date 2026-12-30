@@ -437,6 +437,7 @@ Limits:
 - Of the extensions in this prop, a `heatmap` layer gets only the `_TerrainExtension`.
 - In deck.gl 10.0.0-alpha.1, `MaskExtension` draws its mask in Web Mercator. It does not mask a basemap in a `_CustomProjectionView`.
 - WebGL 2 and WebGPU guarantee 16 vertex attributes for each layer. `DataFilterExtension` needs one for its values (two with `fp64`) and one for its categories. A line has one to three free attributes. But a line with a `line-gradient`, a `line-dasharray`, and a `line-offset`, a `line-gap-width` or a per-feature `line-blur` has none. A line without enough free attributes does not draw, and the layer logs a warning. Give the extension to the other style layers only, with [`getStyleLayerProps`](#getstylelayerprops).
+- WebGPU guarantees 16 vectors between the vertex shader and the fragment shader. In a `GlobeView`, a line with a round join, a `line-gradient` and a `line-dasharray` needs 17 with a mask, a `terrain`, the shadows of a light and a `PathStyleExtension({dash: true})` together. Such a line does not draw on a device with 16. A `line-dasharray` does not need this extension.
 - The paint of a line that depends on both the zoom and the features also needs a vertex attribute. Without a free one, all paint of this line changes in steps of 0.25 zoom. In this count, an extension of your own with an `initializeState` method needs two.
 
 ### `visible`
@@ -891,7 +892,7 @@ import {ProjectedTileset2D} from '@tangram.gl/basemap-layers';
 new TileLayer({data: 'https://example.com/{z}/{x}/{y}.png', TilesetClass: ProjectedTileset2D});
 ```
 
-A deck.gl `Tileset2D` that selects tiles with `getProjectedTileIndices` in a projected view, and as `Tileset2D` does in other views. In a `GlobeView`, it also selects the tiles that show and that `Tileset2D` leaves out, for example between latitude 85.05° and a pole. `BasemapLayer` uses it for raster sources.
+A deck.gl `Tileset2D` that selects tiles with `getProjectedTileIndices` in a projected view, and as `Tileset2D` does in other views. In a `GlobeView`, it also selects the tiles that show and that `Tileset2D` leaves out, for example between latitude 85.05° and a pole. Use it in your own `TileLayer`: `BasemapLayer` draws its raster sources with a `_Tile2DLayer`.
 
 Its `minZoom` is a zoom of tiles, as the `minzoom` of a source is in MapLibre GL JS. A view at zoom 5 draws the tiles of 256 pixels of zoom 6. With `Tileset2D`, a `TileLayer` also compares `minZoom` with the zoom of the view, and draws no tiles there, unless it has an `extent`. To hide a layer by the zoom of the view, use the `visibleMinZoom` of the `TileLayer`.
 

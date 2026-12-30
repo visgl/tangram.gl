@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, type DeckProps, type Layer, type View} from '@deck.gl/core';
+import {Deck, type DeckProps, type Layer, type View, type Viewport} from '@deck.gl/core';
 import type {Adapter} from '@luma.gl/core';
 import {expect} from 'vitest';
 import {getBasemapLayers} from '../src/index';
+import {isLayerDrawnIn} from '../src/layer-visibility';
 import {readFrame} from './stable-frame';
 
 /** The `raster-fade-duration` of a style that does not set it, in milliseconds. */
@@ -124,10 +125,13 @@ export function getImageStyle([longitude, latitude]: number[], tile = '0/0/0'): 
 export type RasterFadeDeckOptions = {
   deviceType: 'webgl' | 'webgpu';
   adapters: Adapter[];
-  /** The width and height of the canvas, in pixels. */
+  /** The height of the canvas, in pixels. */
   size: number;
+  /** The width of the canvas, in pixels. Default: `size`. */
+  width?: number;
   mode?: 'map' | 'globe';
-  view: View;
+  view: View | View[];
+  /** With several views, the state of each view by its id. */
   viewState: Record<string, unknown>;
   getStyle?: GetStyle;
   /** The paint properties of the raster layer. */
@@ -153,15 +157,16 @@ export class RasterFadeDeck {
   private capture: ((frame: ImageData) => void) | null = null;
 
   constructor(options: RasterFadeDeckOptions) {
-    const {deviceType, adapters, size, view, viewState, getStyle = getRasterStyle, layerFilter} = options;
+    const {deviceType, adapters, size, width = size, view, viewState, layerFilter} = options;
+    const {getStyle = getRasterStyle} = options;
     this.service = options.service ?? new RasterTileService();
     this.options = options;
     const {canvas} = this;
-    canvas.style.cssText = `position: absolute; left: 0; top: 0; width: ${size}px; height: ${size}px;`;
+    canvas.style.cssText = `position: absolute; left: 0; top: 0; width: ${width}px; height: ${size}px;`;
     document.body.append(canvas);
     this.deck = new Deck<any>({
       canvas,
-      width: size,
+      width,
       height: size,
       useDevicePixels: false,
       deviceProps: {type: deviceType, adapters},
@@ -179,7 +184,7 @@ export class RasterFadeDeck {
         this.capture = null;
         if (capture) {
           this.lastFrame = canvas.toDataURL('image/png');
-          capture(readFrame(this.deck, size, size, '#ffffff'));
+          capture(readFrame(this.deck, width, size, '#ffffff'));
         }
       }
     });
@@ -187,6 +192,14 @@ export class RasterFadeDeck {
 
   setView(viewState: Record<string, unknown>): void {
     this.deck.setProps({viewState});
+  }
+
+  setViews(views: View[]): void {
+    this.deck.setProps({views});
+  }
+
+  getViewports(): Viewport[] {
+    return this.deck.getViewports();
   }
 
   setStyle(getStyle: GetStyle): void {
@@ -226,9 +239,13 @@ export class RasterFadeDeck {
     return this.getLayers().every(layer => layer.isLoaded);
   }
 
-  /** The zoom levels of the tiles that the deck draws, lowest first. */
-  getDrawnZooms(): number[] {
-    const tiles = this.getTiles().filter(tile => tile.isVisible && tile.content);
+  /** The zoom levels of the tiles that the deck draws in one of its views, lowest first. */
+  getDrawnZooms(viewIndex = 0): number[] {
+    const viewport = this.deck.getViewports()[viewIndex];
+    const tiles = this.getLayers()
+      .filter(layer => !layer.isComposite && isLayerDrawnIn(layer, viewport))
+      .map(layer => (layer.props as any).tile)
+      .filter(tile => tile?.content);
     return [...new Set<number>(tiles.map(tile => tile.index.z))].sort((a, b) => a - b);
   }
 
@@ -253,8 +270,11 @@ export class RasterFadeDeck {
     return (this.deck as any).layerManager?.getLayers() ?? [];
   }
 
-  private getTiles(): any[] {
-    return this.getLayers().flatMap((layer: any) => layer.state?.tileset?.tiles ?? []);
+  /** The selected tiles of each view of each tile layer. */
+  private getSelections(): any[][] {
+    return this.getLayers().flatMap((layer: any) =>
+      [...(layer.state?.tilesetViews?.values() ?? [])].map(view => view.selectedTiles ?? [])
+    );
   }
 
   private isSettled(): boolean {
@@ -263,13 +283,13 @@ export class RasterFadeDeck {
     if (!layers.length || layerManager.needsUpdate()) {
       return false;
     }
-    const tilesets = layers.flatMap((layer: any) => layer.state?.tileset ?? []);
+    const selections = this.getSelections();
     const pipelines = layers.flatMap(layer => layer.getModels().map(model => model.pipeline));
     return (
-      tilesets.every(({tiles}) => tiles.some((tile: any) => tile.isSelected)) &&
-      this.getTiles().every(({isSelected, isLoaded, index: {z, x, y}}) =>
-        !isSelected || isLoaded || this.service.isHeld(z, x, y)
-      ) &&
+      (!selections.length || selections.some(tiles => tiles.length)) &&
+      selections
+        .flat()
+        .every(({isSettled, index: {z, x, y}}) => isSettled || this.service.isHeld(z, x, y)) &&
       // The image of an `image` source.
       (this.service.hasWaitingRequest() ||
         layers.every((layer: any) => !layer.internalState.isAsyncPropLoading())) &&

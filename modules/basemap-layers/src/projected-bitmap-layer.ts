@@ -5,6 +5,7 @@
 import type {Layer, UpdateParameters, Viewport} from '@deck.gl/core';
 import {BitmapLayer} from '@deck.gl/layers';
 import {subdivideTriangleMesh} from '@math.gl/geometry/polygon';
+import {shouldSkipDrapedGeometry} from './draped-geometry';
 import {isGlobeViewport} from './is-globe-viewport';
 import {addPixelGrid, getPixelGridUniforms} from './pixel-grid';
 import {
@@ -13,6 +14,7 @@ import {
   MERCATOR_WORLD_SIZE,
   mercatorWorldToLngLat
 } from './projected-viewport';
+import {isRasterTileFading} from './raster-fade';
 import {getLayerViewport, keepLayerViewport} from './terrain-cover';
 
 /** The cells along each side of the grid a tile's mesh starts from. */
@@ -200,6 +202,12 @@ function getGlobeGrid(cells: number, isAtNorth: boolean, isAtSouth: boolean) {
   return result;
 }
 
+/** The cells along each side of the mesh of `createGlobeTileMesh`. */
+function getGlobeGridCells([west, , east]: ArrayLike<number> & Iterable<number>): number {
+  const share = Math.round((MAX_GLOBE_GRID_CELLS * Math.abs(east - west)) / 360);
+  return Math.max(MIN_GLOBE_GRID_CELLS, Math.min(MAX_GLOBE_GRID_CELLS, share));
+}
+
 /**
  * Creates the mesh that draws a Web Mercator tile image on a globe. The rows of the image are uniform in
  * Web Mercator space, and so is the mesh. It has the same count of cells as the one of MapLibre GL JS: 128
@@ -208,11 +216,10 @@ function getGlobeGrid(cells: number, isAtNorth: boolean, isAtSouth: boolean) {
  * As MapLibre GL JS does, the mesh of a tile at the edge of the Web Mercator world goes on to the pole,
  * with the pixels of the edge of the image.
  */
-export function createGlobeTileMesh(bounds: ArrayLike<number>): GlobeTileMesh {
+export function createGlobeTileMesh(bounds: ArrayLike<number> & Iterable<number>): GlobeTileMesh {
   const [x0, y0] = lngLatToMercatorWorld([bounds[0], bounds[1]]);
   const [x1, y1] = lngLatToMercatorWorld([bounds[2], bounds[3]]);
-  const share = Math.round((MAX_GLOBE_GRID_CELLS * Math.abs(x1 - x0)) / MERCATOR_WORLD_SIZE);
-  const cells = Math.max(MIN_GLOBE_GRID_CELLS, Math.min(MAX_GLOBE_GRID_CELLS, share));
+  const cells = getGlobeGridCells(bounds);
   const tolerance = MERCATOR_WORLD_SIZE * WORLD_EDGE_TOLERANCE;
   const isAtNorth = y1 >= MERCATOR_WORLD_SIZE - tolerance;
   const isAtSouth = y0 <= tolerance;
@@ -323,7 +330,7 @@ export class ProjectedBitmapLayer<ExtraPropsT extends {} = {}> extends BitmapLay
   static layerName = 'ProjectedBitmapLayer';
 
   /** Whether the layer draws a Web Mercator image on a globe, with the mesh of `createGlobeTileMesh`. */
-  private hasGlobeMesh(): boolean {
+  protected hasGlobeMesh(): boolean {
     const {bounds, _imageCoordinateSystem: imageCoordinateSystem} = this.props;
     return (
       imageCoordinateSystem === 'cartesian' &&
@@ -369,6 +376,13 @@ export class ProjectedBitmapLayer<ExtraPropsT extends {} = {}> extends BitmapLay
     super.draw(options);
   }
 
+  _drawLayer(options: Parameters<Layer['_drawLayer']>[0]): void {
+    // A tile can lose its cover in the middle of its fade, and is loaded only when it has drawn the end.
+    if (!shouldSkipDrapedGeometry(this, options) || isRasterTileFading(this)) {
+      super._drawLayer(options);
+    }
+  }
+
   protected _createMesh() {
     const {bounds} = this.props;
     if (this.hasGlobeMesh()) {
@@ -388,5 +402,36 @@ export class ProjectedBitmapLayer<ExtraPropsT extends {} = {}> extends BitmapLay
       DEFAULT_TILE_TEXELS,
       normalize ? getNormalizedBounds(bounds, normalize) : null
     ) as ReturnType<BitmapLayer['_createMesh']>;
+  }
+}
+
+/** The props of a `RasterTileBitmapLayer`. */
+export type RasterTileBitmapLayerProps = {
+  /** Whether the deck has a map and a globe. */
+  isOnMapAndGlobe?: boolean;
+};
+
+/**
+ * The `ProjectedBitmapLayer` of a raster tile. deck.gl makes one mesh for all views, for the first view
+ * that draws the layer, and the mesh of a map is flat on a globe. With `isOnMapAndGlobe`, all views draw
+ * the mesh of `createGlobeTileMesh`. Its rows are uniform in Web Mercator space, so it is correct on a
+ * map too, without the triangles that go on to the poles.
+ */
+export class RasterTileBitmapLayer extends ProjectedBitmapLayer<RasterTileBitmapLayerProps> {
+  static layerName = 'RasterTileBitmapLayer';
+
+  protected hasGlobeMesh(): boolean {
+    return super.hasGlobeMesh() || Boolean(this.props.isOnMapAndGlobe);
+  }
+
+  draw(options: any): void {
+    const {bounds, isOnMapAndGlobe} = this.props;
+    const {model, mesh} = this.state;
+    if (isOnMapAndGlobe && model && mesh) {
+      const isGlobe = isGlobeViewport(this.context.viewport);
+      // The triangles of the poles are the last ones.
+      model.setVertexCount(isGlobe ? mesh.vertexCount : 6 * getGlobeGridCells(bounds as number[]) ** 2);
+    }
+    super.draw(options);
   }
 }

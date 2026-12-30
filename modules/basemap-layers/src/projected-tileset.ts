@@ -31,6 +31,10 @@ function createBasemapTilesetAdapter(
           : [];
         return [...filterTileIndicesByBounds(selected, tileBounds), ...added];
       }
+      const {visibleMinZoom, visibleMaxZoom} = context;
+      if (viewState.zoom < (visibleMinZoom ?? -Infinity) || viewState.zoom > (visibleMaxZoom ?? Infinity)) {
+        return [];
+      }
       const z = getProjectedTileZoom(viewState, context);
       if (z === null) return [];
       const indices = getProjectedTileIndices(viewState, {z, extent, minZoom, maxZoom, maxStretch});

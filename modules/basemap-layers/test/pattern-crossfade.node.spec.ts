@@ -6,10 +6,12 @@ import {describe, expect, test} from 'vitest';
 import {getFillPatternGroups, getFillPatternProps} from '../src/fill-pattern';
 import {
   PatternZoomHistory,
+  getLayerFade,
   getPatternCrossfade,
   getPatternFadeTimeFactor,
   getPatternZoomHistory,
-  getViewCrossfade
+  getViewCrossfade,
+  isFadeRunning
 } from '../src/pattern-crossfade';
 import type {SpriteAtlas, SpriteIconMappingEntry} from '../src/sprite';
 
@@ -88,6 +90,33 @@ describe('pattern cross-fade', () => {
     const out = historyOf([5.2, 3.7], 10);
     expect(out.lastIntegerZoom).toBe(4);
     expect(historyOf([5.2, 4.7]).lastIntegerZoom).toBe(5);
+  });
+
+  test('mixes the pattern of a layer that waits for a new integer zoom', () => {
+    const history = new PatternZoomHistory();
+    const getFade = (zoom: number, layerZoom: number, now = 1000) => {
+      history.update(zoom, 1000);
+      return getLayerFade(zoom, layerZoom, getPatternCrossfade(zoom, history, now));
+    };
+    getFade(4.9, 4);
+    // The new pattern, and that of the old zoom at twice its size.
+    expect(getFade(5.25, 5)).toEqual({fromScale: 2, share: 0.25});
+    // The same mix from the pattern of the old zoom: the new one is half as large.
+    expect(getFade(5.25, 4)).toEqual({fromScale: 0.5, share: 0.75});
+    expect(getFade(5.25, 4, 2000)).toEqual({fromScale: 0.5, share: 0});
+    // The old pattern is too large after a larger step.
+    expect(getFade(6.25, 4)).toEqual({fromScale: 0.25, share: 0});
+    getFade(6.1, 6);
+    expect(getFade(5.75, 5)).toEqual({fromScale: 0.5, share: 0.25});
+    expect(getFade(5.75, 6)).toEqual({fromScale: 2, share: 0.75});
+  });
+
+  test('runs until its time is over, and not at an integer zoom', () => {
+    expect(isFadeRunning(crossfadeAfter([4.8, 5.4]))).toBe(true);
+    expect(isFadeRunning(crossfadeAfter([6.2, 5.4], 299))).toBe(true);
+    expect(isFadeRunning(crossfadeAfter([4.8, 5.4], 300))).toBe(false);
+    expect(isFadeRunning(crossfadeAfter([4.8, 5]))).toBe(false);
+    expect(isFadeRunning(crossfadeAfter([5.2, 5]))).toBe(false);
   });
 
   test('a fade duration of 0 shows the "to" image at once', () => {

@@ -45,8 +45,9 @@ const CASES: GridCase[] = [
   // deck.gl draws the edges of the tiles with multisampling, and MapLibre GL JS does not.
   {name: 'raster, zoom 6.3', type: 'raster', zoom: 6.3},
   {name: 'raster, bearing 30', type: 'raster', zoom: 6, options: {bearing: 30}},
-  // MapLibre GL JS filters the tiles in another way if the pitch is more than 20 degrees.
   {name: 'raster, pitch 15', type: 'raster', zoom: 6.4, options: {pitch: 15, bearing: 30}},
+  // Without an anisotropic filter, the mean difference is more than 10.
+  {name: 'raster, pitch 45', type: 'raster', zoom: 6.4, options: {pitch: 45, bearing: 30}},
   {name: 'warped image', type: 'warped image', zoom: 6}
 ];
 

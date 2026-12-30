@@ -14,6 +14,7 @@ import {
   prepareColorReliefTexture,
   quantizeElevation
 } from '../src/color-relief-layer';
+import {createGlobalStateCache, getStyleWithGlobalState} from '../src/global-state';
 import {getBasemapLayers, getStyleLayerRuns} from '../src/globe-layers';
 import {type DemTile, HillshadeTileLayer, getDemUnpackVector} from '../src/hillshade-layer';
 
@@ -116,6 +117,23 @@ describe('color-relief ramp', () => {
     expect(createColorRamp(value, 256).elevationStops).toEqual([0, 100]);
     value[5] = 200;
     expect(createColorRamp(value, 256).elevationStops).toEqual([0, 200]);
+  });
+
+  test('a color reads the global state', () => {
+    const value = ['interpolate', ['linear'], ['elevation'], 0, ['global-state', 'low'], 100, '#ffffff'];
+    const getFirstColor = (low: string) => createColorRamp(value, 256, {low}).colorStops[0];
+    expect(getFirstColor('#ff0000')).toEqual([1, 0, 0, 1]);
+    expect(getFirstColor('#0000ff')).toEqual([0, 0, 1, 1]);
+  });
+
+  test('only a stop whose color has no value is transparent', () => {
+    const color = ['global-state', 'unset'];
+    const value = ['interpolate', ['linear'], ['elevation'], 0, color, 100, '#ff0000', 200, color];
+    expect(createColorRamp(value, 256, {}).colorStops).toEqual([
+      [0, 0, 0, 0],
+      [1, 0, 0, 1],
+      [0, 0, 0, 0]
+    ]);
   });
 });
 
@@ -295,6 +313,25 @@ describe('color-relief layers', () => {
     const layers = [{id: 'relief', type: 'color-relief', source: 'terrain', paint}];
     const [relief] = getBasemapLayers({styleDefinition: style(layers)}) as any[];
     expect(relief.props.visible).toBe(false);
+  });
+
+  test('its ramp reads the global state, the defaults of the style at first', () => {
+    const color = ['interpolate', ['linear'], ['elevation'], 0, ['global-state', 'low'], 1000, 'transparent'];
+    const definition = {
+      ...style([{id: 'relief', type: 'color-relief', source: 'terrain', paint: {'color-relief-color': color}}]),
+      state: {low: {default: '#ff0000'}}
+    };
+    const cache = createGlobalStateCache();
+    const getFirstColor = (globalState?: Record<string, unknown>) => {
+      const [relief] = getBasemapLayers({
+        styleDefinition: getStyleWithGlobalState(definition, globalState, cache)
+      }) as any[];
+      const {visible, colorReliefColor, colorReliefGlobalState} = relief.props;
+      expect(visible).toBe(true);
+      return createColorRamp(colorReliefColor, 256, colorReliefGlobalState).colorStops[0];
+    };
+    expect(getFirstColor()).toEqual([1, 0, 0, 1]);
+    expect(getFirstColor({low: '#0000ff'})).toEqual([0, 0, 1, 1]);
   });
 
   test('a color relief over a source that is not raster-dem draws nothing', () => {

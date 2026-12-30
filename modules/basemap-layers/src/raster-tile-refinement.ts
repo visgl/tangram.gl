@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {_Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
+import type {Tile2D} from '@loaders.gl/tiles/tileset-2d';
 
-// The tiles that a raster layer draws, and how they change into each other when the zoom changes, by
+// The tiles that a raster layer draws in a view, and how they change into each other when the zoom changes, by
 // the rules of MapLibre GL JS (`updateFadingTiles` in its `tile_manager_raster.ts`).
 
 /** A tile's position in its pyramid. */
@@ -13,7 +13,7 @@ type TileIndex = {x: number; y: number; z: number};
 /** The tile that another tile fades from or into. */
 export type RasterFadeParent = {
   /** A tile of a lower zoom level, which contains the tile that fades. */
-  tile: Tile2DHeader;
+  tile: Tile2D;
   /** The texture coordinates of the fading tile's top left corner in the image of `tile`. */
   topLeft: [number, number];
   /** The size of the fading tile in the image of `tile`: `2 ** -levels`. */
@@ -50,20 +50,20 @@ const CELLS_PER_SIDE = 8;
 
 const NO_COVERED_CELLS: CoveredCells = [0, 0];
 
-function getZoom(tile: Tile2DHeader): number {
+function getZoom(tile: Tile2D): number {
   return (tile.index as TileIndex).z;
 }
 
 /** Whether a tile has an image, or will not get one. */
-function isSettled(tile: Tile2DHeader): boolean {
-  return tile.isLoaded || Boolean(tile.content);
+function isSettled(tile: Tile2D): boolean {
+  return tile.isSettled || Boolean(tile.content);
 }
 
 /** The nearest cached ancestor of a tile that passes a test. */
 function findAncestor(
-  tile: Tile2DHeader,
-  isMatch: (ancestor: Tile2DHeader) => boolean
-): Tile2DHeader | null {
+  tile: Tile2D,
+  isMatch: (ancestor: Tile2D) => boolean
+): Tile2D | null {
   for (let ancestor = tile.parent; ancestor; ancestor = ancestor.parent) {
     if (isMatch(ancestor)) {
       return ancestor;
@@ -74,12 +74,12 @@ function findAncestor(
 
 /** Adds the nearest descendants that pass a test. Returns the part of the tile that they cover. */
 function addDescendants(
-  tile: Tile2DHeader,
-  tiles: Set<Tile2DHeader>,
-  isMatch: (descendant: Tile2DHeader) => boolean
+  tile: Tile2D,
+  tiles: Set<Tile2D>,
+  isMatch: (descendant: Tile2D) => boolean
 ): number {
   let part = 0;
-  for (const child of tile.children || []) {
+  for (const child of tile.children) {
     if (isMatch(child)) {
       tiles.add(child);
     }
@@ -95,10 +95,10 @@ function addDescendants(
  * cover all of the tile.
  */
 function getVisibleTiles(
-  selectedTiles: readonly Tile2DHeader[],
-  drawnTiles: ReadonlySet<Tile2DHeader>
-): Set<Tile2DHeader> {
-  const visibleTiles = new Set<Tile2DHeader>();
+  selectedTiles: readonly Tile2D[],
+  drawnTiles: ReadonlySet<Tile2D>
+): Set<Tile2D> {
+  const visibleTiles = new Set<Tile2D>();
   for (const tile of selectedTiles) {
     if (isSettled(tile)) {
       visibleTiles.add(tile);
@@ -118,7 +118,7 @@ function getVisibleTiles(
  * The tiles at the edges of the view: those whose top left corner is the first or the last one from
  * west to east, or from north to south, as in MapLibre GL JS.
  */
-function getEdgeTiles(tiles: readonly Tile2DHeader[]): Set<Tile2DHeader> {
+function getEdgeTiles(tiles: readonly Tile2D[]): Set<Tile2D> {
   // In shares of the world, because a globe has tiles of several zoom levels.
   const corners = tiles.map(tile => {
     const {x, y, z} = tile.index as TileIndex;
@@ -134,14 +134,14 @@ function getEdgeTiles(tiles: readonly Tile2DHeader[]): Set<Tile2DHeader> {
 }
 
 /** The part of the image of `parent` that covers a tile. */
-function getRasterFadeParent(tile: Tile2DHeader, parent: Tile2DHeader): RasterFadeParent {
+function getRasterFadeParent(tile: Tile2D, parent: Tile2D): RasterFadeParent {
   const {x, y, z} = tile.index as TileIndex;
   const scale = 2 ** (getZoom(parent) - z);
   return {tile: parent, topLeft: [(x * scale) % 1, (y * scale) % 1], scale};
 }
 
 /** Adds the part of each cell of `lowerTile` that a tile of a higher zoom level covers. */
-function addCoveredParts(parts: number[], tile: Tile2DHeader, lowerTile: Tile2DHeader): void {
+function addCoveredParts(parts: number[], tile: Tile2D, lowerTile: Tile2D): void {
   const {x, y, z} = tile.index as TileIndex;
   const lower = lowerTile.index as TileIndex;
   const scale = 2 ** (z - lower.z);
@@ -156,10 +156,20 @@ function addCoveredParts(parts: number[], tile: Tile2DHeader, lowerTile: Tile2DH
   }
 }
 
+/** Whether two maps have the same entries. */
+function hasSameEntries<K, V>(map: ReadonlyMap<K, V>, other: ReadonlyMap<K, V>): boolean {
+  return map.size === other.size && [...map].every(([key, value]) => other.get(key) === value);
+}
+
+/** Whether two sets have the same items. */
+function hasSameItems<T>(set: ReadonlySet<T>, other: ReadonlySet<T>): boolean {
+  return set.size === other.size && [...set].every(item => other.has(item));
+}
+
 /**
- * Selects the tiles that a raster tile layer draws, starts their fades, and finds the parts where they
- * cover each other. `update` is a `refinementStrategy` of a deck.gl `Tileset2D`, which calls it at each
- * update for one view: a `TileLayer` has the tiles of one view.
+ * Selects the tiles that a raster tile layer draws in one view, starts their fades, and finds the parts
+ * where they cover each other. The views of a layer share the tiles of a loaders.gl `Tileset2D`, and
+ * each view has its own `RasterTileRefinement`.
  */
 export class RasterTileRefinement {
   /** The `raster-fade-duration`, in milliseconds. 0 draws tiles at once. */
@@ -167,58 +177,79 @@ export class RasterTileRefinement {
   /** Returns the time of the fades, in milliseconds. */
   clock: () => number = () => performance.now();
 
+  private visibleTiles: ReadonlySet<Tile2D> = new Set();
   /** The tiles whose images the view draws since the last update. */
-  private drawnTiles: ReadonlySet<Tile2DHeader> = new Set();
-  private fades: ReadonlyMap<Tile2DHeader, RasterFade> = new Map();
+  private drawnTiles: ReadonlySet<Tile2D> = new Set();
+  private fades: ReadonlyMap<Tile2D, RasterFade> = new Map();
   /** The selected tiles without an image that are, or were, at the edge of the view. */
-  private loadingEdgeTiles: ReadonlySet<Tile2DHeader> = new Set();
-  private readonly coveredCells = new WeakMap<Tile2DHeader, CoveredCells>();
+  private loadingEdgeTiles: ReadonlySet<Tile2D> = new Set();
+  private readonly coveredCells = new WeakMap<Tile2D, CoveredCells>();
 
-  /** Sets `isVisible` of all cached tiles from their `isSelected`. */
-  update(tiles: readonly Tile2DHeader[]): void {
-    const selectedTiles = tiles.filter(tile => tile.isSelected);
-    const visibleTiles = getVisibleTiles(selectedTiles, this.drawnTiles);
-    this.fades =
-      this.duration > 0 ? this.getFades(tiles, selectedTiles, visibleTiles) : new Map();
-    for (const tile of this.drawnTiles) {
-      // A tile that left the cache stays in the render list of deck.gl for some time.
-      tile.isVisible = false;
-    }
-    for (const tile of tiles) {
-      tile.isVisible = visibleTiles.has(tile) || this.fades.has(tile);
-    }
-    this.drawnTiles = new Set(tiles.filter(tile => tile.isVisible && tile.content));
-    const edgeTiles = getEdgeTiles(selectedTiles);
+  /**
+   * Finds the tiles to draw from the cached tiles and the tiles that the view selects. Returns whether
+   * the view must draw again.
+   */
+  update(tiles: readonly Tile2D[], selection: readonly Tile2D[]): boolean {
+    const {visibleTiles: lastTiles, fades: lastFades} = this;
+    const selectedTiles = new Set(selection);
+    const settledTiles = getVisibleTiles(selection, this.drawnTiles);
+    this.fades = this.duration > 0 ? this.getFades(tiles, selectedTiles, settledTiles) : new Map();
+    this.visibleTiles = new Set(
+      tiles.filter(tile => settledTiles.has(tile) || this.fades.has(tile))
+    );
+    this.drawnTiles = new Set([...this.visibleTiles].filter(tile => tile.content));
+    const edgeTiles = getEdgeTiles(selection);
     this.loadingEdgeTiles = new Set(
-      selectedTiles.filter(
+      selection.filter(
         tile => !tile.content && (edgeTiles.has(tile) || this.loadingEdgeTiles.has(tile))
       )
     );
-    this.updateCoveredCells();
+    const haveCellsChanged = this.updateCoveredCells();
+    return (
+      haveCellsChanged ||
+      !hasSameItems(this.visibleTiles, lastTiles) ||
+      !hasSameEntries(this.fades, lastFades)
+    );
+  }
+
+  /** Whether the view draws a tile. */
+  isTileVisible(tile: Tile2D): boolean {
+    return this.visibleTiles.has(tile);
+  }
+
+  /** The tiles that the view draws. */
+  getVisibleTiles(): ReadonlySet<Tile2D> {
+    return this.visibleTiles;
+  }
+
+  /** The tiles whose images the view uses: those that it draws, and those that they fade from. */
+  getUsedTiles(): Tile2D[] {
+    const parents = [...this.fades.values()].flatMap(({parent}) => (parent ? [parent.tile] : []));
+    return [...this.visibleTiles, ...parents];
   }
 
   /** The fade of a tile, until the first update after its end. */
-  getFade(tile: Tile2DHeader): RasterFade | null {
+  getFade(tile: Tile2D): RasterFade | null {
     return this.fades.get(tile) ?? null;
   }
 
   /** The parts of a tile that other tiles cover. The object stays the same while they do. */
-  getCoveredCells(tile: Tile2DHeader): CoveredCells {
+  getCoveredCells(tile: Tile2D): CoveredCells {
     return this.coveredCells.get(tile) ?? NO_COVERED_CELLS;
   }
 
   /** The fades that go on at this time, and the fades that start now. */
   private getFades(
-    tiles: readonly Tile2DHeader[],
-    selectedTiles: readonly Tile2DHeader[],
-    visibleTiles: ReadonlySet<Tile2DHeader>
-  ): Map<Tile2DHeader, RasterFade> {
-    const departingTiles = this.getDepartingTiles(tiles, visibleTiles);
+    tiles: readonly Tile2D[],
+    selectedTiles: ReadonlySet<Tile2D>,
+    visibleTiles: ReadonlySet<Tile2D>
+  ): Map<Tile2D, RasterFade> {
+    const departingTiles = this.getDepartingTiles(tiles, selectedTiles, visibleTiles);
     const newTiles = new Set(departingTiles.values());
     const start = this.clock();
     const {duration} = this;
-    const fades = new Map<Tile2DHeader, RasterFade>();
-    const addFade = (tile: Tile2DHeader, fade: RasterFade) => {
+    const fades = new Map<Tile2D, RasterFade>();
+    const addFade = (tile: Tile2D, fade: RasterFade) => {
       if (start - fade.start < duration) {
         fades.set(tile, fade.duration === duration ? fade : {...fade, duration});
       }
@@ -229,7 +260,7 @@ export class RasterTileRefinement {
       const parent = getRasterFadeParent(tile, newTile);
       addFade(tile, isRunning ? last : {start, duration, parent, isDeparting: true});
     }
-    for (const tile of selectedTiles.filter(({content}) => content)) {
+    for (const tile of [...selectedTiles].filter(({content}) => content)) {
       const last = this.fades.get(tile);
       if (this.drawnTiles.has(tile) && !last?.isDeparting) {
         // A tile that the view draws already goes on.
@@ -255,15 +286,16 @@ export class RasterTileRefinement {
    * view drew no children.
    */
   private getDepartingTiles(
-    tiles: readonly Tile2DHeader[],
-    visibleTiles: ReadonlySet<Tile2DHeader>
-  ): Map<Tile2DHeader, Tile2DHeader> {
-    const departingTiles = new Map<Tile2DHeader, Tile2DHeader>();
+    tiles: readonly Tile2D[],
+    selectedTiles: ReadonlySet<Tile2D>,
+    visibleTiles: ReadonlySet<Tile2D>
+  ): Map<Tile2D, Tile2D> {
+    const departingTiles = new Map<Tile2D, Tile2D>();
     /** The zoom levels from each new tile to the nearest tiles that the view drew. */
-    const nearestLevels = new Map<Tile2DHeader, number>();
+    const nearestLevels = new Map<Tile2D, number>();
     const lastTiles = tiles.filter(tile => this.drawnTiles.has(tile) && !visibleTiles.has(tile));
     for (const tile of lastTiles.sort((a, b) => getZoom(a) - getZoom(b))) {
-      const newTile = findAncestor(tile, ancestor => ancestor.isSelected);
+      const newTile = findAncestor(tile, ancestor => selectedTiles.has(ancestor));
       if (newTile?.content) {
         const levels = getZoom(tile) - getZoom(newTile);
         nearestLevels.set(newTile, nearestLevels.get(newTile) ?? levels);
@@ -275,9 +307,11 @@ export class RasterTileRefinement {
     return departingTiles;
   }
 
-  private updateCoveredCells(): void {
+  /** Returns whether the covered parts of a tile changed. */
+  private updateCoveredCells(): boolean {
+    let hasChanged = false;
     /** The part of each cell that other tiles cover, for the tiles below other tiles. */
-    const coveredParts = new Map<Tile2DHeader, number[]>();
+    const coveredParts = new Map<Tile2D, number[]>();
     for (const tile of this.drawnTiles) {
       const lowerTile = findAncestor(tile, ancestor => this.drawnTiles.has(ancestor));
       if (lowerTile) {
@@ -296,7 +330,9 @@ export class RasterTileRefinement {
       const lastCells = this.getCoveredCells(tile);
       if (cells.some((rows, i) => rows !== lastCells[i])) {
         this.coveredCells.set(tile, cells);
+        hasChanged = true;
       }
     }
+    return hasChanged;
   }
 }

@@ -213,6 +213,20 @@ function countOtherPixels(frame: Uint8ClampedArray, colors: number[][]): number 
   return count;
 }
 
+/** The rows of a pitched map with the far tiles. */
+const FAR_ROWS = SIZE / 4;
+/** The contrast of the lines in these rows is 40 with an anisotropic filter, and 15 without it. */
+const MIN_FAR_CONTRAST = 28;
+
+/** The mean difference between two pixels side by side, 0 to 255. */
+function getContrast(frame: Uint8ClampedArray): number {
+  let sum = 0;
+  for (let at = 4; at < frame.length; at += 4) {
+    sum += Math.abs(frame[at] - frame[at - 4]);
+  }
+  return sum / (frame.length / 4);
+}
+
 const BLACK = [0, 0, 0];
 const WHITE = [255, 255, 255];
 
@@ -379,6 +393,28 @@ export function defineRasterPixelGridTests({
           expect(getDifference(drawn, expected), `${offset}`).toBeLessThanOrEqual(limit);
         }
         await save(type);
+      },
+      TIMEOUT
+    );
+
+    test.each([
+      {resampling: 'linear', isAnisotropic: true},
+      // No anisotropic filter goes with the nearest texel (see `RasterFadeTileLayer`).
+      {resampling: 'nearest', isAnisotropic: false}
+    ])(
+      '$resampling: the far tiles of a pitched map are sharp: $isAnisotropic',
+      async ({resampling, isAnisotropic}) => {
+        const viewState = getView([0, 0], {pitch: 55});
+        await draw('raster', {viewState, paint: {'raster-resampling': resampling}});
+        const drawn = await waitForRest(4);
+        expect(countOtherPixels(drawn, [[0, 0, 255]]), 'pixels of tiles').toBe(SIZE * SIZE);
+        const contrast = getContrast(drawn.subarray(0, FAR_ROWS * SIZE * 4));
+        await save(`pitch ${resampling}`);
+        if (isAnisotropic) {
+          expect(contrast).toBeGreaterThan(MIN_FAR_CONTRAST);
+        } else {
+          expect(contrast).toBeLessThan(MIN_FAR_CONTRAST);
+        }
       },
       TIMEOUT
     );

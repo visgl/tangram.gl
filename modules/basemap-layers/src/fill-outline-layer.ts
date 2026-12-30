@@ -1037,10 +1037,13 @@ export class FillOutlineLayer extends PathLayer<any> {
       : (this.getAttributeManager()?.getBounds(['outlineStartPositions']) ?? null);
   }
 
-  draw(options: Parameters<Layer['draw']>[0]) {
-    if (shouldSkipDrapedGeometry(this, options)) {
-      return;
+  _drawLayer(options: Parameters<Layer['_drawLayer']>[0]): void {
+    if (!shouldSkipDrapedGeometry(this, options)) {
+      super._drawLayer(options);
     }
+  }
+
+  draw(options: Parameters<Layer['draw']>[0]) {
     this.state.model?.setVertexCount(this.state.outline?.indices.length ?? 0);
     super.draw(options);
   }

@@ -2,19 +2,39 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Layer, LayerManager, WebMercatorViewport} from '@deck.gl/core';
-import {DataFilterExtension} from '@deck.gl/extensions';
+import {
+  DirectionalLight,
+  Layer,
+  type LayerExtension,
+  LayerManager,
+  LightingEffect,
+  WebMercatorViewport
+} from '@deck.gl/core';
+import {
+  ClipExtension,
+  DataFilterExtension,
+  MaskExtension,
+  _TerrainExtension as TerrainExtension
+} from '@deck.gl/extensions';
+import type {ShaderLayout} from '@luma.gl/core';
 import {NullDevice} from '@luma.gl/core/test-utils';
+import type {ShaderPlugin} from '@luma.gl/shaders';
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {getBasemapLayers} from '../src/globe-layers';
+import {FRAGMENT_STAGE, VERTEX_STAGE} from '../src/shader-stages';
 
-// The attributes of a pattern take most of the vertex inputs that each device supports. An application
-// must have room for an extension of its own, such as a filter.
+// The attributes of a pattern take most of the vertex inputs that each device supports, and its
+// variables a part of the locations between the shaders. An application must have room for an extension
+// of its own, such as a filter.
 
 /** The vertex buffers that each WebGPU device supports, `maxVertexBuffers`. */
 const MAX_VERTEX_BUFFERS = 8;
 /** The vertex attributes that each WebGPU and WebGL 2 device supports. */
 const MAX_VERTEX_ATTRIBUTES = 16;
+/** The locations between the shaders that each WebGPU device supports, `maxInterStageShaderVariables`. */
+const MAX_INTER_STAGE_LOCATIONS = 16;
+/** The uniform buffers that each WebGPU device supports in a stage, `maxUniformBuffersPerShaderStage`. */
+const MAX_UNIFORM_BUFFERS = 12;
 
 const FEATURE = {
   type: 'Feature',
@@ -22,7 +42,15 @@ const FEATURE = {
   properties: {layerName: 'land', height: 10}
 };
 
-type VertexInputs = {name: string; buffers: number; attributes: number};
+type ShaderInterface = {
+  name: string;
+  buffers: number;
+  attributes: number;
+  /** The variables that the vertex shader gives to the fragment shader, on WebGPU. */
+  variables: string[];
+  /** The uniform buffers of the vertex shader and of the fragment shader, on WebGPU. */
+  uniformBuffers: string[][];
+};
 
 let manager: LayerManager | null = null;
 
@@ -41,12 +69,49 @@ function getShaderInputs(model: any): Set<string> {
   );
 }
 
-/** Counts the vertex inputs of each model that draws a style layer with a filter of the application. */
-function getVertexInputs(
+/** The names of the uniform buffers that a model gives to the WGSL shader of each stage. */
+function getUniformBuffers(model: any): string[][] {
+  const {bindings = []}: Partial<ShaderLayout> = model.props.shaderLayout ?? {};
+  const buffers = bindings.filter(({type}) => type === 'uniform');
+  return [VERTEX_STAGE, FRAGMENT_STAGE].map(stage =>
+    buffers.filter(({visibility = stage}) => visibility & stage).map(({name}) => name)
+  );
+}
+
+/** The names of the variables with a location in the struct that the WGSL vertex shader returns. */
+function getVertexOutputs(source: string | null | undefined): string[] {
+  const struct = source && /@vertex\s+fn \w+\([\s\S]*?\)\s*->\s*(\w+)/.exec(source)?.[1];
+  const members = struct && new RegExp(`struct ${struct}\\s*\\{([^}]*)\\}`).exec(source)?.[1];
+  return [...(members || '').matchAll(/@location\((\d+)\)[^:]*?(\w+)\s*:/g)].map(match => match[2]);
+}
+
+/** The plugin that a terrain adds to every layer of a deck. */
+function getTerrainPlugins(): ShaderPlugin[] {
+  return [...(new TerrainExtension().getShaders as () => {plugins: ShaderPlugin[]})().plugins];
+}
+
+/** The plugins that a terrain and a light with shadows add to every layer of a deck. */
+function getDefaultPlugins(): ShaderPlugin[] {
+  const plugins = getTerrainPlugins();
+  const light = new DirectionalLight({direction: [0, 0, -1], castShadows: true});
+  new LightingEffect({light}).setup({
+    // The shadows need the type of a real device.
+    device: Object.defineProperty(new NullDevice({}), 'type', {value: 'webgl'}),
+    deck: {_addDefaultShaderPlugin: (plugin: ShaderPlugin) => plugins.push(plugin)}
+  } as any);
+  return plugins;
+}
+
+/**
+ * Describes the shaders of each model that draws a style layer with extensions of the application, and
+ * with plugins that a deck adds to every layer.
+ */
+function getShaderInterfaces(
   styleLayer: Record<string, unknown>,
-  filterOptions: ConstructorParameters<typeof DataFilterExtension>[0],
-  deviceType: 'webgl' | 'webgpu'
-): VertexInputs[] {
+  extensions: LayerExtension[],
+  deviceType: 'webgl' | 'webgpu',
+  defaultPlugins: ShaderPlugin[] = []
+): ShaderInterface[] {
   const device = new NullDevice({_cachePipelines: false});
   Object.defineProperty(device, 'type', {value: deviceType});
   if (deviceType === 'webgpu') {
@@ -73,7 +138,7 @@ function getVertexInputs(
   const layers = tileLayer.props.renderSubLayers({
     id: 'tile',
     data: [FEATURE],
-    extensions: [new DataFilterExtension(filterOptions)],
+    extensions,
     getFilterValue: () => 1,
     getFilterCategory: () => 1,
     coordinateOrigin: [0, 0, 0],
@@ -82,6 +147,9 @@ function getVertexInputs(
   });
   const viewport = new WebMercatorViewport({width: 100, height: 100, longitude: 0, latitude: 0, zoom: 15});
   manager = new LayerManager(device, {viewport});
+  for (const plugin of defaultPlugins) {
+    manager.addDefaultShaderPlugin(plugin);
+  }
   manager.setProps({
     onError: (error: Error) => {
       throw error;
@@ -109,13 +177,15 @@ function getVertexInputs(
       return {
         name: `${layer.id} ${index}`,
         buffers: slots.size + geometryNames.length,
-        attributes: names.size
+        attributes: names.size,
+        variables: getVertexOutputs(model.source),
+        uniformBuffers: getUniformBuffers(model)
       };
     })
   );
 }
 
-describe('the vertex inputs of a pattern leave room for a filter of the application', () => {
+describe('the shaders of a pattern leave room for the extensions of an application', () => {
   test.each([
     {
       name: 'a fill',
@@ -126,7 +196,7 @@ describe('the vertex inputs of a pattern leave room for a filter of the applicat
       count: 2
     },
     {
-      name: 'a fill-extrusion',
+      name: 'a building',
       type: 'fill-extrusion',
       paint: {'fill-extrusion-pattern': 'dots', 'fill-extrusion-height': ['get', 'height']},
       filter: {filterSize: 1, fp64: true},
@@ -134,23 +204,66 @@ describe('the vertex inputs of a pattern leave room for a filter of the applicat
       count: 3
     },
     {
-      name: 'a fill-extrusion with rounded corners',
+      name: 'a building with rounded corners',
       type: 'fill-extrusion',
       layout: {'fill-extrusion-rounded-corner-distance': 5},
       paint: {'fill-extrusion-pattern': 'dots', 'fill-extrusion-height': ['get', 'height']},
       filter: {filterSize: 1, fp64: true},
       count: 3
     }
-  ] as const)('of $name', ({count, filter, name: _name, ...styleLayer}) => {
+  ] as const)('of $name: the vertex inputs of a filter', ({count, filter, name: _name, ...styleLayer}) => {
     for (const deviceType of ['webgpu', 'webgl'] as const) {
-      const inputs = getVertexInputs(styleLayer, filter, deviceType);
-      expect(inputs).toHaveLength(count);
-      for (const {name, buffers, attributes} of inputs) {
+      const extensions = [new DataFilterExtension(filter)];
+      const shaders = getShaderInterfaces(styleLayer, extensions, deviceType);
+      expect(shaders).toHaveLength(count);
+      for (const {name, buffers, attributes} of shaders) {
         expect(attributes, `${deviceType} attributes of ${name}`).toBeLessThanOrEqual(MAX_VERTEX_ATTRIBUTES);
         if (deviceType === 'webgpu') {
           expect(buffers, `buffers of ${name}`).toBeLessThanOrEqual(MAX_VERTEX_BUFFERS);
         }
       }
+    }
+  });
+
+  const BUILDING = {
+    type: 'fill-extrusion',
+    paint: {'fill-extrusion-pattern': 'dots', 'fill-extrusion-height': ['get', 'height']}
+  };
+  const MOVED_BUILDING = {...BUILDING, paint: {...BUILDING.paint, 'fill-extrusion-translate': [3, 4]}};
+  const createFilter = () => new DataFilterExtension({filterSize: 1, categorySize: 1});
+
+  /** Tests the uniform buffers of each stage of each model. */
+  function expectUniformBuffers(shaders: ShaderInterface[], expected: string[]) {
+    for (const {name, uniformBuffers} of shaders) {
+      for (const names of uniformBuffers) {
+        expect(names, name).toEqual(expect.arrayContaining(expected));
+        expect(names.length, `${name}: ${names}`).toBeLessThanOrEqual(MAX_UNIFORM_BUFFERS);
+      }
+    }
+  }
+
+  test.each([
+    ['a moved building: the uniform buffers of a clip and a filter', MOVED_BUILDING, false],
+    ['a building: the uniform buffers of a terrain and shadows', BUILDING, true]
+  ])('of %s', (_name, styleLayer, hasTerrain) => {
+    const extensions = hasTerrain ? [] : [new ClipExtension(), createFilter()];
+    const plugins = hasTerrain ? getDefaultPlugins() : [];
+    const shaders = getShaderInterfaces(styleLayer, extensions, 'webgpu', plugins);
+    // The roof and two kinds of sides, which draw the depth and then the color
+    expect(shaders).toHaveLength(3);
+    expectUniformBuffers(shaders, ['fill']);
+  });
+
+  test('of a building: the locations of a clip, a mask, a filter, a terrain and shadows', () => {
+    const extensions = [new ClipExtension(), new MaskExtension(), createFilter()];
+    const shaders = getShaderInterfaces(MOVED_BUILDING, extensions, 'webgpu', getDefaultPlugins());
+    // The roof and two kinds of sides, which draw the depth and then the color
+    expect(shaders).toHaveLength(3);
+    for (const {name, variables} of shaders) {
+      expect(variables, name).toEqual(
+        expect.arrayContaining(['packedFillPattern_coordinates', 'deckShadowMap_position'])
+      );
+      expect(variables.length, `${name}: ${variables}`).toBeLessThanOrEqual(MAX_INTER_STAGE_LOCATIONS);
     }
   });
 });

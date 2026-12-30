@@ -1547,11 +1547,15 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       if (this.state.insertedLayers.has(layer)) return layer;
       if (layer instanceof Tile2DLayer) {
         const {data, onTileLoad, onViewportLoad} = layer.props;
-        if (!data || typeof data !== 'object' || !('invalidateTile' in data)) return layer;
-        return layer.clone({
+        // A tileset of the source, or of the layer.
+        const getTileset = (): Tileset2D<any, Viewport> =>
+          data && typeof data === 'object' && 'invalidateTile' in data
+            ? data
+            : (reported.getCurrentLayer() as Tile2DLayer).state.tileset!;
+        const reported: Layer = layer.clone({
           onTileLoad: (tile: Tile2D) => {
             onTileLoad?.(tile);
-            this.reportTileLoad(getCallbackTile(data, tile));
+            this.reportTileLoad(getCallbackTile(getTileset(), tile));
           },
           onViewportLoad: (tiles: Tile2D[], viewport: Viewport) => {
             onViewportLoad?.(tiles, viewport);
@@ -1560,6 +1564,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
             );
           }
         });
+        return reported;
       }
       if (!(layer instanceof TileLayer)) {
         return layer;

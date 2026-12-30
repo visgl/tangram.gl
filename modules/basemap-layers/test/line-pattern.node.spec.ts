@@ -8,6 +8,7 @@ import {getBasemapLayers} from '../src/globe-layers';
 import {LineDashExtension} from '../src/line-dash-extension';
 import {LineGradientExtension} from '../src/line-gradient-extension';
 import {LinePatternExtension} from '../src/line-pattern-extension';
+import {NO_PATTERN_FADES} from '../src/pattern-frame';
 import type {SpriteAtlas, SpriteIconMappingEntry} from '../src/sprite';
 
 afterEach(() => {
@@ -102,7 +103,11 @@ describe('line-pattern', () => {
 
   test('uses the line pattern shader on WebGPU', () => {
     const extension = new LinePatternExtension();
-    const path = {context: {device: {type: 'webgpu'}}, state: {pathTesselator: {}}} as any;
+    const path = {
+      context: {device: {type: 'webgpu', limits: {maxVertexAttributes: 16}}},
+      state: {pathTesselator: {}},
+      getAttributeManager: () => ({getAttributes: () => ({})})
+    } as any;
     const shaders = extension.getShaders.call(path, extension);
     expect(shaders?.plugins?.map((plugin: any) => plugin.name)).toEqual(['lineSegment', 'linePattern']);
   });
@@ -112,10 +117,44 @@ describe('line-pattern', () => {
     const [layer] = renderLines({'line-pattern': 'arrow', 'line-width': width}, [line()], {
       zoom: 12.75
     });
-    expect(layer.props.linePatternPixelsPerUnit).toBe(2 ** 12);
+    expect(layer.props.linePatternZoom).toBe(12);
     // MapLibre's `floorwidth`: the image is 4 pixels high along the line, drawn 7 wide.
     expect(evaluate(layer.props.getLinePatternWidth, line())).toBe(4);
     expect(evaluate(layer.props.getLineWidth, line())).toBe(7);
+  });
+
+  test('fades from the images of the integer zooms below and above', () => {
+    const image = (x: number): SpriteIconMappingEntry => ({...entry(), x});
+    const sprite = {...DEFAULT_SPRITE, mapping: {a: image(0), b: image(16), c: image(32)}};
+    const getFades = (pattern: unknown, paint: Record<string, unknown> = {}) => {
+      const [layer] = renderLines(
+        {'line-pattern': pattern, ...paint},
+        [line({below: 'a', own: 'b', above: 'c'})],
+        {zoom: 12.5, spriteAtlases: [sprite]}
+      );
+      const {data, extensions, getLinePatternFades, updateTriggers} = layer.props;
+      expect(updateTriggers.getLinePatternFades).toBe(12);
+      return {
+        fades: evaluate(getLinePatternFades, data[0]),
+        perFeature: extensions.find((item: unknown) => item instanceof LinePatternExtension).opts
+          .perFeatureFade
+      };
+    };
+    // The place and the size of `a` and of `c` (see `packPatternFrame`).
+    const others = [0, 15 + 4096 * 7, 32, 15 + 4096 * 7];
+    const own = {fades: NO_PATTERN_FADES, perFeature: false};
+    const stepped = ['step', ['zoom'], 'a', 12, 'b', 13, 'c'];
+    const steppedByFeature = [
+      'step', ['zoom'], ['get', 'below'], 12, ['get', 'own'], 13, ['get', 'above']
+    ];
+    expect(getFades('b')).toEqual(own);
+    expect(getFades(['get', 'own'])).toEqual(own);
+    expect(getFades(stepped)).toEqual({fades: others, perFeature: false});
+    expect(getFades(steppedByFeature)).toEqual({fades: others, perFeature: true});
+    for (const paint of [{'line-offset': 2}, {'line-gap-width': 4}, {'line-blur': ['get', 'blur']}]) {
+      expect(getFades(stepped, paint)).toEqual({fades: others, perFeature: false});
+      expect(getFades(steppedByFeature, paint)).toEqual({fades: others, perFeature: true});
+    }
   });
 
   test('takes the largest reach of the zoom steps for the vertices near sharp corners', () => {

@@ -31,8 +31,12 @@ function getRasterLayer(paint: Record<string, unknown> | undefined, zoom = 5): a
  * The bitmap layer that a raster tile layer draws for one tile, on a device of `deviceType`. As in
  * `TileLayer.renderLayers`, the tile receives the layer's props and its sublayer props.
  */
-function renderTile(rasterLayer: any, deviceType = 'webgl'): any {
-  rasterLayer.context = {device: {type: deviceType}};
+function renderTile(
+  rasterLayer: any,
+  deviceType = 'webgl',
+  features = ['texture-filterable-anisotropic-webgl']
+): any {
+  rasterLayer.context = {device: {type: deviceType, features: new Set(features)}};
   return rasterLayer.props.renderSubLayers({
     ...rasterLayer.props,
     ...rasterLayer.getSubLayerProps({id: 'tile'}),
@@ -203,16 +207,56 @@ describe('raster-resampling', () => {
     expect(renderTile(rasterLayer).id).toBe('test-imagery-tile');
   });
 
+  test.each(['webgl', 'webgpu'])('linear tiles have an anisotropic filter on %s', deviceType => {
+    const tile = renderTile(getRasterLayer(undefined), deviceType);
+    expect(tile.props.textureParameters).toEqual({mipmapFilter: 'linear', maxAnisotropy: 16});
+  });
+
+  // WebGPU makes no sampler with both, and some WebGL drivers then magnify with the linear filter.
+  test.each(['webgl', 'webgpu'])('nearest tiles have no anisotropic filter on %s', deviceType => {
+    const rasterLayer = getRasterLayer({'raster-resampling': 'nearest'});
+    expect(renderTile(rasterLayer, deviceType).props.textureParameters).toEqual({
+      magFilter: 'nearest'
+    });
+  });
+
+  test('tiles have no anisotropic filter on a WebGL device without the extension', () => {
+    expect(renderTile(getRasterLayer(undefined), 'webgl', []).props.textureParameters).toBeNull();
+  });
+
+  test.each(['webgl', 'webgpu'].flatMap(type => ['minFilter', 'mipmapFilter'].map(name => [type, name])))(
+    'tiles have no anisotropic filter on %s with a %s that is not linear',
+    (deviceType, name) => {
+      const rasterLayer = getRasterLayer(undefined).clone({textureParameters: {[name]: 'nearest'}});
+      expect(renderTile(rasterLayer, deviceType).props.textureParameters).toEqual({[name]: 'nearest'});
+    }
+  );
+
+  test('tiles keep the texture parameters of the application', () => {
+    const rasterLayer = getRasterLayer(undefined).clone({
+      textureParameters: {maxAnisotropy: 1},
+      _subLayerProps: {tile: {textureParameters: {maxAnisotropy: 4}}}
+    });
+    expect(renderTile(rasterLayer).props.textureParameters).toMatchObject({maxAnisotropy: 4});
+    const other = rasterLayer.clone({_subLayerProps: null});
+    expect(renderTile(other).props.textureParameters).toMatchObject({maxAnisotropy: 1});
+    const reset = rasterLayer.clone({_subLayerProps: {tile: {textureParameters: null}}});
+    expect(renderTile(reset).props.textureParameters).toMatchObject({maxAnisotropy: 16});
+    // luma.gl uses `nearest` for `undefined`, and WebGPU makes no sampler with both.
+    const unset = other.clone({textureParameters: {minFilter: undefined}});
+    expect(renderTile(unset, 'webgpu').props.textureParameters).not.toHaveProperty('maxAnisotropy');
+  });
+
   test('nearest magnifies each tile with the nearest texel', () => {
     const tile = renderTile(getRasterLayer({'raster-resampling': 'nearest'}));
-    expect(tile.props.textureParameters).toEqual({magFilter: 'nearest'});
+    expect(tile.props.textureParameters).toMatchObject({magFilter: 'nearest'});
     // A texture keeps its filter, so switching filters creates a new bitmap layer.
     expect(tile.id).toBe('test-imagery-tile-nearest');
   });
 
   test('resampling: nearest is honoured too', () => {
     const tile = renderTile(getRasterLayer({resampling: 'nearest'}));
-    expect(tile.props.textureParameters).toEqual({magFilter: 'nearest'});
+    expect(tile.props.textureParameters).toMatchObject({magFilter: 'nearest'});
   });
 
   test('follows a zoom-dependent value', () => {

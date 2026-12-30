@@ -116,7 +116,7 @@ const lineGradientWGSL: ShaderPlugin = {
   vertexInputs: {instanceLineProgress: 'vec2<f32>'},
   interStageVariables: {
     lineGradient_position: {type: 'vec3<f32>'},
-    lineGradient_ends: {type: 'vec2<f32>'}
+    lineGradient_ends: {type: 'vec2<f32>', interpolation: 'flat'}
   },
   injections: {
     'wgsl:vs:DECKGL_FILTER_PATH_COLOR_VERTEX': /* wgsl */ `

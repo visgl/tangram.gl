@@ -21,6 +21,10 @@ function createGlyphStore(loaded: Record<string, number[]>) {
   const getRange = (character: string) => Math.floor(character.codePointAt(0)! / 256) * 256;
   return {
     requests,
+    /** Drops the glyphs of a font stack, as the store does for a stack that no layer retains. */
+    evict(fontStack: string) {
+      ranges.delete(fontStack);
+    },
     release() {
       for (const resolve of pending.splice(0)) {
         resolve();
@@ -143,6 +147,75 @@ describe.each(Object.entries(PATHS))('the kept point labels of %s', (_name, sour
     expect(state.labelData).toHaveLength(1);
     expect(glyphs.requests).toEqual([request]);
   });
+});
+
+describe.each(Object.entries(PATHS))('the kept point labels of %s', (_name, source) => {
+  test.each([
+    ['a new glyph range', RANGE_STEP],
+    ['a new font stack', FONT_STEP]
+  ])('are drawn again when the zoom leaves %s before it has loaded', (_case, styleLayer) => {
+    const glyphs = createGlyphStore({[REGULAR]: [0]});
+    const state: Record<string, any> = {};
+    const props = {...source, styleLayer, glyphs: glyphs.store};
+
+    update({...props, zoom: 9}, state);
+    expect(state.labelData).toHaveLength(1);
+    // Not drawn without its glyphs.
+    update({...props, zoom: 10}, state);
+    expect(state.labelData).toEqual([]);
+    // The glyphs of the text below zoom 10 are there.
+    update({...props, zoom: 9}, state);
+    expect(state.labelData).toHaveLength(1);
+  });
+
+  test('stay hidden when the glyphs of the text they return to are gone', () => {
+    const glyphs = createGlyphStore({[REGULAR]: [0]});
+    const state: Record<string, any> = {};
+    const props = {...source, styleLayer: RANGE_STEP, glyphs: glyphs.store};
+
+    update({...props, zoom: 9}, state);
+    update({...props, zoom: 10}, state);
+    expect(state.labelData).toEqual([]);
+    // The store dropped the font stack while the rows were hidden.
+    glyphs.evict(REGULAR);
+    update({...props, zoom: 9}, state);
+    expect(state.labelData).toEqual([]);
+    expect(glyphs.requests).toContain(`${REGULAR} 0`);
+  });
+});
+
+test('hidden point labels stay hidden when their tile loads again and their glyphs are gone', async () => {
+  const glyphs = createGlyphStore({[REGULAR]: [0]});
+  const state: Record<string, any> = {};
+  const props = {tiles: [tile], styleLayer: RANGE_STEP, glyphs: glyphs.store};
+
+  update({...props, zoom: 9}, state);
+  update({...props, zoom: 10}, state);
+  expect(state.labelData).toEqual([]);
+  glyphs.evict(REGULAR);
+  // The same tile with a new feature array.
+  const tiles = [{...tile, features: [feature]}];
+  update({...props, tiles, zoom: 9}, state);
+  expect(state.labelData).toEqual([]);
+  glyphs.release();
+  await settle();
+  update({...props, tiles, zoom: 9}, state);
+  expect(state.labelData).toHaveLength(1);
+});
+
+test('the labels along lines are drawn again when the zoom leaves a new text before it has loaded', () => {
+  const line = {geometry: {type: 'LineString', coordinates: [[0.1, 0.5], [0.9, 0.5]]}, properties: {}};
+  const layout = {...RANGE_STEP.layout, 'symbol-placement': 'line-center'};
+  const glyphs = createGlyphStore({[REGULAR]: [0]});
+  const state: Record<string, any> = {};
+  const props = {tiles: [{...tile, features: [line]}], styleLayer: {layout}, glyphs: glyphs.store};
+
+  update({...props, zoom: 9}, state);
+  expect(state.labelData).toHaveLength(1);
+  update({...props, zoom: 10}, state);
+  expect(state.labelData).toEqual([]);
+  update({...props, zoom: 9}, state);
+  expect(state.labelData).toHaveLength(1);
 });
 
 describe.each(

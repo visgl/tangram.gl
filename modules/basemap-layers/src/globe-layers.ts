@@ -50,12 +50,13 @@ import {
   type UpdateParameters,
   type PickingInfo,
   type Viewport,
+  _deepEqual as deepEqual,
   log
 } from '@deck.gl/core';
 import {GeoJsonLayer, PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import {Matrix4} from '@math.gl/core/matrix';
 import {ProjectedBackgroundLayer} from './projected-background-layer';
-import {ProjectedBitmapLayer} from './projected-bitmap-layer';
+import {RasterTileBitmapLayer} from './projected-bitmap-layer';
 import {
   ImageSourceLayer,
   getImageSourceCorners,
@@ -102,6 +103,7 @@ import {
   getFeaturesWithoutPattern,
   getFillPatternGroups,
   getPatternRuns,
+  getExtrusionPatternProps,
   getLinePatternProps,
   getFillPatternProps,
   getFillPatternUpdateTriggers,
@@ -175,6 +177,7 @@ import {
 } from './style-accessor';
 import {
   evaluateStyleLight,
+  getBoundGlobalState,
   getCompiledStyleProperty,
   getStylePropertyDefault,
   getZoomInterpolationFactor
@@ -567,7 +570,9 @@ const LINE_BLUR_EXTENSION = new LineBlurExtension();
 const LINE_BLUR_PER_FEATURE_EXTENSION = new LineBlurExtension({perFeature: true});
 /** `line-gradient`, shared by every line that draws one. */
 const LINE_GRADIENT_EXTENSION = new LineGradientExtension();
+/** `line-pattern`, shared for the same reason: with the images that each line fades from, or without. */
 const LINE_PATTERN_EXTENSION = new LinePatternExtension();
+const LINE_PATTERN_PER_FEATURE_FADE_EXTENSION = new LinePatternExtension({perFeatureFade: true});
 const warnedGradientLayers = new Set<string>();
 /** The pinned flat polygon WGSL has a position hook but no vertex color hook. */
 class ZoomPaintPolygonLayer extends DrapedPolygonLayer {
@@ -599,11 +604,8 @@ const FILL_PATTERN_EXTENSION = new FillPatternExtension();
 const GLOBE_BACKGROUND_PATTERN_EXTENSION = new FillPatternExtension({perPixel: true});
 /** The `fill-pattern` of a fill without `fill-outline-color`, whose outline draws the pattern too. */
 const OUTLINED_FILL_PATTERN_EXTENSION = new FillPatternExtension({outline: true});
-/**
- * An extrusion's pattern, without the cross-fade: its walls already use 16 vertex attributes, as
- * many as WebGL 2 guarantees.
- */
-const EXTRUSION_FILL_PATTERN_EXTENSION = new FillPatternExtension({crossfade: false});
+/** An extrusion's pattern. Its walls have room for three attributes of the pattern. */
+const EXTRUSION_FILL_PATTERN_EXTENSION = new FillPatternExtension({packed: true});
 const FILL_TRANSLATE_EXTENSION = new FillTranslateExtension();
 
 /** Applies the `raster-*` color adjustments, shared by every raster layer that sets them. */
@@ -1306,7 +1308,7 @@ function createRasterLayer({
   onError?: BasemapLoadErrorHandler | null;
   depthTest: DepthTest;
   projectedMaxStretch?: number;
-  /** Outside the style layer's zoom range (see `ProjectedTileLayer`'s `hidden`). */
+  /** Outside the style layer's zoom range (see `RasterFadeTileLayer`'s `hidden`). */
   hidden?: boolean;
 }) {
   const paint = getPaint(layer, zoom);
@@ -1326,11 +1328,10 @@ function createRasterLayer({
   return new RasterFadeTileLayer({
     id: `${idPrefix}-${layer.id}`,
     hidden,
-    data: getSourceTileTemplates(source),
-    ...(projectedMaxStretch === undefined ? {} : {maxStretch: projectedMaxStretch}),
-    ...tilePyramidProps,
+    data: getSourceTileTemplates(source) as string[],
     // Tiles outside the source's `bounds` are not requested.
-    tileBounds: getSourceTileBounds(source),
+    adapter: getBasemapTilesetAdapter(projectedMaxStretch, getSourceTileBounds(source)),
+    ...tilePyramidProps,
     // Tiles use the basemap fetch and load options, and registered protocol handlers.
     fetch: getBasemapTileFetch(fetch || DEFAULT_LAYER_FETCH, 'image', transformRequest),
     ...(tileLoadOptions ? {loadOptions: tileLoadOptions} : {}),
@@ -1352,6 +1353,7 @@ function createRasterLayer({
     opacity: getRasterPaintValue(paint, 'raster-opacity') ** 2.2,
     // The color adjustments and texture filter are passed down to each tile's bitmap layer.
     ...(isColorAdjusted ? {extensions: [RASTER_COLOR_EXTENSION], rasterColorAdjustments} : {}),
+    // `RasterFadeTileLayer` adds the anisotropic filter.
     textureParameters: isNearest ? NEAREST_TEXTURE_PARAMETERS : null,
     // MapLibre fades raster tiles into each other when the zoom changes.
     rasterFadeDuration: getRasterFadeDuration(paint),
@@ -1368,7 +1370,7 @@ function createRasterLayer({
         .rasterColorBlendParameters;
 
       // In a projected view, the image is drawn with a mesh that follows the projection.
-      return new ProjectedBitmapLayer({
+      return new RasterTileBitmapLayer({
         ...props,
         // A texture keeps the filter it was created with, so a filter change needs a new layer.
         id: isNearest ? `${props.id}-nearest` : props.id,
@@ -1558,6 +1560,7 @@ function createColorReliefLayer({
   const paint = getPaint(layer, zoom);
   const opacity = (paint['color-relief-opacity'] as number | undefined) ?? 1;
   const colorReliefColor = layer.paint?.['color-relief-color'];
+  const globalState = getBoundGlobalState(layer);
   const isNearest = getRasterPaintValue(paint, 'resampling') === 'nearest';
   const filter = isNearest ? 'nearest' : 'linear';
 
@@ -1567,8 +1570,10 @@ function createColorReliefLayer({
     demTilesetOwner,
     ...getTilePyramidProps(source),
     tileSize: source.tileSize || 512,
-    visible: opacity > 0 && isColorRampVisible(createColorRamp(colorReliefColor, Infinity)),
+    visible:
+      opacity > 0 && isColorRampVisible(createColorRamp(colorReliefColor, Infinity, globalState)),
     colorReliefColor,
+    colorReliefGlobalState: globalState,
     colorReliefOpacity: opacity,
     colorReliefUnpack: getDemUnpackVector(source),
     colorReliefSubLayerProps: {
@@ -1698,12 +1703,65 @@ type VectorProps = {
 /** The label layers of a symbol style layer, and what they were rendered for. */
 type RenderedLabelLayers = {
   props: unknown;
+  /** The style: another object in each frame of a paint transition, which edits style layers. */
+  styleDefinition: unknown;
   /** The zoom step of the layers (see `updateZoomStep`). */
   step: number;
   tiles: LabelTile[];
   isHidden: boolean;
   layers: Layer[];
 };
+
+type Comparison = (value: any, last: any) => boolean;
+
+/** Whether two objects have the same entries: the same values, or equal ones by `comparisons`. */
+function haveEqualEntries(
+  value: Record<string, unknown> | null | undefined,
+  last: Record<string, unknown> | null | undefined,
+  comparisons: Record<string, Comparison> = {}
+): boolean {
+  if (value === last) {
+    return true;
+  }
+  if (!value || !last) {
+    return false;
+  }
+  return [...new Set([...Object.keys(value), ...Object.keys(last)])].every(
+    name => value[name] === last[name] || comparisons[name]?.(value[name], last[name])
+  );
+}
+
+/** Compares two lists by their elements. */
+const haveEqualElements: Comparison = (value, last) => deepEqual(value, last, 1);
+
+/** The props of a label layer that each render can make again, and that are compared by value. */
+const LABEL_PROP_COMPARISONS: Record<string, Comparison> = {
+  config: (value, last) => deepEqual(value, last, 2),
+  textColor: haveEqualElements,
+  collisionPriorityRange: haveEqualElements,
+  extensions: haveEqualElements,
+  // A new lookup in each render: the same token stands for the same states (see `FeatureStateLookup`).
+  featureState: (value, last) => value?.token === last?.token,
+  parameters: (value, last) => haveEqualEntries(value, last),
+  updateTriggers: (value, last) => haveEqualEntries(value, last)
+};
+
+/** Whether the label layers have the same props as the last ones, and so draw the same. */
+function areLabelLayersEqual(layers: Layer[], lastLayers: Layer[]): boolean {
+  return (
+    layers.length === lastLayers.length &&
+    layers.every((layer, index) => {
+      const [props, lastProps]: any[] = [layer.props, lastLayers[index].props];
+      return (
+        haveEqualEntries(props, lastProps, LABEL_PROP_COMPARISONS) &&
+        // deck.gl keeps the async props, which an extension can also have, in these objects.
+        [ASYNC_ORIGINAL_PROPS, ASYNC_RESOLVED_PROPS].every(symbol =>
+          haveEqualEntries(props[symbol], lastProps[symbol])
+        )
+      );
+    })
+  );
+}
 
 /**
  * The most frames that the labels wait for the tiles of a zoom step. In a long zoom gesture on a
@@ -2104,10 +2162,29 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
         waiting.delete(id);
       } else {
         tileLayers.set(id, kept.get(id)!);
+        this.updateZoomPaintGeneration(shown.get(id)!);
       }
     }
     if (waiting.size) {
       this.requestZoomStepFrame();
+    }
+  }
+
+  /**
+   * Gives the kept fill and line sublayers of a waiting tile the zoom of this step, as
+   * `getTileGeoJsonLayer` does for a sublayer that it keeps. Else, they draw their paint at the zoom at
+   * which they were made, and their lines change their width again when the tile does not wait any more.
+   */
+  private updateZoomPaintGeneration({id, index}: VectorTile): void {
+    const zoom = (this.props as unknown as {getStepZoom: () => number}).getStepZoom();
+    const fills = this.state.tileMapFills?.get(id);
+    const layers = [this.state.keptTileLayers!.get(id)!, fills?.active ?? [], fills?.hidden ?? []];
+    for (const layer of layers.flat()) {
+      const {zoomPaintGeneration} = layer.props as {zoomPaintGeneration?: {zoom: number} | null};
+      if (zoomPaintGeneration && zoomPaintGeneration.zoom !== zoom) {
+        zoomPaintGeneration.zoom = zoom;
+        redrawCovers(layer, index);
+      }
     }
   }
 
@@ -2539,6 +2616,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     // instance that shows it again is compared with this one, so it then takes every change made
     // meanwhile. A new style has no hidden label layers (see above).
     const lastLayers = this.state.labelLayers.get(cacheKey);
+    const {styleDefinition} = this.props as {styleDefinition?: unknown};
     const byStyleLayer = new Map<number, RenderedLabelLayers>();
     const {step, canWait} = this.state.zoomStep!;
     const isCurrent = (last: RenderedLabelLayers, tiles: LabelTile[], isHidden: boolean) =>
@@ -2582,15 +2660,31 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
         !rendered ||
         (!waiting.has(styleLayerIndex) && !isCurrent(rendered, entry.tiles, isHidden))
       ) {
-        const styleLayerLayers = render(
+        let styleLayerLayers = render(
           new Map([[styleLayerIndex, entry.tiles]]),
           id => this.getSubLayerProps({id: viewKey === null ? id : `${id}-view-${viewKey}`}),
           hidden
         );
+        // An application often gives new objects to the basemap that change no label. The last
+        // instances then stay. deck.gl would update new ones, because each has new objects too.
+        if (
+          rendered &&
+          rendered.styleDefinition === styleDefinition &&
+          areLabelLayersEqual(styleLayerLayers, rendered.layers)
+        ) {
+          styleLayerLayers = rendered.layers;
+        }
         for (const layer of styleLayerLayers) {
           labelLayerViews.set(layer, viewKey);
         }
-        rendered = {props: this.props, step, tiles: entry.tiles, isHidden, layers: styleLayerLayers};
+        rendered = {
+          props: this.props,
+          styleDefinition,
+          step,
+          tiles: entry.tiles,
+          isHidden,
+          layers: styleLayerLayers
+        };
       }
       byStyleLayer.set(styleLayerIndex, rendered);
       layers.push(...rendered.layers);
@@ -2969,6 +3063,8 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
 
   static layerName = 'StyledMVTLayer';
   static defaultProps = {
+    /** The zoom that `renderSubLayers` reads. deck.gl does not compare this function. */
+    getStepZoom: {type: 'function', value: null, optional: true},
     ...GeoJsonLayer.defaultProps,
     ...Tile2DLayer.defaultProps,
     loaders: [VectorTileLoader],
@@ -3376,6 +3472,9 @@ export function setGeometryLayerDetach(enabled: boolean): void {
  * then, the prop reads as its default value.
  */
 const ASYNC_ORIGINAL_PROPS = Symbol.for('asyncPropOriginal');
+
+/** deck.gl keeps an async prop that is given as another value here. */
+const ASYNC_RESOLVED_PROPS = Symbol.for('asyncPropResolved');
 
 /**
  * Whether `layer` must stay in the tree:
@@ -3916,6 +4015,8 @@ function createVectorLayerGroup({
     id: `${idPrefix}-${id}`,
     data: tileset || getSourceTileTemplates(source),
     ...{sourceTilesetOwner},
+    // The label layers of another style object are new (see `renderViewLabelLayers`).
+    ...{styleDefinition},
     ...(pickable ? {pickable} : {}),
     // The tile sublayers read it from the tile layer's props (see `getSubLayerBaseProps`).
     ...(extrusionLighting === 'deck' ? {extrusionLighting} : {}),
@@ -3926,6 +4027,7 @@ function createVectorLayerGroup({
     ...getTilePyramidProps(source),
     // The style layers whose paint `ZoomPaintExtension` draws (see `ZoomPaintContext.setStyle`).
     paintStyle: styleDefinition?.layers,
+    getStepZoom: () => zoom,
     layerOpacities,
     tileSize: source.tileSize || 512,
     zoomOffset: VECTOR_TILE_ZOOM_OFFSET,
@@ -5697,6 +5799,13 @@ function createGeometrySubLayer({
     (lineShape.lineCapSquare ||
       (!lineOffset && !lineShape.lineJointRounded && lineShape.lineMiterLimit + 1 < MAX_LINE_SHAPE_MITER_RATIO) ||
       (hasRoundLimit && lineShape.lineRoundLimit > lineShape.lineMiterLimit + 1));
+  const linePatternProps =
+    linePattern && linePatternWidth
+      ? {
+          ...getLinePatternProps(linePattern, zoom),
+          getLinePatternWidth: linePatternWidth.value
+        }
+      : null;
   const geometryExtensions =
     lineDash || lineOffset || fadesLines || zoomPaint || translatesLine
       ? [
@@ -5711,7 +5820,13 @@ function createGeometrySubLayer({
           ...(needsLineShape ? [LINE_SHAPE_EXTENSION] : []),
           ...(hasRoundLimit ? [LINE_ROUND_LIMIT_EXTENSION] : []),
           ...(lineGradient ? [LINE_GRADIENT_EXTENSION] : []),
-          ...(linePattern ? [LINE_PATTERN_EXTENSION] : []),
+          ...(linePatternProps
+            ? [
+                typeof linePatternProps.getLinePatternFades === 'function'
+                  ? LINE_PATTERN_PER_FEATURE_FADE_EXTENSION
+                  : LINE_PATTERN_EXTENSION
+              ]
+            : []),
           ...(translatesLine ? [FILL_TRANSLATE_EXTENSION] : [])
         ]
       : null;
@@ -5804,12 +5919,7 @@ function createGeometrySubLayer({
           getLineReach: lineReach.value
         }
       : {}),
-    ...(linePattern && linePatternWidth
-      ? {
-          ...getLinePatternProps(linePattern, zoom),
-          getLinePatternWidth: linePatternWidth.value
-        }
-      : {}),
+    ...linePatternProps,
     ...(translatesLine
       ? getTranslateProps(first.styleLayer, zoom, 'line', Boolean(zoomPaint))
       : {}),
@@ -5839,6 +5949,7 @@ function createGeometrySubLayer({
       getOffset: getOffset?.updateTrigger,
       getBlur: lineBlur?.updateTrigger,
       getLinePattern: linePattern ? Math.floor(zoom) : undefined,
+      getLinePatternFades: linePattern ? Math.floor(zoom) : undefined,
       getLinePatternWidth: linePatternWidth?.updateTrigger,
       getLineReach: lineReach?.updateTrigger
     },
@@ -6138,7 +6249,7 @@ function createExtrusionSubLayer(
         : []),
       ...(translates ? [FILL_TRANSLATE_EXTENSION] : [])
     ],
-    ...(pattern ? getFillPatternProps(pattern, zoom) : {}),
+    ...(pattern ? getExtrusionPatternProps(pattern, zoom) : {}),
     ...(translates ? getTranslateProps(styleLayer, zoom, 'fill-extrusion') : {}),
     ...(cornerRounding ? {fillExtrusionCornerRounding: cornerRounding} : {}),
     ...(styleLighting
@@ -6680,7 +6791,7 @@ function getStyleLayers({
   const allRuns = getStyleLayerRuns(styleLayers, styleDefinition, config, cutBefore);
   const runs = allRuns.filter(
     run =>
-      // A raster tile layer outside its zoom range stays, hidden (see `ProjectedTileLayer`).
+      // A raster tile layer outside its zoom range stays, hidden (see `RasterFadeTileLayer`).
       (run.type === 'raster' && !isImageSource(run.source) && run.styleLayers[0].layout?.visibility !== 'none') ||
       run.styleLayers.some(layer => isStyleLayerVisibleAtZoom(layer, zoom))
   );

@@ -364,8 +364,14 @@ describe('label layers of tile layers sharing tiles', () => {
     const [first] = labelFeatures;
     const kept = first.renderLayers().find((layer: any) => layer.props.tiles);
     expect(kept).toBe(labelLayers[0][0]);
-    // New when the tile layer's props change, as at a style zoom step.
-    first.props = Object.assign(Object.create(Object.getPrototypeOf(first.props)), first.props);
+    // Kept with new props of the tile layer whose values are equal; new with another value.
+    const setProps = (props: object) => {
+      const prototype = Object.getPrototypeOf(first.props);
+      first.props = Object.assign(Object.create(prototype), first.props, props);
+    };
+    setProps({});
+    expect(first.renderLayers().find((layer: any) => layer.props.tiles)).toBe(kept);
+    setProps({pickable: true});
     const afterProps = first.renderLayers().find((layer: any) => layer.props.tiles);
     expect(afterProps).not.toBe(kept);
     // New, with the new features, when the tile's content changes.

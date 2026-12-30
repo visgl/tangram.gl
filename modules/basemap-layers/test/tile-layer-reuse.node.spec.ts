@@ -72,13 +72,22 @@ const STYLE_LAYERS = [
   }
 ];
 
-function getTileLayer(zoom: number, styleLayers: any[], minzoom?: number): any {
+/** The style of each list of layers: a tile can wait only while the style is the same. */
+const styles = new WeakMap<any[], any>();
+
+function getStyleDefinition(styleLayers: any[], minzoom?: number): any {
   const sources = {tiles: {...SOURCES.tiles, minzoom}};
+  const style = styles.get(styleLayers) ?? {version: 8, sources, layers: styleLayers};
+  styles.set(styleLayers, style);
+  return style;
+}
+
+function getTileLayer(zoom: number, styleLayers: any[], minzoom?: number): any {
   return getBasemapLayers({
     idPrefix: 'test',
     mode: 'map',
     zoom,
-    styleDefinition: {version: 8, sources, layers: styleLayers} as any
+    styleDefinition: getStyleDefinition(styleLayers, minzoom)
   }).find((layer: any) => layer.id === 'test-tiles');
 }
 
@@ -91,10 +100,13 @@ function renderAt(
   state?: any,
   styleLayers: Array<{id: string; type: string; source: string; 'source-layer': string; paint?: Record<string, unknown>; layout?: Record<string, unknown>}> = STYLE_LAYERS,
   minzoom?: number,
-  deviceType: 'webgl' | 'webgpu' = 'webgl'
+  deviceType: 'webgl' | 'webgpu' = 'webgl',
+  /** The number of tiles that get new sublayers in a zoom step. By default, all do. */
+  newTileCount?: number
 ) {
   const tileLayer = getTileLayer(zoom, styleLayers, minzoom);
-  tileLayer.context = {viewport: {zoom, resolution: 0}, device: {type: deviceType}};
+  // The sublayers take the zoom of the style, and not that of the view (see `getBasemapLayers`).
+  tileLayer.context = {viewport: {zoom: 5, resolution: 0}, device: {type: deviceType}};
   tileLayer.internalState = {};
   tileLayer.state = state ?? {
     tileLayers: new Map(),
@@ -110,6 +122,15 @@ function renderAt(
       }))
     }
   };
+  if (newTileCount !== undefined) {
+    let count = newTileCount;
+    tileLayer.getZoomStepBudget = () => ({
+      begin() {},
+      charge() {},
+      take: () => count-- > 0,
+      onFrameEnd() {}
+    });
+  }
   // An update of the tile layer's triggers drops every tile's sublayers.
   tileLayer.state.tileLayers.clear();
   const layers: any[] = getStyleSubLayers(tileLayer.renderLayers());
@@ -142,6 +163,34 @@ describe('tile sublayers across a zoom step', () => {
     renderAt(8.3, first.state);
     expect(draped).toHaveBeenCalledOnce();
     expect(raised).not.toHaveBeenCalled();
+  });
+
+  test.each(['webgl', 'webgpu'] as const)(
+    'of a tile that waits take the zoom of the step for their paint on %s',
+    deviceType => {
+      const first = renderAt(8.1, undefined, STYLE_LAYERS, undefined, deviceType);
+      const second = renderAt(8.3, first.state, STYLE_LAYERS, undefined, deviceType, 1);
+      expect([...second.state.waitingTiles]).toEqual(['b']);
+      const roads = [...second.layers].filter(([id]) => id.includes('"road"'));
+      expect(roads).toHaveLength(2);
+      for (const [id, {props}] of roads) {
+        expect(props.zoomPaintGeneration.zoom, id).toBe(8.3);
+      }
+    }
+  );
+
+  test('of a tile that waits draw the covers of a terrain again once', () => {
+    const first = renderAt(8.1);
+    const [drawingLayer] = first.layers.get('test-tiles-b-"road"').getSubLayers();
+    drawingLayer.state = {terrainDrawMode: 'drape'};
+    const redraw = vi.spyOn(drawingLayer, 'setNeedsRedraw');
+    const second = renderAt(8.3, first.state, STYLE_LAYERS, undefined, 'webgl', 1);
+    expect([...second.state.waitingTiles]).toEqual(['b']);
+    expect(redraw).toHaveBeenCalledOnce();
+    // The tile does not wait any more, and keeps the layer, which already has the zoom of the step.
+    const third = renderAt(8.3, first.state);
+    expect(third.state.waitingTiles.size).toBe(0);
+    expect(redraw).toHaveBeenCalledOnce();
   });
 
   test('are new when a zoom-dependent value changes, where it is a prop', () => {

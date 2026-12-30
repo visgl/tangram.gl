@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {Layer, LayerExtension} from '@deck.gl/core';
+import type {Attribute, Layer, LayerExtension} from '@deck.gl/core';
 
 type ExtensionState = {
   /** The names of the attributes that the layer class adds itself. */
@@ -19,6 +19,28 @@ export function recordOwnAttributes(layer: Layer): void {
   const state = layer.state as ExtensionState;
   state.ownAttributes = new Set(Object.keys(layer.getAttributeManager()?.getAttributes() ?? {}));
   state.startedExtensions = layer.props.extensions;
+}
+
+/** The names that attributes can have as the vertex inputs of a shader. */
+export function getInputNames(attributes: Attribute[]): string[] {
+  return attributes.flatMap(({id, settings, doublePrecision}) => {
+    const names = [id, ...Object.keys(settings.shaderAttributes ?? {})];
+    return doublePrecision ? names.flatMap(name => [name, `${name}64Low`]) : names;
+  });
+}
+
+/**
+ * Counts the vertex inputs that the shaders of the other extensions of a layer declare. An extension can
+ * also have attributes that these shaders do not read, as a `DataFilterExtension` that counts the items.
+ */
+export function countOtherExtensionInputs(layer: Layer, extension: LayerExtension): number {
+  const others = layer.props.extensions.filter(other => other !== extension);
+  const shaders = JSON.stringify(others.map(other => other.getShaders.call(layer, other)));
+  // GLSL code declares an input, or the `vertexInputs` of a plugin have it.
+  const isDeclared = (name: string) =>
+    new RegExp(`in\\s+(?:\\w+\\s+)+${name}\\s*;|"${name}":`).test(shaders);
+  const attributes = Object.values(layer.getAttributeManager()!.getAttributes());
+  return [...new Set(getInputNames(attributes))].filter(isDeclared).length;
 }
 
 /**

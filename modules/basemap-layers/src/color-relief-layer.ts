@@ -73,6 +73,7 @@
 
 import type {Layer, LayersList, UpdateParameters} from '@deck.gl/core';
 import type {Device, Texture} from '@luma.gl/core';
+import type {BasemapGlobalState} from './global-state';
 import {
   type DemNeighbors,
   type DemTile,
@@ -108,19 +109,24 @@ export type ColorRamp = {
 const TRANSPARENT: [number, number, number, number] = [0, 0, 0, 0];
 
 /**
- * The stops of each `color-relief-color` value, with its contents when they were read, so that a
- * value edited in place is read again.
+ * The stops of each `color-relief-color` value, with its contents and the global state when they were
+ * read, so that a value edited in place, or a value with a new state, is read again.
  */
-const stopsCache = new WeakMap<object, {snapshot: string; stops: ColorRampStops | null}>();
+const stopsCache = new WeakMap<
+  object,
+  {snapshot: string; globalState?: BasemapGlobalState; stops: ColorRampStops | null}
+>();
 
-function getStops(value: unknown): ColorRampStops | null {
+function getStops(value: unknown, globalState?: BasemapGlobalState): ColorRampStops | null {
+  const readStops = () =>
+    getColorRampStops('color-relief-color', value, 'elevation', globalState);
   if (!value || typeof value !== 'object') {
-    return getColorRampStops('color-relief-color', value, 'elevation');
+    return readStops();
   }
   const snapshot = JSON.stringify(value);
   let cached = stopsCache.get(value);
-  if (cached?.snapshot !== snapshot) {
-    cached = {snapshot, stops: getColorRampStops('color-relief-color', value, 'elevation')};
+  if (!cached || cached.snapshot !== snapshot || cached.globalState !== globalState) {
+    cached = {snapshot, globalState, stops: readStops()};
     stopsCache.set(value, cached);
   }
   return cached.stops;
@@ -130,10 +136,14 @@ function getStops(value: unknown): ColorRampStops | null {
  * The color ramp of a `color-relief-color` value, at most `maxLength` stops long, as MapLibre GL JS
  * creates it: the stops of an `interpolate` expression, or one transparent stop for any other
  * value. A single stop is repeated one meter higher. A longer ramp is resampled to `maxLength`
- * stops, which MapLibre warns may not render properly.
+ * stops, which MapLibre warns may not render properly. The colors read `globalState`.
  */
-export function createColorRamp(value: unknown, maxLength: number): ColorRamp {
-  const stops = getStops(value);
+export function createColorRamp(
+  value: unknown,
+  maxLength: number,
+  globalState?: BasemapGlobalState
+): ColorRamp {
+  const stops = getStops(value, globalState);
   const ramp: ColorRamp = stops
     ? {elevationStops: [...stops.inputs], colorStops: [...stops.colors]}
     : {elevationStops: [], colorStops: []};
@@ -454,6 +464,8 @@ const preparedTextures = new WeakMap<DemTile, {key: string; image: ImageData}>()
 export type ColorReliefTileLayerProps = DemTileLayerProps & {
   /** `color-relief-color`, as the style sets it. */
   colorReliefColor: unknown;
+  /** The global state that `colorReliefColor` reads. */
+  colorReliefGlobalState?: BasemapGlobalState | null;
   /** `color-relief-opacity`, evaluated. */
   colorReliefOpacity: number;
   /** The unpack vector of the source, to which MapLibre rounds the ramp's elevations. */
@@ -471,6 +483,7 @@ export class ColorReliefTileLayer extends DemTileLayer<ColorReliefTileLayerProps
   static defaultProps = {
     ...DemTileLayer.defaultProps,
     colorReliefColor: {type: 'object', value: null, compare: false},
+    colorReliefGlobalState: {type: 'object', value: null, compare: false},
     colorReliefOpacity: {type: 'number', value: 1},
     // A style zoom step gives new objects. With the same values, the tiles stay as they are.
     colorReliefUnpack: {type: 'array', value: [6553.6, 25.6, 0.1, 10000], compare: true},
@@ -497,14 +510,17 @@ export class ColorReliefTileLayer extends DemTileLayer<ColorReliefTileLayerProps
   }
 
   private getColorRampKey(): string {
-    const {colorReliefColor, colorReliefUnpack} = this.props;
-    return JSON.stringify([colorReliefColor, colorReliefUnpack]);
+    const {colorReliefColor, colorReliefGlobalState, colorReliefUnpack} = this.props;
+    return JSON.stringify([
+      getStops(colorReliefColor, colorReliefGlobalState ?? undefined),
+      colorReliefUnpack
+    ]);
   }
 
   /** The texture of the ramp, created again when the ramp or its encoding changes. */
   private getColorRampTexture(): ColorRampTexture {
     const {device} = this.context;
-    const {colorReliefColor, colorReliefUnpack} = this.props;
+    const {colorReliefColor, colorReliefGlobalState, colorReliefUnpack} = this.props;
     const key = this.getColorRampKey();
     const current = this.state.colorRamp;
     if (current?.key === key && current.device === device) {
@@ -512,7 +528,11 @@ export class ColorReliefTileLayer extends DemTileLayer<ColorReliefTileLayerProps
     }
     current?.texture.destroy();
     // MapLibre allows as many stops as a texture is wide.
-    const ramp = createColorRamp(colorReliefColor, device.limits.maxTextureDimension2D);
+    const ramp = createColorRamp(
+      colorReliefColor,
+      device.limits.maxTextureDimension2D,
+      colorReliefGlobalState ?? undefined
+    );
     const size = ramp.colorStops.length;
     const texture = device.createTexture({
       format: 'rgba8unorm',

@@ -8,6 +8,7 @@
 
 import {LayerExtension, project} from '@deck.gl/core';
 import type {
+  Accessor,
   AttributeManager,
   CompositeLayer,
   DefaultProps,
@@ -22,8 +23,16 @@ import {
   DEFAULT_PATTERN_FADE_DURATION,
   type PatternFadeClock,
   defaultPatternFadeClock,
-  getViewCrossfade
+  getLayerFade,
+  getViewCrossfade,
+  isFadeRunning
 } from './pattern-crossfade';
+import {
+  NO_PATTERN_FADES,
+  NO_PATTERN_FRAME,
+  type PackedPatternFades,
+  patternFrameModule
+} from './pattern-frame';
 import {createOutlineCoordinatesPlugin} from './fill-outline-layer';
 import {getGlobePatternUniforms, globePatternCoordinatesPlugin} from './globe-pattern-coordinates';
 import {getPatternUnitScale} from './projected-viewport';
@@ -495,27 +504,29 @@ function omitInterStageVariables(plugin: ShaderPlugin, isOmitted: (name: string)
 }
 
 /**
- * Replaces the attribute of the color behind the image: the color is transparent. In GLSL, the module
- * declares the attribute. In WGSL, the plugin does.
+ * Makes attributes variables of the vertex shader, which are 0 at first. In GLSL, the module declares the
+ * attributes. In WGSL, the plugin does.
  */
-function omitBackgroundColor(plugin: ShaderPlugin): ShaderPlugin {
+function omitVertexInputs(plugin: ShaderPlugin, isOmitted: (name: string) => boolean): ShaderPlugin {
   const {module, vertexInputs} = plugin;
   if (!module) {
     return plugin;
   }
-  const {[BACKGROUND_COLOR_ATTRIBUTE]: input, ...inputs} = vertexInputs ?? {};
-  const source = module.source ?? '';
+  const inputs = Object.entries(vertexInputs ?? {});
+  const declarations = inputs
+    .filter(([name]) => isOmitted(name))
+    .map(([name, type]) => `var<private> ${name}: ${type};`);
   return {
     ...plugin,
     module: {
       ...module,
-      vs: module.vs?.replace(
-        `in vec4 ${BACKGROUND_COLOR_ATTRIBUTE};`,
-        `const vec4 ${BACKGROUND_COLOR_ATTRIBUTE} = vec4(0.0);`
+      vs: module.vs?.replace(/^in (\w+) (\w+);$/gm, (declaration, type, name) =>
+        isOmitted(name) ? `${type} ${name} = ${type}(0.0);` : declaration
       ),
-      source: input ? `var<private> ${BACKGROUND_COLOR_ATTRIBUTE}: vec4<f32>;\n${source}` : module.source
+      source: module.source && [...declarations, module.source].join('\n')
     },
-    vertexInputs: vertexInputs && inputs
+    vertexInputs:
+      vertexInputs && Object.fromEntries(inputs.filter(([name]) => !isOmitted(name)))
   };
 }
 
@@ -549,18 +560,63 @@ function scaleInProjectedViews(plugin: ShaderPlugin): ShaderPlugin {
   };
 }
 
+/**
+ * The uniforms of the cross-fade: the scale and the share of `getLayerFade`, and whether the images are
+ * distance fields.
+ */
+const FADE_UNIFORM_TYPES = {fadeFromScale: 'f32', fadeShare: 'f32', patternSdf: 'i32'} as const;
+
+/**
+ * Adds the uniforms of the cross-fade to the block of deck.gl's pattern. A block of their own would be
+ * one more uniform buffer. WebGPU guarantees 12 for a shader stage, and a building with a pattern, a
+ * filter and a terrain has no room for one more.
+ */
+function addFadeUniforms(plugin: ShaderPlugin): ShaderPlugin {
+  const {module} = plugin;
+  const getUniforms = module?.getUniforms as ((props?: any, uniforms?: any) => any) | undefined;
+  if (!module || !getUniforms) {
+    return plugin;
+  }
+  const addToBlock = (shader?: string) =>
+    shader?.replace(
+      '} fill;',
+      '  float fadeFromScale;\n  float fadeShare;\n  bool patternSdf;\n} fill;'
+    );
+  return {
+    ...plugin,
+    module: {
+      ...module,
+      vs: addToBlock(module.vs),
+      fs: addToBlock(module.fs),
+      source: module.source?.replace(
+        /struct FillUniforms \{[^}]*/,
+        '$&  fadeFromScale: f32,\n  fadeShare: f32,\n  patternSdf: i32,\n'
+      ),
+      uniformTypes: {...module.uniformTypes, ...FADE_UNIFORM_TYPES},
+      getUniforms: (props?: any, previousUniforms?: any) => ({
+        ...getUniforms(props, previousUniforms),
+        ...props?.fade
+      })
+    }
+  };
+}
+
 const imagePatternPlugins = new WeakMap<ShaderPlugin, ShaderPlugin>();
 
 /**
  * deck.gl's pattern plugin as this extension, which draws only images, uses it: without what an image
- * does not need. A device guarantees 16 vertex attributes, and WebGPU 16 inter-stage locations: the
- * outline of a fill, with the cross-fade, a terrain, shadows and a filter of the application, needs them.
+ * does not need. The color behind the image is transparent. A device guarantees 16 vertex attributes, and
+ * WebGPU 16 inter-stage locations: the outline of a fill, with the cross-fade, a terrain, shadows and a
+ * filter of the application, needs them.
  */
 function getImagePatternPlugin(plugin: ShaderPlugin): ShaderPlugin {
   let result = imagePatternPlugins.get(plugin);
   if (!result) {
     result = omitInterStageVariables(
-      omitBackgroundColor(scaleInProjectedViews(fixFlatPosition(plugin))),
+      omitVertexInputs(
+        addFadeUniforms(scaleInProjectedViews(fixFlatPosition(plugin))),
+        name => name === BACKGROUND_COLOR_ATTRIBUTE
+      ),
       name => UNUSED_PATTERN_VARIABLES.has(name)
     );
     imagePatternPlugins.set(plugin, result);
@@ -590,7 +646,7 @@ function createPatternStagesPlugin(layer: Layer): ShaderPlugin {
   };
 }
 
-/** The coordinates of the images. */
+/** The coordinates of the images. An outline, an extrusion and `perPixel` have them in another way. */
 const PATTERN_COORDINATES = ['fill_uv', 'fillFade_uv'];
 const pluginsWithoutCoordinates = new WeakMap<ShaderPlugin, ShaderPlugin>();
 
@@ -607,24 +663,6 @@ function omitCoordinates(plugin: ShaderPlugin): ShaderPlugin {
   return result;
 }
 
-const FILL_FADE_UNIFORMS = /* glsl */ `\
-layout(std140) uniform fillFadeUniforms {
-  bool enabled;
-  bool zoomIn;
-  float fromScale;
-  float t;
-  bool sdf;
-} fillFade;
-`;
-
-const FILL_FADE_UNIFORM_TYPES = {
-  enabled: 'i32',
-  zoomIn: 'i32',
-  fromScale: 'f32',
-  t: 'f32',
-  sdf: 'i32'
-} as const;
-
 /** Where the edge of the shape is in a distance field, and the least half width of that edge. */
 const SDF_EDGE = SDF_ICON_EDGE.toFixed(2);
 const SDF_MIN_HALF_WIDTH = (1 / 255 / 16).toFixed(8);
@@ -632,8 +670,8 @@ const SDF_MIN_HALF_WIDTH = (1 / 255 / 16).toFixed(8);
 /**
  * The cross-fade of an image pattern between integer zooms (see `pattern-crossfade.ts`), after
  * MapLibre GL JS's `fill_pattern` shaders: the "from" image is sampled next to the "to" image that
- * `FillStyleExtension` samples, and the two are mixed, premultiplied, by `fillFade.t`. The "from"
- * image is placed as the "to" image is, at its own size times `fillFade.fromScale`. It runs after
+ * `FillStyleExtension` samples, and the two are mixed, premultiplied, by `fill.fadeShare`. The "from"
+ * image is placed as the "to" image is, at its own size times `fill.fadeFromScale`. It runs after
  * the globe placement (`order: 3`), and mixes directly after `FillStyleExtension` draws the "to"
  * image (see `fillFadeBasePlugin`), so that it keeps what other extensions do to the color.
  *
@@ -650,7 +688,6 @@ const fillFadeModule: ShaderPlugin = {
     name: 'fillFade',
     dependencies: [project],
     vs: /* glsl */ `\
-${FILL_FADE_UNIFORMS}
 in vec4 fillPatternFadeInFrames;
 in vec4 fillPatternFadeOutFrames;
 in vec4 fillPatternFadeTransforms;
@@ -662,7 +699,6 @@ vec2 fillFade_sizeRatio = vec2(0.0);
 float fillFade_rowOffset = 0.0;
 `,
     fs: /* glsl */ `\
-${FILL_FADE_UNIFORMS}
 in vec2 fillFade_uv;
 in vec4 fillFade_bounds;
 
@@ -677,8 +713,7 @@ float fillFade_getCoverage(float field) {
   float halfWidth = max(fwidth(field) * 0.5, ${SDF_MIN_HALF_WIDTH});
   return smoothstep(${SDF_EDGE} - halfWidth, ${SDF_EDGE} + halfWidth, field);
 }
-`,
-    uniformTypes: FILL_FADE_UNIFORM_TYPES
+`
   },
   injections: [
     {
@@ -686,15 +721,16 @@ float fillFade_getCoverage(float field) {
       target: 'DECKGL_FILTER_GL_POSITION',
       order: 3,
       glsl: /* glsl */ `
-  if (fillFade.enabled && fill.patternEnabled && !fill.procedural) {
-    vec4 fillFade_frame = fillFade.zoomIn ? fillPatternFadeInFrames : fillPatternFadeOutFrames;
+  if (fill.fadeShare < 1.0 && fill.patternEnabled && !fill.procedural) {
+    bool fillFade_zoomIn = fill.fadeFromScale > 1.0;
+    vec4 fillFade_frame = fillFade_zoomIn ? fillPatternFadeInFrames : fillPatternFadeOutFrames;
     // The "from" image's size relative to the "to" image's scale, and its row offset.
-    vec2 fillFade_transform = fillFade.zoomIn
+    vec2 fillFade_transform = fillFade_zoomIn
       ? fillPatternFadeTransforms.xz
       : fillPatternFadeTransforms.yw;
     vec2 fillFade_toFrame = fill.patternUnitScale * fillPatternScales * fillPatternFrames.zw;
     vec2 fillFade_fromFrame = fill.patternUnitScale * fillPatternScales * fillFade_transform.x *
-      fillFade.fromScale * fillFade_frame.zw;
+      fill.fadeFromScale * fillFade_frame.zw;
     fillFade_sizeRatio = fillFade_toFrame / fillFade_fromFrame;
     fillFade_rowOffset = fillFade_transform.y;
     // The "to" image's coordinates, in repeats of the "from" image.
@@ -717,20 +753,20 @@ float fillFade_getCoverage(float field) {
       target: '#main-start',
       order: -100,
       glsl: /* glsl */ `
-  if (fillFade.sdf && fill.patternEnabled && !fill.procedural) {
+  if (fill.patternSdf && fill.patternEnabled && !fill.procedural) {
     vec4 fillFade_toGrad = fill_patternBounds.zwzw * vec4(dFdx(fill_uv), dFdy(fill_uv));
     fillFade_toCoverage = fillFade_getCoverage(textureGrad(
       fill_patternTexture, fill_patternBounds.xy + fill_patternBounds.zw * fract(fill_uv),
       fillFade_toGrad.xy, fillFade_toGrad.zw
     ).a);
   }
-  if (fillFade.enabled && fill.patternEnabled && !fill.procedural && fillFade.t < 1.0) {
+  if (fill.fadeShare < 1.0 && fill.patternEnabled && !fill.procedural) {
     vec4 fillFade_fromGrad = fillFade_bounds.zwzw * vec4(dFdx(fillFade_uv), dFdy(fillFade_uv));
     fillFade_from = textureGrad(
       fill_patternTexture, fillFade_bounds.xy + fillFade_bounds.zw * fract(fillFade_uv),
       fillFade_fromGrad.xy, fillFade_fromGrad.zw
     );
-    if (fillFade.sdf) {
+    if (fill.patternSdf) {
       fillFade_from.a = fillFade_getCoverage(fillFade_from.a);
     }
   }
@@ -740,16 +776,16 @@ float fillFade_getCoverage(float field) {
       stage: 'fragment',
       target: 'DECKGL_FILTER_COLOR',
       glsl: /* glsl */ `
-  if (fillFade.sdf && fill.patternEnabled && !fill.procedural) {
+  if (fill.patternSdf && fill.patternEnabled && !fill.procedural) {
     // FillStyleExtension multiplied the alpha by the distance.
     color.a = fillFade_baseColor.a * fillFade_toCoverage;
   }
-  if (fillFade.enabled && fill.patternEnabled && !fill.procedural && fillFade.t < 1.0) {
-    vec3 fillFade_fromColor = fillFade.sdf ? fillFade_baseColor.rgb : fillFade_from.rgb;
+  if (fill.fadeShare < 1.0 && fill.patternEnabled && !fill.procedural) {
+    vec3 fillFade_fromColor = fill.patternSdf ? fillFade_baseColor.rgb : fillFade_from.rgb;
     // Mixed premultiplied, as MapLibre GL JS mixes its premultiplied images.
     float fillFade_fromAlpha = fillFade_baseColor.a * fillFade_from.a;
-    float fillFade_alpha = mix(fillFade_fromAlpha, color.a, fillFade.t);
-    vec3 fillFade_rgb = mix(fillFade_fromColor * fillFade_fromAlpha, color.rgb * color.a, fillFade.t);
+    float fillFade_alpha = mix(fillFade_fromAlpha, color.a, fill.fadeShare);
+    vec3 fillFade_rgb = mix(fillFade_fromColor * fillFade_fromAlpha, color.rgb * color.a, fill.fadeShare);
     color = vec4(fillFade_alpha > 0.0 ? fillFade_rgb / fillFade_alpha : color.rgb, fillFade_alpha);
   }
 `
@@ -781,17 +817,7 @@ const fillFadeWGSL: ShaderPlugin = {
   name: 'fillFade',
   module: {
     name: 'fillFade',
-    uniformTypes: FILL_FADE_UNIFORM_TYPES,
     source: /* wgsl */ `
-struct FillFadeUniforms {
-  enabled: i32,
-  zoomIn: i32,
-  fromScale: f32,
-  t: f32,
-  sdf: i32,
-};
-@group(0) @binding(auto) var<uniform> fillFade: FillFadeUniforms;
-
 // The size of the "to" image as a share of the "from" image, and the row offset of the "from" image.
 var<private> fillFade_sizeRatio: vec2<f32>;
 var<private> fillFade_rowOffset: f32;
@@ -813,13 +839,13 @@ fn fillFade_getCoverage(field: f32) -> f32 {
   },
   injections: {
     'wgsl:vs:DECKGL_FILTER_GL_POSITION': /* wgsl */ `
-if (fillFade.enabled != 0 && fill.patternEnabled != 0 && fillFade.t < 1.0) {
-  let zoomIn = fillFade.zoomIn != 0;
+if (fill.fadeShare < 1.0 && fill.patternEnabled != 0) {
+  let zoomIn = fill.fadeFromScale > 1.0;
   let previous = select(fillPatternFadeOutFrames, fillPatternFadeInFrames, zoomIn);
   let transform = select(fillPatternFadeTransforms.yw, fillPatternFadeTransforms.xz, zoomIn);
   let scale = fill.patternUnitScale * fillPatternScales;
   let toSize = scale * fillPatternFrames.zw;
-  let fromSize = scale * transform.x * fillFade.fromScale * previous.zw;
+  let fromSize = scale * transform.x * fill.fadeFromScale * previous.zw;
   fillFade_sizeRatio = toSize / fromSize;
   fillFade_rowOffset = transform.y;
   fillFade_uv = (fill_uv - fillPatternOffsets) * fillFade_sizeRatio;
@@ -834,22 +860,22 @@ if (fillFade.enabled != 0 && fill.patternEnabled != 0 && fillFade.t < 1.0) {
 }
 `,
     'wgsl:fs:#main-start': /* wgsl */ `
-if (fillFade.sdf != 0 && fill.patternEnabled != 0) {
+if (fill.patternSdf != 0 && fill.patternEnabled != 0) {
   // Drawn as a mask: the fill plugin takes the color of the fill.
   fill_sampledPattern.a = fillFade_getCoverage(fill_sampledPattern.a);
 }
-if (fillFade.enabled != 0 && fill.patternEnabled != 0 && fillFade.t < 1.0) {
+if (fill.fadeShare < 1.0 && fill.patternEnabled != 0) {
   let uv = fillFade_bounds.xy + fillFade_bounds.zw * fract(fillFade_uv);
   var previous = textureSampleGrad(
     fill_patternTexture, fill_patternTextureSampler, uv,
     fillFade_bounds.zw * dpdx(fillFade_uv), fillFade_bounds.zw * dpdy(fillFade_uv)
   );
-  if (fillFade.sdf != 0) {
+  if (fill.patternSdf != 0) {
     previous.a = fillFade_getCoverage(previous.a);
   }
   let current = fill_sampledPattern;
-  let alpha = mix(previous.a, current.a, fillFade.t);
-  let rgb = mix(previous.rgb * previous.a, current.rgb * current.a, fillFade.t);
+  let alpha = mix(previous.a, current.a, fill.fadeShare);
+  let rgb = mix(previous.rgb * previous.a, current.rgb * current.a, fill.fadeShare);
   fill_sampledPattern = vec4<f32>(select(current.rgb, rgb / alpha, alpha > 0.0), alpha);
 }
 `
@@ -859,13 +885,97 @@ if (fillFade.enabled != 0 && fill.patternEnabled != 0 && fillFade.t < 1.0) {
 const [outlineCoordinatesPlugin, outlineFadeCoordinatesPlugin] =
   PATTERN_COORDINATES.map(createOutlineCoordinatesPlugin);
 
+/** The attributes that `packedPatternPlugin` replaces. */
+const UNPACKED_ATTRIBUTES = [
+  'fillPatternFrames',
+  'fillPatternScales',
+  'fillPatternOffsets',
+  'fillPatternFadeInFrames',
+  'fillPatternFadeOutFrames'
+];
+
+/** Sends the coordinates, and moves a feature without an image out of the view. */
+const finishVertex = (position: string, vec4: string) => `
+  packedFillPattern_coordinates = ${vec4}(${PATTERN_COORDINATES});
+  if (fillPatternFrames.w <= 0.0) {
+    ${position} = ${vec4}(0.0, 0.0, 2.0, 1.0);
+  }
+`;
+const RECEIVE_COORDINATES = `
+  ${PATTERN_COORDINATES[0]} = packedFillPattern_coordinates.xy;
+  ${PATTERN_COORDINATES[1]} = packedFillPattern_coordinates.zw;
+`;
+
+/**
+ * Reads the values of a pattern from two attributes (see `getExtrusionPatternProps`), and sends the
+ * coordinates of its two images to the fragment shader in one variable. An extrusion with a filter, a
+ * clip, a mask, a terrain and shadows then uses the 16 attributes and the 16 locations of a device.
+ */
+const packedPatternPlugin: ShaderPlugin = {
+  name: 'packedFillPattern',
+  module: patternFrameModule,
+  vertexInputs: {packedFillPatterns: 'vec4<f32>', packedFillPatternFades: 'vec4<f32>'},
+  interStageVariables: {packedFillPattern_coordinates: {type: 'vec4<f32>'}},
+  injections: [
+    {
+      stage: 'vertex',
+      target: '#main-start',
+      glsl: /* glsl */ `
+  fillPatternFrames = patternFrame_unpack(packedFillPatterns.xy);
+  fillPatternScales = packedFillPatterns.z;
+  fillPatternOffsets = vec2(0.0, packedFillPatterns.w);
+  fillPatternFadeInFrames = patternFrame_unpack(packedFillPatternFades.xy);
+  fillPatternFadeOutFrames = patternFrame_unpack(packedFillPatternFades.zw);
+`,
+      wgsl: /* wgsl */ `
+  fillPatternFrames = patternFrame_unpack(packedFillPatterns.xy);
+  fillPatternScales = packedFillPatterns.z;
+  fillPatternOffsets = vec2<f32>(0.0, packedFillPatterns.w);
+  fillPatternFadeInFrames = patternFrame_unpack(packedFillPatternFades.xy);
+  fillPatternFadeOutFrames = patternFrame_unpack(packedFillPatternFades.zw);
+`
+    },
+    {
+      stage: 'vertex',
+      target: 'DECKGL_FILTER_GL_POSITION',
+      // After the extensions, which set the coordinates at order 4 at the latest.
+      order: 5,
+      glsl: finishVertex('position', 'vec4'),
+      wgsl: finishVertex('*position', 'vec4<f32>')
+    },
+    // Before the extensions read the coordinates.
+    {
+      stage: 'fragment',
+      target: '#main-start',
+      order: -200,
+      glsl: RECEIVE_COORDINATES,
+      wgsl: RECEIVE_COORDINATES
+    }
+  ]
+};
+
+const packedPatternPlugins = new WeakMap<ShaderPlugin, ShaderPlugin>();
+
+/** A plugin of a pattern that takes its values from `packedPatternPlugin`. */
+function getPackedPatternPlugin(plugin: ShaderPlugin): ShaderPlugin {
+  let result = packedPatternPlugins.get(plugin);
+  if (!result) {
+    result = omitInterStageVariables(
+      omitVertexInputs(plugin, name => UNPACKED_ATTRIBUTES.includes(name)),
+      name => PATTERN_COORDINATES.includes(name)
+    );
+    packedPatternPlugins.set(plugin, result);
+  }
+  return result;
+}
+
 /** The vertex buffer that the attributes of a pattern share on WebGPU. */
 export const FILL_PATTERN_BUFFER_GROUP = 'fill-pattern';
 
 /**
  * Puts the attributes that `FillStyleExtension` (deck.gl `fill-style-extension.ts`) has added to a
  * layer in one vertex buffer. A WebGPU device must support only 8 of them: with a buffer for each
- * attribute, the outline of a fill and the walls of an extrusion leave none for other extensions.
+ * attribute, the outline of a fill leaves none for other extensions.
  */
 function groupPatternAttributes(attributeManager: AttributeManager): void {
   const bufferGroup = FILL_PATTERN_BUFFER_GROUP;
@@ -896,8 +1006,22 @@ function groupPatternAttributes(attributeManager: AttributeManager): void {
   attributeManager.add(attributes);
 }
 
+/** The attributes of a pattern in a `packed` extension, on WebGPU in one vertex buffer. */
+const PACKED_ATTRIBUTES: Parameters<AttributeManager['add']>[0] = Object.fromEntries(
+  Object.entries({
+    packedFillPatterns: 'getPackedFillPattern',
+    packedFillPatternFades: 'getPackedFillPatternFades',
+    fillPatternFadeTransforms: 'getFillPatternFadeTransform'
+  }).map(([name, accessor]) => [
+    name,
+    {size: 4, stepMode: 'dynamic', accessor, bufferGroup: FILL_PATTERN_BUFFER_GROUP}
+  ])
+);
+
 /** The props of `FillPatternExtension`'s cross-fade, besides `FillStyleExtension`'s. */
 export type FillPatternFadeProps<DataT = any> = {
+  /** The integer zoom of the images. Default: that of the view. */
+  fillPatternZoom?: number | null;
   /** The image a view that zoomed in fades from; none turns the cross-fade off. */
   getFillPatternFadeIn?: string | ((object: DataT) => string) | null;
   /** The image a view that zoomed out fades from. */
@@ -909,13 +1033,20 @@ export type FillPatternFadeProps<DataT = any> = {
   getFillPatternFadeTransform?:
     | readonly [number, number, number, number]
     | ((object: DataT) => readonly [number, number, number, number]);
+  /**
+   * `[position, size, scale, offset]`: the image (see `packPatternFrame`), its `getFillPatternScale`, and
+   * its vertical `getFillPatternOffset`. A `packed` extension reads it.
+   */
+  getPackedFillPattern?: Accessor<DataT, readonly number[]>;
+  /** The images of `getFillPatternFadeIn` and `getFillPatternFadeOut`. A `packed` extension reads it. */
+  getPackedFillPatternFades?: Accessor<DataT, PackedPatternFades>;
   /** The fade duration in milliseconds, as MapLibre GL JS's `fadeDuration`. 0 fades at once. */
   fillPatternFadeDuration?: number;
   /** The clock the fade is measured on. Default: `performance.now`. */
   fillPatternFadeClock?: PatternFadeClock;
   /**
    * Whether the images are distance fields: the fill color draws the shape, whose edge is where
-   * the alpha channel is 0.75. Use it with `fillPatternMask`, in an extension with `crossfade`.
+   * the alpha channel is 0.75. Use it with `fillPatternMask`.
    */
   fillPatternSdf?: boolean;
 };
@@ -923,10 +1054,11 @@ export type FillPatternFadeProps<DataT = any> = {
 /** The options of `FillPatternExtension`. */
 export type FillPatternExtensionOptions = {
   /**
-   * Whether to cross-fade the pattern between integer zooms (default `true`). It takes three
-   * attributes, which an extrusion's walls have no room for: WebGL 2 guarantees 16.
+   * Whether the pattern takes three vertex attributes (default `false`), not six. The walls of an
+   * extrusion have no room for more: WebGL 2 guarantees 16. The images are then those of
+   * `getPackedFillPattern` and `getPackedFillPatternFades`.
    */
-  crossfade?: boolean;
+  packed?: boolean;
   /**
    * Whether the outline of a fill, a `FillOutlineLayer`, draws the pattern too (default `false`),
    * as in MapLibre GL JS for a fill without `fill-outline-color`.
@@ -934,8 +1066,7 @@ export type FillPatternExtensionOptions = {
   outline?: boolean;
   /**
    * Whether to place the pattern on a globe by the point of the sphere at each pixel, not at each
-   * vertex (default `false`): for polygons whose flat parts are far below the sphere. It needs the
-   * cross-fade.
+   * vertex (default `false`): for polygons whose flat parts are far below the sphere.
    */
   perPixel?: boolean;
 };
@@ -973,25 +1104,28 @@ export class FillPatternExtension extends FillStyleExtension {
     getFillPatternFadeIn: {type: 'accessor', value: null},
     getFillPatternFadeOut: {type: 'accessor', value: null},
     getFillPatternFadeTransform: {type: 'accessor', value: [1, 1, 0, 0]},
+    getPackedFillPattern: {type: 'accessor', value: [...NO_PATTERN_FRAME, 1, 0]},
+    getPackedFillPatternFades: {type: 'accessor', value: NO_PATTERN_FADES},
+    fillPatternZoom: null,
     fillPatternFadeDuration: DEFAULT_PATTERN_FADE_DURATION,
     fillPatternFadeClock: {type: 'function', value: defaultPatternFadeClock},
     fillPatternSdf: false
   };
 
-  /** Whether the pattern cross-fades between integer zooms. */
-  readonly crossfade: boolean;
+  /** Whether the pattern takes three vertex attributes. */
+  readonly packed: boolean;
   /** Whether the outline of a fill draws the pattern too. */
   readonly outline: boolean;
   /** Whether each pixel places the pattern on a globe. */
   readonly perPixel: boolean;
 
-  constructor({crossfade = true, outline = false, perPixel = false}: FillPatternExtensionOptions = {}) {
+  constructor({packed = false, outline = false, perPixel = false}: FillPatternExtensionOptions = {}) {
     super({pattern: true});
-    this.crossfade = crossfade;
+    this.packed = packed;
     this.outline = outline;
-    this.perPixel = perPixel && crossfade;
+    this.perPixel = perPixel;
     // Compared by `equals`, so that layers whose shaders differ have extensions that differ.
-    Object.assign(this.opts, {crossfade, outline, perPixel});
+    Object.assign(this.opts, {packed, outline, perPixel});
   }
 
   /** `FillStyleExtension` leaves a layer of paths, which draws outlines, without the pattern. */
@@ -1004,30 +1138,18 @@ export class FillPatternExtension extends FillStyleExtension {
     return this.outline && layer.getAttributeManager() !== null && 'pathTesselator' in layer.state;
   }
 
-  /** Whether the cross-fade draws on this layer. */
-  private hasCrossfade(layer: Layer): boolean {
-    return this.crossfade && this.isEnabled(layer as any);
-  }
-
   getShaders(this: Layer, extension: this): any {
     const shaders = super.getShaders.call(this, extension);
     if (!shaders) {
       return shaders;
     }
-    const {crossfade} = extension;
     const patternPlugins = ((shaders.plugins ?? []) as ShaderPlugin[]).map(getImagePatternPlugin);
     const plugins = isGLSLDevice(this)
-      ? [
-          ...(crossfade ? [fillFadeBasePlugin] : []),
-          ...patternPlugins,
-          globePatternModule,
-          ...(crossfade ? [fillFadeModule] : [])
-        ]
-      : [
-          ...patternPlugins,
-          ...(crossfade ? [fillFadeWGSL] : []),
-          createPatternStagesPlugin(this)
-        ];
+      ? [fillFadeBasePlugin, ...patternPlugins, globePatternModule, fillFadeModule]
+      : [...patternPlugins, fillFadeWGSL, createPatternStagesPlugin(this)];
+    if (extension.packed) {
+      return {...shaders, plugins: [packedPatternPlugin, ...plugins.map(getPackedPatternPlugin)]};
+    }
     if (extension.perPixel) {
       return {...shaders, plugins: [...plugins.map(omitCoordinates), globePatternCoordinatesPlugin]};
     }
@@ -1039,25 +1161,28 @@ export class FillPatternExtension extends FillStyleExtension {
       plugins: [
         ...plugins.map(omitCoordinates),
         outlineCoordinatesPlugin,
-        ...(crossfade ? [outlineFadeCoordinatesPlugin] : [])
+        outlineFadeCoordinatesPlugin
       ]
     };
   }
 
   initializeState(this: Layer, context: LayerContext, extension: this): void {
     super.initializeState.call(this as any, context, extension);
-    if (extension.isEnabled(this)) {
-      const attributeManager = this.getAttributeManager()!;
-      attributeManager.remove([BACKGROUND_COLOR_ATTRIBUTE]);
-      if (!isGLSLDevice(this)) {
-        groupPatternAttributes(attributeManager);
-      }
-    }
-    if (!extension.hasCrossfade(this)) {
+    if (!extension.isEnabled(this)) {
       return;
     }
+    const attributeManager = this.getAttributeManager()!;
+    attributeManager.remove([BACKGROUND_COLOR_ATTRIBUTE]);
+    if (extension.packed) {
+      attributeManager.remove(UNPACKED_ATTRIBUTES);
+      attributeManager.add(PACKED_ATTRIBUTES);
+      return;
+    }
+    if (!isGLSLDevice(this)) {
+      groupPatternAttributes(attributeManager);
+    }
     const getPatternFrame = extension.getPatternFrame.bind(this as any);
-    this.getAttributeManager()!.add({
+    attributeManager.add({
       fillPatternFadeInFrames: {
         size: 4,
         stepMode: 'dynamic',
@@ -1086,24 +1211,27 @@ export class FillPatternExtension extends FillStyleExtension {
     super.updateState.call(this as any, params, extension);
     const {props, oldProps} = params as any;
     if (
-      extension.hasCrossfade(this) &&
+      extension.isEnabled(this) &&
       props.fillPatternMapping &&
       props.fillPatternMapping !== oldProps.fillPatternMapping
     ) {
-      this.getAttributeManager()!.invalidate('getFillPatternFadeIn');
-      this.getAttributeManager()!.invalidate('getFillPatternFadeOut');
+      for (const accessor of extension.packed
+        ? ['getPackedFillPattern', 'getPackedFillPatternFades']
+        : ['getFillPatternFadeIn', 'getFillPatternFadeOut']) {
+        this.getAttributeManager()!.invalidate(accessor);
+      }
     }
   }
 
   /**
    * The size that the origin is reduced by. The cross-fade's "from" images are twice or half the
-   * "to" image's size, so with it the size is doubled: a multiple of both. deck.gl gives the size for
+   * "to" image's size, so the size is doubled: a multiple of both. deck.gl gives the size for
    * images with the pixel ratio of the "to" image. An image with another ratio has another size.
    */
   getCommonFrame(props: any): [number, number] | null {
     const frame = super.getCommonFrame(props);
-    if (!frame || !this.crossfade) {
-      return frame;
+    if (!frame) {
+      return null;
     }
     const images: {pixelRatio?: number}[] = Object.values(props.fillPatternMapping);
     const multiple = getFrameMultiple([...new Set(images.map(({pixelRatio = 1}) => pixelRatio))]);
@@ -1112,7 +1240,7 @@ export class FillPatternExtension extends FillStyleExtension {
 
   draw(this: Layer<FillPatternFadeProps>, params: any, extension: this): void {
     super.draw.call(this as any, params, extension);
-    if (!extension.hasCrossfade(this)) {
+    if (!extension.isEnabled(this)) {
       return;
     }
     if (extension.perPixel) {
@@ -1122,18 +1250,23 @@ export class FillPatternExtension extends FillStyleExtension {
       this.setShaderModuleProps({globePattern: getGlobePatternUniforms(viewport, frame)});
     }
     const now = (this.props.fillPatternFadeClock || defaultPatternFadeClock)();
-    const fade = getViewCrossfade(this, params, now, this.props.fillPatternFadeDuration);
-    const enabled = Boolean(this.props.getFillPatternFadeIn);
-    this.setShaderModuleProps({
-      fillFade: {
-        enabled,
-        zoomIn: fade.zoomIn,
-        fromScale: fade.fromScale,
-        t: fade.t,
-        sdf: Boolean(this.props.fillPatternSdf)
-      }
-    } as any);
-    if (enabled && fade.timeFactor < 1) {
+    const {zoom, ...crossfade} = getViewCrossfade(
+      this,
+      params,
+      now,
+      this.props.fillPatternFadeDuration
+    );
+    const patternZoom = this.props.fillPatternZoom ?? Math.floor(zoom);
+    const {fromScale, share} = getLayerFade(zoom, patternZoom, crossfade);
+    const hasFade = Boolean(this.props.getFillPatternFadeIn);
+    // Added to the uniforms that `FillStyleExtension` has just set.
+    const fade = {
+      fadeFromScale: fromScale,
+      fadeShare: hasFade ? share : 1,
+      patternSdf: Boolean(this.props.fillPatternSdf)
+    };
+    this.setShaderModuleProps({fill: {fade}} as any);
+    if (hasFade && isFadeRunning(crossfade)) {
       requestFadeFrame(this, params);
     }
   }

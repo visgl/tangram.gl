@@ -313,7 +313,6 @@ function getLayers(zoom: number, style = BOUNDED_STYLE): Record<string, any> {
  */
 async function getRasterRequests(layer: any, viewport: any): Promise<string[]> {
   const requests: string[] = [];
-  layer.initializeState();
   // The options the layer gives its tileset, with a stub loader.
   const tileset = new layer.props.TilesetClass({
     ...layer._getTilesetOptions(),
@@ -321,12 +320,11 @@ async function getRasterRequests(layer: any, viewport: any): Promise<string[]> {
       requests.push(`${z}/${x}/${y}`);
       return null;
     },
-    onTileLoad: () => {},
-    onTileError: () => {},
-    onTileUnload: () => {},
     maxRequests: 0
   });
-  tileset.update(viewport);
+  for (const index of getSharedTileIndices(tileset, viewport)) {
+    tileset.getTile(index, true);
+  }
   // Tiles request their data once the request scheduler lets them, after a microtask.
   await new Promise(resolve => setTimeout(resolve, 0));
   return requests.sort();

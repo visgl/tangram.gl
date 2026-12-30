@@ -7,6 +7,13 @@
 // Copyright (c) vis.gl contributors
 
 import {log} from '@deck.gl/core';
+import {
+  NO_PATTERN_FADES,
+  NO_PATTERN_FRAME,
+  type PackedPatternFades,
+  type PatternFrame,
+  packPatternFrame
+} from './pattern-frame';
 import {getCompiledStyleProperty, type StyleFeature} from './style-expression';
 import {
   type ResolvedSpriteIcon,
@@ -49,6 +56,8 @@ export type FillPatternGroup = {
    * "to" image. `names` includes them.
    */
   getFillPatternFade: PatternFadeAccessors;
+  /** Whether the style can give a feature another image at another zoom. */
+  isZoomDependent: boolean;
 };
 
 /** The "from" images of a group's cross-fade (see `FillPatternGroup.getFillPatternFade`). */
@@ -204,7 +213,8 @@ export function getFillPatternGroups(
           zoomIn: zoomIn.name,
           zoomOut: zoomOut.name,
           scales: getFadeScales(icons)
-        }
+        },
+        isZoomDependent: property.isZoomDependent
       }
     ];
   }
@@ -257,7 +267,8 @@ export function getFillPatternGroups(
           zoomIn: feature => getIcons(feature).zoomIn.name,
           zoomOut: feature => getIcons(feature).zoomOut.name,
           scales: feature => getFadeScales(getIcons(feature))
-        }
+        },
+        isZoomDependent: property.isZoomDependent
       };
       groups.set(icon.atlas, group);
       pixelRatios.set(icon.atlas, new Set());
@@ -628,9 +639,13 @@ function getPatternRowOffset(
  * or half (zooming out) their size. The image supplies the colors, so the fill color is only the
  * opacity. The fill color colors a distance field.
  */
-export function getFillPatternProps(group: FillPatternGroup, zoom: number) {
+export function getFillPatternProps(
+  group: FillPatternGroup,
+  zoom: number,
+  fade: PatternFadeAccessors = group.getFillPatternFade
+) {
   const unitScale = 2 ** -Math.floor(zoom);
-  const {getFillPattern, getPixelRatio, getFillPatternFade: fade} = group;
+  const {getFillPattern, getPixelRatio} = group;
   // Kept on the group: a tile's groups, and so their atlases, are released with its features.
   // A layer turns the atlas image into its own texture and keeps the image as a prop, so no live
   // layer loses its texture when an atlas is released.
@@ -645,6 +660,7 @@ export function getFillPatternProps(group: FillPatternGroup, zoom: number) {
     // exceeds the screen's.
     textureParameters: PATTERN_TEXTURE_PARAMETERS,
     fillPatternSizeUnits: 'common' as const,
+    fillPatternZoom: Math.floor(zoom),
     getFillPattern,
     getFillPatternScale: combinePatternValues(
       [getPixelRatio],
@@ -676,28 +692,88 @@ export function getFillPatternProps(group: FillPatternGroup, zoom: number) {
   };
 }
 
-/** The update triggers of the accessors of `getFillPatternProps` that depend on the zoom. */
+/**
+ * The images that a group fades from, for a shader that reads the numbers of `packPatternFrame`. The own
+ * image of a feature replaces one that two numbers cannot hold.
+ */
+function getPackableFade(group: FillPatternGroup, propertyName: string): PatternFadeAccessors {
+  const {getFillPattern, getFillPatternFade: fade} = group;
+  const {mapping} = getGroupPatternAtlas(group);
+  const canPack = (name: string) =>
+    packPatternFrame(mapping[name], name, propertyName) !== NO_PATTERN_FRAME;
+  const getName = (name: string, ownName: string) => (canPack(name) ? name : ownName);
+  return {
+    zoomIn: combinePatternValues([fade.zoomIn, getFillPattern], getName),
+    zoomOut: combinePatternValues([fade.zoomOut, getFillPattern], getName),
+    scales: combinePatternValues(
+      [fade.zoomIn, fade.zoomOut, fade.scales],
+      (below: string, above: string, [scaleIn, scaleOut]: [number, number]): [number, number] => [
+        canPack(below) ? scaleIn : 1,
+        canPack(above) ? scaleOut : 1
+      ]
+    )
+  };
+}
+
+/** The places of the images of a fade in the pattern atlas of its group. */
+function packPatternFades(
+  {zoomIn, zoomOut}: PatternFadeAccessors,
+  mapping: Record<string, PatternFrame>,
+  propertyName: string
+): PatternValue<PackedPatternFades> {
+  return combinePatternValues([zoomIn, zoomOut], (below: string, above: string) => [
+    ...packPatternFrame(mapping[below], below, propertyName),
+    ...packPatternFrame(mapping[above], above, propertyName)
+  ]);
+}
+
+/** The props of `getFillPatternProps` for an extrusion, whose `FillPatternExtension` is `packed`. */
+export function getExtrusionPatternProps(group: FillPatternGroup, zoom: number) {
+  const propertyName = 'fill-extrusion-pattern';
+  const fade = getPackableFade(group, propertyName);
+  const props = getFillPatternProps(group, zoom, fade);
+  const {fillPatternMapping: mapping} = props;
+  return {
+    ...props,
+    getPackedFillPattern: combinePatternValues(
+      [props.getFillPattern, props.getFillPatternScale, props.getFillPatternOffset],
+      (name: string, scale: number, [, rowOffset]: [number, number]) => [
+        ...packPatternFrame(mapping[name], name, propertyName),
+        scale,
+        rowOffset
+      ]
+    ),
+    getPackedFillPatternFades: packPatternFades(fade, mapping, propertyName)
+  };
+}
+
+/** The update triggers of the accessors of a pattern that depend on the zoom. */
 export function getFillPatternUpdateTriggers(zoom: number) {
   const patternZoom = Math.floor(zoom);
   return {
     getFillPatternScale: patternZoom,
     getFillPatternOffset: patternZoom,
-    getFillPatternFadeTransform: patternZoom
+    getFillPatternFadeTransform: patternZoom,
+    getPackedFillPattern: patternZoom,
+    getPackedFillPatternFades: patternZoom
   };
 }
 
 /**
  * `LinePatternExtension` props for a group of patterned lines: the pattern atlas, which its
- * shader reads as MapLibre GL JS's does, and pixels per common unit at the integer zoom, which
- * the pattern's repeats are measured in.
+ * shader reads as MapLibre GL JS's does, the integer zoom that the pattern's repeats are measured at,
+ * and the images that the lines fade from.
  */
 export function getLinePatternProps(group: FillPatternGroup, zoom: number) {
   const {image, mapping} = getGroupPatternAtlas(group);
   return {
     linePatternAtlas: image,
     linePatternMapping: mapping,
-    linePatternPixelsPerUnit: 2 ** Math.floor(zoom),
+    linePatternZoom: Math.floor(zoom),
     textureParameters: PATTERN_TEXTURE_PARAMETERS,
-    getLinePattern: group.getFillPattern
+    getLinePattern: group.getFillPattern,
+    getLinePatternFades: group.isZoomDependent
+      ? packPatternFades(getPackableFade(group, 'line-pattern'), mapping, 'line-pattern')
+      : NO_PATTERN_FADES
   };
 }
