@@ -27,6 +27,16 @@ All notable changes to the Tangram layers packages are documented here.
 - Publish the types of `@tangram.gl/tangram-layers/experimental/webxr` as
   declarations, and add the types of `@tangram.gl/tangram-renderer/style-schema`.
   Before, TypeScript applications with these imports had type errors.
+- Draw the complete circles of a `BasemapLayer` on a style's `terrain`, as MapLibre
+  does. Before, the ground hid a part of most circles, for example the lower half
+  of a circle in a pitched view.
+- Fade the edges and the blur of a highlighted circle in a subclass of
+  `BasemapLayer` that sets `autoHighlight` on its tile layers. Before, the circle
+  had a hard edge.
+- Draw circles of a `BasemapLayer` that have a `circle-blur`, a paint that changes
+  with the zoom, and two filters of the application (`DataFilterExtension` and
+  `CollisionFilterExtension`). Before, they did not draw where a device has only 16
+  vertex attributes.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
 - Turn icons along lines with `icon-rotate` as MapLibre does when they face the
@@ -257,7 +267,8 @@ All notable changes to the Tangram layers packages are documented here.
   also fades the edge between the fill and the stroke, and can be more than 1.
 - Draw the circles of `BasemapLayer` on a globe as MapLibre does. Before, the ground
   hid a piece of some circles near the center of the view, and circles with
-  `circle-pitch-alignment: map` were flat. Circles on a terrain draw as before.
+  `circle-pitch-alignment: map` were flat. Circles on a terrain are flat,
+  as before.
 - Report an `image` source that fails to load to the `onError` of `BasemapLayer`,
   and count it as loaded. Before, only the `onError` of the `Deck` received an
   error, without the source, and `isLoaded` stayed `false`. The image loads again

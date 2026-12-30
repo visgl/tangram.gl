@@ -3549,6 +3549,7 @@ function createStyledVectorSubLayer({
       // cut holes in the circles drawn after it. Back-face culling hides the circles that lie on the
       // globe past its horizon. Billboards face the viewer, so ScatterplotLayer's shader hides those.
       depthTested: circleDepthTest === 'ordered',
+      hiddenOnTerrainBy: isOnTerrain ? (depthTest === 'shared' ? 'ground' : 'objects') : 'none',
       getParameters: isDepthTested =>
         getTileParameters(mode, isDepthTested ? 'ordered' : circleDepthTest)
     });

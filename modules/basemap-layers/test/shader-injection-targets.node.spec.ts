@@ -939,7 +939,7 @@ describe('shader injection targets in the installed deck.gl', () => {
     expect(clamped).toBeGreaterThan(resolved);
     expect(colors).toBeGreaterThan(resolved);
     const main = getMainBody(vs)!;
-    const blurred = vs.indexOf('circleEdge_blur = max(circleEdge_blur, instanceCircleBlur);');
+    const blurred = vs.indexOf('circleEdge_blur = max(circleEdge_blur, instanceNextCircleSize.z);');
     expect(blurred).toBeGreaterThan(vs.indexOf('circleEdge_blur = 1.0 /'));
     expect(blurred).toBeLessThan(main.end);
     expect(fs).toContain('flat in float circleEdge_blur;');
