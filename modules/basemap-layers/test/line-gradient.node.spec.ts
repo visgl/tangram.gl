@@ -163,8 +163,8 @@ describe('segment distances', () => {
   test('measure each segment from its path start, with its path object; padding gets 0', () => {
     const attribute: any = {size: 3, value: new Float32Array(7 * 3).fill(-1)};
     const indices: number[] = [];
-    const update = createSegmentAttributeUpdate(({start, end, length}, object, info) => {
-      indices.push(info.index);
+    const update = createSegmentAttributeUpdate(({start, end, length}, {object, objectInfo}) => {
+      indices.push(objectInfo.index);
       return [start, end, length * object.clip[1]];
     });
     update.call(fakePathLayer() as any, attribute, {startRow: 0, endRow: 2});

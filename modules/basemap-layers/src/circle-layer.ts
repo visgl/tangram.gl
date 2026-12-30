@@ -11,6 +11,7 @@ import type {Accessor, DefaultProps, Layer, UpdateParameters, Viewport} from '@d
 import {ScatterplotLayer, type ScatterplotLayerProps} from '@deck.gl/layers';
 import type {Model} from '@luma.gl/engine';
 import type {ShaderPlugin} from '@luma.gl/shaders';
+import {recordOwnAttributes, updateExtensionState} from './extension-state';
 import {
   FillTranslateExtension,
   type FillTranslateExtensionProps,
@@ -481,8 +482,14 @@ class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleProps> {
     return model;
   }
 
+  initializeState(): void {
+    super.initializeState();
+    recordOwnAttributes(this);
+  }
+
   /** Updates the attribute layout before a style edit switches the model's shader. */
   updateState(params: UpdateParameters<this>): void {
+    updateExtensionState(this);
     const manager = this.getAttributeManager();
     if (!manager) {
       super.updateState(params);

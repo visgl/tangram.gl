@@ -469,3 +469,65 @@ describe('BasemapLayer onAttributionChange', () => {
     expect(onAttributionChange.mock.calls).toEqual([[['© Roads']]]);
   });
 });
+
+describe('BasemapLayer style edits', () => {
+  const SOURCES = {
+    raster: {type: 'raster', tiles: ['https://tiles.example.com/raster/{z}/{x}/{y}.png']},
+    dem: {type: 'raster-dem', tiles: ['https://tiles.example.com/dem/{z}/{x}/{y}.png']},
+    image: {
+      type: 'image',
+      url: 'https://tiles.example.com/image.png',
+      coordinates: [[-9, 9], [9, 9], [9, -9], [-9, -9]]
+    }
+  };
+  const BACKGROUND = {type: 'background', paint: {'background-color': '#ffffff'}};
+
+  const createBasemap = (layers: Record<string, unknown>[]) =>
+    new BasemapLayer({
+      id: 'basemap',
+      mode: 'map',
+      fetch: async () => null,
+      style: {version: 8, sources: SOURCES, layers}
+    } as any);
+
+  /** The layers of the tree now. deck.gl moves the state of a layer to the layer that replaces it. */
+  const describeLayers = () =>
+    manager!.getLayers().map(layer => ({id: layer.id, class: layer.constructor}));
+
+  /** Draws the layers of a style and then other layers, and describes the layers of both. */
+  async function edit(before: Record<string, unknown>[], after: Record<string, unknown>[]) {
+    const layerManager = mount(createBasemap(before));
+    await settle();
+    const layers = describeLayers();
+    layerManager.setLayers([createBasemap(after)]);
+    await settle();
+    return [layers, describeLayers()];
+  }
+
+  // deck.gl gives a new layer the state of the layer that had its id, also of another class.
+  test.each([
+    ['goes', []],
+    ['stays', [{...BACKGROUND, id: 'land-1'}]]
+  ])('gives no layer the id of another class when the layer "land-1" %s', async (_, others) => {
+    const [layers, edited] = await edit(
+      [{id: 'land', type: 'raster', source: 'raster'}, {...BACKGROUND, id: 'land-1'}],
+      [{id: 'land', type: 'hillshade', source: 'dem'}, ...others]
+    );
+    const classes = new Map(layers.map(layer => [layer.id, layer.class]));
+    expect(edited).toHaveLength(2 + others.length);
+    expect(new Set(edited.map(layer => layer.id)).size).toBe(edited.length);
+    for (const layer of edited) {
+      expect([undefined, layer.class], layer.id).toContain(classes.get(layer.id));
+    }
+  });
+
+  // An image source draws a layer whose id ends in `-image`.
+  test('gives no layer the id of a layer that another one draws', async () => {
+    const [, edited] = await edit(
+      [{...BACKGROUND, id: 'land'}, {id: 'land-image', type: 'raster', source: 'raster'}],
+      [{id: 'land', type: 'raster', source: 'image'}, {...BACKGROUND, id: 'land-image'}]
+    );
+    expect(edited).toHaveLength(4);
+    expect(new Set(edited.map(layer => layer.id)).size).toBe(edited.length);
+  });
+});

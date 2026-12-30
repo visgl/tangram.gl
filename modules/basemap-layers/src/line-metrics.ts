@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {createIterable} from '@deck.gl/core';
-import type {Attribute, Layer} from '@deck.gl/core';
+import {_deepEqual as deepEqual, createIterable} from '@deck.gl/core';
+import type {Attribute, Layer, UpdateParameters} from '@deck.gl/core';
 import {getFlatPositionProjector, wrapWorld} from './flat-positions';
 import {isGlobeViewport} from './is-globe-viewport';
 
@@ -17,18 +17,50 @@ export type SegmentDistances = {
   length: number;
 };
 
+/** The object of a path, as deck.gl gives it to accessors, and the props of its layer. */
+export type PathRow = {
+  object: any;
+  objectInfo: any;
+  props: Record<string, any>;
+};
+
+/** The value of an accessor prop for one path. A constant is the value itself. */
+export function getAccessorValue(accessor: unknown, {object, objectInfo}: PathRow): any {
+  return typeof accessor === 'function' ? accessor(object, objectInfo) : accessor;
+}
+
+/**
+ * Updates the attributes that carry the values of these accessors when one of them is another
+ * constant. deck.gl compares only the constant of an attribute that has a single accessor.
+ */
+export function updateSharedConstants(
+  layer: Layer<any>,
+  {props, oldProps}: UpdateParameters<Layer<any>>,
+  accessors: string[]
+): void {
+  for (const accessor of accessors) {
+    const value = props[accessor];
+    if (typeof value !== 'function' && !deepEqual(value, oldProps[accessor], 1)) {
+      layer.getAttributeManager()?.invalidate(accessor);
+    }
+  }
+}
+
 /**
  * An attribute `update` for a `PathLayer` that writes `size` values per rendered segment, from
- * `getValues` given the segment's distances and its path's object. The distances are measured
+ * `getValues` given the segment's distances and its path. The distances are measured
  * between the positions as deck.gl projects them, on a globe in Web Mercator, in the order the path
  * runs, from 0 at each path's start: as MapLibre GL JS measures a line's distance from the start of
  * the line within its tile. Padding and joint vertices get 0.
+ *
+ * Read the props from the path, not from the layer that adds the attribute: deck.gl makes a new
+ * layer object for each change of the props, and keeps the attribute.
  *
  * WebGL2 guarantees 16 vertex attributes, and a `PathLayer` with dashes and offsets uses all of
  * them: each value of a segment that a layer can compute on the CPU goes in one such attribute.
  */
 export function createSegmentAttributeUpdate(
-  getValues: (distances: SegmentDistances, object: any, objectInfo: any) => number[]
+  getValues: (distances: SegmentDistances, row: PathRow) => number[]
 ) {
   return function update(
     this: Layer,
@@ -78,8 +110,7 @@ export function createSegmentAttributeUpdate(
       segments.forEach((segment, index) => {
         const values = getValues(
           {start: starts[index], end: ends[index], length: distance},
-          object,
-          objectInfo
+          {object, objectInfo, props: this.props}
         );
         output.set(values, segment * size);
       });

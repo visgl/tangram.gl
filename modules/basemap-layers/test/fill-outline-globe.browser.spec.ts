@@ -300,9 +300,9 @@ describe("a fill's outline", () => {
       ? item.getSubLayers().flatMap(outlines)
       : item instanceof FillOutlineLayer ? [item] : [];
     const strokes = outlines(layer);
-    expect(strokes.some(item => item.id.includes('"park"-polygons-stroke'))).toBe(true);
+    expect(strokes.some(item => item.id.includes('"park"-polygons-stroke-outline'))).toBe(true);
     expect(strokes.some(item => item.id.includes('-map-outline-'))).toBe(true);
-    expect(strokes.some(item => item.id.includes('-pick-polygons-stroke'))).toBe(true);
+    expect(strokes.some(item => item.id.includes('-pick-polygons-stroke-outline'))).toBe(true);
     const programs = strokes.flatMap(item => item.getModels().map(model => model.pipeline.handle));
     expect(programs).toHaveLength(strokes.length);
     expect(programs[0]).toBeTruthy();

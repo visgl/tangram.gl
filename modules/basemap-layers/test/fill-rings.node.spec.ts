@@ -67,8 +67,8 @@ const SOURCES = {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/
 const FILL = {id: 'wood', type: 'fill', paint: {'fill-color': '#0f0'}};
 const LINE = {id: 'wood', type: 'line', paint: {'line-color': '#0f0'}};
 
-/** Initializes a style layer's geometry layer for `features` and returns its sublayers by kind. */
-function initializeFill(features: unknown[], styleLayer: Record<string, unknown> = FILL): Record<string, any> {
+/** The geometry layer of a style layer for the features of one tile. */
+function createGeometryLayer(features: unknown[], styleLayer: Record<string, unknown>): any {
   const vectorLayer: any = getBasemapLayers({
     idPrefix: 'test',
     mode: 'map',
@@ -79,46 +79,58 @@ function initializeFill(features: unknown[], styleLayer: Record<string, unknown>
       layers: [{...styleLayer, source: 'tiles', 'source-layer': 'wood'}]
     } as any
   }).find(layer => layer.id === 'test-tiles');
-  const [layer] = [
+  return [
     vectorLayer.props.renderSubLayers({
       id: 'test-tiles-tile',
       data: features,
       tile: {index: {x: 0, y: 0, z: 12}}
     })
-  ].flat(3);
+  ].flat(3)[0];
+}
+
+/**
+ * Initializes a style layer's geometry layer for `features`, and edits it for each more style layer.
+ * Returns the sublayers of the last one by kind.
+ */
+function initializeFill(
+  features: unknown[],
+  ...styleLayers: Record<string, unknown>[]
+): Record<string, any> {
+  const layers = (styleLayers.length ? styleLayers : [FILL]).map(styleLayer =>
+    createGeometryLayer(features, styleLayer)
+  );
   const device = new NullDevice({_cachePipelines: false});
   Object.defineProperty(device, 'type', {value: 'webgl'});
-  const sublayers: Record<string, any> = {};
+  let sublayers: Record<string, any> = {};
   try {
     testLayer({
-      Layer: layer.constructor,
+      Layer: layers[0].constructor,
       device,
       draw: false,
       onError: error => {
         throw error;
       },
-      testCases: [
-        {
-          title: 'initializes the fill',
-          props: {
-            ...layer.props,
-            extensions: layer.props.extensions ?? [],
-            data: features,
-            coordinateOrigin: [0, 0, 0],
-            coordinateSystem: 'default',
-            opacity: 1,
-            visible: true
-          },
-          onAfterUpdate: ({subLayers}: {subLayers: any[]}) => {
-            for (const sublayer of subLayers) {
-              const id = ['polygons-fill', 'polygons-stroke'].find(suffix =>
-                sublayer.id.endsWith(suffix)
-              );
-              sublayers[id ?? sublayer.id] = sublayer;
-            }
+      testCases: layers.map(layer => ({
+        title: `draws a ${layer.id}`,
+        props: {
+          ...layer.props,
+          extensions: layer.props.extensions ?? [],
+          data: features,
+          coordinateOrigin: [0, 0, 0],
+          coordinateSystem: 'default',
+          opacity: 1,
+          visible: true
+        },
+        onAfterUpdate: ({subLayers}: {subLayers: any[]}) => {
+          sublayers = {};
+          for (const sublayer of subLayers) {
+            const id = ['polygons-fill', 'polygons-stroke'].find(kind =>
+              sublayer.id.includes(`-${kind}`)
+            );
+            sublayers[id ?? sublayer.id] = sublayer;
           }
         }
-      ]
+      }))
     });
   } finally {
     device.destroy();
@@ -168,5 +180,13 @@ describe('a fill of a polygon with many holes', () => {
     expect(feature.geometry.coordinates).toBe(rings);
     expect(feature.geometry.coordinates).toHaveLength(601);
     expect(outline.props.data).toHaveLength(601);
+  });
+
+  test('outlines the rings of the new type after a style edit', () => {
+    const features = [feature];
+    expect(initializeFill(features, FILL, LINE)['polygons-stroke'].props.data).toHaveLength(601);
+    expect(initializeFill(features, LINE, FILL)['polygons-stroke'].props.data).toHaveLength(
+      MAX_FILL_RINGS
+    );
   });
 });

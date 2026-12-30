@@ -514,6 +514,9 @@ type BasemapLayerState = {
   } | null;
   /** The layers of `insertLayers` in the current sublayers, picked as top-level layers. */
   insertedLayers: Set<Layer>;
+  /** The id of the sublayers of each class that have had each id (see `getSeparateLayer`). */
+  separateIds: Map<string, Map<unknown, string>>;
+  separateIdCount: number;
   /** The style and unknown `beforeId`s that errors were last raised for, to raise them once. */
   insertionError: {style: ResolvedBasemapStyle; beforeIds: string} | null;
   /** The causes of the errors given to `reportError`, which reports each once. */
@@ -637,6 +640,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       styleWithSourceData: null,
       styleLayerProps: null,
       insertedLayers: new Set(),
+      separateIds: new Map(),
+      separateIdCount: 0,
       insertionError: null,
       reportedErrors: new WeakSet(),
       paintTransitions: new PaintTransitions(),
@@ -1630,14 +1635,12 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     this.setInsertedLayers(insertLayers);
     const terrainLayer = this.getTerrainLayer(resolvedStyle);
     const {extensions} = this.props;
-    if (extensions.length === 0 && !terrainLayer) {
-      return this.addTileCallbacks(layers);
-    }
     // The inserted layers are the app's: they do not take the extensions of the basemap, and stay
     // the same objects, which picking finds (see `getPickingInfo`).
     const basemapLayers = layers.map(layer => {
       if (this.state.insertedLayers.has(layer)) return layer;
-      const extended = extensions.length ? this.addExtensions(layer) : layer;
+      const separate = this.getSeparateLayer(layer);
+      const extended = extensions.length ? this.addExtensions(separate) : separate;
       return terrainLayer ? addTerrainExtension(extended) : extended;
     });
     if (terrainLayer) {
@@ -1646,6 +1649,25 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       basemapLayers.splice(basemapLayers[0] instanceof BasemapSkyLayer ? 1 : 0, 0, terrainLayer);
     }
     return this.addTileCallbacks(basemapLayers);
+  }
+
+  /**
+   * Gives a sublayer another id if its id was the one of a layer of another class, for example
+   * before a style edit that changes the type of a style layer. deck.gl gives a layer the state of
+   * the layer that had its id, and does not compare their classes.
+   */
+  private getSeparateLayer(layer: Layer): Layer {
+    const {separateIds} = this.state;
+    const ids = separateIds.get(layer.id) ?? new Map<unknown, string>();
+    separateIds.set(layer.id, ids);
+    let id = ids.get(layer.constructor);
+    if (id === undefined) {
+      // No style layer can have this id: their ids start with `${id}-`. Each number is used once,
+      // as a sublayer of another one has the id `<id of that one>-<name>`.
+      id = ids.size > 0 ? `${this.props.id}:${++this.state.separateIdCount}:${layer.id}` : layer.id;
+      ids.set(layer.constructor, id);
+    }
+    return id === layer.id ? layer : layer.clone({id});
   }
 
   /**

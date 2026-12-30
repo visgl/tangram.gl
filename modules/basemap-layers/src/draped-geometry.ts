@@ -5,6 +5,7 @@
 import {WebMercatorViewport} from '@deck.gl/core';
 import type {Layer, UpdateParameters} from '@deck.gl/core';
 import {PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
+import {recordOwnAttributes, updateExtensionState} from './extension-state';
 import type {GlobeTileClipExtensionProps} from './globe-tile-clip-extension';
 
 type DrawOptions = Parameters<Layer['draw']>[0];
@@ -67,6 +68,11 @@ export class DrapedPathLayer extends PathLayer {
     return getPathSubdivisionStep(this, super.getSubdivisionStep());
   }
 
+  initializeState() {
+    super.initializeState();
+    recordOwnAttributes(this);
+  }
+
   /**
    * A path-mode dash (`PathStyleExtension({dashMode: 'path'})`) stores the distance along each
    * path. In a Web Mercator viewport at zoom 12 and more, deck.gl calculates it again for every
@@ -99,6 +105,7 @@ export class DrapedPathLayer extends PathLayer {
       }
       state.keptViewport = undefined;
     }
+    updateExtensionState(this);
     super.updateState(params);
     const {changeFlags} = params;
     state.mercatorUpdate = this.context.viewport instanceof WebMercatorViewport;
@@ -137,6 +144,16 @@ export class DrapedPolygonLayer extends SolidPolygonLayer {
    */
   getSubdivisionStep(): number {
     return (this.props as GlobeTileClipExtensionProps).globeCellSize || super.getSubdivisionStep();
+  }
+
+  initializeState() {
+    super.initializeState();
+    recordOwnAttributes(this);
+  }
+
+  updateState(params: UpdateParameters<this>) {
+    updateExtensionState(this);
+    super.updateState(params);
   }
 
   draw(options: DrawOptions) {

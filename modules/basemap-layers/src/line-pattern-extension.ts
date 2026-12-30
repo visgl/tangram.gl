@@ -4,8 +4,8 @@
 
 import type {ShaderPlugin} from '@luma.gl/shaders';
 import {LayerExtension} from '@deck.gl/core';
-import type {Layer} from '@deck.gl/core';
-import {createSegmentAttributeUpdate} from './line-metrics';
+import type {Layer, UpdateParameters} from '@deck.gl/core';
+import {createSegmentAttributeUpdate, getAccessorValue, updateSharedConstants} from './line-metrics';
 import {getCommonUnitScale} from './projected-viewport';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
@@ -143,7 +143,8 @@ export class LinePatternExtension extends LayerExtension {
       instanceLinePatternFrames: {
         size: 4,
         accessor: 'getLinePattern',
-        transform: (name: string) => {
+        // deck.gl calls this with the current layer, which an arrow function would not read.
+        transform(this: Layer<any>, name: string) {
           const frame = (this.props.linePatternMapping as Record<string, PatternFrame>)?.[name];
           return frame ? [frame.x, frame.y, frame.width, frame.height] : [0, 0, 0, 0];
         }
@@ -152,19 +153,22 @@ export class LinePatternExtension extends LayerExtension {
       instanceLinePatternDistances: {
         size: 3,
         accessor: ['getPath', 'getLinePatternWidth'],
-        update: createSegmentAttributeUpdate(({start, end}, object, objectInfo) => {
-          const width = (this.props as any).getLinePatternWidth;
-          return [start, end, typeof width === 'function' ? width(object, objectInfo) : width];
-        }),
+        update: createSegmentAttributeUpdate(({start, end}, row) => [
+          start, end, getAccessorValue(row.props.getLinePatternWidth, row)
+        ]),
         noAlloc: false
       }
     });
   }
 
-  updateState(this: Layer<any>, {props, oldProps}: any, extension: this) {
-    if (extension.isEnabled(this) && props.linePatternMapping !== oldProps.linePatternMapping) {
+  updateState(this: Layer<any>, params: UpdateParameters<Layer<any>>, extension: this) {
+    if (!extension.isEnabled(this)) {
+      return;
+    }
+    if (params.props.linePatternMapping !== params.oldProps.linePatternMapping) {
       this.getAttributeManager()?.invalidate('getLinePattern');
     }
+    updateSharedConstants(this, params, ['getLinePatternWidth']);
   }
 
   draw(this: Layer<any>, params: unknown, extension: this) {
