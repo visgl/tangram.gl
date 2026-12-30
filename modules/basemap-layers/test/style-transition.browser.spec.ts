@@ -156,14 +156,14 @@ function getDrawnData(): Map<string, unknown> {
   );
 }
 
-/** The number of pixels within 8 of `[r, g, b]`. */
-function countColor(image: ImageData, [r, g, b]: number[]): number {
+/** The number of pixels within `tolerance` of `[r, g, b]`. */
+function countColor(image: ImageData, [r, g, b]: number[], tolerance = 8): number {
   let count = 0;
   for (let i = 0; i < image.data.length; i += 4) {
     if (
-      Math.abs(image.data[i] - r) <= 8 &&
-      Math.abs(image.data[i + 1] - g) <= 8 &&
-      Math.abs(image.data[i + 2] - b) <= 8
+      Math.abs(image.data[i] - r) <= tolerance &&
+      Math.abs(image.data[i + 1] - g) <= tolerance &&
+      Math.abs(image.data[i + 2] - b) <= tolerance
     ) {
       count++;
     }
@@ -234,16 +234,18 @@ describe('paint transitions in the browser', () => {
     deck!.setProps({layers: [createCircleLayer(0.2)]});
     await frameAtTimelineTime();
 
+    // The edges of the circles are antialiased, and an edge pixel of a pale circle is near the color of
+    // the circle. The tolerance follows the opacity, so that each count has the same edge pixels.
     // Half of the way from an opacity of 1 to 0.2 is 0.6: red at 0.6 over white.
     timeline.setTime(start + 500);
     const middle = await frameAtTimelineTime();
-    expect(countColor(middle, [255, 102, 102])).toBeCloseTo(circles, -2);
+    expect(countColor(middle, [255, 102, 102], 8 * 0.6)).toBeCloseTo(circles, -2);
     expect(countColor(middle, RED)).toBe(0);
 
     // Red at 0.2 over white.
     timeline.setTime(start + 1000);
     const last = await settledFrame();
-    expect(countColor(last, [255, 204, 204])).toBeCloseTo(circles, -2);
+    expect(countColor(last, [255, 204, 204], 8 * 0.2)).toBeCloseTo(circles, -2);
     expect(countColor(last, RED)).toBe(0);
   }, 120_000);
 });

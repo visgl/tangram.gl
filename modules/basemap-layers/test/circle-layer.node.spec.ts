@@ -6,8 +6,11 @@
 import {LayerExtension, WebMercatorViewport} from '@deck.gl/core';
 import {worldToLngLat} from '@math.gl/geospatial/web-mercator';
 import {ScatterplotLayer} from '@deck.gl/layers';
+import {testLayer} from '@deck.gl/test-utils/vitest';
+import {NullDevice} from '@luma.gl/core/test-utils';
+import type {ShaderPlugin} from '@luma.gl/shaders';
 import {describe, expect, test, vi} from 'vitest';
-import {CircleBlurExtension, CircleTranslateExtension} from '../src/circle-layer.ts';
+import {CircleTranslateExtension} from '../src/circle-layer.ts';
 import {getBasemapLayers} from '../src/index.ts';
 import {getTileFeaturesInLngLat} from '../src/projected-tile-data.ts';
 
@@ -70,12 +73,6 @@ function render(
   );
 }
 
-function hasBlurExtension(layerProps: any): boolean {
-  return (layerProps.extensions || []).some(
-    (extension: unknown) => extension instanceof CircleBlurExtension
-  );
-}
-
 function props(paint = {}, layout = {}): any {
   return render([circle(paint, layout)])[0].props;
 }
@@ -96,7 +93,7 @@ describe('circle layers', () => {
     expect(p.getLineColor).toEqual([0, 0, 0, 255]);
     expect(p.getLineWidth).toBe(0);
     expect(p.stroked).toBe(false);
-    expect(hasBlurExtension(p)).toBe(false);
+    expect(p.hasBlur).toBe(false);
   });
 
   test('evaluates constant paint and places the stroke outside the radius', () => {
@@ -182,7 +179,6 @@ describe('circle layers', () => {
       expect(layer.props.circleZoomPaint).toBeTypeOf('function');
       const {plugins, source} = layer.getShaders();
       expect(source).toContain('var attributes = input;');
-      expect(source).toContain('if (lineWidthPixels == 0.0)');
       layer.updateState({props: layer.props, changeFlags: {}});
       expect.soft(plugins?.map(({name}: {name: string}) => name) ?? []).toContain('circleZoomPaint');
       expect.soft(attributeManager.addInstanced).toHaveBeenCalledOnce();
@@ -220,7 +216,7 @@ describe('circle layers', () => {
     expect(next.props.updateTriggers.getNextCircleFillColor).not.toBe(first.props.updateTriggers.getNextCircleFillColor);
     expect(next.props.getRadius(datum)).toBe(9);
     expect(next.props.getNextCircleSize(datum)).toEqual([14, 10]);
-    expect(hasBlurExtension(first.props)).toBe(true);
+    expect(first.props.hasBlur).toBe(true);
     expect(first.props.extensions.some((extension: unknown) => extension instanceof CircleTranslateExtension)).toBe(true);
   });
 
@@ -244,12 +240,12 @@ describe('circle layers', () => {
     expect(stroke.getLineColor[3]).toBe(64);
   });
 
-  test('clamps data-driven blur', () => {
+  test('a data-driven blur can be larger than the circle, but not negative', () => {
     const p = props({'circle-blur': ['get', 'blur']});
-    expect(hasBlurExtension(p)).toBe(true);
+    expect(p.hasBlur).toBe(true);
     expect(p.getBlur(point({blur: -1}))).toBe(0);
     expect(p.getBlur(point({blur: 0.4}))).toBe(0.4);
-    expect(p.getBlur(point({blur: 2}))).toBe(1);
+    expect(p.getBlur(point({blur: 2}))).toBe(2);
   });
 
   test('expands MultiPoints, preserving parent geometry and properties', () => {
@@ -570,26 +566,94 @@ describe('circle layers', () => {
     }
   });
 
-  test('appends the blur to the tile extensions and their shader injections', () => {
-    const HOOKS = ['vs:#decl', 'vs:#main-end', 'fs:#decl', 'fs:DECKGL_FILTER_COLOR'];
+  test.each(['webgl', 'webgpu'])('adds the edges and the blur to the shaders of the tile extensions on %s', type => {
     class InjectingExtension extends LayerExtension {
       static componentName = 'InjectingExtension';
       getShaders() {
-        return {modules: [], inject: Object.fromEntries(HOOKS.map(hook => [hook, '// extension']))};
+        return {modules: [], inject: {'fs:#decl': '// extension'}, plugins: [{name: 'extension'}]};
       }
     }
-    const tileExtension = new InjectingExtension();
-    const [layer] = render([circle({'circle-blur': 0.5})], [point()], 12, {
-      extensions: [tileExtension]
+    const extension = new InjectingExtension();
+    const getShaders = (paint: Record<string, unknown>) => {
+      const [layer] = render([circle(paint)], [point()], 12, {extensions: [extension]});
+      expect(layer.props.extensions[0]).toBe(extension);
+      layer.context = {viewport: new WebMercatorViewport(), device: {type}, defaultShaderModules: []};
+      const {inject, plugins} = layer.getShaders();
+      expect(inject['fs:#decl']).toContain('// extension');
+      const names = plugins.map((plugin: ShaderPlugin) => plugin.name);
+      return names.slice(names.indexOf('extension'));
+    };
+    expect(getShaders({})).toEqual(['extension', 'circleEdge']);
+    expect(getShaders({'circle-blur': 0.5})).toEqual(['extension', 'circleEdge', 'circleBlur']);
+  });
+
+  test('a living layer gets and loses the blur with a change of the style', () => {
+    /** The layer that a style with this paint draws, always with the same id. */
+    const getProps = (paint: Record<string, unknown>) => ({
+      ...props(paint),
+      id: 'living',
+      data: [point()]
     });
-    expect(layer.props.extensions[0]).toBe(tileExtension);
-    expect(hasBlurExtension(layer.props)).toBe(true);
-    layer.context = {viewport: new WebMercatorViewport(), device: {type: 'webgl'}, defaultShaderModules: []};
-    const {inject} = layer.getShaders();
-    for (const hook of HOOKS) {
-      expect(inject[hook]).toContain('// extension');
-      expect(inject[hook]).toContain('circleBlur_blur');
-    }
+    const states: {attribute: boolean; shader: boolean}[] = [];
+    const onAfterUpdate = ({layer}: any) => {
+      states.push({
+        attribute: 'instanceCircleBlur' in layer.getAttributeManager().getAttributes(),
+        shader: layer.getModels()[0].vs.includes('in float instanceCircleBlur;')
+      });
+    };
+    testLayer({
+      Layer: render()[0].constructor,
+      onError: error => {
+        throw error;
+      },
+      testCases: [
+        {title: 'without a blur', props: getProps({}), onAfterUpdate},
+        {title: 'with a blur', updateProps: getProps({'circle-blur': 0.5}), onAfterUpdate},
+        {title: 'without a blur again', updateProps: getProps({}), onAfterUpdate}
+      ]
+    });
+    const [without, withBlur] = [false, true].map(value => ({attribute: value, shader: value}));
+    expect(states).toEqual([without, withBlur, without]);
+  });
+
+  test('a living layer changes between its style and the columns of an app', () => {
+    // deck.gl recognizes an Arrow vector by these members, and draws it without attributes.
+    const radii = {length: 1, type: {typeId: 3}, data: [], get: () => 4};
+    // Both add attributes, which a layer with columns does not have.
+    const paint = {
+      'circle-blur': 0.5,
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 1, 20, ['get', 'size']]
+    };
+    const getProps = (styleProps?: Record<string, unknown>) => ({
+      ...render([circle(paint)], [point({size: 9})], 12, {styleProps})[0].props,
+      id: 'living',
+      data: [point({size: 9})]
+    });
+    const states: (string[] | null)[] = [];
+    const onAfterUpdate = ({layer}: any) => {
+      const {vs} = layer.getModels()[0];
+      const names = ['instanceCircleBlur', 'instanceNextCircleSize'];
+      const attributes = layer.getAttributeManager()?.getAttributes();
+      states.push(attributes ? names.filter(name => name in attributes) : null);
+      expect(names.filter(name => vs.includes(` ${name};`))).toEqual(states.at(-1) ?? []);
+    };
+    testLayer({
+      Layer: render()[0].constructor,
+      device: new NullDevice({}),
+      onError: error => {
+        throw error;
+      },
+      testCases: [
+        {title: 'style', props: getProps(), onAfterUpdate},
+        {title: 'columns', updateProps: getProps({getRadius: radii}), onAfterUpdate},
+        {title: 'style again', updateProps: getProps(), onAfterUpdate}
+      ]
+    });
+    expect(states).toEqual([
+      ['instanceCircleBlur', 'instanceNextCircleSize'],
+      null,
+      ['instanceCircleBlur', 'instanceNextCircleSize']
+    ]);
   });
 
   test('the translate extension adds the fill and globe GLSL plugins on WebGL', () => {
@@ -628,18 +692,6 @@ describe('circle layers', () => {
         )
       })
     );
-  });
-
-  test('the blur extension adds a WGSL plugin on WebGPU', () => {
-    const extension = new CircleBlurExtension();
-    const layer: any = {context: {device: {type: 'webgpu'}}};
-    const [plugin]: any[] = extension.getShaders.call(layer).plugins ?? [];
-    expect(plugin.vertexInputs).toEqual({instanceCircleBlur: 'f32'});
-    expect(Object.keys(plugin.interStageVariables)).toEqual(['circleBlur_blur']);
-    expect(plugin.injections.map((injection: any) => [injection.stage, injection.target])).toEqual([
-      ['vertex', 'DECKGL_FILTER_GL_POSITION'],
-      ['fragment', 'DECKGL_FILTER_COLOR']
-    ]);
   });
 
   test.each([

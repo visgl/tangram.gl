@@ -33,3 +33,40 @@ export async function writeComparison(
   );
   await commands.writeFile(`${OUTPUT_DIRECTORY}/${file}.json`, JSON.stringify(measured, null, 2));
 }
+
+/** What `comparePixels` measures. */
+export type PixelComparison = {
+  /** The pixels of the reference that do not have the color of the background. */
+  drawn: number;
+  /** The pixels whose colors differ by more than 3 of 255 in a channel. */
+  different: number;
+  /** The largest difference of a channel. */
+  largest: number;
+};
+
+/** Compares each pixel of two renders of the same size over a `background`. */
+export function comparePixels(
+  reference: Uint8ClampedArray,
+  candidate: Uint8ClampedArray,
+  background: [number, number, number]
+): PixelComparison {
+  if (candidate.length !== reference.length) {
+    throw new Error(`The renders have ${reference.length} and ${candidate.length} bytes`);
+  }
+  let drawn = 0;
+  let different = 0;
+  let largest = 0;
+  for (let index = 0; index < reference.length; index += 4) {
+    let contrast = 0;
+    let difference = 0;
+    for (let channel = 0; channel < 3; channel++) {
+      const value = reference[index + channel];
+      contrast = Math.max(contrast, Math.abs(value - background[channel]));
+      difference = Math.max(difference, Math.abs(value - candidate[index + channel]));
+    }
+    drawn += contrast > 3 ? 1 : 0;
+    different += difference > 3 ? 1 : 0;
+    largest = Math.max(largest, difference);
+  }
+  return {drawn, different, largest};
+}

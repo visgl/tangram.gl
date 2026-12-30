@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, MapView, OrthographicView, type Layer, type View} from '@deck.gl/core';
+import {Deck, MapView, OrthographicView, type DeckProps, type Layer, type View} from '@deck.gl/core';
 import type {Adapter} from '@luma.gl/core';
-import {afterEach, describe, expect, test, vi} from 'vitest';
+import {afterAll, afterEach, describe, expect, test, vi} from 'vitest';
 import {SolidPolygonLayer} from '@deck.gl/layers';
 import {BasemapLayer} from '../src/basemap-layer';
 import {getBasemapLayers} from '../src/index';
@@ -224,12 +224,12 @@ export type BackendTestResult = {
   name: string;
   /** Keeps the frame for inspection. */
   saveFrame?: (name: string, image: string) => Promise<void>;
-  /** Releases the Deck instance and its canvas. */
+  /** Releases the layers of the test, or its Deck. */
   release: () => void;
 };
 
 /**
- * Ends one backend paint test: keeps its last frame, releases its Deck instance, and then fails
+ * Ends one backend paint test: keeps its last frame, releases what it has drawn, and then fails
  * if deck.gl reported errors. A failed save does not skip the release, and it does not hide the
  * error assertion.
  */
@@ -259,6 +259,9 @@ export async function finishBackendTest({
 /**
  * Returns a function that draws layers on the backend of `options`, and registers the clean-up
  * of each test: the frame's errors must be empty, and the last frame is kept.
+ *
+ * One Deck draws the frames of all tests. A new Deck compiles its shaders again, and the software
+ * GPU of the test lanes needs some seconds for them, for a terrain more than ten.
  */
 export function createBackendRenderer({deviceType, adapters, saveFrame}: BackendPaintTestOptions) {
   let deck: Deck<any> | null = null;
@@ -267,6 +270,8 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
   let capture: ((image: string) => void) | null = null;
   let lastFrame: string | null = null;
   let errors: string[] = [];
+  /** Whether the current test has drawn a frame, which `update` can change. */
+  let hasDrawn = false;
 
   const release = () => {
     deck?.finalize();
@@ -275,19 +280,29 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
     canvas = null;
   };
 
-  afterEach(async () => {
+  /**
+   * Releases the layers of the Deck now: `setProps` does it at the next frame, and deck.gl then
+   * gives the state of a layer to a new layer with its id.
+   */
+  const releaseLayers = () => (deck as any)?.layerManager?.setLayers([]);
+
+  afterEach(async ({task}) => {
     const frame = lastFrame;
     const frameErrors = errors;
     lastFrame = null;
     errors = [];
+    hasDrawn = false;
+    // A test that failed can leave its Deck in a state that other tests do not expect.
+    const isFailed = task.result?.state === 'fail' || frameErrors.length > 0;
     await finishBackendTest({
       errors: frameErrors,
       frame,
       name: expect.getState().currentTestName ?? 'basemap-paint',
       saveFrame,
-      release
+      release: isFailed ? release : releaseLayers
     });
   });
+  afterAll(release);
 
   const wait = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -343,45 +358,19 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
     return context.getImageData(0, 0, copy.width, copy.height);
   }
 
-  /**
-   * Renders layers on a white page and returns the first stable frame after they load and, on
-   * WebGPU, after their pipelines compile. The layers of an earlier call are released, or with
-   * `update` replaced in the same Deck, as an application changes its layers.
-   */
-  return async function render(
-    layers: unknown[],
-    {
-      view = new OrthographicView({id: 'flat'}),
-      viewState = {target: [0, 0, 0], zoom: 0},
-      pixelRatio = 1,
-      update = false,
-      inspect
-    }: RenderView = {}
-  ): Promise<ImageData> {
-    if (update && deck) {
-      frames = 0;
-      deck.setProps({layers: layers as any});
-      const updated = await getStableFrame(deck);
-      await inspect?.(deck);
-      return updated;
-    }
-    release();
-    canvas = document.createElement('canvas');
-    canvas.style.cssText = `position: absolute; left: 0; top: 0; width: ${SIZE}px; height: ${SIZE}px;`;
-    document.body.append(canvas);
-    frames = 0;
+  function createDeck(props: Partial<DeckProps<any>>): Deck<any> {
+    const target = document.createElement('canvas');
+    target.style.cssText = `position: absolute; left: 0; top: 0; width: ${SIZE}px; height: ${SIZE}px;`;
+    document.body.append(target);
+    canvas = target;
     capture = null;
-    const target = canvas;
-    deck = new Deck({
-      canvas,
+    return new Deck<any>({
+      ...props,
+      canvas: target,
       width: SIZE,
       height: SIZE,
-      useDevicePixels: pixelRatio,
       deviceProps: {type: deviceType, adapters, webgl: {preserveDrawingBuffer: true}} as any,
       onDeviceInitialized: device => expect(device.type).toBe(deviceType),
-      views: view,
-      initialViewState: viewState as any,
-      layers: layers as any,
       onError: error => {
         errors.push(String(error?.message ?? error));
       },
@@ -394,6 +383,37 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
         }
       }
     });
+  }
+
+  /**
+   * Renders layers on a white page and returns the first stable frame after they load and, on
+   * WebGPU, after their pipelines compile. The layers of an earlier call are released, or with
+   * `update` replaced, as an application changes its layers.
+   */
+  return async function render(
+    layers: unknown[],
+    {
+      view = new OrthographicView({id: 'flat'}),
+      viewState = {target: [0, 0, 0], zoom: 0},
+      pixelRatio = 1,
+      update = false,
+      inspect
+    }: RenderView = {}
+  ): Promise<ImageData> {
+    const props: Partial<DeckProps<any>> = {layers: layers as any};
+    if (!update || !hasDrawn) {
+      releaseLayers();
+      props.views = view;
+      props.initialViewState = viewState as any;
+      props.useDevicePixels = pixelRatio;
+    }
+    hasDrawn = true;
+    frames = 0;
+    if (deck) {
+      deck.setProps(props);
+    } else {
+      deck = createDeck(props);
+    }
     const image = await getStableFrame(deck);
     await inspect?.(deck);
     return image;
@@ -610,49 +630,144 @@ export function defineBackendPaintTests(options: BackendPaintTestOptions): void 
     });
   });
 
-  describe(`${deviceType}: circle-blur`, () => {
-    const point = {type: 'Feature', geometry: {type: 'Point', coordinates: [0, 0]}, properties: {}};
-    const circles = (paint: Record<string, unknown>) =>
-      vectorTile({type: 'circle', paint: {'circle-color': '#000000', ...paint}}, [point], deviceType);
+  describe(`${deviceType}: the edges of circles`, () => {
+    const FILL = [200, 40, 20];
+    const STROKE = [20, 60, 180];
+
+    /** The paint of a circle: lengths in pixels, and `blur` as a part of the radius with the stroke. */
+    type CirclePaint = {
+      radius: number;
+      stroke?: number;
+      blur?: number;
+      opacity?: number;
+      strokeOpacity?: number;
+    };
+
+    /** The layers of a style with one circle at the center of the view, which is a pixel corner. */
+    const circle = ({radius, stroke, blur, opacity, strokeOpacity}: CirclePaint) => {
+      const paint = {
+        'circle-color': `rgb(${FILL})`,
+        'circle-radius': radius,
+        'circle-opacity': opacity,
+        'circle-stroke-color': `rgb(${STROKE})`,
+        'circle-stroke-width': stroke,
+        'circle-stroke-opacity': strokeOpacity,
+        'circle-blur': blur
+      };
+      const point = {type: 'Feature', geometry: {type: 'Point', coordinates: [0, 0]}, properties: {}};
+      return vectorTile(
+        // Without the properties that are not set.
+        {type: 'circle', paint: JSON.parse(JSON.stringify(paint))},
+        [point],
+        deviceType
+      );
+    };
+
+    const smoothstep = (start: number, end: number, value: number) => {
+      const t = Math.min(Math.max((value - start) / (end - start), 0), 1);
+      return t * t * (3 - 2 * t);
+    };
 
     /**
-     * MapLibre GL JS's circle opacity at the center of the pixel `offset` pixels right of the
-     * circle's center (which is on a pixel corner), for a circle of `radius` pixels, stroke
-     * included.
+     * An independent port of MapLibre GL JS's `circle.fragment.glsl`: the color, over white, of a
+     * pixel whose center is `distance` pixels from the center of the circle.
      */
-    const referenceAlpha = (offset: number, radius: number, blur: number) => {
-      const distance = Math.hypot(offset + 0.5, 0.5) / radius;
-      const t = Math.min(Math.max((distance - (1 - blur)) / blur, 0), 1);
-      return 1 - t * t * (3 - 2 * t);
+    const getReferenceColor = (distance: number, paint: CirclePaint, pixelRatio: number) => {
+      const {radius, stroke = 0, blur = 0, opacity = 1, strokeOpacity = 1} = paint;
+      const size = radius + stroke;
+      const fade = Math.max(blur, 1 / pixelRatio / size);
+      const coverage = smoothstep(0, fade, 1 - distance / size);
+      const strokePart = stroke < 0.01 ? 0 : smoothstep(-fade, 0, (distance - radius) / size);
+      const alpha = opacity * (1 - strokePart) + strokeOpacity * strokePart;
+      return [0, 1, 2].map(channel => {
+        const color =
+          FILL[channel] * opacity * (1 - strokePart) + STROKE[channel] * strokeOpacity * strokePart;
+        return color * coverage + 255 * (1 - alpha * coverage);
+      });
     };
 
-    /** Checks the pixels right of the center of a black circle drawn over white. */
-    const expectFade = (image: ImageData, radius: number, blur: number) => {
-      for (let offset = 0; offset < radius - 2; offset += 3) {
-        const expected = 255 * (1 - referenceAlpha(offset, radius, blur));
-        const actual = pixel(image, SIZE / 2 + offset, SIZE / 2);
-        expect(
-          Math.abs(actual[0] - expected),
-          `${offset} px from the center: ${actual[0]}, against ${expected.toFixed(1)}`
-        ).toBeLessThanOrEqual(3);
+    /**
+     * How far from its place a device can draw a pixel, in device pixels: a software renderer rounds
+     * both coordinates of the corners of a quad to a multiple of 1/16.
+     */
+    const MAX_SHIFT = Math.SQRT2 / 32;
+
+    /** Checks pixels of a row, each `offset` device pixels from the center of the circle. */
+    const expectPixels = (image: ImageData, offsets: number[], paint: CirclePaint, pixelRatio = 1) => {
+      expect([image.width, image.height]).toEqual([SIZE * pixelRatio, SIZE * pixelRatio]);
+      const center = (SIZE * pixelRatio) / 2;
+      const different: string[] = [];
+      for (const offset of offsets) {
+        const actual = pixel(image, center + offset, center);
+        const distance = Math.hypot(offset + 0.5, 0.5);
+        const expected = [0, -MAX_SHIFT, MAX_SHIFT].map(shift =>
+          getReferenceColor((distance + shift) / pixelRatio, paint, pixelRatio)
+        );
+        const isExpected = actual.every((value, channel) => {
+          const values = expected.map(color => color[channel]);
+          return value >= Math.min(...values) - 3 && value <= Math.max(...values) + 3;
+        });
+        if (!isExpected) {
+          const place = (distance / pixelRatio).toFixed(2);
+          different.push(`${place}: [${actual}], not [${expected[0].map(Math.round)}]`);
+        }
       }
+      expect(different).toEqual([]);
     };
 
-    test.each([0.25, 0.5, 1])('fades the outer %s of the circle as MapLibre does', async blur => {
-      expectFade(await render(circles({'circle-radius': 40, 'circle-blur': blur})), 40, blur);
+    /** Checks each pixel of the row from the center of the circle to past its edge. */
+    const expectCircle = (image: ImageData, paint: CirclePaint, pixelRatio = 1) => {
+      const length = Math.ceil((paint.radius + (paint.stroke ?? 0) + 2) * pixelRatio);
+      expectPixels(image, Array.from({length}, (_, offset) => offset), paint, pixelRatio);
+    };
+
+    const PAINTS: Record<string, CirclePaint> = {
+      'a circle': {radius: 40.3},
+      'a circle smaller than a pixel': {radius: 0.9},
+      'a stroke': {radius: 28.4, stroke: 12.3},
+      'a translucent fill and stroke': {radius: 28.4, stroke: 12.3, opacity: 0.4, strokeOpacity: 0.7},
+      'a stroke without a width': {radius: 40.3, stroke: 0},
+      'a stroke of 0.01 pixels': {radius: 10, stroke: 0.01, opacity: 0},
+      'a stroke of less than 0.01 pixels': {radius: 10, stroke: 0.009, opacity: 0},
+      'a blur': {radius: 40.3, blur: 0.25},
+      'a blur of the fill and the stroke': {radius: 28.4, stroke: 12.3, blur: 0.5},
+      'a blur of more than 1': {radius: 40.3, blur: 2}
+    };
+
+    describe.each([1, 2])('with %s device pixels per pixel', pixelRatio => {
+      test.each(Object.keys(PAINTS))('%s has the colors of MapLibre', async name => {
+        const paint = PAINTS[name];
+        expectCircle(await render(circle(paint), {pixelRatio}), paint, pixelRatio);
+      });
     });
 
-    test('fades the stroke as part of the circle', async () => {
-      const image = await render(
-        circles({
-          'circle-radius': 28,
-          'circle-stroke-width': 12,
-          'circle-stroke-color': '#000000',
-          'circle-blur': 0.5
-        })
-      );
-      // The circle ends at the outer edge of the stroke, 40 pixels out.
-      expectFade(image, 40, 0.5);
+    test('a style edit adds and removes a blur', async () => {
+      const sharp: CirclePaint = {radius: 28.4, stroke: 12.3};
+      const blurred: CirclePaint = {...sharp, blur: 0.5};
+      expectCircle(await render(circle(sharp)), sharp);
+      expectCircle(await render(circle(blurred), {update: true}), blurred);
+      expectCircle(await render(circle(sharp), {update: true}), sharp);
+    });
+
+    test('an app can turn off the fill', async () => {
+      const paint: CirclePaint = {radius: 28.9, stroke: 12.3};
+      const image = await render(circle(paint).map(layer => layer.clone({filled: false})));
+      // As with a transparent fill. The pixel at 28 is where the fill fades into the stroke.
+      expectPixels(image, [20, 28, 34, 40], {...paint, opacity: 0});
+    });
+
+    test('a pick finds a circle up to its edge', async () => {
+      const found: boolean[] = [];
+      const inspect = async (deck: Deck<any>) => {
+        // The centers of these pixels are 19.51 and 20.51 pixels from the center of the circle.
+        for (const offset of [19, 20]) {
+          const info = await deck.pickObjectAsync({x: SIZE / 2 + offset, y: SIZE / 2});
+          found.push(Boolean(info));
+        }
+      };
+      const layers = circle({radius: 20.2}).map(layer => layer.clone({pickable: true}));
+      await render(layers, {inspect});
+      expect(found).toEqual([true, false]);
     });
   });
 
