@@ -121,7 +121,6 @@ import {getFillRowsToPoles} from './globe-poles';
 import {LayerOpacities, LayerOpacityLayer} from './layer-opacity-layer';
 import type {LayerGroupFilterContext} from './layer-group';
 import {ProjectedTileClipExtension} from './projected-tile-clip-extension';
-import {TileClipExtension} from './tile-clip-extension';
 import {TileCovers} from './tile-covers';
 import {LineBlurExtension} from './line-blur-extension';
 import {addCornerVertices, getCornerPixels, getPathPixelSize} from './line-corners';
@@ -159,6 +158,7 @@ import {
   hasRasterColorAdjustments
 } from './raster-color-extension';
 import {parseProperties} from './map-style';
+import {AntimeridianClipExtension} from './antimeridian-clip-extension';
 import {getTileContentLength, type TileContent, TileFilters} from './tile-filter';
 import {getAllTileFeatures, isTileFeatures} from './tile-features';
 import {setFeatureOrigin} from './tile-geometry';
@@ -558,7 +558,7 @@ const SOLID_DASH: StyleAccessor<LineDash> = {value: [0, 0]};
 const OFFSET_EXTENSION = new LineOffsetExtension({offset: true});
 const LINE_SHAPE_EXTENSION = new LineShapeExtension();
 /** They cut a tile at its edges on a map, on a globe and in a projected view. Shared for the same reason. */
-const TILE_CLIP_EXTENSION = new TileClipExtension();
+const TILE_CLIP_EXTENSION = new AntimeridianClipExtension();
 const GLOBE_TILE_CLIP_EXTENSION = new GlobeTileClipExtension();
 const PROJECTED_TILE_CLIP_EXTENSION = new ProjectedTileClipExtension();
 const LINE_ROUND_LIMIT_EXTENSION = new LineRoundLimitExtension();

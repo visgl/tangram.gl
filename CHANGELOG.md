@@ -10,6 +10,14 @@ All notable changes to the Tangram layers packages are documented here.
 
 ## Unreleased
 
+- Draw the fills and lines of a `BasemapLayer` without a line at longitude 180 in a
+  `MapView` with `repeat: true`, as MapLibre does. Before, on WebGL, the background
+  was visible between the two copies of the world.
+- Draw the tile of zoom 0 of a `BasemapLayer` map only between longitude -180 and
+  180. Before, its buffer drew the shapes near longitude 180 a second time.
+- Draw a `background-pattern` of a `BasemapLayer` map only between longitude -180
+  and 180. Before, with `repeat: true`, the pattern of one copy of the world could
+  hide the shapes in the copy to the west.
 - Draw `fill-extrusion-pattern` values from the data on the buildings of
   `BasemapLayer` with a `fill-extrusion-base` above 0. Before, such a layer
   stopped with an error.
