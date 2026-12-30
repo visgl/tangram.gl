@@ -8,6 +8,17 @@ import type {ShaderPlugin} from '@luma.gl/shaders';
 import {fillTranslateModule, hasSymbolTranslate} from './fill-style-extensions';
 import {createShaderInjectionPlugin, getVertexInputName} from './shader-injection-plugin';
 
+/** The rounding error of `isPointingLeft`, as a part of the length. */
+const DIRECTION_TOLERANCE = 0.00001;
+
+/**
+ * Whether a direction on the screen points left: a symbol kept upright is then turned around. A
+ * line that runs straight up or down does not point left, whichever sign rounding gives its `x`.
+ */
+export function isPointingLeft(x: number, y: number): boolean {
+  return x < -DIRECTION_TOLERANCE * Math.abs(y);
+}
+
 /**
  * Turns a billboard drawn along a line on a globe from the line's direction at the anchor (the
  * instance angle, counter-clockwise from east) to that direction as the view draws it, so the label
@@ -26,6 +37,9 @@ import {createShaderInjectionPlugin, getVertexInputName} from './shader-injectio
  *
  * With `isTranslated`, the direction is that at the anchor as `SymbolTranslateExtension` moves it.
  *
+ * With `isRotated`, `instanceLineRotations` is the part of the instance angle that turns the symbol
+ * against its line. The symbol keeps this turn on the screen.
+ *
  * The instance angle and pixel offset are only declared in the layer's own shader source, after the
  * hook functions, so they are copied into globals at the start of `main`.
  */
@@ -33,38 +47,40 @@ const getLineAnglePluginGLSL = (
   keepUpright: boolean,
   pixelOffset: string | null,
   mercator: boolean,
-  isTranslated: boolean
+  isTranslated: boolean,
+  isRotated: boolean
 ) => createShaderInjectionPlugin({
-  name: `${mercator ? 'mercator' : 'globe'}LineAngle${keepUpright ? 'Upright' : ''}${isTranslated ? 'Translated' : ''}${pixelOffset ? `_${pixelOffset}` : ''}`,
+  name: `${mercator ? 'mercator' : 'globe'}LineAngle${keepUpright ? 'Upright' : ''}${isTranslated ? 'Translated' : ''}${isRotated ? 'Rotated' : ''}${pixelOffset ? `_${pixelOffset}` : ''}`,
   dependencies: isTranslated ? [project32, fillTranslateModule.module!] : [project32],
   inject: {
     'vs:#decl': /* glsl */ `
 float globeLineAngle_angle;
 vec2 globeLineAngle_pixelOffset;
+${isRotated ? 'in float instanceLineRotations;' : ''}
 `,
     'vs:#main-start': /* glsl */ `
-  globeLineAngle_angle = radians(instanceAngles);
+  globeLineAngle_angle = radians(instanceAngles${isRotated ? ' - instanceLineRotations' : ''});
   // As the layer adds it to the billboard's offset, y down.
   globeLineAngle_pixelOffset = ${pixelOffset ? `vec2(${pixelOffset}.x, -${pixelOffset}.y)` : 'vec2(0.0)'};
 `,
     'vs:DECKGL_FILTER_SIZE': /* glsl */ `
   if (${mercator ? 'true' : 'project.projectionMode == PROJECTION_MODE_GLOBE'}) {
-    ${mercator ? `
     vec3 globeLineAngle_tangent = vec3(cos(globeLineAngle_angle), sin(globeLineAngle_angle), 0.0);
     vec4 globeLineAngle_anchor = geometry.position;
-    ` : `
-    float globeLineAngle_lambda = radians(geometry.worldPosition.x);
-    float globeLineAngle_phi = radians(geometry.worldPosition.y);
-    vec3 globeLineAngle_east = vec3(cos(globeLineAngle_lambda), sin(globeLineAngle_lambda), 0.0);
-    vec3 globeLineAngle_north = vec3(
-      -sin(globeLineAngle_lambda) * sin(globeLineAngle_phi),
-      cos(globeLineAngle_lambda) * sin(globeLineAngle_phi),
-      cos(globeLineAngle_phi)
-    );
-    vec3 globeLineAngle_tangent = cos(globeLineAngle_angle) * globeLineAngle_east +
-      sin(globeLineAngle_angle) * globeLineAngle_north;
-    vec4 globeLineAngle_anchor = vec4(project_position(geometry.worldPosition), 1.0);
-    `}
+    // A layer that is made for a map can also be drawn in a globe view.
+    if (project.projectionMode == PROJECTION_MODE_GLOBE) {
+      float globeLineAngle_lambda = radians(geometry.worldPosition.x);
+      float globeLineAngle_phi = radians(geometry.worldPosition.y);
+      vec3 globeLineAngle_east = vec3(cos(globeLineAngle_lambda), sin(globeLineAngle_lambda), 0.0);
+      vec3 globeLineAngle_north = vec3(
+        -sin(globeLineAngle_lambda) * sin(globeLineAngle_phi),
+        cos(globeLineAngle_lambda) * sin(globeLineAngle_phi),
+        cos(globeLineAngle_phi)
+      );
+      globeLineAngle_tangent = globeLineAngle_tangent.x * globeLineAngle_east +
+        globeLineAngle_tangent.y * globeLineAngle_north;
+      globeLineAngle_anchor = vec4(project_position(geometry.worldPosition), 1.0);
+    }
     ${isTranslated ? 'globeLineAngle_anchor = fillTranslate_getPosition(globeLineAngle_anchor);' : ''}
     vec4 globeLineAngle_clip = project_common_position_to_clipspace(globeLineAngle_anchor);
     vec4 globeLineAngle_clipTangent = project.viewProjectionMatrix * vec4(globeLineAngle_tangent, 0.0);
@@ -79,7 +95,8 @@ vec2 globeLineAngle_pixelOffset;
       mat2(globeLineAngle_cos, globeLineAngle_sin, -globeLineAngle_sin, globeLineAngle_cos);
 ${
   keepUpright
-    ? `    if (globeLineAngle_screen.x < 0.0) {
+    ? `    // As \`isPointingLeft\`.
+    if (globeLineAngle_screen.x < -${DIRECTION_TOLERANCE} * abs(globeLineAngle_screen.y)) {
       // Turned around, but for the pixel offset: -(size - offset) + offset.
       size.xy = 2.0 * globeLineAngle_pixelOffset - size.xy;
     }
@@ -97,10 +114,12 @@ function getLineAnglePluginWGSL(
   pixelOffset: string,
   keepOffsetSide: boolean,
   isTranslated: boolean,
+  isRotated: boolean,
   input: string
 ): ShaderPlugin {
   return {
-    name: `lineAngle${keepUpright ? 'Upright' : ''}${isTranslated ? 'Translated' : ''}_${pixelOffset}_${keepOffsetSide}`,
+    name: `lineAngle${keepUpright ? 'Upright' : ''}${isTranslated ? 'Translated' : ''}${isRotated ? 'Rotated' : ''}_${pixelOffset}_${keepOffsetSide}`,
+    ...(isRotated ? {vertexInputs: {instanceLineRotations: 'f32'}} : {}),
     injections: [
       {stage: 'vertex', target: '#decl', wgsl: `
 var<private> lineAngle: f32;
@@ -115,7 +134,7 @@ ${keepUpright && keepOffsetSide ? `linePixelOffset = vec2<f32>(${input}.${pixelO
       target: 'DECKGL_FILTER_SIZE',
       wgsl: /* wgsl */ `
   {
-    let angle = lineAngle;
+    let angle = lineAngle${isRotated ? ' - radians(instanceLineRotations)' : ''};
     let direction = vec2<f32>(cos(angle), sin(angle));
     var axis = vec3<f32>(direction, 0.0);
     var anchor = geometry.position;
@@ -134,7 +153,7 @@ ${keepUpright && keepOffsetSide ? `linePixelOffset = vec2<f32>(${input}.${pixelO
     let turn = atan2(screen.y, screen.x) - angle;
     var offset = (*size).xy;
     ${keepUpright ? `
-    if (screen.x < 0.0) {
+    if (screen.x < -${DIRECTION_TOLERANCE} * abs(screen.y)) {
       offset = 2.0 * linePixelOffset - offset;
     }
     ` : ''}
@@ -147,29 +166,46 @@ ${keepUpright && keepOffsetSide ? `linePixelOffset = vec2<f32>(${input}.${pixelO
   };
 }
 
+type GlobeLineAngleOptions = {
+  keepUpright: boolean;
+  keepOffsetSide?: boolean;
+  /** Whether billboards turn on a map too. */
+  mercator?: boolean;
+  rotated?: boolean;
+};
+
 /**
  * Turns camera-facing labels along the projected line, upright with `keepUpright`. The globe
  * and viewport-pitched road text use this on both backends.
  *
  * Added to a composite layer such as `TextLayer`, it reaches the character and background
  * sublayers. With `keepOffsetSide`, text kept upright is turned around without its pixel offset,
- * which must then be a direction along and across the line, as `text-offset` is.
+ * which must then be a direction along and across the line, as `text-offset` is. Icons take no
+ * part in this: their offset turns with them.
+ *
+ * With `rotated`, for icons, the layer's `getLineRotation` gives the angle by which each symbol is
+ * turned against its line, in degrees counter-clockwise: the line's direction is projected, and the
+ * symbol keeps that turn on the screen, as MapLibre GL JS adds `icon-rotate`.
  */
-export class GlobeLineAngleExtension extends LayerExtension<{
-  keepUpright: boolean;
-  keepOffsetSide?: boolean;
-  mercator?: boolean;
-}> {
+export class GlobeLineAngleExtension extends LayerExtension<GlobeLineAngleOptions> {
   static extensionName = 'GlobeLineAngleExtension';
+  static defaultProps = {getLineRotation: {type: 'accessor', value: 0}};
 
-  constructor(opts: {keepUpright: boolean; keepOffsetSide?: boolean; mercator?: boolean}) {
+  constructor(opts: GlobeLineAngleOptions) {
     super(opts);
   }
 
+  initializeState(this: Layer, _: unknown, extension: GlobeLineAngleExtension) {
+    if (extension.opts.rotated) {
+      this.getAttributeManager()?.addInstanced({
+        instanceLineRotations: {size: 1, accessor: 'getLineRotation', defaultValue: 0}
+      });
+    }
+  }
+
   getShaders(this: Layer, extension: GlobeLineAngleExtension) {
-    const {keepUpright, mercator = false} = extension.opts;
-    // Icons take no part in this: their offset turns with them.
-    const keepOffsetSide = keepUpright && Boolean(mercator || extension.opts.keepOffsetSide);
+    const {keepUpright, mercator = false, rotated: isRotated = false} = extension.opts;
+    const keepOffsetSide = keepUpright && Boolean(extension.opts.keepOffsetSide);
     // `TextLayer`'s backgrounds name the attribute in the plural.
     const attributes = (this.getAttributeManager() as any)?.attributes || {};
     const pixelOffset = attributes.instancePixelOffsets ? 'instancePixelOffsets' : 'instancePixelOffset';
@@ -181,13 +217,15 @@ export class GlobeLineAngleExtension extends LayerExtension<{
             pixelOffset,
             keepOffsetSide,
             isTranslated,
+            isRotated,
             getVertexInputName(this)
           )
         : getLineAnglePluginGLSL(
             keepUpright,
             keepOffsetSide ? pixelOffset : null,
             mercator,
-            isTranslated
+            isTranslated,
+            isRotated
           );
     return {plugins: [plugin]};
   }

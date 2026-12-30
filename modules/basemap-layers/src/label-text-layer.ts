@@ -24,6 +24,7 @@ import {getLabelFontRenderer} from './label-font-renderer';
 import {destroyHaloTable, hasHaloTable} from './label-halo-extension';
 import {SharedTextureSet} from './shared-texture';
 import {withShadowEnabled} from './shadow-props';
+import {hasFlatAlignment} from './symbol-alignment-extension';
 import {
   hasSymbolPerspective,
   SYMBOL_HALO_SCALE,
@@ -592,7 +593,8 @@ ${HIDE_CHARACTER_BEFORE}`
    */
   draw(params: any): void {
     const radius = Number((this.props as any).sdfRadius) || 12;
-    const foreshortening = getLabelForeshortening(this.context.viewport, this.props.billboard);
+    const facesViewer = this.props.billboard && !hasFlatAlignment(this);
+    const foreshortening = getLabelForeshortening(this.context.viewport, facesViewer);
     const capped = (this.props as any).sdfEdgeCapped === false ? 0 : 1;
     this.setShaderModuleProps({
       labelEdge: {

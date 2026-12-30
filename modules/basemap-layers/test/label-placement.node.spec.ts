@@ -966,6 +966,45 @@ describe('MVTLabelLayer placement symbols', () => {
     expect(getTrigger()).not.toBe(trigger);
   });
 
+  test('a row without text does not stop the placement of text on the map plane', () => {
+    const layer = labelLayer(
+      {
+        'text-field': ['get', 'name'],
+        'text-rotation-alignment': 'map',
+        'text-pitch-alignment': 'map'
+      },
+      [
+        {properties: {}, x: 0},
+        {properties: {name: 'a'}, x: 0.01}
+      ],
+      {billboard: true}
+    );
+    const viewport = mapViewport(0, 40);
+    layer.context = {viewport};
+    layer.project = (position: number[]) => viewport.project(position);
+    const out: PlacementSymbol[] = [];
+    expect(() => layer.getPlacementSymbols(viewport, 0, out)).not.toThrow();
+    expect(out).toHaveLength(1);
+  });
+
+  test('icon-rotate does not stop icon-keep-upright on the screen', () => {
+    const layer = labelLayer(
+      {
+        'icon-image': 'pin',
+        'symbol-placement': 'line',
+        'icon-pitch-alignment': 'viewport',
+        'icon-rotation-alignment': 'map',
+        'icon-keep-upright': true,
+        'icon-rotate': 0
+      },
+      [{properties: {}, x: 0}],
+      {billboard: true}
+    );
+    layer.context = {viewport: mapViewport(0, 50)};
+    const [extension] = layer.getIconAngleProps().extensions;
+    expect(extension.opts).toMatchObject({keepUpright: true, mercator: true, rotated: true});
+  });
+
   test('the text box: the label at its size, placed by text-anchor and text-offset, padded', () => {
     // Without a canvas every character is half an em: 'abcd' is 2 ems wide, one line 1.2 ems high.
     const box = (layout: Record<string, unknown>) => {
@@ -1404,7 +1443,12 @@ describe('MVTLabelLayer placement symbols', () => {
   test('on a turned globe, an icon along a line collides as it is drawn along the line', () => {
     const box = (bearing: number) => {
       const layer = labelLayer(
-        {'icon-image': 'bar', 'symbol-placement': 'line', 'icon-padding': 0},
+        {
+          'icon-image': 'bar',
+          'symbol-placement': 'line',
+          'icon-pitch-alignment': 'viewport',
+          'icon-padding': 0
+        },
         [{properties: {}, x: 0}],
         {tiles: []}
       );

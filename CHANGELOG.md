@@ -22,6 +22,12 @@ All notable changes to the Tangram layers packages are documented here.
   Before, TypeScript applications with these imports had type errors.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
+- Turn icons along lines with `icon-rotate` as MapLibre does when they face the
+  viewer: `BasemapLayer` projects the direction of the line, then adds the
+  rotation. `icon-keep-upright` now also applies to these icons.
+- Read `icon-pitch-alignment` in `BasemapLayer`, and lay icons and point text
+  with `map` pitch alignment on the ground for each rotation alignment, also
+  on a globe. Before, they faced the viewer on a globe.
 - Draw the symbols of `BasemapLayer` that can overlap in the order of
   `symbol-z-order` and `symbol-sort-key`, as in MapLibre. Before, the first
   symbol of the source was on top.
