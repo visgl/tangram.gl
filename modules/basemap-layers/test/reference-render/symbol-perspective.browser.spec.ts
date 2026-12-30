@@ -14,6 +14,7 @@
 
 import {WebMercatorViewport} from '@deck.gl/core';
 import {describe, expect, test} from 'vitest';
+import {getColorBox} from '../covered-box';
 import {writeComparison} from './comparison-output';
 import {loadReferenceStyle, toFixtureUrl} from './fixtures';
 import {createGlobeRenderer} from './globe-renderer';
@@ -77,9 +78,12 @@ type PerspectiveCase = {
 const TEXT = {'text-field': 'HHHHHH'};
 const ICON = {'icon-image': 'disc', 'icon-size': 2};
 const LINE = {'symbol-placement': 'line-center'};
-/** Large enough that a halo of 8 pixels fits in the quads of the glyphs, which MapLibre cuts. */
-const LARGE_TEXT = {'text-field': 'HH', 'text-size': 96};
-const TEXT_HALO = {'text-halo-width': 8, 'text-halo-color': ['get', 'color']};
+/**
+ * Large enough that a halo of 6 pixels fits in the quads of the glyphs, which MapLibre cuts. Small
+ * enough that no label covers a part of another one.
+ */
+const LARGE_TEXT = {'text-field': 'HH', 'text-size': 80};
+const TEXT_HALO = {'text-halo-width': 6, 'text-halo-color': ['get', 'color']};
 
 /** These cases look the same on a map and on a globe. */
 const VIEWER_CASES: PerspectiveCase[] = [
@@ -178,29 +182,6 @@ async function getStyle(
   };
 }
 
-/** The boxes around the pixels of each color, `left, top, right, bottom`. */
-function getColorBoxes(pixels: Uint8ClampedArray): number[][] {
-  const {width, height} = VIEWPORT;
-  return COLORS.map((_, colorIndex) => {
-    const box = [Infinity, Infinity, -Infinity, -Infinity];
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4;
-        const isDrawn = [0, 1, 2].every(k =>
-          k === colorIndex ? pixels[i + k] > 100 : pixels[i + k] < 60
-        );
-        if (isDrawn) {
-          box[0] = Math.min(box[0], x);
-          box[1] = Math.min(box[1], y);
-          box[2] = Math.max(box[2], x + 1);
-          box[3] = Math.max(box[3], y + 1);
-        }
-      }
-    }
-    return box;
-  });
-}
-
 /** Compares the boxes of the three symbols in both renders. */
 async function compareRenders(
   name: string,
@@ -208,8 +189,9 @@ async function compareRenders(
   reference: Uint8ClampedArray,
   candidate: Uint8ClampedArray
 ): Promise<void> {
-  const expected = getColorBoxes(reference);
-  const actual = getColorBoxes(candidate);
+  const [expected, actual] = [reference, candidate].map(data =>
+    COLORS.map((_, channel) => getColorBox({data, ...VIEWPORT}, channel))
+  );
   if (OUTPUT) {
     await writeComparison(name, [reference, candidate], {expected, actual});
   }
@@ -218,13 +200,13 @@ async function compareRenders(
   for (const [i, box] of expected.entries()) {
     expect(box.every(Number.isFinite), message).toBe(true);
     for (const [side, value] of box.entries()) {
-      expect(Math.abs(actual[i][side] - value), message).toBeLessThanOrEqual(2);
+      expect(Math.abs(actual[i][side] - value), message).toBeLessThan(1);
     }
-    expect(Math.abs(width(actual[i]) - width(box)), message).toBeLessThanOrEqual(2);
+    expect(Math.abs(width(actual[i]) - width(box)), message).toBeLessThan(1);
   }
   const [far, middle, near] = expected.map(width);
   if (layout['icon-offset']) {
-    expect(Math.abs(near - far), message).toBeLessThanOrEqual(1);
+    expect(Math.abs(near - far), message).toBeLessThan(1);
   } else {
     expect(far, message).toBeLessThan(middle - 2);
     expect(near, message).toBeGreaterThan(middle + 1);
