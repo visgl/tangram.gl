@@ -424,18 +424,20 @@ export function defineLineStyleTests(options: BackendPaintTestOptions): void {
       expect(countDifferences(reversed, image.data)).toBe(0);
     });
 
-    test.each<PaintCase>([
-      ['a gradient and a blur of each feature', {...GRADIENT, ...FEATURE_BLUR}],
-      ['a pattern', PATTERN]
-    ])('draw an offset of the application with %s', async (_name, paint) => {
+    test.each<[...PaintCase, tolerance: number]>([
+      ['a gradient and a blur of each feature', {...GRADIENT, ...FEATURE_BLUR}, 3],
+      ['a pattern', PATTERN, 16]
+    ])('draw an offset of the application with %s', async (_name, paint, tolerance) => {
       // `getOffset` is in line widths, 12 pixels here. The path has no turns: PathStyleExtension
-      // gives an offset line other joins.
-      const line = {path: [[-50, -10], [50, 14]]};
+      // gives an offset line other joins. Its ends are outside of the picture: the two strokes have
+      // different widths, so the corners at an end can round to different samples of a pixel.
+      const line = {path: [[-75, -16], [75, 20]]};
       const extensions = [new PathStyleExtension({offset: true})];
       const expected = await drawLines([line], {...paint, 'line-offset': 12});
       const image = await drawLines([line], paint, {}, {extensions, getOffset: 1});
-      // The stroke of the application is not half a pixel wider: its edge can have less color.
-      expect(countDifferences(image, expected.data, 32)).toBe(0);
+      // The stroke of the application is not half a pixel wider: an edge without a blur can have
+      // less color.
+      expect(countDifferences(image, expected.data, tolerance)).toBe(0);
     });
 
     test.each<PaintCase>([['no offset', {}], ['an offset', OFFSET]])(
