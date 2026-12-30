@@ -62,6 +62,9 @@ All notable changes to the Tangram layers packages are documented here.
   their tiles, as MapLibre GL JS does. Before, all fills were opaque, translucent
   lines were darker near the edges of tiles, and an outline of a polygon followed
   the end of each tile's buffer.
+- Do not draw a fill of `BasemapLayer` with a `fill-opacity` of 0 and a color
+  from the data. It was invisible, but it used time on the GPU. A pick finds its
+  features as before, as `queryRenderedFeatures` of MapLibre GL JS does.
 - Draw the circles and heatmaps of a `BasemapLayer` at the vertices of lines and
   polygons too, as in MapLibre. Before, these layers drew only points. If a layer
   must draw only points, filter its features by `["geometry-type"]`.

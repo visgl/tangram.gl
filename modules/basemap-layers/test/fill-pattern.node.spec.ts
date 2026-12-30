@@ -335,22 +335,25 @@ describe('fill-pattern', () => {
   });
 
   test.each([
-    ['on an SDF image', {'fill-color': ['get', 'color']}],
-    ['of the outline', {'fill-outline-color': ['get', 'color']}]
-  ])('an opacity of 0 draws nothing, also with a data-driven color %s', (_title, colors) => {
+    ['on an SDF image', {'fill-color': ['get', 'color']}, {filled: true}],
+    ['of the outline', {'fill-outline-color': ['get', 'color']}, {filled: false, stroked: true}]
+  ])('an opacity of 0 draws nothing, also with a data-driven color %s', (_title, colors, picked) => {
     const sprite = {...DEFAULT_SPRITE, mapping: {dots: {...entry(), mask: true}}};
     const features = [polygon({color: '#ff0000'})];
     const paint = {'fill-pattern': 'dots', ...colors};
     const render = (opacity: unknown, zoom = 12) =>
-      renderFills({...paint, 'fill-opacity': opacity}, features, {zoom, spriteAtlases: [sprite]})
-        .filter(Boolean)
-        .map(layer => layer.id);
-    expect(render(0)).toEqual([]);
+      renderFills({...paint, 'fill-opacity': opacity}, features, {zoom, spriteAtlases: [sprite]});
+    const isDrawn = (layer: any) => layer.filterSubLayer({layer, renderPass: 'screen', isPicking: false});
+    const [invisible] = render(0);
+    expect(isDrawn(invisible)).toBe(false);
+    // As without a pattern, a pick finds what has a data-driven color: here the fill or its outline.
+    expect(invisible.props).toMatchObject(picked);
+    expect(invisible.filterSubLayer({layer: invisible, renderPass: 'picking:query', isPicking: true})).toBe(true);
     const byZoom = ['interpolate', ['linear'], ['zoom'], 12, 0, 13, 1];
-    expect(render(byZoom, 12)).toEqual([]);
-    expect(render(byZoom, 12.5)).toHaveLength(1);
+    expect(render(byZoom, 12).map(isDrawn)).toEqual([false]);
+    expect(render(byZoom, 12.5).map(isDrawn)).toEqual([true]);
     // MapLibre GL JS leaves out a layer whose opacity is a constant 0 only.
-    expect(render(['case', ['has', 'color'], 0, 1])).toHaveLength(1);
+    expect(render(['case', ['has', 'color'], 0, 1]).map(isDrawn)).toEqual([true]);
   });
 
   test('fill-pattern is evaluated at the integer zoom', () => {

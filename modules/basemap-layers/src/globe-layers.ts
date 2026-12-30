@@ -1989,7 +1989,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
   private collectMapFills(tiles: readonly VectorTile[]): Layer[] {
     const {tileMapFills} = this.state;
     if (!tileMapFills) return [];
-    const groups = new Map<string, {sources: FillTile[]; sample: StyledGeoJsonLayer}>();
+    const groups = new Map<string, {sources: FillTile[]; sample: StyledGeoJsonLayer; isInvisible: boolean}>();
     for (const tile of tiles) {
       const fills = tileMapFills.get(tile.id);
       if (!fills) continue;
@@ -2000,10 +2000,11 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
         const id = p.styleLayerIds![0];
         let group = groups.get(id);
         if (!group) {
-          group = {sources: [], sample: layer};
+          group = {sources: [], sample: layer, isInvisible: true};
           groups.set(id, group);
         }
         if (visible) group.sample = layer;
+        group.isInvisible &&= Boolean(p.isInvisible);
         group.sources.push({tile, data: p.data as FillTile['data'], color: p.getFillColor as FillTile['color'],
           nextColor: p.getNextFillColor as FillTile['nextColor'], visible, version: layer});
       }
@@ -2011,7 +2012,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     const previous = this.state.mapFillLayers;
     const next = new Map<string, PersistentFillLayer>();
     this.state.mapFillLayers = next;
-    for (const [id, {sources, sample}] of groups) {
+    for (const [id, {sources, sample, isInvisible}] of groups) {
       const old = previous?.get(id);
       if (old && old.props.data.length === sources.length &&
         old.props.data.every((prior, i) => prior.version === sources[i].version &&
@@ -2033,6 +2034,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
         opacity: p.opacity,
         parameters: p.parameters,
         shadowEnabled: p.shadowEnabled,
+        isInvisible,
         zoomPaint: p.zoomPaint ?? undefined,
         zoomPaintBucket: p.zoomPaintBucket ?? undefined,
         zoomPaintGeneration: p.zoomPaintGeneration ?? undefined
@@ -2698,6 +2700,8 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   shadowEnabled?: boolean;
   /** Whether to check the paint at draw and pick time before rendering retained geometry. */
   deferredZoomPaint?: boolean;
+  /** Whether the fill has an opacity of 0 (see `isInvisibleFill`): the screen shows only its highlight. */
+  isInvisible?: boolean;
 }> {
   static layerName = 'StyledGeoJsonLayer';
 
@@ -2759,6 +2763,10 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     // The shared fill draws the screen pass. Only a pick needs its tile copies.
     if (this.props.mapFill && !context.isPicking &&
       (context.layer instanceof SolidPolygonLayer || this.props.mapFillPickOnly)) {
+      return false;
+    }
+    if (this.props.isInvisible && context.renderPass === 'screen' && !context.isPicking &&
+      !(this.props.highlightedObjectIndex! >= 0)) {
       return false;
     }
     const {deferredZoomPaint, zoomPaint, zoomPaintGeneration, zoomPaintBucket, filled, stroked} = this.props;
@@ -3606,7 +3614,8 @@ function createVectorLayerGroup({
                 styles: batch,
                 mode
               }),
-              ownProps
+              // The extra props can give a fill with an opacity of 0 another color.
+              ownProps && {isInvisible: false, ...ownProps}
             )
           );
           batch = [];
@@ -4469,12 +4478,8 @@ function getGeometryPaint(
   // `fill-opacity` the opacity. Without its images (sprites loading, or missing) the fill draws
   // nothing rather than its color or the default black.
   const hasFillPattern = styleLayer.type === 'fill' && styleLayer.paint?.['fill-pattern'] !== undefined;
-  // MapLibre leaves out a fill with a constant opacity of 0, whatever its colors are.
-  const isInvisible =
-    hasFillPattern &&
-    accessor({names: ['fill-opacity'], combine: ([opacity]) => Number(opacity ?? 1)}).value === 0;
   const fillColor = hasFillPattern
-    ? pattern && !isInvisible
+    ? pattern
       ? accessor({
           names: pattern.sdf ? ['fill-opacity', 'fill-color'] : ['fill-opacity'],
           combine: ([opacity, color]) =>
@@ -4492,7 +4497,7 @@ function getGeometryPaint(
   // A fill's outline is MapLibre's 1 pixel antialiasing line.
   return {
     fillColor,
-    lineColor: isInvisible || hasPatternOutline ? fillColor : accessor(properties.lineColor),
+    lineColor: hasPatternOutline ? fillColor : accessor(properties.lineColor),
     lineWidth: properties.lineWidth ? accessor(properties.lineWidth) : {value: hasOutline ? 1 : 0},
     hasOutline
   };
@@ -4739,6 +4744,21 @@ function getLineGradient(
     return null;
   }
   return getLineGradientRamp(styleLayer);
+}
+
+/**
+ * Whether all features of a fill have an opacity of 0 in the whole style zoom step. MapLibre GL JS
+ * does not draw this fill, whatever its colors are, but `queryRenderedFeatures` finds its features.
+ */
+function isInvisibleFill({styleLayer, zoom}: GeometryStyle, useZoomPaint: boolean): boolean {
+  const opacity = getCompiledStyleProperty(styleLayer, 'fill-opacity');
+  if (!opacity || opacity.isFeatureDependent) {
+    return false;
+  }
+  const bucket = getZoomBucket(zoom);
+  // Zoom paint changes to the value of the next step. Paint in attributes keeps the value of this step.
+  return opacity.evaluate(bucket) === 0 &&
+    (!useZoomPaint || opacity.evaluate(bucket + STYLE_ZOOM_STEP) === 0);
 }
 
 /** Whether a fill or line needs paint at the viewport zoom. */
@@ -5212,6 +5232,8 @@ function createGeometrySubLayer({
         )
       : {};
 
+  const isInvisible = styles.every(style => isInvisibleFill(style, useZoomPaint));
+
   const layerProps = {
     ...baseProps,
     id: `${getStyleSubLayerId(props.id, styleLayerIds)}${idSuffix}`,
@@ -5225,6 +5247,7 @@ function createGeometrySubLayer({
     ...(props.mapFills && drawsFill && isFill && !hasFillStyle && styles.length === 1 &&
       (!drawsLines || first.styleLayer.paint?.['fill-outline-color'] === undefined)
       ? {mapFill: true} : {}),
+    ...(isInvisible ? {isInvisible} : {}),
     // A fill's line strings draw only as its 1 pixel outline.
     drawsLineStrings: drawsLines,
     isFill,
