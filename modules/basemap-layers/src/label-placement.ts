@@ -40,9 +40,13 @@ const PLACEMENT_REST_DELAY = 100;
  * `PLACEMENT_VIEWPORT_PADDING`): a box `[x1, y1, x2, y2]`, or circles `[x, y, radius, ...]` for
  * text along a line.
  */
-export type PlacementShape =
+export type PlacementShape = (
   | {box: number[]; circles?: undefined}
-  | {circles: number[]; box?: undefined};
+  | {circles: number[]; box?: undefined}
+) & {
+  /** Hidden whatever its collisions: its translation takes it beyond a globe's horizon. */
+  occluded?: boolean;
+};
 
 /** One symbol to place: the slot its visibility is written to, and its parts' shapes. */
 export type PlacementSymbol = {
@@ -88,6 +92,9 @@ export const ICON_VISIBLE = 2;
 export const ANCHOR_SHIFT = 2;
 
 function isPlaceable(grid: GridIndex, shape: PlacementShape, mode: OverlapMode): boolean {
+  if (shape.occluded) {
+    return false;
+  }
   if (shape.box) {
     const [x1, y1, x2, y2] = shape.box;
     return (
@@ -200,9 +207,10 @@ export function placeSymbol(
   const iconAlways = rules.iconOverlap === 'always';
   const alwaysShowText = textAlways && (iconAlways || !rules.hasIconData || rules.iconOptional);
   const alwaysShowIcon = iconAlways && (textAlways || !rules.hasTextData || rules.textOptional);
+  // As in MapLibre GL JS, a globe hides a part beyond its horizon even if the part always overlaps.
   return (
-    (placeText || (alwaysShowText && Boolean(text)) ? TEXT_VISIBLE : 0) |
-    (placeIcon || (alwaysShowIcon && Boolean(icon)) ? ICON_VISIBLE : 0) |
+    (placeText || (alwaysShowText && text && !text.occluded) ? TEXT_VISIBLE : 0) |
+    (placeIcon || (alwaysShowIcon && icon && !icon.occluded) ? ICON_VISIBLE : 0) |
     (anchor << ANCHOR_SHIFT)
   );
 }

@@ -25,7 +25,7 @@ import {
 } from './pattern-crossfade';
 import {createOutlineCoordinatesPlugin} from './fill-outline-layer';
 import {getStyleZoom} from './projected-viewport';
-import {SDF_ICON_EDGE} from './sdf-icon-extension';
+import {SDF_ICON_EDGE} from './sdf-image';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
 /** Whether a layer's device runs the GLSL injections of these extensions. */
@@ -39,7 +39,7 @@ function isGLSLDevice(layer: Layer): boolean {
  * globe. Only the clip-space position moves: a pattern is placed by the vertex's own position, so
  * it moves with the fill, as in MapLibre GL JS.
  */
-const fillTranslateModule = createShaderInjectionPlugin({
+export const fillTranslateModule = createShaderInjectionPlugin({
   name: 'fillTranslate',
   dependencies: [project],
   vs: /* glsl */ `\
@@ -268,6 +268,11 @@ export class SymbolTranslateExtension extends FillTranslateExtension {
       symbolTranslateGlobe: {billboard: this.props.billboard === false ? 0 : 1}
     });
   }
+}
+
+/** Whether `text-translate` or `icon-translate` moves the symbols that a layer draws. */
+export function hasSymbolTranslate(layer: Layer): boolean {
+  return layer.props.extensions.some(extension => extension instanceof SymbolTranslateExtension);
 }
 
 /**

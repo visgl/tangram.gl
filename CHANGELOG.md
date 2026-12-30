@@ -47,6 +47,10 @@ All notable changes to the Tangram layers packages are documented here.
   which labels collide change in the same way, and the width of a halo does not
   change. Before, the size changed by the full perspective, and the boxes kept one
   size.
+- Place and turn a `BasemapLayer` symbol with `text-translate` or `icon-translate`
+  at the place where it is drawn, as MapLibre GL JS does. Before, a symbol that was
+  moved beyond the horizon of a globe was drawn past the edge of the globe, and it
+  could hide other labels. Text that turns with the map could have a wrong angle.
 - Add the `stableLineLabels` prop to `BasemapLayer`. With `true`, labels along
   lines keep their places at the zooms past the last zoom of the source, and new
   labels appear between them. Before, each integer zoom moved them.

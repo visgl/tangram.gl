@@ -504,22 +504,29 @@ function getMapPlaneToScreen(
  * The direction a globe view draws a direction on the map in, at `lngLat`: `radians`
  * counter-clockwise from east there, to counter-clockwise on the screen (y up), as
  * `GlobeLineAngleExtension` turns a billboard along a line to it. With `keepUpright`, a direction
- * that points left is turned by another half turn, as the extension keeps labels upright.
+ * that points left is turned by another half turn, as the extension keeps labels upright. `common`
+ * is the anchor of the billboard, if a translation moves it from `lngLat`.
  */
 function getGlobeDrawnAngle(
   viewport: any,
   lngLat: number[],
   radians: number,
-  keepUpright: boolean
+  keepUpright: boolean,
+  common?: number[] | null
 ): number {
   const [lng, lat] = lngLat;
   const step = 1e-4;
   const cosLat = Math.max(Math.cos((lat * Math.PI) / 180), 1e-6);
-  const [ax, ay] = viewport.project([lng, lat]);
-  const [bx, by] = viewport.project([
+  const start = viewport.projectPosition([lng, lat, 0]) as number[];
+  const end = viewport.projectPosition([
     lng + (step * Math.cos(radians)) / cosLat,
-    lat + step * Math.sin(radians)
-  ]);
+    lat + step * Math.sin(radians),
+    0
+  ]) as number[];
+  const anchor = common || start;
+  const m = viewport.pixelProjectionMatrix as number[];
+  const {x: ax, y: ay} = projectAnchor(m, anchor);
+  const {x: bx, y: by} = projectAnchor(m, anchor.map((value, k) => value + end[k] - start[k]));
   const dx = bx - ax;
   const angle = Math.atan2(ay - by, dx);
   return keepUpright && dx < 0 ? angle + Math.PI : angle;
@@ -534,22 +541,36 @@ function getMercatorDrawnAngle(toScreen: number[], angle: number, keepUpright: b
   return keepUpright && x < 0 ? projected + Math.PI : projected;
 }
 
+/** Where the anchor of a symbol, or of its text or icon, is in a viewport. */
+type SymbolAnchor = {
+  /** In common space, where the view needs it. */
+  common: number[] | null;
+  /** On the screen, in pixels. */
+  x: number;
+  y: number;
+  /** Clip-space w. */
+  depth: number;
+  /** Whether its translation takes it beyond the horizon of a globe. */
+  occluded: boolean;
+};
+
 /**
- * The screen shift, in pixels, of a symbol whose anchor is at `common` and that `text-translate` or
- * `icon-translate` moves by `offset` pixels on the ground (x east, y south, already turned for a
- * `viewport` anchor; see `getFillTranslateOffset`), as `SymbolTranslateExtension` moves it: on a
- * globe, along the local east and north.
+ * The anchor of a symbol part, as `SymbolTranslateExtension` moves it from `common`: by `offset`
+ * pixels on the ground (x east, y south, already turned for a `viewport` anchor; see
+ * `getFillTranslateOffset`), on a globe along the local east and north. `isBeyondHorizon` is the
+ * test of a globe.
  */
-function getTranslateScreenShift(
+function getTranslatedAnchor(
   viewport: {scale: number; pixelProjectionMatrix: number[]},
   common: number[],
   [x, y]: number[],
-  globe: boolean
-): [number, number] {
+  isBeyondHorizon: ((x: number, y: number, z: number) => boolean) | null
+): SymbolAnchor {
   const [cx, cy, cz = 0] = common;
   const scale = viewport.scale || 1;
   let moved: number[];
-  if (globe) {
+  let occluded = false;
+  if (isBeyondHorizon) {
     const length = Math.hypot(cx, cy, cz) || 1;
     const up = [cx / length, cy / length, cz / length];
     const eastLength = Math.hypot(up[0], up[1]);
@@ -560,32 +581,28 @@ function getTranslateScreenShift(
       up[0] * east[1] - up[1] * east[0]
     ];
     moved = [0, 1, 2].map(k => common[k] + (east[k] * x - north[k] * y) / scale);
+    // The test takes a point of the surface, and the anchor moves on the plane that touches it.
+    const toSurface = length / Math.hypot(moved[0], moved[1], moved[2]);
+    occluded = isBeyondHorizon(moved[0] * toSurface, moved[1] * toSurface, moved[2] * toSurface);
   } else {
     moved = [cx + x / scale, cy - y / scale, cz];
   }
-  const m = viewport.pixelProjectionMatrix;
-  const toScreen = ([px, py, pz]: number[]) => {
-    const w = m[3] * px + m[7] * py + m[11] * pz + m[15];
-    return [(m[0] * px + m[4] * py + m[8] * pz + m[12]) / w, (m[1] * px + m[5] * py + m[9] * pz + m[13]) / w];
-  };
-  const [ax, ay] = toScreen([cx, cy, cz]);
-  const [bx, by] = toScreen(moved);
-  return [bx - ax, by - ay];
+  const anchor = projectAnchor(viewport.pixelProjectionMatrix, moved);
+  anchor.occluded = occluded;
+  return anchor;
 }
 
-/** Moves a placement shape by `dx, dy` pixels, in place. */
-function shiftPlacementShape(shape: PlacementShape, dx: number, dy: number): void {
-  if (shape.box) {
-    shape.box[0] += dx;
-    shape.box[1] += dy;
-    shape.box[2] += dx;
-    shape.box[3] += dy;
-  } else {
-    for (let k = 0; k < shape.circles.length; k += 3) {
-      shape.circles[k] += dx;
-      shape.circles[k + 1] += dy;
-    }
-  }
+/** Projects a point of common space with a viewport's `pixelProjectionMatrix`. */
+function projectAnchor(m: number[], common: number[]): SymbolAnchor {
+  const [x, y, z = 0] = common;
+  const depth = m[3] * x + m[7] * y + m[11] * z + m[15];
+  return {
+    common,
+    x: (m[0] * x + m[4] * y + m[8] * z + m[12]) / depth,
+    y: (m[1] * x + m[5] * y + m[9] * z + m[13]) / depth,
+    depth,
+    occluded: false
+  };
 }
 
 /** What placement needs of a label layer's rows that does not change with the view. */
@@ -4612,6 +4629,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const textReferenceDepth = firstPerson && isTextFlat ? 0 : referenceDepth;
     const iconReferenceDepth = firstPerson && isIconFlat ? 0 : referenceDepth;
     const toScreen = [1, 0, 0, 1];
+    let toScreenAnchor: SymbolAnchor | null = null;
+    /** Sets `toScreen` for the map plane at the anchor of a part (see `getMapPlaneToScreen`). */
+    const setToScreen = (anchor: SymbolAnchor) => {
+      if (anchor !== toScreenAnchor) {
+        const {x, y} = anchor;
+        anchor.common ||= viewport.projectPosition(viewport.unproject([x, y])) as number[];
+        getMapPlaneToScreen(viewport, anchor.common, x, y, toScreen);
+        toScreenAnchor = anchor;
+      }
+    };
     // Glyphs placed along lines, as drawn (see `getLineGlyphProps`).
     const curves = textInMapPlane && this.shouldCurveLineText(viewport);
     const bearingStep = curves ? this.getBearingStep(viewport) : 0;
@@ -4631,6 +4658,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const textGround = rules.hasTextData ? getGroundOffset('text') : null;
     const iconGround = rules.hasIconData ? getGroundOffset('icon') : null;
     const iconGlobeTurn = isGlobe ? iconAngleProps?.extensions[0] : undefined;
+    // MapLibre GL JS places no symbol near the horizon. Those that may overlap are still drawn.
+    const isTooFar = (depth: number) =>
+      referenceDepth > 0 &&
+      !firstPerson &&
+      !(depth > 0 && getScreenPerspective(referenceDepth, depth) >= PERSPECTIVE_CUTOFF);
 
     // `tiles` rows are in longitude/latitude: their common-space positions, which do not change
     // with the view, are kept, and projected to the screen with the viewport's matrix.
@@ -4660,30 +4692,25 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     };
     for (const i of order) {
       const row = labelData[i];
-      let sx: number;
-      let sy: number;
+      let anchor: SymbolAnchor;
       let occluded = false;
-      let common: number[] | null = null;
-      let anchorDepth = 0;
       if (commons || firstPerson || referenceDepth > 0) {
-        common = commons
+        const common = commons
           ? [commons[i * 3], commons[i * 3 + 1], commons[i * 3 + 2]]
           : this.projectPosition(row.position, {viewport, autoOffset: false});
+        anchor = projectAnchor(m, common);
         const [cx, cy, cz] = common;
-        const w = m[3] * cx + m[7] * cy + m[11] * cz + m[15];
-        anchorDepth = w;
-        sx = (m[0] * cx + m[4] * cy + m[8] * cz + m[12]) / w;
-        sy = (m[1] * cx + m[5] * cy + m[9] * cz + m[13]) / w;
-        occluded = (firstPerson && w <= 0) || Boolean(horizon?.(cx, cy, cz));
+        occluded = (firstPerson && anchor.depth <= 0) || Boolean(horizon?.(cx, cy, cz));
       } else {
-        [sx, sy] = this.project(row.position as any) as number[];
+        const [sx, sy] = this.project(row.position as any) as number[];
+        anchor = {common: null, x: sx, y: sy, depth: 0, occluded: false};
         occluded = isGlobe && this.isBeyondHorizon(viewport, row.position);
       }
-      if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
+      if (!Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) {
         continue;
       }
-      const x = sx + padding;
-      const y = sy + padding;
+      const x = anchor.x + padding;
+      const y = anchor.y + padding;
       // Rows far outside the grid are not placed: MapLibre hides them until they come close.
       if (
         x < -width ||
@@ -4694,51 +4721,49 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         continue;
       }
       const t = i * 4;
-      const inMapPlane =
-        ((textInMapPlane || textBillboardTurn?.opts.mercator || pointTextToScreen) &&
-          !Number.isNaN(textBoxes[t + 2])) ||
-        (iconInMapPlane && !Number.isNaN(iconBoxes[t]));
-      if (inMapPlane) {
-        common ||= viewport.projectPosition(viewport.unproject([sx, sy])) as number[];
-        getMapPlaneToScreen(viewport, common, sx, sy, toScreen);
-      }
       if (textGround || iconGround) {
-        common ||= this.projectPosition(row.position, {viewport, autoOffset: false});
+        anchor.common ||= this.projectPosition(row.position, {viewport, autoOffset: false});
       }
-      if (pointText === 'map-plane') {
-        pointTextPlane = toScreen;
-      } else if (pointText === 'turned-billboard') {
-        const radians = isGlobe
-          ? getGlobeDrawnAngle(viewport, row.position as number[], 0, false)
-          : getMercatorDrawnAngle(toScreen, 0, false);
-        pointTextTurn = (radians * 180) / Math.PI;
-      }
-      const textPerspective = getScreenPerspective(textReferenceDepth, anchorDepth);
-      const textScale =
-        pointText === 'map-plane' || textInMapPlane
-          ? getPlanePerspective(textReferenceDepth, anchorDepth)
-          : textPerspective;
-      // MapLibre GL JS places no symbol near the horizon. Those that may overlap are still drawn.
-      const isTooFar =
-        referenceDepth > 0 &&
-        !firstPerson &&
-        !(anchorDepth > 0 && getScreenPerspective(referenceDepth, anchorDepth) >= PERSPECTIVE_CUTOFF);
       let text: PlacementShape | null = null;
       let textAnchors: PlacementSymbol['textAnchors'];
       const w = textBoxes[t + 2];
       if (!Number.isNaN(w)) {
+        const textAnchor =
+          textGround && anchor.common
+            ? getTranslatedAnchor(viewport, anchor.common, textGround, horizon)
+            : anchor;
+        const {common} = textAnchor;
+        const textX = textAnchor.x + padding;
+        const textY = textAnchor.y + padding;
+        const textPerspective = getScreenPerspective(textReferenceDepth, textAnchor.depth);
+        const textScale =
+          pointText === 'map-plane' || textInMapPlane
+            ? getPlanePerspective(textReferenceDepth, textAnchor.depth)
+            : textPerspective;
+        if (textInMapPlane || textBillboardTurn?.opts.mercator || pointTextToScreen) {
+          setToScreen(textAnchor);
+        }
+        if (pointText === 'map-plane') {
+          pointTextPlane = toScreen;
+        } else if (pointText === 'turned-billboard') {
+          const radians = isGlobe
+            ? getGlobeDrawnAngle(viewport, row.position as number[], 0, false, common)
+            : getMercatorDrawnAngle(toScreen, 0, false);
+          pointTextTurn = (radians * 180) / Math.PI;
+        }
+        const isTextTooFar = isTooFar(textAnchor.depth);
         const x1 = textBoxes[t];
         const y1 = textBoxes[t + 1];
         const h = textBoxes[t + 3];
         const curved =
-          curves && !isTooFar ? this.getLineGlyphs(row, viewport, bearingStep, styleKey) : null;
+          curves && !isTextTooFar ? this.getLineGlyphs(row, viewport, bearingStep, styleKey) : null;
         // As in MapLibre GL JS, the view does not foreshorten the circles of text along a line.
         const [ax, ay, bx, by] = textInMapPlane ? toScreen : [1, 0, 0, 1];
         const circleRadius =
           textReferenceDepth > 0
             ? (h / 2) * textPerspective + textPadding
             : (h / 2 + textPadding) * Math.sqrt(Math.abs(ax * by - ay * bx));
-        if (isTooFar) {
+        if (isTextTooFar) {
           text = {circles: []};
         } else if (curved && common) {
           // Circles along the line under the text, as MapLibre's: the path from its first glyph to
@@ -4753,18 +4778,22 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             // The path is in pixels at the zoom of `getRowGlyphZoom`.
             const step = 1 / ((viewport.scale || 1) * textPerspective);
             const screenPath: number[] = [];
+            let isBehindCamera = false;
             for (let k = 0; k < path.length; k += 2) {
               const cx = common[0] + path[k] * step;
               const cy = common[1] - path[k + 1] * step;
               const cz = common[2];
               const cw = m[3] * cx + m[7] * cy + m[11] * cz + m[15];
+              isBehindCamera ||= cw <= 0;
               screenPath.push(
                 (m[0] * cx + m[4] * cy + m[8] * cz + m[12]) / cw + padding,
                 (m[1] * cx + m[5] * cy + m[9] * cz + m[13]) / cw + padding
               );
             }
             LINE_GLYPH_STATS.placementPaths++;
-            text = {circles: getPathCircles(screenPath, circleRadius)};
+            // As in MapLibre GL JS, text that reaches behind the camera has no circles.
+            const grid = [0, 0, width + 2 * padding, height + 2 * padding];
+            text = {circles: isBehindCamera ? [] : getPathCircles(screenPath, circleRadius, grid)};
           }
         } else if (lineProps.getAngle) {
           // Circles along the turned label, as MapLibre's collision circles along a line, taken
@@ -4773,7 +4802,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           const toBillboardAngle = (radians: number, upright: boolean) =>
             textBillboardTurn?.opts.mercator
               ? getMercatorDrawnAngle(toScreen, radians, upright)
-              : getGlobeDrawnAngle(viewport, row.position as number[], radians, upright);
+              : getGlobeDrawnAngle(viewport, row.position as number[], radians, upright, common);
           if (textBillboardTurn) {
             angle = toBillboardAngle(angle, textBillboardTurn.opts.keepUpright);
           }
@@ -4805,11 +4834,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             const ox = cx + along;
             const mx = ox * ux - cy * uy + ex;
             const my = ox * uy + cy * ux + ey;
-            circles.push(x + mx * ax + my * bx, y + mx * ay + my * by, circleRadius);
+            circles.push(textX + mx * ax + my * bx, textY + mx * ay + my * by, circleRadius);
           }
           text = {circles};
         } else {
-          text = getTextBox(i, x, y, textScale);
+          text = getTextBox(i, textX, textY, textScale);
           const textAnchorCount = row.textAnchorCount ?? 0;
           if (textAnchorCount > 1) {
             // The label's text at each of its anchors, from the rows that follow (see
@@ -4821,7 +4850,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
               if (labelData[j]?.textAnchorIndex !== k || Number.isNaN(textBoxes[j * 4 + 2])) {
                 break;
               }
-              shapes.push(getTextBox(j, x, y, textScale));
+              shapes.push(getTextBox(j, textX, textY, textScale));
               slots.push(slotBase + count - 1 - j);
             }
             // A tile's rows are kept while it is drawn, so the first row names the label across
@@ -4829,20 +4858,24 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             textAnchors = {shapes, slots, key: row};
           }
         }
-      }
-      if (text && textGround && common) {
-        const [dx, dy] = getTranslateScreenShift(viewport, common, textGround, isGlobe);
-        for (const shape of textAnchors?.shapes ?? [text]) {
-          shiftPlacementShape(shape, dx, dy);
+        if (textAnchor.occluded) {
+          for (const shape of textAnchors?.shapes ?? [text]) {
+            shape.occluded = true;
+          }
         }
       }
       let icon: PlacementShape | null = null;
-      if (isTooFar && !Number.isNaN(iconBoxes[t])) {
-        icon = {circles: []};
-      } else if (!Number.isNaN(iconBoxes[t])) {
+      if (!Number.isNaN(iconBoxes[t])) {
+        const iconAnchor =
+          iconGround && anchor.common
+            ? getTranslatedAnchor(viewport, anchor.common, iconGround, horizon)
+            : anchor;
         const iconScale = iconInMapPlane
-          ? getPlanePerspective(iconReferenceDepth, anchorDepth)
-          : getScreenPerspective(iconReferenceDepth, anchorDepth);
+          ? getPlanePerspective(iconReferenceDepth, iconAnchor.depth)
+          : getScreenPerspective(iconReferenceDepth, iconAnchor.depth);
+        if (iconInMapPlane) {
+          setToScreen(iconAnchor);
+        }
         let iconAngle = getIconAngle ? getIconAngle(row) : 0;
         if (iconGlobeTurn) {
           iconAngle =
@@ -4850,7 +4883,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
               viewport,
               row.position as number[],
               (iconAngle * Math.PI) / 180,
-              iconGlobeTurn.opts.keepUpright
+              iconGlobeTurn.opts.keepUpright,
+              iconAnchor.common
             ) *
               180) /
             Math.PI;
@@ -4865,9 +4899,14 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           iconAngle,
           iconInMapPlane ? toScreen : null
         );
-        const [dx, dy] =
-          iconGround && common ? getTranslateScreenShift(viewport, common, iconGround, isGlobe) : [0, 0];
-        icon = {box: [x + bx1 + dx, y + by1 + dy, x + bx2 + dx, y + by2 + dy]};
+        const iconX = iconAnchor.x + padding;
+        const iconY = iconAnchor.y + padding;
+        icon = isTooFar(iconAnchor.depth)
+          ? {circles: []}
+          : {box: [iconX + bx1, iconY + by1, iconX + bx2, iconY + by2]};
+        if (iconAnchor.occluded) {
+          icon.occluded = true;
+        }
       }
       // While the sprites load, a row whose `icon-image` names an image waits for it.
       const iconPending =

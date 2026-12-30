@@ -16,6 +16,8 @@
  * degrees, as deck.gl's `getAngle` takes them.
  */
 
+import {clipLine} from './line-placement';
+
 /** A line a label is placed along, and where on it the label's anchor lies. */
 export type LabelLine = {
   /** The line's vertices, `x, y` pairs in pixels at the placement zoom. */
@@ -321,10 +323,26 @@ export function shouldFlip(unflipped: LineGlyphs, bearing: number): boolean {
  * Collision circles along a path on screen, as MapLibre GL JS's `placeCollisionCircles` lays them
  * out with its `PathInterpolator`: the path's ends inset by a quarter radius, circles at most 2.5
  * radii apart, and one circle on a path shorter than half a radius (or at the middle of the path
- * for a radius of 0). Returns `x, y, radius` triples.
+ * for a radius of 0). With `box`, only the parts of the path inside `[minX, minY, maxX, maxY]` have
+ * circles. Returns `x, y, radius` triples.
  */
-export function getPathCircles(path: ArrayLike<number>, radius: number): number[] {
+export function getPathCircles(
+  path: ArrayLike<number>,
+  radius: number,
+  box?: number[]
+): number[] {
   const count = path.length / 2;
+  if (box) {
+    let isInside = true;
+    for (let i = 0; i < count; i++) {
+      const [x, y] = [path[i * 2], path[i * 2 + 1]];
+      isInside &&= x >= box[0] && y >= box[1] && x <= box[2] && y <= box[3];
+    }
+    if (!isInside) {
+      const points = Array.from({length: count}, (_, i) => [path[i * 2], path[i * 2 + 1]]);
+      return clipLine(points, box).flatMap(part => getPathCircles(part.flat(), radius));
+    }
+  }
   if (!count) {
     return [];
   }

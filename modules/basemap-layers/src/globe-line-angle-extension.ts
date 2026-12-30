@@ -5,7 +5,8 @@
 import {LayerExtension, project32} from '@deck.gl/core';
 import type {Layer} from '@deck.gl/core';
 import type {ShaderPlugin} from '@luma.gl/shaders';
-import {createShaderInjectionPlugin} from './shader-injection-plugin';
+import {fillTranslateModule, hasSymbolTranslate} from './fill-style-extensions';
+import {createShaderInjectionPlugin, getVertexInputName} from './shader-injection-plugin';
 
 /**
  * Turns a billboard drawn along a line on a globe from the line's direction at the anchor (the
@@ -23,12 +24,19 @@ import {createShaderInjectionPlugin} from './shader-injection-plugin';
  * around with the billboard: it is a direction along and across the line (see
  * `withLineDirection`), and stays on the same side of the line.
  *
+ * With `isTranslated`, the direction is that at the anchor as `SymbolTranslateExtension` moves it.
+ *
  * The instance angle and pixel offset are only declared in the layer's own shader source, after the
  * hook functions, so they are copied into globals at the start of `main`.
  */
-const getGlobeLineAngleModule = (keepUpright: boolean, pixelOffset?: string, mercator = false) => createShaderInjectionPlugin({
-  name: `${mercator ? 'mercator' : 'globe'}LineAngle${keepUpright ? 'Upright' : ''}${pixelOffset ? `_${pixelOffset}` : ''}`,
-  dependencies: [project32],
+const getLineAnglePluginGLSL = (
+  keepUpright: boolean,
+  pixelOffset: string | null,
+  mercator: boolean,
+  isTranslated: boolean
+) => createShaderInjectionPlugin({
+  name: `${mercator ? 'mercator' : 'globe'}LineAngle${keepUpright ? 'Upright' : ''}${isTranslated ? 'Translated' : ''}${pixelOffset ? `_${pixelOffset}` : ''}`,
+  dependencies: isTranslated ? [project32, fillTranslateModule.module!] : [project32],
   inject: {
     'vs:#decl': /* glsl */ `
 float globeLineAngle_angle;
@@ -43,7 +51,7 @@ vec2 globeLineAngle_pixelOffset;
   if (${mercator ? 'true' : 'project.projectionMode == PROJECTION_MODE_GLOBE'}) {
     ${mercator ? `
     vec3 globeLineAngle_tangent = vec3(cos(globeLineAngle_angle), sin(globeLineAngle_angle), 0.0);
-    vec4 globeLineAngle_clip = project_common_position_to_clipspace(geometry.position);
+    vec4 globeLineAngle_anchor = geometry.position;
     ` : `
     float globeLineAngle_lambda = radians(geometry.worldPosition.x);
     float globeLineAngle_phi = radians(geometry.worldPosition.y);
@@ -55,10 +63,10 @@ vec2 globeLineAngle_pixelOffset;
     );
     vec3 globeLineAngle_tangent = cos(globeLineAngle_angle) * globeLineAngle_east +
       sin(globeLineAngle_angle) * globeLineAngle_north;
-    vec4 globeLineAngle_clip = project_common_position_to_clipspace(
-      vec4(project_position(geometry.worldPosition), 1.0)
-    );
+    vec4 globeLineAngle_anchor = vec4(project_position(geometry.worldPosition), 1.0);
     `}
+    ${isTranslated ? 'globeLineAngle_anchor = fillTranslate_getPosition(globeLineAngle_anchor);' : ''}
+    vec4 globeLineAngle_clip = project_common_position_to_clipspace(globeLineAngle_anchor);
     vec4 globeLineAngle_clipTangent = project.viewProjectionMatrix * vec4(globeLineAngle_tangent, 0.0);
     // The derivative of the anchor's normalized device coordinates, times w squared, in pixels.
     vec2 globeLineAngle_screen = (globeLineAngle_clipTangent.xy * globeLineAngle_clip.w -
@@ -83,21 +91,16 @@ ${
   }
 });
 
-const GLOBE_LINE_ANGLE_MODULES = {
-  free: getGlobeLineAngleModule(false),
-  upright: getGlobeLineAngleModule(true),
-  // The pixel offset attributes of `IconLayer` (and the glyphs of `TextLayer`) and of
-  // `TextLayer`'s backgrounds.
-  instancePixelOffset: getGlobeLineAngleModule(true, 'instancePixelOffset'),
-  instancePixelOffsets: getGlobeLineAngleModule(true, 'instancePixelOffsets')
-};
-
-/** Project the line tangent onto the screen before turning a billboard. */
-function getLineAnglePluginWGSL(pixelOffset: string, keepUpright: boolean, keepOffsetSide = true): ShaderPlugin {
-  // Glyphs and text backgrounds both expose these attributes in their vertex entry point.
-  const input = pixelOffset === 'instancePixelOffsets' ? 'attributes' : 'inp';
+/** The WGSL of `getLineAnglePluginGLSL`. The module of `SymbolTranslateExtension` moves the anchor. */
+function getLineAnglePluginWGSL(
+  keepUpright: boolean,
+  pixelOffset: string,
+  keepOffsetSide: boolean,
+  isTranslated: boolean,
+  input: string
+): ShaderPlugin {
   return {
-    name: `lineAngle${keepUpright ? 'Upright' : ''}_${pixelOffset}_${keepOffsetSide}`,
+    name: `lineAngle${keepUpright ? 'Upright' : ''}${isTranslated ? 'Translated' : ''}_${pixelOffset}_${keepOffsetSide}`,
     injections: [
       {stage: 'vertex', target: '#decl', wgsl: `
 var<private> lineAngle: f32;
@@ -124,6 +127,7 @@ ${keepUpright && keepOffsetSide ? `linePixelOffset = vec2<f32>(${input}.${pixelO
       axis = direction.x * east + direction.y * north;
       anchor = vec4<f32>(project_position_vec3_f64(geometry.worldPosition, vec3<f32>(0.0)), 1.0);
     }
+    ${isTranslated ? 'anchor = fillTranslate_getPosition(anchor);' : ''}
     let clip = project_common_position_to_clipspace(anchor);
     let tangent = project.viewProjectionMatrix * vec4<f32>(axis, 0.0);
     let screen = (tangent.xy * clip.w - clip.xy * tangent.w) * project.viewportSize;
@@ -142,24 +146,6 @@ ${keepUpright && keepOffsetSide ? `linePixelOffset = vec2<f32>(${input}.${pixelO
     ]
   };
 }
-
-const MERCATOR_LINE_ANGLE_MODULES = {
-  free: getGlobeLineAngleModule(false, undefined, true),
-  instancePixelOffset: getGlobeLineAngleModule(true, 'instancePixelOffset', true),
-  instancePixelOffsets: getGlobeLineAngleModule(true, 'instancePixelOffsets', true)
-};
-
-const LINE_ANGLE_WGSL = {
-  uprightIcon: getLineAnglePluginWGSL('instancePixelOffset', true, false),
-  instancePixelOffset: {
-    free: getLineAnglePluginWGSL('instancePixelOffset', false),
-    upright: getLineAnglePluginWGSL('instancePixelOffset', true)
-  },
-  instancePixelOffsets: {
-    free: getLineAnglePluginWGSL('instancePixelOffsets', false),
-    upright: getLineAnglePluginWGSL('instancePixelOffsets', true)
-  }
-};
 
 /**
  * Turns camera-facing labels along the projected line, upright with `keepUpright`. The globe
@@ -181,25 +167,28 @@ export class GlobeLineAngleExtension extends LayerExtension<{
   }
 
   getShaders(this: Layer, extension: GlobeLineAngleExtension) {
-    const {keepUpright, keepOffsetSide, mercator} = extension.opts;
+    const {keepUpright, mercator = false} = extension.opts;
+    // Icons take no part in this: their offset turns with them.
+    const keepOffsetSide = keepUpright && Boolean(mercator || extension.opts.keepOffsetSide);
     // `TextLayer`'s backgrounds name the attribute in the plural.
     const attributes = (this.getAttributeManager() as any)?.attributes || {};
     const pixelOffset = attributes.instancePixelOffsets ? 'instancePixelOffsets' : 'instancePixelOffset';
-    if (this.context.device.type === 'webgpu') {
-      const plugin = !mercator && keepUpright && !keepOffsetSide
-        ? LINE_ANGLE_WGSL.uprightIcon
-        : LINE_ANGLE_WGSL[pixelOffset][keepUpright ? 'upright' : 'free'];
-      return {plugins: [plugin]};
-    }
-    if (mercator) {
-      return {plugins: [MERCATOR_LINE_ANGLE_MODULES[keepUpright ? pixelOffset : 'free']]};
-    }
-    if (!keepUpright) {
-      return {plugins: [GLOBE_LINE_ANGLE_MODULES.free]};
-    }
-    if (!keepOffsetSide) {
-      return {plugins: [GLOBE_LINE_ANGLE_MODULES.upright]};
-    }
-    return {plugins: [GLOBE_LINE_ANGLE_MODULES[pixelOffset]]};
+    const isTranslated = hasSymbolTranslate(this);
+    const plugin =
+      this.context.device.type === 'webgpu'
+        ? getLineAnglePluginWGSL(
+            keepUpright,
+            pixelOffset,
+            keepOffsetSide,
+            isTranslated,
+            getVertexInputName(this)
+          )
+        : getLineAnglePluginGLSL(
+            keepUpright,
+            keepOffsetSide ? pixelOffset : null,
+            mercator,
+            isTranslated
+          );
+    return {plugins: [plugin]};
   }
 }

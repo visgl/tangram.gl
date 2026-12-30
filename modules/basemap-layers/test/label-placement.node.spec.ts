@@ -193,6 +193,25 @@ describe('placeSymbol', () => {
     expect(placeSymbol(grid, {...symbol(FREE, null), occluded: true}, RULES)).toBe(0);
     expect(placeSymbol(grid, symbol(FREE, null), RULES)).toBe(TEXT_VISIBLE);
   });
+
+  test('hides only the part that its translation takes beyond the horizon', () => {
+    const always = {...RULES, textOverlap: 'always', iconOverlap: 'always'} as const;
+    const moved: PlacementSymbol = {
+      slot: 0,
+      text: {box: FREE, occluded: true},
+      icon: {box: [200, 200, 220, 220]}
+    };
+    const grid = new GridIndex(300, 300, 25);
+    // The icon needs its text, unless the text is optional or both parts always overlap.
+    expect(placeSymbol(grid, moved, RULES)).toBe(0);
+    expect(placeSymbol(grid, moved, {...RULES, textOptional: true})).toBe(ICON_VISIBLE);
+    expect(placeSymbol(grid, moved, always)).toBe(ICON_VISIBLE);
+    expect(
+      placeSymbol(grid, {...moved, text: moved.icon, icon: moved.text}, always)
+    ).toBe(TEXT_VISIBLE);
+    // The hidden part takes no room.
+    expect(placeSymbol(grid, symbol(FREE, null), RULES)).toBe(TEXT_VISIBLE);
+  });
 });
 
 /** A symbol with text at each box of `anchors` in turn, drawn from slots `1..`, and an icon. */
@@ -800,6 +819,13 @@ function mapViewport(bearing: number, pitch = 0): any {
   return new WebMercatorViewport({...VIEWPORT, longitude: 0, latitude: 0, zoom: 8, bearing, pitch});
 }
 
+/** The symbols that `layer` places in `viewport`. */
+function getPlacementSymbols(layer: any, viewport: any): PlacementSymbol[] {
+  const out: PlacementSymbol[] = [];
+  layer.getPlacementSymbols(viewport, 0, out);
+  return out;
+}
+
 /** The names of the symbols in placement order. */
 function placementOrder(layer: any): string[] {
   const out: PlacementSymbol[] = [];
@@ -1371,6 +1397,54 @@ describe('MVTLabelLayer placement symbols', () => {
     // A bar along an eastward line: across the screen at bearing 0, up it at bearing 90.
     expect(box(0)).toEqual([16, 4]);
     expect(box(90)).toEqual([4, 16]);
+  });
+
+  test('on a globe, marks the part that its translation takes beyond the horizon', () => {
+    const viewport = new GlobeViewport({...VIEWPORT, longitude: 0, latitude: 0, zoom: 1});
+    const radius = Math.hypot(...viewport.projectPosition([0, 0, 0]));
+    const horizon = (Math.acos(radius / Math.hypot(...viewport.cameraPosition)) * 180) / Math.PI;
+    const getOccluded = (paint: Record<string, unknown>) => {
+      const layer = labelLayer(
+        {},
+        [{properties: {}, x: horizon - 5}],
+        {tiles: [], styleLayer: {layout: {'text-field': 'abc', 'icon-image': 'dot'}, paint}}
+      );
+      layer.context = {viewport};
+      const [{occluded, text, icon}] = getPlacementSymbols(layer, viewport);
+      return [occluded, text!.occluded, icon!.occluded].map(Boolean);
+    };
+    expect(getOccluded({})).toEqual([false, false, false]);
+    // 40 pixels are 14 degrees here.
+    expect(getOccluded({'text-translate': [40, 0]})).toEqual([false, true, false]);
+    expect(getOccluded({'icon-translate': [40, 0]})).toEqual([false, false, true]);
+    expect(getOccluded({'text-translate': [-40, 0]})).toEqual([false, false, false]);
+  });
+
+  test('on a globe, marks a part too far to be placed beyond the horizon too', () => {
+    // A view to the east, almost along the ground.
+    const viewport = new GlobeViewport({
+      ...VIEWPORT,
+      longitude: 0,
+      latitude: 0,
+      zoom: 8,
+      bearing: 90,
+      pitch: 75
+    });
+    const getSymbol = (x: number, paint: Record<string, unknown> = {}) => {
+      const styleLayer = {layout: {'text-field': 'abc', 'icon-image': 'dot'}, paint};
+      const layer = labelLayer({}, [{properties: {}, x}], {tiles: [], styleLayer});
+      layer.context = {viewport};
+      return getPlacementSymbols(layer, viewport)[0];
+    };
+    const longitudes = Array.from({length: 300}, (_, index) => index / 10);
+    const last = longitudes.filter(x => getSymbol(x)?.occluded === false).at(-1)!;
+    expect(last).toBeGreaterThan(1);
+    expect(last).toBeLessThan(29);
+    const tooFar = {circles: []};
+    expect(getSymbol(last)).toMatchObject({occluded: false, text: tooFar, icon: tooFar});
+    const paint = {'text-translate': [100, 0], 'icon-translate': [100, 0]};
+    const beyond = {circles: [], occluded: true};
+    expect(getSymbol(last, paint)).toMatchObject({occluded: false, text: beyond, icon: beyond});
   });
 
   test('text along a line without height has one circle', () => {
