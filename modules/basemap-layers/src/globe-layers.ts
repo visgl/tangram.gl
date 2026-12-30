@@ -29,6 +29,7 @@ import {
   setRaisedPolygonSource,
   type FillProjection
 } from './fill-triangles';
+import {getExtrusionRowsInTile, getTileBoxInLngLat, type TileBox} from './extrusion-tile-edges';
 import {getPathPositionData} from './path-positions';
 import {getFillProjection} from './fill-projection';
 import {getTileTaskPool, triangulateTileFills} from './fill-worker';
@@ -3003,6 +3004,8 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
   /** The arcs that replace the corners of the polygons. The features keep their corners. */
   fillExtrusionCornerRounding?: CornerRounding | null;
   shadowEnabled?: boolean;
+  /** The edges of the tile, for extrusions that nothing cuts there (see `extrusion-tile-edges.ts`). */
+  tileBox?: TileBox;
   /** Whether to check the paint at draw and pick time before rendering retained geometry. */
   deferredZoomPaint?: boolean;
   /** The size of a pixel in the paths that get vertices near their corners: `CornerOptions`. */
@@ -3135,6 +3138,14 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
       return;
     }
     const dataChanged = Boolean(params.changeFlags.dataChanged);
+    const {extruded, tileBox} = this.props;
+    if (dataChanged && extruded && tileBox) {
+      const {polygons} = layerProps;
+      polygons.data = getExtrusionRowsInTile(polygons.data, tileBox);
+      polygons.tileBox = tileBox;
+      // The rows of a partial update can have other numbers here and in the last data: update all of them.
+      delete polygons._dataDiff;
+    }
     if (dataChanged) {
       layerProps.polygons.getPolygon = this.getPolygonAccessor();
       state.polygonRows = layerProps.polygons.data;
@@ -6054,6 +6065,8 @@ function createExtrusionSubLayer(
     stroked: false,
     drawsLineStrings: false,
     wireframe: false,
+    // On a map, `ClipExtension` cuts the extrusions of a tile.
+    ...(props.globeTile ? {tileBox: getTileBoxInLngLat(props.globeTile)} : {}),
     // A pattern's images supply the colors, and the light multiplies them.
     getFillColor: pattern ? PATTERN_EXTRUSION_COLOR : (color.value as any),
     getElevation: elevation.value as any,

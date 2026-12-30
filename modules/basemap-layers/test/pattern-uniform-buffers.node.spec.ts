@@ -59,10 +59,10 @@ function createTileModels(
     coordinateSystem: 'cartesian',
     tile: {index: {x: 0, y: 0, z: 15}},
     // The layer of the tiles cuts them with an extension of deck.gl on a map, and with this property
-    // on a globe.
+    // on a globe. An extrusion draws only the polygons in its tile: this one has the place 0, 0.
     ...(mode === 'map'
       ? {extensions: [...applicationExtensions, new ClipExtension()]}
-      : {extensions: applicationExtensions, globeTile: [0, 0, 15]})
+      : {extensions: applicationExtensions, globeTile: [2 ** 14, 2 ** 14 - 1, 15]})
   });
   const viewport = new WebMercatorViewport({width: 100, height: 100, longitude: 0, latitude: 0, zoom: 15});
   manager = new LayerManager(device, {viewport});

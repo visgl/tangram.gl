@@ -11,6 +11,8 @@ import type {GlobeTileClipExtensionProps} from './globe-tile-clip-extension';
 import {packInterStageVariables} from './pack-inter-stage-variables';
 import {getLayerViewport, isDrapedLayer, keepLayerViewport} from './terrain-cover';
 
+import {hideCutRoofs, hideCutWalls, type TileBox} from './extrusion-tile-edges';
+
 type DrawOptions = Parameters<Layer['draw']>[0];
 
 type FlatPathState = {
@@ -238,6 +240,28 @@ export class DrapedPolygonLayer extends SolidPolygonLayer {
   draw(options: DrawOptions) {
     if (!shouldSkipDrapedGeometry(this, options)) {
       super.draw(options);
+    }
+  }
+
+  protected calculateVertexValid(attribute: any): void {
+    super.calculateVertexValid(attribute);
+    this.hideCutFaces(attribute, hideCutWalls);
+  }
+
+  protected calculateIndices(attribute: any): void {
+    super.calculateIndices(attribute);
+    this.hideCutFaces(attribute, hideCutRoofs);
+  }
+
+  /** With a `tileBox`, extrusions have no faces where the polygons of the tile were cut. */
+  private hideCutFaces(attribute: any, hideFaces: typeof hideCutWalls): void {
+    const {extruded, tileBox} = this.props as {extruded?: boolean; tileBox?: TileBox};
+    const positions = this.state.polygonTesselator.get('positions');
+    if (extruded && tileBox && positions && attribute.value) {
+      // The array belongs to the tesselator, which other code reads too: change a copy.
+      const value = attribute.value.slice();
+      hideFaces(positions, value, tileBox);
+      attribute.value = value;
     }
   }
 }

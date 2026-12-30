@@ -336,6 +336,9 @@ All notable changes to the Tangram layers packages are documented here.
   their tiles, as MapLibre GL JS does. Before, all fills were opaque, translucent
   lines were darker near the edges of tiles, and an outline of a polygon followed
   the end of each tile's buffer.
+- Draw the extrusions of `BasemapLayer` on a globe at the edges of tiles as in
+  MapLibre GL JS. Before, a building in the buffer of another tile drew two times,
+  and a large polygon had walls where the buffer of a tile ends.
 - Do not draw a fill of `BasemapLayer` with a `fill-opacity` of 0 and a color
   from the data. It was invisible, but it used time on the GPU. A pick finds its
   features as before, as `queryRenderedFeatures` of MapLibre GL JS does.

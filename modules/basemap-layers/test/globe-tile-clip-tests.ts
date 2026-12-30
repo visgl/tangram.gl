@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {MapView, WebMercatorViewport, _GlobeView as GlobeView} from '@deck.gl/core';
+import {
+  MapView,
+  WebMercatorViewport,
+  _GlobeView as GlobeView,
+  _GlobeViewport as GlobeViewport
+} from '@deck.gl/core';
 import {describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
 import {
@@ -445,6 +450,47 @@ export function defineGlobeTileClipTests(options: BackendPaintTestOptions): void
       expect(countPixels(image, isTranslucentRed)).toBeGreaterThan(minimum);
       // Darker than one layer of the color. On WebGL, the horizon has pixels of part of a layer.
       expect(countPixels(image, ([, green]) => green < TRANSLUCENT_RED[1] - 3)).toBe(0);
+    });
+
+    test('an extrusion draws only in the tiles that it touches, without walls at the end of a buffer', async () => {
+      // Tiles of zoom level 3 meet at longitude 45, and the buffer of the western tile ends at longitude
+      // 47.8. The first building is completely in this buffer. The second one is in both tiles, and the
+      // buffer ends in its courtyard. The view is from the east.
+      const courtyard = box(43, 8, 53, 13);
+      courtyard.geometry.coordinates.push([[44, 9.5], [44, 11.5], [50.5, 11.5], [50.5, 9.5], [44, 9.5]]);
+      const buildings = {
+        type: 'FeatureCollection',
+        features: [
+          {...box(45.4, 14, 47.6, 16), properties: {height: 20_000}},
+          {...courtyard, properties: {height: 100_000}}
+        ]
+      };
+      const paint = {
+        'fill-extrusion-color': '#ff0000',
+        'fill-extrusion-height': ['get', 'height'],
+        'fill-extrusion-opacity': 0.4
+      };
+      const camera = {longitude: 48, latitude: 11, zoom: 3, pitch: 60, bearing: -90};
+      const image = await draw('globe', {type: 'fill-extrusion', paint}, buildings, {
+        camera,
+        source: {buffer: 32}
+      });
+      const viewport = new GlobeViewport({width: SIZE, height: SIZE, resolution: 10, ...camera});
+      const getPixel = (position: number[]) => viewport.project(position).slice(0, 2).map(Math.floor);
+      const getColor = (position: number[]) => pixel(image, getPixel(position)[0], getPixel(position)[1]);
+      // The first roof has the color of the second one, at a place that is not in the buffer.
+      const [, green] = getColor([46.5, 15, 20_000]);
+      const [, expectedGreen] = getColor([52.8, 10.5, 100_000]);
+      expect(expectedGreen).toBeLessThan(200);
+      expect(Math.abs(green - expectedGreen)).toBeLessThan(5);
+      // The roof on both sides of the courtyard, and the ground in it. A wall at the end of the buffer
+      // would be in front of this ground.
+      expect(isWhite(getColor([47.4, 8.7, 100_000]))).toBe(false);
+      expect(isWhite(getColor([47.4, 12.3, 100_000]))).toBe(false);
+      const [column, near] = getPixel([48.8, 10.5]);
+      const [, far] = getPixel([44.5, 10.5]);
+      const isGround = (x: number, y: number) => x === column && y > far && y < near;
+      expect(countPixels(image, (color, x, y) => isGround(x, y) && !isWhite(color))).toBe(0);
     });
   });
 }
