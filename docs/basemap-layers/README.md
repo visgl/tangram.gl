@@ -247,7 +247,8 @@ it, is split into a family and its trailing weight and style words (`Thin`, `Lig
 still draw when none of the fonts is installed. No web fonts are loaded: the fonts must be
 installed or loaded by the page. The `fontFamily` prop overrides the mapping, with a fixed family
 list or a function from the font names to a family list, weight and style. `getLabelFont(fontStack)`
-exposes the default mapping.
+exposes the default mapping. The baseline of each line of text is at the same place as in MapLibre,
+whatever the ascent and the descent of the font are.
 
 `TextLayer` takes one font per layer, so `text-font` is evaluated once per style layer and zoom
 step; with browser fonts, the weight and style come from the first font of the stack. A

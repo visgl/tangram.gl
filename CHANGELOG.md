@@ -84,6 +84,9 @@ All notable changes to the Tangram layers packages are documented here.
   the horizon line.
 - Compile fewer render pipelines for a `BasemapLayer` on a globe on WebGPU. The
   flat layers share one depth bias, as they already do in map views.
+- Draw the text of `BasemapLayer` in the fonts of the browser at the same height
+  as MapLibre GL JS. This is for styles without `glyphs`, and for the `fontFamily`
+  prop. Before, the height depended on the font.
 
 ## 10.0.0-beta.2
 
