@@ -229,7 +229,8 @@ describe('icon collision in the browser', () => {
       },
       [
         [[0, 0], {rank: 0, name: 'MMMM'}],
-        [[8, 0], {rank: 1, icon: 'square'}],
+        // Its box overlaps the box of the text. The glyphs cover only some of its rows, in each font.
+        [[8, 10], {rank: 1, icon: 'square'}],
         [[-40, 0], {rank: 2, icon: 'square'}]
       ]
     );
