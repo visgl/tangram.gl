@@ -7,8 +7,6 @@ import {projectPointsWGSL} from './line-style-wgsl';
 
 /** `1 + cos(turn)` of the sharpest turn: more than 0, as a line that turns back divides by it. */
 export const MIN_TURN_COSINE = 0.000002;
-/** The default `line-round-limit`: MapLibre draws a round join of a shorter miter as that miter. */
-export const ROUND_LIMIT = 1.05;
 /** The longest miter that MapLibre draws as a bevel, in half widths: past it, a "flip bevel". */
 export const BEVEL_LIMIT = 2;
 /** The least length of an edge of a segment, in half widths: the joins of a short one overlap. */
@@ -32,7 +30,7 @@ vec3 lineSegment_position;
  * left of the path (y). The line that the join belongs to has its right and left edge at edges.
  */
 vec2 lineSegment_getJoin(
-  vec2 before, vec2 after, bool isCap, bool isRound, float miterLimit, vec2 edges
+  vec2 before, vec2 after, bool isCap, float jointType, float miterLimit, vec2 edges
 ) {
   float beforeLength = length(before);
   float afterLength = length(after);
@@ -46,7 +44,8 @@ vec2 lineSegment_getJoin(
   // The tangent of half the turn: positive to the left.
   float slope = sine / cosine;
   float miter = sqrt(2.0 / cosine);
-  if (miter <= miterLimit) {
+  bool isRound = jointType > 0.5 && miter >= jointType;
+  if (!isRound && miter <= miterLimit) {
     return vec2(0.0, -slope);
   }
   if (miter <= ${BEVEL_LIMIT}.0) {
@@ -89,12 +88,12 @@ const GLSL_MAIN = /* glsl */ `
       vec2 before = ((start - (endVertex ? otherPosition : prevPosition)) * rotation).xy;
       vec2 segment = ((end - start) * rotation).xy;
       vec2 after = (((endVertex ? nextPosition : otherPosition) - end) * rotation).xy;
-      bool isRound = path.jointType > 0.5;
-      float miterLimit = isRound ? ${ROUND_LIMIT} : path.miterLimit + 1.0;
+      float jointType = path.jointType;
+      float miterLimit = path.miterLimit + 1.0;
       bool startCap = instanceTypes == 1.0 || instanceTypes == 3.0;
       bool endCap = instanceTypes == 2.0 || instanceTypes == 3.0;
-      startJoin = lineSegment_getJoin(before, segment, startCap, isRound, miterLimit, edges);
-      endJoin = lineSegment_getJoin(segment, after, endCap, isRound, miterLimit, edges);
+      startJoin = lineSegment_getJoin(before, segment, startCap, jointType, miterLimit, edges);
+      endJoin = lineSegment_getJoin(segment, after, endCap, jointType, miterLimit, edges);
     }
     vec2 lengths = max(
       vPathLength + startJoin.x + endJoin.x + (startJoin.y + endJoin.y) * edges, ${MIN_EDGE_LENGTH}
@@ -130,8 +129,8 @@ fn lineSegment_getJoin(
   let cosine = max(1.0 + dot(a, b), ${MIN_TURN_COSINE});
   let slope = sine / cosine;
   let miter = sqrt(2.0 / cosine);
-  let isRound = path.jointType > 0.5;
-  if (miter <= select(path.miterLimit + 1.0, ${ROUND_LIMIT}, isRound)) {
+  let isRound = path.jointType > 0.5 && miter >= path.jointType;
+  if (!isRound && miter <= path.miterLimit + 1.0) {
     return vec2<f32>(0.0, -slope);
   }
   if (miter <= ${BEVEL_LIMIT}.0) {

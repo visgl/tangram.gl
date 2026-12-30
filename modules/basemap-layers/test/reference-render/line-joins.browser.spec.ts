@@ -183,3 +183,28 @@ test.each(['miter', 'round'])('line-pattern at a %s join of a line with a gap', 
     await expectSameLine(style, `${turn} degrees`, 0.02);
   }
 }, 120_000);
+
+/**
+ * A round join of a shorter miter than `line-round-limit` is that miter, with the `line-miter-limit`
+ * of the line. With these limits, the join is a miter, a bevel and a round join at these turns.
+ */
+const LIMITS = {'line-round-limit': 1.3, 'line-miter-limit': 1.2};
+const LIMIT_TURNS = [60, 75, 90];
+const GRADIENT = {'line-gradient': ['step', ['line-progress'], '#ff0000', 0.51, '#0000ff']};
+
+test.each([
+  ['a color', {'line-width': 20, 'line-color': '#ff0000'}, MAX_COLORS],
+  ['a color and an offset', {'line-width': 12, 'line-offset': 9, 'line-color': '#ff0000'}, MAX_COLORS],
+  ['a color and a gap', {...GAPS[1], 'line-color': '#ff0000'}, MAX_COLORS],
+  ['a gradient', {'line-width': 20, ...GRADIENT}, MAX_COLORS],
+  ['a gradient and an offset', {'line-width': 12, 'line-offset': -9, ...GRADIENT}, MAX_COLORS],
+  ['a gradient and a gap', {...GAPS[0], ...GRADIENT}, 0.007],
+  // Not the bevel: with `line-join: bevel` too, a few pixels of a pattern line are not MapLibre's.
+  ['a pattern', {'line-width': 14, 'line-pattern': 'road_4'}, MAX_COLORS, [60, 90]]
+])('line-round-limit of a line with %s', async (_name, paint, maxColors, turns = LIMIT_TURNS) => {
+  for (const turn of turns) {
+    const style = await getStyle(turn, 'round', paint);
+    Object.assign(style.layers[1].layout, LIMITS);
+    await expectSameLine(style, `${turn} degrees`, maxColors);
+  }
+}, 120_000);

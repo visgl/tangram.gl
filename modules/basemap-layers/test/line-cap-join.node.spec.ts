@@ -7,6 +7,7 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
+import {LayerManager, WebMercatorViewport} from '@deck.gl/core';
 import {testLayer} from '@deck.gl/test-utils/vitest';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {describe, expect, test} from 'vitest';
@@ -15,6 +16,7 @@ import {getLineShape} from '../src/globe-layers';
 import {getBasemapLayers} from '../src/index.ts';
 import {LineDashExtension} from '../src/line-dash-extension';
 import {LineOffsetExtension} from '../src/line-offset-extension';
+import {LineRoundLimitExtension} from '../src/line-round-limit-extension';
 import {LineShapeExtension} from '../src/line-shape-extension';
 
 const SOURCES = {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}};
@@ -65,10 +67,50 @@ function lineSublayerFor(layout?: Record<string, unknown>): any {
   return sublayers[0];
 }
 
-/** The cap, join and miter limit props of a sublayer. */
+/** The cap, join and limit props of a sublayer. deck.gl's path shader compares the first two so. */
 function shapeOf(sublayer: any) {
-  const {lineCapRounded, lineCapSquare, lineJointRounded, lineMiterLimit} = sublayer.props;
-  return {lineCapRounded, lineCapSquare, lineJointRounded, lineMiterLimit};
+  const {lineCapRounded, lineCapSquare, lineJointRounded, lineMiterLimit, lineRoundLimit} =
+    sublayer.props;
+  return {
+    lineCapRounded: Number(lineCapRounded) > 0.5,
+    lineCapSquare,
+    lineJointRounded: Number(lineJointRounded) > 0.5,
+    lineMiterLimit,
+    lineRoundLimit
+  };
+}
+
+/** Whether deck.gl draws the path of a line again after a change of its layout. */
+function isDrawnAgain(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  paint: Record<string, unknown> = {}
+): boolean {
+  const features = [lineFeature()];
+  const device = Object.defineProperty(new NullDevice({_cachePipelines: false}), 'type', {value: 'webgl'});
+  const manager = new LayerManager(device, {viewport: new WebMercatorViewport({width: 1, height: 1})});
+  manager.setProps({
+    onError: (error: unknown) => {
+      throw error;
+    }
+  } as any);
+  try {
+    const [layers, nextLayers] = [before, after].map(layout =>
+      sublayersFor({type: 'line', layout, paint: {'line-width': 4, ...paint}}, features).map(layer =>
+        layer.clone({coordinateOrigin: [0, 0, 0], coordinateSystem: 'default', opacity: 1, visible: true})
+      )
+    );
+    expect(nextLayers[0].props.extensions).toEqual(layers[0].props.extensions);
+    manager.setLayers(layers);
+    manager.needsRedraw({clearRedrawFlags: true});
+    manager.setLayers(nextLayers);
+    const paths = manager.getLayers().filter(layer => layer.state && 'pathTesselator' in layer.state);
+    expect(paths).toHaveLength(1);
+    return Boolean(paths[0].getNeedsRedraw());
+  } finally {
+    manager.finalize();
+    device.destroy();
+  }
 }
 
 const webglPath = {context: {device: {type: 'webgl'}}, state: {pathTesselator: {}}};
@@ -81,6 +123,13 @@ test('square cap shifts are gated by the path endpoint flags', () => {
   expect(vertex).toContain('else if (endVertex && isPathEnd)');
 });
 
+test('the shape and the round limit are for paths only', () => {
+  for (const extension of [new LineShapeExtension(), new LineRoundLimitExtension()]) {
+    expect(Reflect.apply(extension.getShaders, webglPath, []).plugins).toHaveLength(1);
+    expect(Reflect.apply(extension.getShaders, {...webglPath, state: {}}, [])).toEqual({});
+  }
+});
+
 describe('line-cap and line-join', () => {
   test('defaults to butt caps and miter joins with a miter limit of 2', () => {
     // deck.gl cuts joins at miterLimit + 1 half widths, MapLibre at line-miter-limit.
@@ -88,7 +137,8 @@ describe('line-cap and line-join', () => {
       lineCapRounded: false,
       lineCapSquare: false,
       lineJointRounded: false,
-      lineMiterLimit: 1
+      lineMiterLimit: 1,
+      lineRoundLimit: 0
     });
   });
 
@@ -191,14 +241,17 @@ describe('line-cap and line-join', () => {
   });
 
   test('line-join round', () => {
-    const sublayer = lineSublayerFor({'line-join': 'round'});
-    expect(sublayer.props.lineJointRounded).toBe(true);
+    expect(shapeOf(lineSublayerFor({'line-join': 'round'}))).toMatchObject({lineJointRounded: true});
   });
 
   test('bevel joins use the fixed 1.05 miter limit', () => {
     const shape = getLineShape(['square', 'bevel', 10]);
     expect(shape).toEqual({
-      lineCapRounded: false, lineCapSquare: true, lineJointRounded: false, lineMiterLimit: 0.05
+      lineCapRounded: false,
+      lineCapSquare: true,
+      lineJointRounded: false,
+      lineMiterLimit: 0.05,
+      lineRoundLimit: 0
     });
     expect(shapeOf(lineSublayerFor({
       'line-cap': 'square', 'line-join': 'bevel', 'line-miter-limit': 10
@@ -249,13 +302,132 @@ describe('line-cap and line-join', () => {
     expect(
       sublayers.map(sublayer => sublayer.props.data.map((f: any) => f.properties.kind))
     ).toEqual([['rail', 'rail'], ['road'], ['path'], ['square']]);
+    // A round join below the default line-round-limit of 1.05 is a miter, with the miter limit.
+    const round = {lineJointRounded: true, lineMiterLimit: 1, lineRoundLimit: 1.05};
+    const bevel = {lineJointRounded: false, lineMiterLimit: 0.05, lineRoundLimit: 0};
     expect(sublayers.map(shapeOf)).toEqual([
-      {lineCapRounded: false, lineCapSquare: false, lineJointRounded: true, lineMiterLimit: 0},
-      {lineCapRounded: true, lineCapSquare: false, lineJointRounded: true, lineMiterLimit: 0},
-      {lineCapRounded: false, lineCapSquare: false, lineJointRounded: false, lineMiterLimit: 0.05},
-      {lineCapRounded: false, lineCapSquare: true, lineJointRounded: true, lineMiterLimit: 0}
+      {lineCapRounded: false, lineCapSquare: false, ...round},
+      {lineCapRounded: true, lineCapSquare: false, ...round},
+      {lineCapRounded: false, lineCapSquare: false, ...bevel},
+      {lineCapRounded: false, lineCapSquare: true, ...round}
     ]);
     expect(new Set(sublayers.map(sublayer => sublayer.id)).size).toBe(4);
+  });
+
+  test('line-round-limit is the round limit of a round join', () => {
+    expect(getLineShape(['butt', 'round', 3, 1.5])).toMatchObject({
+      lineJointRounded: true,
+      lineMiterLimit: 2,
+      lineRoundLimit: 1.5
+    });
+    // No miter is shorter than one half width.
+    expect(getLineShape(['butt', 'round', 3, 1])).toMatchObject({lineMiterLimit: 0, lineRoundLimit: 0});
+    expect(getLineShape(['butt', 'round', 3, 'x'])).toMatchObject({lineRoundLimit: 0});
+    expect(getLineShape(['butt', 'miter', 3, 1.5])).toMatchObject({lineMiterLimit: 2, lineRoundLimit: 0});
+    // The shaders measure a miter of at most 100 half widths: a line that turns back stays round.
+    expect(getLineShape(['butt', 'round', 3, 1000]).lineRoundLimit).toBeLessThan(100);
+    expect(
+      shapeOf(lineSublayerFor({'line-join': 'round', 'line-round-limit': 1.5}))
+    ).toMatchObject({lineJointRounded: true, lineMiterLimit: 1, lineRoundLimit: 1.5});
+  });
+
+  test('deck.gl carries a square cap and the round limit to the shaders', () => {
+    const {props} = lineSublayerFor({
+      'line-cap': 'square', 'line-join': 'round', 'line-round-limit': 1.5
+    });
+    expect(props.lineJointRounded).toBe(1.5);
+    // PathLayer moves the tip of a cap by 4 times this number of half widths.
+    expect(props.lineCapRounded).toBeLessThan(0);
+    expect(props.lineCapRounded).toBeGreaterThan(-1e-20);
+    expect(Math.fround(props.lineCapRounded)).toBeLessThan(0);
+    // Without a limit, no miter is shorter than the number that deck.gl uses for `true`.
+    const unlimited = lineSublayerFor({'line-join': 'round', 'line-round-limit': 1});
+    expect(unlimited.props.lineJointRounded).toBe(true);
+  });
+
+  test('a change that deck.gl does not see in its own props draws the line again', () => {
+    const round = {'line-join': 'round', 'line-round-limit': 1.5};
+    const otherLimit = {...round, 'line-round-limit': 1.6};
+    for (const paint of [{}, {'line-offset': 3}]) {
+      expect(isDrawnAgain(round, {...round}, paint)).toBe(false);
+      expect(isDrawnAgain(round, otherLimit, paint)).toBe(true);
+    }
+    expect(isDrawnAgain({'line-cap': 'square'}, {'line-cap': 'round'})).toBe(true);
+  });
+
+  test('a round join has the round limit shader, and the shape shader for bevels', () => {
+    const has = (sublayer: any, type: any) =>
+      (sublayer.props.extensions ?? []).some((extension: unknown) => extension instanceof type);
+    const defaults = lineSublayerFor({'line-join': 'round'});
+    expect(has(defaults, LineRoundLimitExtension)).toBe(true);
+    expect(has(defaults, LineShapeExtension)).toBe(false);
+    // A miter between line-miter-limit and line-round-limit is a bevel.
+    const bevelled = lineSublayerFor({'line-join': 'round', 'line-round-limit': 3});
+    expect(has(bevelled, LineRoundLimitExtension)).toBe(true);
+    expect(has(bevelled, LineShapeExtension)).toBe(true);
+    const unlimited = lineSublayerFor({'line-join': 'round', 'line-round-limit': 1});
+    expect(has(unlimited, LineRoundLimitExtension)).toBe(false);
+    expect(has(unlimited, LineShapeExtension)).toBe(false);
+    expect(has(lineSublayerFor({'line-join': 'miter'}), LineRoundLimitExtension)).toBe(false);
+    // An offset line draws its own joins, with the limit.
+    const [offset] = sublayersFor({
+      type: 'line',
+      layout: {'line-join': 'round', 'line-round-limit': 1.5},
+      paint: {'line-offset': 3}
+    });
+    expect(has(offset, LineRoundLimitExtension)).toBe(false);
+    expect(offset.props.lineRoundLimit).toBe(1.5);
+  });
+
+  test.each([
+    [['off', 'default']],
+    [['default', 'off']]
+  ])('a round join without a round limit and one with the default limit differ: %s', kinds => {
+    // No miter is shorter than 1 half width, so a limit of 1 keeps every join round.
+    const sublayers = sublayersFor(
+      {
+        type: 'line',
+        layout: {
+          'line-join': 'round',
+          'line-round-limit': ['match', ['get', 'kind'], 'off', 1, 1.05]
+        }
+      },
+      kinds.map(kind => lineFeature({kind}))
+    );
+    expect(sublayers.map(sublayer => sublayer.props.data.map((f: any) => f.properties.kind))).toEqual(
+      kinds.map(kind => [kind])
+    );
+    expect(sublayers.map(sublayer => sublayer.props.lineRoundLimit)).toEqual(
+      kinds.map(kind => (kind === 'off' ? 0 : 1.05))
+    );
+    expect(new Set(sublayers.map(sublayer => sublayer.id)).size).toBe(2);
+    // The default limit keeps the id that round joins had before `line-round-limit`.
+    const ids = sublayers.map(sublayer => sublayer.id);
+    expect(ids[kinds.indexOf('default')].endsWith('false-true-0')).toBe(true);
+  });
+
+  // 1.05 is the default limit, which has a key of its own.
+  test.each([1.5, 1.05])('round limits that are equal to %s as 32-bit floats share a sublayer', limit => {
+    const sublayers = sublayersFor(
+      {type: 'line', layout: {'line-join': 'round', 'line-round-limit': ['get', 'limit']}},
+      [limit, limit + 1e-11, limit + 2e-11, 1.6].map(value => lineFeature({limit: value}))
+    );
+    expect(sublayers.map(sublayer => sublayer.props.data.length)).toEqual([3, 1]);
+  });
+
+  test('a per-feature line-round-limit splits the features into sublayers', () => {
+    const sublayers = sublayersFor(
+      {
+        type: 'line',
+        layout: {
+          'line-join': 'round',
+          'line-round-limit': ['match', ['get', 'kind'], 'road', 1.5, 1.05]
+        }
+      },
+      [lineFeature({kind: 'rail'}), lineFeature({kind: 'road'})]
+    );
+    expect(sublayers.map(sublayer => sublayer.props.lineRoundLimit)).toEqual([1.05, 1.5]);
+    expect(new Set(sublayers.map(sublayer => sublayer.id)).size).toBe(2);
   });
 
   describe('per-feature shape groups across zoom steps', () => {
@@ -325,7 +497,7 @@ describe('line-cap and line-join', () => {
     );
     expect(sublayers).toHaveLength(1);
     expect(sublayers[0].props.data).toHaveLength(2);
-    expect(sublayers[0].props.lineJointRounded).toBe(true);
+    expect(shapeOf(sublayers[0])).toMatchObject({lineJointRounded: true});
   });
 
   test('fill outlines draw as lines, without joins or caps', () => {

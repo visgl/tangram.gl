@@ -348,6 +348,5 @@ Approximations:
 - Dash patterns have up to 32 dashes and share an atlas of 4,096 distinct patterns per loaded
   module. Longer patterns draw one dash and one gap per period with the same total dash and gap
   lengths. New patterns beyond the atlas limit draw as the pattern that is the most like them.
-- The renderer uses deck.gl's round joins at every angle for `line-join: round`.
 
 [maplibre-style-spec-js]: https://github.com/maplibre/maplibre-style-spec
