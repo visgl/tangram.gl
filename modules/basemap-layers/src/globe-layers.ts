@@ -118,6 +118,8 @@ import {
   type FillTranslateExtensionProps
 } from './fill-style-extensions';
 import {DrapedPathLayer, DrapedPolygonLayer} from './draped-geometry';
+import {createPaintByZoom, getZoomsInStep} from './paint-by-zoom';
+import {PaintTintExtension} from './paint-tint-extension';
 import {
   ExtrusionDepthExtension,
   groupExtrusions,
@@ -353,6 +355,31 @@ export function getStyleLayerPropsMap(
   return map.size > 0 ? map : null;
 }
 
+/** The props that give paint at the zoom of each frame, by the prop of an application that replaces it. */
+const PAINT_FUNCTIONS: Record<string, string[]> = {
+  opacity: ['getRasterOpacity', 'opacityAtZoom', 'extrusionOpacityAtZoom'],
+  intensity: ['intensityAtZoom'],
+  getRadius: ['radiusAtZoom'],
+  getFillColor: ['paintTintAtZoom', 'fillPatternTintAtZoom']
+};
+
+/** Null for each paint function of `layer` that the props of the application replace. */
+function getReplacedPaintFunctions(props: object, layer: Layer): Record<string, null> {
+  const ownProps = layer.props;
+  const {_subLayerProps} = props as {_subLayerProps?: Record<string, object | null> | null};
+  // The sublayer that draws the fill of a projected background, or of an extrusion.
+  const nestedProps =
+    layer instanceof ProjectedBackgroundLayer
+      ? _subLayerProps?.fill
+      : 'extrusionGroup' in ownProps
+      ? _subLayerProps?.['polygons-fill']
+      : null;
+  const names = [props, nestedProps ?? {}]
+    .flatMap(Object.keys)
+    .flatMap(name => PAINT_FUNCTIONS[name] ?? []);
+  return Object.fromEntries(names.filter(name => name in ownProps).map(name => [name, null]));
+}
+
 /**
  * `layers`, the sublayers of one style layer, with its extra props (see
  * `StyleLayerSubLayerProps`). Without extra props, `layers` is returned as it is.
@@ -369,8 +396,8 @@ function withStyleLayerProps<T>(layers: T, props: StyleLayerSubLayerProps | unde
   const ownProps = layer.props as {extensions?: LayerExtension[]; updateTriggers?: object};
   return layer.clone({
     ...rest,
-    // This function gives the opacity that the extra props replace.
-    ...('opacity' in rest && 'getRasterOpacity' in ownProps ? {getRasterOpacity: null} : {}),
+    // These functions give the paint that the extra props replace.
+    ...getReplacedPaintFunctions(rest, layer),
     ...(extensions?.length ? {extensions: [...(ownProps.extensions || []), ...extensions]} : {}),
     ...(updateTriggers ? {updateTriggers: {...ownProps.updateTriggers, ...updateTriggers}} : {})
   }) as unknown as T;
@@ -568,7 +595,7 @@ const DEFAULT_TEXT_COLOR = [0, 0, 0, 1];
 // The style spec's default `line-color` and `fill-extrusion-color`.
 const DEFAULT_COLOR = [0, 0, 0, 1];
 const TRANSPARENT_COLOR: [number, number, number, number] = [0, 0, 0, 0];
-const OPAQUE_WHITE = [255, 255, 255, 255];
+const OPAQUE_WHITE: [number, number, number, number] = [255, 255, 255, 255];
 
 /** `line-dasharray`, shared by every dashed sublayer so deck.gl does not see their extensions change. */
 const LINE_DASH_EXTENSION = new LineDashExtension();
@@ -791,6 +818,16 @@ const APPLICATION_ATTRIBUTES = 'applicationAttributes';
 
 /** The prop that tells whether a patterned fill can take its paint from a tint (see `getFillPatternTint`). */
 const CAN_USE_PATTERN_TINT = 'canUsePatternTint';
+/** The prop that tells whether the light can multiply the color of an extrusion by that of the zoom. */
+const CAN_USE_EXTRUSION_TINT = 'canUseExtrusionTint';
+/** The props of an application with which a tint would give an extrusion a wrong color. */
+const UNTINTED_EXTRUSION_PROPS = [
+  'getFillColor',
+  'extruded',
+  'wireframe',
+  'autoHighlight',
+  'highlightedObjectIndex'
+];
 
 /**
  * The props of `getStyleLayerProps` that `ZoomPaintExtension` would replace with the paint of the
@@ -1107,6 +1144,21 @@ function getConfig(
   return {...DEFAULT_CONFIG, ...globe?.config, poleColor};
 }
 
+const BACKGROUND_TINT_EXTENSION = new PaintTintExtension();
+
+/** The color of a background, RGBA in 0-1, if its color or its opacity depends on the zoom. */
+const getBackgroundColorByZoom = createPaintByZoom(
+  ['background-color', 'background-opacity'],
+  ([color, opacity]) =>
+    withOpacity(color ?? getStylePropertyDefault('background-color'), opacity ?? 1).map(
+      channel => channel / 255
+    )
+);
+/** The color that multiplies the image of a `background-pattern`. */
+const getBackgroundPatternTint = createPaintByZoom(['background-opacity'], ([opacity]) => [
+  1, 1, 1, opacity ?? 1
+]);
+
 function createBackgroundLayer({
   idPrefix,
   layer,
@@ -1139,10 +1191,16 @@ function createBackgroundLayer({
   const [pattern] = hasPattern
     ? getFillPatternGroups(data, layer, zoom, spriteAtlases, 'background-pattern')
     : [];
+  // The paint at the zoom of each frame multiplies white.
+  const colorAtZoom = hasPattern ? null : getBackgroundColorByZoom(layer);
+  const patternTint = pattern ? getBackgroundPatternTint(layer) : null;
+  const zoomPaintGeneration = colorAtZoom || patternTint ? {zoom} : null;
   const getFillColor = hasPattern
     ? pattern
-      ? withOpacity([255, 255, 255, 1], opacity)
+      ? withOpacity([255, 255, 255, 1], patternTint ? 1 : opacity)
       : TRANSPARENT_COLOR
+    : colorAtZoom
+    ? OPAQUE_WHITE
     : withOpacity(
         (paint['background-color'] ?? getStylePropertyDefault('background-color')) as number[],
         opacity
@@ -1163,7 +1221,13 @@ function createBackgroundLayer({
   // as in MapLibre GL JS (see `getFillPatternProps`).
   const patternProps = pattern && {
     extensions: [mode === 'globe' ? GLOBE_BACKGROUND_PATTERN_EXTENSION : FILL_PATTERN_EXTENSION],
-    ...getFillPatternProps(pattern, zoom)
+    ...getFillPatternProps(pattern, zoom),
+    ...(patternTint ? {fillPatternTintAtZoom: patternTint, zoomPaintGeneration} : {})
+  };
+  const colorProps = colorAtZoom && {
+    extensions: [BACKGROUND_TINT_EXTENSION],
+    paintTintAtZoom: colorAtZoom,
+    zoomPaintGeneration
   };
 
   if (patternProps && mode !== 'globe') {
@@ -1184,6 +1248,7 @@ function createBackgroundLayer({
     return new ProjectedBackgroundLayer({
       id,
       geographic: firstPerson,
+      ...colorProps,
       getFillColor: getFillColor as Color,
       parameters
     });
@@ -1194,6 +1259,7 @@ function createBackgroundLayer({
     getPolygon: d => d,
     filled: true,
     ...patternProps,
+    ...colorProps,
     getFillColor,
     isGround,
     parameters
@@ -1214,51 +1280,20 @@ const RASTER_COLOR_PROPERTIES = [
   'raster-hue-rotate'
 ];
 
-/** A function of the zoom, and the compiled properties that it evaluates. */
-type CachedZoomFunction = {properties: unknown[]; getValue: (zoom: number) => unknown};
-const rasterOpacityCache = new WeakMap<BasemapStyleLayer, CachedZoomFunction>();
-const rasterColorCache = new WeakMap<BasemapStyleLayer, CachedZoomFunction>();
-
-/**
- * A function that gives what `combine` makes of the paint of a style layer at a zoom, or null if none
- * of the properties depends on the zoom. The function stays the same while the properties do, so that
- * the layers do not change.
- */
-function getPaintByZoom<T>(
-  layer: BasemapStyleLayer,
-  names: string[],
-  combine: (paint: Record<string, any>) => T,
-  cache: WeakMap<BasemapStyleLayer, CachedZoomFunction>
-): ((zoom: number) => T) | null {
-  const properties = names.map(name => getCompiledStyleProperty(layer, name));
-  if (!properties.some(property => property?.isZoomDependent)) {
-    return null;
-  }
-  const cached = cache.get(layer);
-  if (cached?.properties.every((property, index) => property === properties[index])) {
-    return cached.getValue as (zoom: number) => T;
-  }
-  const getValue = keepLastValue(zoom =>
-    combine(Object.fromEntries(names.map((name, index) => [name, properties[index]?.evaluate(zoom)])))
-  );
-  cache.set(layer, {properties, getValue});
-  return getValue;
-}
+const getRasterOpacityByZoom = createPaintByZoom(
+  ['raster-opacity'],
+  ([value]) => value ?? getStylePropertyDefault('raster-opacity')
+);
+const getRasterColorsByZoom = createPaintByZoom(RASTER_COLOR_PROPERTIES, values =>
+  getRasterColorAdjustments(
+    Object.fromEntries(RASTER_COLOR_PROPERTIES.map((name, index) => [name, values[index]]))
+  )
+);
 
 /** The props of a raster layer for its `raster-opacity` and its color adjustments. */
 function getRasterPaintProps(layer: BasemapStyleLayer, paint: Record<string, any>, zoom: number) {
-  const getRasterOpacity = getPaintByZoom(
-    layer,
-    ['raster-opacity'],
-    values => getRasterPaintValue(values, 'raster-opacity'),
-    rasterOpacityCache
-  );
-  const getRasterColors = getPaintByZoom(
-    layer,
-    RASTER_COLOR_PROPERTIES,
-    getRasterColorAdjustments,
-    rasterColorCache
-  );
+  const getRasterOpacity = getRasterOpacityByZoom(layer);
+  const getRasterColors = getRasterColorsByZoom(layer);
   const rasterColorAdjustments = getRasterColorAdjustments(paint);
   return {
     // deck.gl draws with `opacity ** (1 / 2.2)`. Undo that, so the alpha is `raster-opacity`, as
@@ -4248,14 +4283,20 @@ function createVectorLayerGroup({
       const webgpuZoomPaint = Boolean(styleProps[WEBGPU_DEVICE] && zoomPaintContext);
       const sharedAttributes = countExtensionAttributes(props.extensions);
       /** The props that select where a sublayer whose style layer has the props `ownProps` takes its paint. */
+      // On WebGPU, deck.gl mixes the color of a highlight into that of the fill before the tint.
+      const hasTintedHighlight = Boolean(highlights && styleProps[WEBGPU_DEVICE]);
       const getPaintSourceProps = (ownProps?: StyleLayerSubLayerProps) => ({
         [ZOOM_PAINT_CONTEXT]: ATTRIBUTE_PAINT_PROPS.some(name => ownProps?.[name] !== undefined)
           ? null
           : zoomPaintContext,
-        // A tint would also multiply a color of the application. On WebGPU, deck.gl mixes the color of
-        // a highlight into that of the fill before the tint.
+        [CAN_USE_EXTRUSION_TINT]:
+          !hasTintedHighlight &&
+          [ownProps, (ownProps as any)?._subLayerProps?.['polygons-fill']].every(
+            source => !UNTINTED_EXTRUSION_PROPS.some(name => source?.[name] !== undefined)
+          ),
+        // A tint would also multiply a color of the application.
         [CAN_USE_PATTERN_TINT]:
-          !(highlights && styleProps[WEBGPU_DEVICE]) &&
+          !hasTintedHighlight &&
           ['getFillColor', 'getLineColor', '_subLayerProps'].every(name => ownProps?.[name] === undefined),
         [APPLICATION_ATTRIBUTES]: sharedAttributes + countExtensionAttributes(ownProps?.extensions)
       });
@@ -6348,10 +6389,19 @@ function createExtrusionSubLayer(
       ? SMOOTH_PATTERN_LIGHTING_EXTENSION
       : SMOOTH_EXTRUSION_LIGHTING_EXTENSION
     : FILL_EXTRUSION_LIGHTING_EXTENSION;
+  const opacityByZoom = getExtrusionOpacityByZoom(styleLayer);
+  // In a step in which the opacity does not change, opaque extrusions need no depth pass.
+  const changesOpacity =
+    opacityByZoom &&
+    new Set(getZoomsInStep(styleLayer, 'fill-extrusion-opacity', zoom).map(opacityByZoom)).size > 1;
   // As for raster tiles: deck.gl draws with `opacity ** (1 / 2.2)`.
-  const opacity = (baseProps.opacity ?? 1) * (paint['fill-extrusion-opacity'] ?? 1) ** 2.2;
+  const opacity =
+    (baseProps.opacity ?? 1) * (changesOpacity ? 1 : (paint['fill-extrusion-opacity'] ?? 1) ** 2.2);
+  // The light shades the color of the zoom.
+  const colorAtZoom =
+    pattern || !styleLighting || !props[CAN_USE_EXTRUSION_TINT] ? null : getExtrusionColorByZoom(styleLayer);
   let parameters = EXTRUSION_PARAMETERS;
-  if (opacity < 1 || pattern) {
+  if (opacity < 1 || pattern || changesOpacity) {
     parameters = mirrored ? MIRRORED_CLOSEST_SURFACE_PARAMETERS : CLOSEST_SURFACE_PARAMETERS;
   }
   if (mode === 'map' && depthTest !== 'ordered') {
@@ -6366,6 +6416,8 @@ function createExtrusionSubLayer(
     [STYLE_LAYER_IDS]: [styleLayer.id],
     data: getRaisedFeatures(features, styleLayer, base),
     opacity,
+    extrusionOpacityAtZoom: changesOpacity ? opacityByZoom : null,
+    zoomPaintGeneration: {zoom},
     extrusionGroup: styleLayer.id,
     isExtrusionTranslucent: Boolean(pattern),
     extruded: true,
@@ -6375,11 +6427,12 @@ function createExtrusionSubLayer(
     wireframe: false,
     // On a map, `ClipExtension` cuts the extrusions of a tile.
     ...(props.globeTile ? {tileBox: getTileBoxInLngLat(props.globeTile)} : {}),
-    // A pattern's images supply the colors, and the light multiplies them.
-    getFillColor: pattern ? PATTERN_EXTRUSION_COLOR : (color.value as any),
+    // A pattern's images supply the colors, and the light multiplies them. A color that depends on the
+    // zoom multiplies white.
+    getFillColor: pattern || colorAtZoom ? OPAQUE_WHITE : (color.value as any),
     getElevation: elevation.value as any,
     updateTriggers: {
-      getFillColor: pattern ? undefined : color.updateTrigger,
+      getFillColor: pattern || colorAtZoom ? undefined : color.updateTrigger,
       // The raised features stay the same data while a height transition changes the paint at
       // each frame (see `getRaisedFeatures`): the paint values make deck.gl update elevations.
       getElevation: [
@@ -6415,17 +6468,25 @@ function createExtrusionSubLayer(
     ...(styleLighting
       ? {
           fillExtrusionLight: light,
+          fillExtrusionColorAtZoom: colorAtZoom,
           fillExtrusionVerticalGradient: paint['fill-extrusion-vertical-gradient'] ?? true
         }
       : {})
   });
 }
 
+/** `fill-extrusion-color` in 0-1. Its alpha is ignored, as in MapLibre. */
+const getExtrusionColorByZoom = createPaintByZoom(['fill-extrusion-color'], ([color]) => [
+  ...(color ?? DEFAULT_COLOR).slice(0, 3).map((channel: number) => channel / 255), 1
+]);
+const getExtrusionOpacityByZoom = createPaintByZoom(
+  ['fill-extrusion-opacity'],
+  ([opacity]) => opacity ?? 1
+);
+
 /** Shared by every extrusion sublayer, so deck.gl does not see their extensions change. */
 const FILL_EXTRUSION_LIGHTING_EXTENSION = new FillExtrusionLightingExtension();
 const EXTRUSION_DEPTH_EXTENSION = new ExtrusionDepthExtension();
-/** The color of a patterned extrusion, which the light shades and the pattern multiplies. */
-const PATTERN_EXTRUSION_COLOR = OPAQUE_WHITE;
 /** `fill-extrusion-pattern`'s walls and light, shared by every patterned extrusion. */
 const FILL_EXTRUSION_PATTERN_EXTENSION = new FillExtrusionPatternExtension();
 /** For buildings with rounded corners: the light goes smoothly around them. */
@@ -7187,7 +7248,28 @@ function getSkyProps(
     return null;
   }
   const {anchor, position} = getFillExtrusionLight(styleDefinition, zoom);
-  return {sky, zoom, light: {anchor, position}, globeColor: getGlobeColor(styleLayers, zoom)};
+  return {
+    sky,
+    zoom,
+    light: {anchor, position},
+    globeColor: getGlobeColor(styleLayers, zoom),
+    globeColorAtZoom: getGlobeColorByZoom(styleLayers, zoom)
+  };
+}
+
+/** The last visible `background` of a style. */
+function getLastBackground(styleLayers: BasemapStyleLayer[], zoom: number) {
+  return styleLayers
+    .filter(layer => layer.type === 'background' && isStyleLayerVisibleAtZoom(layer, zoom))
+    .pop();
+}
+
+/** Gives the color of `getGlobeColor` in 0-1 if it depends on the zoom. */
+function getGlobeColorByZoom(styleLayers: BasemapStyleLayer[], zoom: number) {
+  const background = getLastBackground(styleLayers, zoom);
+  return background && background.paint?.['background-pattern'] === undefined
+    ? getBackgroundColorByZoom(background)
+    : null;
 }
 
 /**
@@ -7195,9 +7277,7 @@ function getSkyProps(
  * none is visible. Null for a pattern or a translucent background, which the sky does not draw.
  */
 function getGlobeColor(styleLayers: BasemapStyleLayer[], zoom: number): number[] | null {
-  const background = styleLayers
-    .filter(layer => layer.type === 'background' && isStyleLayerVisibleAtZoom(layer, zoom))
-    .pop();
+  const background = getLastBackground(styleLayers, zoom);
   if (!background) {
     return GLOBE_FALLBACK_COLOR;
   }

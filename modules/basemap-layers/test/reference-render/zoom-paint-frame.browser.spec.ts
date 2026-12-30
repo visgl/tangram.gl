@@ -33,7 +33,9 @@ const TRANSLATE = byZoom(['literal', [0, 0]], ['literal', [80, 40]]);
 const TEXT = {'text-field': 'HB', 'text-size': 32, 'text-font': ['Noto Sans Regular']};
 
 /** The type, the source, the paint and the layout of the layer in each cell. */
-const LAYERS: Record<string, [type: string, source: string, paint: object, layout?: object]> = {
+type Cells = Record<string, [type: string, source: string, paint: object, layout?: object]>;
+
+const FLAT_LAYERS: Cells = {
   'raster-opacity': ['raster', 'image', {'raster-opacity': byZoom(0, 1)}],
   'raster-brightness-min': ['raster', 'image', {'raster-brightness-min': byZoom(0, 1)}],
   'raster-brightness-max': ['raster', 'image', {'raster-brightness-max': byZoom(1, 0)}],
@@ -59,7 +61,27 @@ const LAYERS: Record<string, [type: string, source: string, paint: object, layou
     {'fill-pattern': 'disc', 'fill-color': byZoom('#ff0000', '#00ffff')}
   ]
 };
-const NAMES = Object.keys(LAYERS);
+/** A building is less than a pixel high at this zoom, so that only its color shows. */
+const HEIGHT = {'fill-extrusion-height': 1000};
+const RAISED_LAYERS: Cells = {
+  'fill-extrusion-color': [
+    'fill-extrusion',
+    'square',
+    {...HEIGHT, 'fill-extrusion-color': byZoom('#ff0000', '#00ffff')}
+  ],
+  'fill-extrusion-opacity': [
+    'fill-extrusion',
+    'square',
+    {...HEIGHT, 'fill-extrusion-opacity': byZoom(0, 1)}
+  ],
+  'heatmap-opacity': ['heatmap', 'point', {'heatmap-intensity': 3, 'heatmap-opacity': byZoom(0, 1)}],
+  'heatmap-intensity': ['heatmap', 'point', {'heatmap-intensity': byZoom(0, 10)}],
+  'heatmap-radius': ['heatmap', 'point', {'heatmap-intensity': 3, 'heatmap-radius': byZoom(0, 120)}]
+};
+const SCENES: Record<string, Cells> = {
+  'flat layers': FLAT_LAYERS,
+  'extrusions and heatmaps': RAISED_LAYERS
+};
 
 const COLUMNS = 4;
 const CELL = 128;
@@ -69,7 +91,8 @@ const getCenter = (index: number) => [
   CELL * Math.floor(index / COLUMNS) + 112
 ];
 
-async function getStyle(isGlobe: boolean): Promise<any> {
+async function getStyle(cells: Cells, isGlobe: boolean): Promise<any> {
+  const names = Object.keys(cells);
   const {glyphs} = await loadReferenceStyle(SCENE.style);
   const [longitude, latitude] = SCENE.center;
   const viewport = new WebMercatorViewport({...VIEWPORT, longitude, latitude, zoom: SCENE.zoom});
@@ -88,7 +111,7 @@ async function getStyle(isGlobe: boolean): Promise<any> {
       point: createData('Point', at(0, 0)),
       square: createData('Polygon', [[...square, square[0]]])
     };
-    return sources[LAYERS[NAMES[index]][1]];
+    return sources[cells[names[index]][1]];
   };
   return {
     version: 8,
@@ -98,11 +121,11 @@ async function getStyle(isGlobe: boolean): Promise<any> {
       {id: 'other', url: toFixtureUrl('https://sprites/icon-text-fit')}
     ],
     ...(isGlobe ? {projection: {type: 'globe'}} : {}),
-    sources: Object.fromEntries(NAMES.map((name, index) => [name, getSource(index)])),
+    sources: Object.fromEntries(names.map((name, index) => [name, getSource(index)])),
     layers: [
       {id: 'background', type: 'background', paint: {'background-color': '#ffffff'}},
-      ...NAMES.map(name => {
-        const [type, , paint, layout = {}] = LAYERS[name];
+      ...names.map(name => {
+        const [type, , paint, layout = {}] = cells[name];
         const fade = type === 'raster' ? {'raster-fade-duration': 0} : {};
         return {id: name, type, source: name, layout, paint: {...fade, ...paint}};
       })
@@ -112,18 +135,20 @@ async function getStyle(isGlobe: boolean): Promise<any> {
 
 const renderGlobe = createGlobeRenderer();
 
-test.each(['map', 'globe'])(
-  'the paint between two zoom steps on a %s is that of MapLibre GL JS',
-  async place => {
+test.each(
+  Object.keys(SCENES).flatMap(scene => ['map', 'globe'].map(place => [scene, place] as const))
+)(
+  'the paint of %s between two zoom steps on a %s is that of MapLibre GL JS',
+  async (scene, place) => {
     const isGlobe = place === 'globe';
-    const style = await getStyle(isGlobe);
+    const style = await getStyle(SCENES[scene], isGlobe);
     const [longitude, latitude] = SCENE.center;
     const reference = (await renderMapLibre(structuredClone(style), SCENE)).pixels;
     const candidate = isGlobe
       ? await renderGlobe(style, {longitude, latitude, zoom: SCENE.zoom})
       : (await renderBasemapLayer(style, SCENE)).pixels;
 
-    const measured = NAMES.map((name, index) => {
+    const measured = Object.keys(SCENES[scene]).map((name, index) => {
       const [left, top] = getCenter(index).map(middle => middle - 48);
       let inked = 0;
       let different = 0;
@@ -139,9 +164,13 @@ test.each(['map', 'globe'])(
       return {name, inked, different};
     });
     if (OUTPUT) {
-      await writeComparison(`zoom-paint-frame-${place}`, [reference, candidate], measured);
+      await writeComparison(`zoom-paint-frame-${scene.replaceAll(' ', '-')}-${place}`, [reference, candidate], measured);
     }
     for (const {name, inked, different} of measured) {
+      // The globe of MapLibre GL JS draws holes in a building so large, also if its paint is constant.
+      if (isGlobe && name.startsWith('fill-extrusion')) {
+        continue;
+      }
       const message = JSON.stringify({name, inked, different});
       expect.soft(inked, message).toBeGreaterThan(300);
       // The rest is at the edges. On a globe, they also differ for paint that does not change.

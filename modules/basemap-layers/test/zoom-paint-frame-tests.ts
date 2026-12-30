@@ -119,7 +119,37 @@ const LAYERS: Record<string, (value: GetValue, kind: PaintKind) => any> = {
     }
   })
 };
-const NAMES = Object.keys(LAYERS);
+/** Extrusions and heatmaps, also with one layer for each cell. */
+const RAISED_LAYERS: typeof LAYERS = {
+  'fill-extrusion-color': (_value, kind) => ({
+    type: 'fill-extrusion',
+    source: 'square',
+    paint: {
+      'fill-extrusion-height': 1000,
+      'fill-extrusion-color': kind === 'constant' ? 'rgb(204, 51, 0)' : COLOR_BY_ZOOM
+    }
+  }),
+  'fill-extrusion-opacity': value => ({
+    type: 'fill-extrusion',
+    source: 'square',
+    paint: {'fill-extrusion-height': 1000, 'fill-extrusion-opacity': value(0, 1)}
+  }),
+  'heatmap-opacity': value => ({
+    type: 'heatmap',
+    source: 'point',
+    paint: {'heatmap-opacity': value(0, 1)}
+  }),
+  'heatmap-intensity': value => ({
+    type: 'heatmap',
+    source: 'point',
+    paint: {'heatmap-intensity': value(0, 5)}
+  }),
+  'heatmap-radius': value => ({
+    type: 'heatmap',
+    source: 'point',
+    paint: {'heatmap-intensity': 2, 'heatmap-radius': value(0, 100)}
+  })
+};
 
 /** The sources of a cell: a point in its middle, and a square and an image around it. */
 function getCellSources(index: number): Record<string, any> {
@@ -138,22 +168,49 @@ function getCellSources(index: number): Record<string, any> {
 
 const BACKGROUND = {id: 'background', type: 'background', paint: {'background-color': '#ffffff'}};
 
-/** The scenes: a layer in each cell, or raster tiles in the complete view. */
-const SCENES: Record<string, {cells: string[]; getStyle: (kind: PaintKind, zoom?: number) => any}> = {
-  'an image, translations and patterns': {
-    cells: NAMES,
+type Scene = {cells: string[]; getStyle: (kind: PaintKind, zoom?: number) => any};
+
+/** A scene with one of `layers` in each cell. */
+function createCellScene(layers: typeof LAYERS): Scene {
+  const names = Object.keys(layers);
+  return {
+    cells: names,
     getStyle: kind => ({
       version: 8,
       sprite: toFixtureUrl('https://sprites/sdf-disc'),
       sources: Object.fromEntries(
-        NAMES.map((name, index) => [
+        names.map((name, index) => [
           name,
-          getCellSources(index)[LAYERS[name](createGetValue(kind), kind).source]
+          getCellSources(index)[layers[name](createGetValue(kind), kind).source]
         ])
       ),
       layers: [
         BACKGROUND,
-        ...NAMES.map(name => ({id: name, ...LAYERS[name](createGetValue(kind), kind), source: name}))
+        ...names.map(name => ({id: name, ...layers[name](createGetValue(kind), kind), source: name}))
+      ]
+    })
+  };
+}
+
+/** The scenes: a layer in each cell, or one layer in the complete view. */
+const SCENES: Record<string, Scene> = {
+  'an image, translations and patterns': createCellScene(LAYERS),
+  'extrusions and heatmaps': createCellScene(RAISED_LAYERS),
+  'the color and opacity of a background': {
+    cells: ['background'],
+    getStyle: kind => ({
+      version: 8,
+      sources: {},
+      layers: [
+        BACKGROUND,
+        {
+          id: 'top',
+          type: 'background',
+          paint: {
+            'background-color': kind === 'constant' ? 'rgb(204, 51, 0)' : COLOR_BY_ZOOM,
+            'background-opacity': createGetValue(kind)(0, 1)
+          }
+        }
       ]
     })
   },
@@ -305,7 +362,7 @@ export function defineZoomPaintFrameTests({
         `zoom-paint-frame-${place}-${name}`.replaceAll(/[ ,]+/g, '-'),
         (deck!.getCanvas() as HTMLCanvasElement).toDataURL()
       );
-      const columns = Math.ceil(Math.sqrt(cells.length));
+      const columns = cells.length > 1 ? COLUMNS : 1;
       cells.forEach((cell, index) => {
         const {colored, largest} = compareCell(actual, expected, index, columns);
         expect.soft(colored, cell).toBeGreaterThan(100);

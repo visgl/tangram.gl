@@ -226,8 +226,9 @@ attributes and makes no sublayers. The size of text and icons follows the zoom c
 the shaders scale the symbols. Their color, opacity and halo do the same when they depend only on
 the zoom: the shaders take these values from uniforms. The paint of rasters, the translations of
 circles, extrusions and symbols, and the opacity and color of patterns that depend only on the
-zoom come from uniforms too. Other paint uses the zoom rounded down to
-the step. Filters and all other layout use the integer zoom, as the style spec specifies, and
+zoom come from uniforms too. The same is true for the color and the opacity of backgrounds and
+extrusions, and for the intensity, the opacity and the radius of heatmaps. Other paint, for example
+the height of extrusions, uses the zoom rounded down to the step. Filters and all other layout use the integer zoom, as the style spec specifies, and
 layer visibility uses the exact zoom.
 
 ### Label fonts

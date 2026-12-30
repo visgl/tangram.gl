@@ -107,6 +107,34 @@ describe('per-style-layer sublayer props', () => {
     expect(getRelief({opacity: 0.8})).toMatchObject({opacity: 0.8, getRasterOpacity: null});
   });
 
+  test('a color replaces the color of a background that depends on the zoom', () => {
+    const paint = {'background-color': ['interpolate', ['linear'], ['zoom'], 8, '#000000', 9, '#ffffff']};
+    const styleDefinition: any = {...STYLE, layers: [{id: 'background', type: 'background', paint}]};
+    const getBackground = (props: any, projected = false) => {
+      const styleLayerProps = getStyleLayerPropsMap(styleDefinition, () => props);
+      const [layer]: any[] = getBasemapLayers({
+        idPrefix: 'test',
+        mode: 'map',
+        projected,
+        zoom: 8,
+        styleDefinition,
+        styleLayerProps
+      });
+      return layer.props;
+    };
+    expect(getBackground(null).paintTintAtZoom(8.5)[0]).toBeCloseTo(0.5, 2);
+    const getFillColor = [255, 0, 0, 255];
+    expect(getBackground({getFillColor})).toMatchObject({getFillColor, paintTintAtZoom: null});
+    const nested = {_subLayerProps: {fill: {getFillColor}}};
+    expect(getBackground(nested, true).paintTintAtZoom).toBeNull();
+    expect(getBackground(nested).paintTintAtZoom).toBeTypeOf('function');
+    for (const _subLayerProps of [null, {linestrings: {getFillColor}}]) {
+      expect(getBackground({_subLayerProps}, true).paintTintAtZoom).toBeTypeOf('function');
+    }
+    // The color of a background holds the opacity of the style. An opacity of the application multiplies it.
+    expect(getBackground({opacity: 0.5}).paintTintAtZoom).toBeTypeOf('function');
+  });
+
   test('the sublayers of a style layer take its extensions and their props, and only its', () => {
     const {sublayers} = render(styleLayer =>
       styleLayer.id === 'road' ? {extensions: [mask], maskId: 'data'} : null

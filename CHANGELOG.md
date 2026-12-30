@@ -119,6 +119,10 @@ All notable changes to the Tangram layers packages are documented here.
   the translation and the SDF color of a `fill-pattern` in `BasemapLayer` at the
   zoom of each frame, as MapLibre GL JS does. Before, they changed in steps of
   0.25 zoom levels.
+- Draw `background-color`, `background-opacity`, `fill-extrusion-color`,
+  `fill-extrusion-opacity`, `heatmap-intensity`, `heatmap-opacity` and
+  `heatmap-radius` in `BasemapLayer` at the zoom of each frame, as MapLibre GL JS
+  does. Before, they changed in steps of 0.25 zoom levels.
 - Release the old rows of the shared line and outline draws of `BasemapLayer`.
   Before, the memory grew by some megabytes each time the map moved away from
   its tiles and back.

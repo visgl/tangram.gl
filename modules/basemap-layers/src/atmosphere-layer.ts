@@ -8,6 +8,7 @@ import {Matrix4} from '@math.gl/core/matrix';
 import type {ShaderModule} from '@luma.gl/shaders';
 import type {FillExtrusionLight} from './fill-extrusion-lighting-extension';
 import {isGlobeViewport} from './is-globe-viewport';
+import type {PaintByZoom} from './paint-by-zoom';
 import {getStyleZoom} from './projected-viewport';
 import {getZoomPaintZoom} from './style-accessor';
 import {evaluateStyleSky, type EvaluatedStyleSky} from './style-expression';
@@ -41,6 +42,8 @@ export type BasemapSkyLayerProps = {
    * the sphere, so without it the sky and the page show between the patches and the limb.
    */
   globeColor?: number[] | null;
+  /** Gives the color of the `background`, RGBA in 0-1, at the zoom of each frame, for `globeColor`. */
+  globeColorAtZoom?: PaintByZoom<number[]> | null;
 };
 
 /** A pass of the sky with the style's `sky` evaluated, which {@link getSkyUniforms} draws. */
@@ -621,7 +624,8 @@ export class BasemapSkyLayer extends Layer<Required<BasemapSkyLayerProps> & Laye
     sky: {type: 'object', value: null, compare: true},
     zoom: 0,
     light: {type: 'object', value: null, compare: true},
-    globeColor: {type: 'array', value: null, compare: true}
+    globeColor: {type: 'array', value: null, compare: true},
+    globeColorAtZoom: {type: 'function', value: null, ignore: false, optional: true}
   } as any;
 
   declare state: {model?: Model};
@@ -652,8 +656,13 @@ export class BasemapSkyLayer extends Layer<Required<BasemapSkyLayerProps> & Laye
       return;
     }
     const {viewport} = this.context;
-    const {pass, light, globeColor} = this.props;
+    const {pass, light, globeColorAtZoom} = this.props;
     const zoom = getZoomPaintZoom(getStyleZoom(viewport), this.props.zoom);
+    const colorAtZoom = globeColorAtZoom?.(zoom);
+    // The sky does not draw a translucent background.
+    const globeColor = colorAtZoom
+      ? colorAtZoom[3] === 1 ? colorAtZoom.map(channel => channel * 255) : null
+      : this.props.globeColor;
     const sky = evaluateStyleSky(this.props.sky, zoom);
     const uniforms = getSkyUniforms(viewport, {pass, sky, light, globeColor});
     if (!uniforms) {

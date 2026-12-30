@@ -29,8 +29,13 @@ function backgroundIds(subLayers: {id: string}[]): string[] {
   return subLayers.map(layer => layer.id.replace('basemap-', '')).sort();
 }
 
-function fillColorOf(subLayers: any[], id: string) {
-  return subLayers.find(layer => layer.id === `basemap-${id}`)?.props.getFillColor;
+/** The color of a background, 0 to 1, at the zoom at which its layer was made. */
+function getGeneratedColor(subLayers: any[], id: string) {
+  const {getFillColor, paintTintAtZoom, zoomPaintGeneration} = subLayers.find(
+    layer => layer.id === `basemap-${id}`
+  ).props;
+  expect(getFillColor).toEqual([255, 255, 255, 255]);
+  return paintTintAtZoom(zoomPaintGeneration.zoom);
 }
 
 describe('BasemapLayer zoom lifecycle', () => {
@@ -49,22 +54,24 @@ describe('BasemapLayer zoom lifecycle', () => {
       spies: ['renderLayers'],
       testCases: [
         {
-          title: 'z7.2: below the 7.5 minzoom; color evaluated at zoom 7',
+          title: 'z7.2: below the 7.5 minzoom; color of zoom 7.2',
           props: {id: 'basemap', style: STYLE},
           viewport: viewportAt(7.2),
           onAfterUpdate: ({layer, subLayers}) => {
             if (!layer.isLoaded) return;
             expect(backgroundIds(subLayers)).toEqual(['bg']);
-            expect(fillColorOf(subLayers, 'bg')).toEqual([255, 0, 0, 255]);
+            const [red, , blue] = getGeneratedColor(subLayers, 'bg');
+            expect(red).toBeCloseTo(0.8, 6);
+            expect(blue).toBeCloseTo(0.2, 6);
           }
         },
         {
-          title: 'z7.9: crossing the fractional minzoom regenerates; color evaluated at 7.75',
+          title: 'z7.9: crossing the fractional minzoom regenerates; color of zoom 7.9',
           viewport: viewportAt(7.9),
           onAfterUpdate: ({subLayers}) => {
             expect(backgroundIds(subLayers)).toEqual(['bg', 'bg-late']);
-            const [red, , blue] = fillColorOf(subLayers, 'bg');
-            expect(red).toBeLessThan(255);
+            const [red, , blue] = getGeneratedColor(subLayers, 'bg');
+            expect(red).toBeLessThan(1);
             expect(blue).toBeGreaterThan(0);
           }
         },
@@ -72,7 +79,7 @@ describe('BasemapLayer zoom lifecycle', () => {
           title: 'z8.05: crossing an integer zoom re-evaluates at zoom 8',
           viewport: viewportAt(8.05),
           onAfterUpdate: ({subLayers}) => {
-            expect(fillColorOf(subLayers, 'bg')).toEqual([0, 0, 255, 255]);
+            expect(getGeneratedColor(subLayers, 'bg')).toEqual([0, 0, 1, 1]);
           }
         },
         {
