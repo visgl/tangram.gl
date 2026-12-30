@@ -458,6 +458,17 @@ describe('basemap path WGSL locations', () => {
     expect(getOverflows(cases, getVertexOutputs, MAX_INTER_STAGE_LOCATIONS, plugins)).toEqual([]);
   });
 
+  test('dashes of the application leave locations for a mask, a terrain and shadows', () => {
+    const {dash, 'gradient+dash': gradient, pattern} = LINE_STYLES;
+    // On a globe, a gradient with dashes of the style too can need 17.
+    const {none, clip, 'range-clip': range} = CLIPS;
+    const clips = {none, clip, 'range-clip': range};
+    const cases = getCases({dash, 'gradient+dash': gradient, pattern}, BLURS, ZOOM_PAINTS, clips);
+    for (const line of cases) line.extensions.push(MASK, new PathStyleExtension({dash: true}));
+    const plugins = [...TERRAIN, ...SHADOWS];
+    expect(getOverflows(cases, getVertexOutputs, MAX_INTER_STAGE_LOCATIONS, plugins)).toEqual([]);
+  });
+
   test('every line style combination with all of these stays within the uniform buffer limit', () => {
     for (const {name, extensions, props} of getCases()) {
       const {source, modules} = assembleShader(
