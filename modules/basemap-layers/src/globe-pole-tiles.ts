@@ -17,7 +17,7 @@ type Point = number[];
 type HalfSpace = {normal: ArrayLike<number>; distance: number};
 
 /** The options of a tile selection, as those of deck.gl's `getTileIndices`. */
-export type PoleTileOptions = {
+export type GlobeTileOptions = {
   tileSize?: number;
   zoomOffset?: number;
   minZoom?: number;
@@ -134,8 +134,8 @@ function getVisibleFaces(viewport: Viewport, pole: 1 | -1, radius: number): Poin
 
 /**
  * The tiles of the first and the last row that a globe view shows only between the edge of the Web Mercator
- * world and a pole. `selected` are the tiles that deck.gl selects for the view: no tile of the result covers
- * one of them, or is in one of them. The tiles outside of `extent` or `tileBounds` are left out.
+ * world and a pole. `selected` are the other tiles of the view: no tile of the result covers one of them, or is
+ * in one of them. The tiles outside of one of the `bounds` are left out.
  *
  * A tile gets narrower toward the pole. So its level is the first one at which no visible part of the
  * tile is wider than a tile on a map. As in deck.gl, a part that is far from the camera has a lower level.
@@ -143,28 +143,12 @@ function getVisibleFaces(viewport: Viewport, pole: 1 | -1, radius: number): Poin
 export function getPoleTileIndices(
   viewport: Viewport,
   selected: readonly TileIndex[],
-  {
-    tileSize = MERCATOR_WORLD_SIZE,
-    zoomOffset = 0,
-    minZoom = 0,
-    maxZoom = Infinity,
-    visibleMinZoom,
-    visibleMaxZoom,
-    extent
-  }: PoleTileOptions = {},
-  tileBounds?: SourceTileBounds | null
+  {tileSize = MERCATOR_WORLD_SIZE, zoomOffset = 0, minZoom = 0, maxZoom = Infinity}: GlobeTileOptions,
+  bounds: SourceTileBounds[]
 ): TileIndex[] {
-  const {zoom, scale, height, cameraPosition} = viewport;
+  const {scale, height, cameraPosition} = viewport;
   /** deck.gl's level for tiles on a map where the world has this width in pixels. */
   const getLevel = (worldWidth: number) => Math.round(Math.log2(worldWidth / tileSize) + zoomOffset);
-  if (
-    // deck.gl draws no tiles at this zoom.
-    (minZoom > 0 && !extent && getLevel(MERCATOR_WORLD_SIZE * 2 ** zoom) < minZoom) ||
-    zoom < (visibleMinZoom ?? -Infinity) ||
-    zoom > (visibleMaxZoom ?? Infinity)
-  ) {
-    return [];
-  }
   const radius = Math.hypot(...viewport.projectPosition([0, 0, 0]));
   /** The width of the world in pixels at a point: less if the point is more than one view height away. */
   const getWorldWidth = (point: Point) => {
@@ -172,7 +156,6 @@ export function getPoleTileIndices(
     const step = Math.max(Math.floor(Math.log2((distance * scale) / height)), 0);
     return (2 * Math.PI * Math.hypot(point[0], point[1]) * radius * scale) / 2 ** step;
   };
-  const bounds = [extent as SourceTileBounds | null | undefined, tileBounds].filter(value => !!value);
   const result: TileIndex[] = [];
   const visit = (x: number, z: number, isNorth: boolean, parentFaces: Point[][]): void => {
     const y = isNorth ? 0 : 2 ** z - 1;

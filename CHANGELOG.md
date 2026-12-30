@@ -221,6 +221,8 @@ All notable changes to the Tangram layers packages are documented here.
   read `["feature-state"]` in `heatmap-radius` and `heatmap-weight`.
 - Hide the lines on the far side of the globe of a `BasemapLayer`. Before, parts
   of coasts and of other lines with short segments showed through the globe.
+- Draw the tiles that deck.gl leaves out in some globe views of `BasemapLayer`.
+  Before, these views had a hole or were empty, most often at latitudes above 60°.
 - Hide the heatmap points behind the globe. Before, they were visible through it.
 - Draw the point symbols of a line at the first vertex of each of its parts, as
   MapLibre GL JS does. Before, `BasemapLayer` drew one symbol at a vertex in the
