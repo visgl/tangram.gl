@@ -93,6 +93,12 @@ const uniformTypes = {
 export const SYMBOL_LINE_SCALE = 'symbolPerspective_getLineScale()';
 
 /**
+ * The part of `SYMBOL_LINE_SCALE` that changes the distances along the line. It multiplies the places
+ * of the glyphs where the size filter does not change them.
+ */
+export const SYMBOL_DISTANCE_SCALE = 'symbolPerspective_getDistanceScale()';
+
+/**
  * Multiplies the width of a halo and the width over which its edges fade, two values that are
  * relative to the size that the symbol has in the data. As in MapLibre GL JS, a halo does not grow
  * with its symbol: it keeps its width in pixels of the screen, or of the map plane for a symbol
@@ -243,13 +249,18 @@ vec2 symbolPerspective_getHaloScale() {
     : vec2(scale / symbolPerspective_getScreenRatio(depth));
 }
 
+float symbolPerspective_getDistanceScale() {
+  float depth = symbolPerspective_depth;
+  return symbolPerspective.referenceDepth > 0.0 ? 2.0 * depth / (depth + 1.0) : 1.0;
+}
+
 float symbolPerspective_getLineScale() {
   float scale = 1.0 / max(symbolPerspective_zoomScale, 1e-6);
   if (symbolPerspective.referenceDepth <= 0.0) {
     return scale;
   }
-  float depth = symbolPerspective_depth;
-  return scale * 2.0 * depth / (depth + 1.0) / symbolPerspective_getFlatRatio(depth);
+  return scale * symbolPerspective_getDistanceScale() /
+    symbolPerspective_getFlatRatio(symbolPerspective_depth);
 }
 
 // The color of the data, or the color of the paint with the alpha of both.
@@ -383,13 +394,18 @@ fn symbolPerspective_getHaloScale() -> vec2<f32> {
   return vec2<f32>(scale / symbolPerspective_getScreenRatio(depth));
 }
 
+fn symbolPerspective_getDistanceScale() -> f32 {
+  let depth = symbolPerspective_depth;
+  return select(1.0, 2.0 * depth / (depth + 1.0), symbolPerspective.referenceDepth > 0.0);
+}
+
 fn symbolPerspective_getLineScale() -> f32 {
   let scale = 1.0 / max(symbolPerspective_zoomScale, 1e-6);
   if (symbolPerspective.referenceDepth <= 0.0) {
     return scale;
   }
-  let depth = symbolPerspective_depth;
-  return scale * 2.0 * depth / (depth + 1.0) / symbolPerspective_getFlatRatio(depth);
+  return scale * symbolPerspective_getDistanceScale() /
+    symbolPerspective_getFlatRatio(symbolPerspective_depth);
 }
 
 // The color of the data, or the color of the paint with the alpha of both.

@@ -125,12 +125,15 @@ describe('line-pattern', () => {
     };
     expect(getReach({'line-width': 6, 'line-offset': -2}, 12.75)).toBe(5);
     expect(getReach({'line-width': 6, 'line-gap-width': 8}, 12.75)).toBe(10);
-    // Half the width at zoom 12.75, 31, in pixels at zoom 12.
+    // Half the width at zoom 13, 41, in pixels at zoom 12.
     for (const width of [41, ['get', 'width']]) {
       const paint = {'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1, 13, width]};
-      expect(getReach(paint, 12)).toBeCloseTo(15.5 / 2 ** 0.75, 6);
-      expect(getReach(paint, 12.75)).toBeCloseTo(15.5 / 2 ** 0.75, 6);
+      expect(getReach(paint, 12)).toBeCloseTo(20.5 / 2, 6);
+      expect(getReach(paint, 12.75)).toBeCloseTo(20.5 / 2, 6);
     }
+    // A gap that starts after zoom 12 draws the width at both of its sides at once.
+    const opening = {'line-width': 64, 'line-gap-width': ['interpolate', ['linear'], ['zoom'], 12, 0, 13, 4]};
+    expect(getReach(opening, 12)).toBeCloseTo(64, 6);
     // The width at zoom 12 is the largest one.
     const thinner = ['interpolate', ['linear'], ['zoom'], 12, 8, 13, 4];
     expect(getReach({'line-width': thinner}, 12.5)).toBe(4);

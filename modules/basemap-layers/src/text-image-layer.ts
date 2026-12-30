@@ -93,18 +93,18 @@ const IMAGE_COLOR_GLSL: [RegExp, string][] = [
     /vec4 color = vColor;/,
     'vec4 color = sdf.enabled ? vColor : vec4(texture(iconsTexture, vTextureCoords).rgb, vColor.a);'
   ],
-  [/length\(dFdx\(atlasPixel\)\) \* vColorMode/, 'length(dFdx(atlasPixel))']
+  [/ \* vColorMode \/ labelEdge\.foreshortening/, ' / labelEdge.foreshortening']
 ];
 const IMAGE_COLOR_WGSL: [RegExp, string][] = [
   [
     /var color = inp\.vColor;/,
     'var color = select(vec4<f32>(texColor.rgb, inp.vColor.a), inp.vColor, sdf.enabled != 0);'
   ],
-  [/length\(dpdx\(atlasPixel\)\) \* inp\.vColorMode/, 'length(dpdx(atlasPixel))']
+  [/ \* inp\.vColorMode \* labelEdge/, ' * labelEdge']
 ];
 
 /** Draws images in the places of characters. */
-class TextImageLayer extends LabelCharactersLayer {
+export class TextImageLayer extends LabelCharactersLayer {
   static layerName = 'TextImageLayer';
 
   getShaders(): any {

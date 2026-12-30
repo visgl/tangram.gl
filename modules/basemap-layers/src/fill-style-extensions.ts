@@ -29,8 +29,10 @@ import {getGlobePatternUniforms, globePatternCoordinatesPlugin} from './globe-pa
 import {getPatternUnitScale} from './projected-viewport';
 import {SDF_ICON_EDGE} from './sdf-image';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
-import {VERTEX_STAGE} from './shader-stages';
+import {FRAGMENT_STAGE, VERTEX_STAGE} from './shader-stages';
+import {getZoomBucket, STYLE_ZOOM_STEP} from './style-accessor';
 import {getDrawBearing, getDrawView, requestFadeFrame} from './terrain-cover';
+import {getLayerPaintZoom, type ZoomPaintExtensionProps} from './zoom-paint-extension';
 
 /** Whether a layer's device runs the GLSL injections of these extensions. */
 function isGLSLDevice(layer: Layer): boolean {
@@ -171,6 +173,8 @@ export type FillTranslateAnchor = 'map' | 'viewport';
 export type FillTranslateExtensionProps = {
   /** `fill-translate`: the offset in pixels, x right and y down. */
   fillTranslate?: [number, number];
+  /** Gives the offset at the zoom of each frame, in place of `fillTranslate`. */
+  fillTranslateAtZoom?: ((zoom: number) => [number, number]) | null;
   /** `fill-translate-anchor`: `'map'` turns the offset with the map, `'viewport'` keeps it on screen. */
   fillTranslateAnchor?: FillTranslateAnchor;
 };
@@ -218,6 +222,19 @@ function getTranslatedTile(tile: TileBounds, distance: number): TileBounds {
     translatedTiles.set(tile, translated);
   }
   return translated!;
+}
+
+/** The largest distance in pixels that a sublayer moves by, up to the next zoom step. */
+function getTranslateDistance({
+  fillTranslate = [0, 0],
+  fillTranslateAtZoom,
+  zoomPaintGeneration
+}: FillTranslateExtensionProps & ZoomPaintExtensionProps): number {
+  const zoom = getZoomBucket(zoomPaintGeneration?.zoom ?? 0);
+  const translates = fillTranslateAtZoom
+    ? [zoom, zoom + STYLE_ZOOM_STEP].map(fillTranslateAtZoom)
+    : [fillTranslate];
+  return Math.max(...translates.map(([x, y]) => Math.hypot(x, y)));
 }
 
 /**
@@ -268,6 +285,7 @@ export class FillTranslateExtension extends LayerExtension {
   static extensionName = 'FillTranslateExtension';
   static defaultProps = {
     fillTranslate: {type: 'array', value: [0, 0], compare: true},
+    fillTranslateAtZoom: {type: 'function', value: null, compare: true, optional: true},
     fillTranslateAnchor: 'map'
   };
 
@@ -277,19 +295,20 @@ export class FillTranslateExtension extends LayerExtension {
 
   /** The sublayers also show in the covers of a terrain that their content moves into. */
   getSubLayerProps(this: CompositeLayer<FillTranslateExtensionProps>, extension: this) {
-    const {tile, fillTranslate = [0, 0]} = this.props as FillTranslateExtensionProps & {
-      tile?: Partial<TileBounds>;
-    };
+    const {tile, ...props} = this.props as FillTranslateExtensionProps &
+      ZoomPaintExtensionProps & {tile?: Partial<TileBounds>};
     return {
       ...LayerExtension.prototype.getSubLayerProps.call(this, extension),
       ...(tile?.boundingBox && {
-        tile: getTranslatedTile(tile as TileBounds, Math.hypot(...fillTranslate))
+        tile: getTranslatedTile(tile as TileBounds, getTranslateDistance(props))
       })
     };
   }
 
-  draw(this: Layer<FillTranslateExtensionProps>, options: any) {
-    const {fillTranslate = [0, 0], fillTranslateAnchor = 'map'} = this.props;
+  draw(this: Layer<FillTranslateExtensionProps & ZoomPaintExtensionProps>, options: any) {
+    const {fillTranslateAtZoom, fillTranslateAnchor = 'map'} = this.props;
+    const fillTranslate =
+      fillTranslateAtZoom?.(getLayerPaintZoom(this, options)[0]) ?? this.props.fillTranslate ?? [0, 0];
     // Only this anchor needs the bearing: a cover of a terrain draws again when the bearing changes.
     const bearing = fillTranslateAnchor === 'viewport' ? getDrawBearing(this, options) : 0;
     const offset = getFillTranslateOffset(fillTranslate, fillTranslateAnchor, bearing);
@@ -553,6 +572,28 @@ function getImagePatternPlugin(plugin: ShaderPlugin): ShaderPlugin {
     imagePatternPlugins.set(plugin, result);
   }
   return result;
+}
+
+/**
+ * Tells luma.gl which stage reads these blocks of deck.gl in a layer with a pattern, on WebGPU (see
+ * `shader-stages.ts`). With a terrain and the shadows of a light, such a layer has up to 14 blocks.
+ */
+function createPatternStagesPlugin(layer: Layer): ShaderPlugin {
+  const {clipByInstance} = layer.props as {clipByInstance?: boolean};
+  return {
+    name: 'patternStages',
+    module: {
+      name: 'patternStages',
+      bindingLayout: [
+        // The vertex shader computes the light of a polygon.
+        {name: 'solidPolygon', group: 0, visibility: VERTEX_STAGE},
+        {name: 'gouraudMaterial', group: 3, visibility: VERTEX_STAGE},
+        {name: 'shadow', group: 2, visibility: FRAGMENT_STAGE},
+        // With `clipByInstance`, the vertex shader cuts, not the fragment shader.
+        ...(clipByInstance ? [] : [{name: 'clip', group: 2, visibility: FRAGMENT_STAGE}])
+      ]
+    }
+  };
 }
 
 /** The coordinates of the images. */
@@ -990,7 +1031,8 @@ export class FillPatternExtension extends FillStyleExtension {
         ]
       : [
           ...patternPlugins,
-          ...(crossfade ? [fillFadeWGSL] : [])
+          ...(crossfade ? [fillFadeWGSL] : []),
+          createPatternStagesPlugin(this)
         ];
     if (extension.perPixel) {
       return {...shaders, plugins: [...plugins.map(omitCoordinates), globePatternCoordinatesPlugin]};

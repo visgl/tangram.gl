@@ -304,10 +304,15 @@ export function defineTerrainCoverTests(options: BackendPaintTestOptions): void 
       await render([createDrapedLayers()], {...view, inspect: deck => expectRest(deck, 'all layers')});
     });
 
-    test.each(['fill', 'line'] as const)(
-      'a translate anchored to the viewport has its direction on the screen, across the covers: %s',
-      async type => {
-        const zoom = 9.5;
+    test.each([
+      ['fill', 9.5, [-24, 16]],
+      ['line', 9.5, [-24, 16]],
+      // Between two steps of the style zoom, the covers have the translate of the zoom of the view.
+      ['fill', 9.6, ['interpolate', ['linear'], ['zoom'], 9.5, ['literal', [0, 0]], 9.75, ['literal', [-60, 40]]]],
+      ['line', 9.6, ['interpolate', ['linear'], ['zoom'], 9.5, ['literal', [0, 0]], 9.75, ['literal', [-60, 40]]]]
+    ] as const)(
+      'a translate anchored to the viewport has its direction on the screen, across the covers: %s, zoom %d',
+      async (type, zoom, translate) => {
         const [start, middle, end] = [2, 10, 18].map(pixels => (pixels * 360) / (512 * 2 ** zoom));
         // Four covers meet at the center of the view. The translate moves the shape to two of them.
         const coordinates =
@@ -315,7 +320,7 @@ export function defineTerrainCoverTests(options: BackendPaintTestOptions): void 
             ? [[start, start], [end, start], [end, end], [start, end], [start, start]]
             : [[middle, start], [middle, end]];
         const paint = {
-          [`${type}-translate`]: [-24, 16],
+          [`${type}-translate`]: translate,
           [`${type}-translate-anchor`]: 'viewport',
           ...(type === 'line' && {'line-width': 16})
         };

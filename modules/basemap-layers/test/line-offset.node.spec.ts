@@ -9,7 +9,7 @@
 /* eslint-disable import/no-extraneous-dependencies */
 import {PathStyleExtension} from '@deck.gl/extensions';
 import {describe, expect, test} from 'vitest';
-import {getBasemapLayers, getLineOffset, getStrokeWidth} from '../src/globe-layers';
+import {getBasemapLayers} from '../src/globe-layers';
 import {getLineDash, LineDashExtension} from '../src/line-dash-extension';
 import {LineOffsetExtension} from '../src/line-offset-extension';
 
@@ -64,19 +64,18 @@ function renderLines(
     .flat();
 }
 
-/** The width of each feature's stroke. */
-function getWidths(layer: any): number[] {
+/** The value of an accessor for each feature. */
+function getValues(layer: any, name: string): any[] {
+  const accessor = layer.props[name];
   return layer.props.data.map((feature: any, index: number) =>
-    typeof layer.props.getLineWidth === 'function'
-      ? layer.props.getLineWidth(feature, {index})
-      : layer.props.getLineWidth
+    typeof accessor === 'function' ? accessor(feature, {index}) : accessor
   );
 }
 
-/** The offset and the gap of each feature, in widths of its stroke, and its blur. */
-function getOffsets(layer: any): [number, number, number][] {
-  return layer.props.data.map((feature: any) => layer.props.getOffset(feature));
-}
+/** The width of each feature's line. */
+const getWidths = (layer: any): number[] => getValues(layer, 'getLineWidth');
+/** The offset, the gap and the blur of each feature, in pixels. */
+const getOffsets = (layer: any): [number, number, number][] => getValues(layer, 'getOffset');
 
 function getExtensions(layer: any): any[] {
   return (layer.props.extensions || []).filter(
@@ -85,42 +84,34 @@ function getExtensions(layer: any): any[] {
 }
 
 describe('line-offset and line-gap-width', () => {
-  test.each([0, 4])('keeps the WebGL offset trigger stable across zoom steps with gap %i', gap => {
-    const features = [line()];
+  test.each([0, 4])('gives the offset of all features as a constant, with gap %i', gap => {
     const paint = {'line-offset': 1, 'line-gap-width': gap, 'line-width': 2, 'line-blur': 1};
-    const triggers = (zoom: number, changes = {}) =>
-      renderLines({...paint, ...changes}, features, zoom, {'line-cap': 'round'}).map(layer => {
-        const [extension] = getExtensions(layer);
-        layer.context = {device: {type: 'webgl'}};
-        layer.state = {binary: false};
-        return extension.getSubLayerProps.call(layer, extension).updateTriggers.getOffset;
-      });
-
-    const before = triggers(12);
-    const after = triggers(12.25);
-    expect(before).toHaveLength(1);
-    // deck.gl compares only the first level of each trigger.
-    before.forEach((trigger, index) => {
-      expect(after[index]).toHaveLength(trigger.length);
-      trigger.forEach((value: unknown, i: number) => expect(after[index][i]).toBe(value));
-    });
-    for (const key of Object.keys(paint)) {
-      expect(triggers(12.25, {[key]: 6})).not.toEqual(before);
+    for (const zoom of [12, 12.25]) {
+      const {getOffset, updateTriggers} = renderLine(paint, [line()], zoom).props;
+      expect(getOffset).toEqual([1, gap, 1]);
+      expect(updateTriggers.getOffset).toBeUndefined();
     }
   });
 
-  test('leaves data and extensions unchanged without offset paint', () => {
+  test.each([
+    {},
+    {'line-offset': 0},
+    {'line-gap-width': 0},
+    {'line-offset': ['literal', 0], 'line-gap-width': 0, 'line-blur': 0}
+  ])('draws a line with the paint %j as one without an offset', paint => {
     const features = [line()];
-    const layer = renderLine({}, features);
+    const layer = renderLine(paint, features);
     expect(layer.props.data).toBe(features);
     expect(getExtensions(layer)).toEqual([]);
+    expect(layer.props.extensions).toEqual(renderLine({}).props.extensions);
+    expect(layer.props.getBlur).toBe(0);
   });
 
-  test.each([6, -6])('converts offset %s to line widths', offset => {
+  test.each([6, -6])('gives the offset %s in pixels', offset => {
     const features = [line()];
     const paint = {'line-offset': offset, 'line-width': 3};
     const layer = renderLine(paint, features);
-    expect(getOffsets(layer)).toEqual([[offset / 3, 0, 0]]);
+    expect(getOffsets(layer)).toEqual([[offset, 0, 0]]);
     expect(layer.props.data).toBe(features);
     expect(getExtensions(layer)).toHaveLength(1);
     expect(getExtensions(layer)[0]).toBeInstanceOf(LineOffsetExtension);
@@ -136,17 +127,18 @@ describe('line-offset and line-gap-width', () => {
     );
     expect(layers).toHaveLength(1);
     const [layer] = layers;
-    expect(getWidths(layer)).toEqual([8, 8]);
-    expect(getOffsets(layer)).toEqual([[offset / 8, 0.5, 0], [offset / 8, 0.5, 0]]);
+    // The shader makes the stroke.
+    expect(getWidths(layer)).toEqual([2, 2]);
+    expect(getOffsets(layer)).toEqual([[offset, 4, 0], [offset, 4, 0]]);
     // It draws the features of the tile, so picking reports them and their indices.
     expect(layer.props.data).toBe(features);
   });
 
-  test('widens only features with a positive data-driven gap', () => {
-    const features = [line({gap: 0}), line({gap: 4})];
+  test('gives each feature its data-driven gap, which is not negative', () => {
+    const features = [line({gap: 0}), line({gap: 4}), line({gap: -4}), line()];
     const [layer] = renderLines({'line-gap-width': ['get', 'gap'], 'line-width': 2}, features);
-    expect(getWidths(layer)).toEqual([2, 8]);
-    expect(getOffsets(layer)).toEqual([[0, 0, 0], [0, 0.5, 0]]);
+    expect(getWidths(layer)).toEqual([2, 2, 2, 2]);
+    expect(getOffsets(layer)).toEqual([[0, 0, 0], [0, 4, 0], [0, 0, 0], [0, 0, 0]]);
     expect(layer.props.data).toBe(features);
   });
 
@@ -164,24 +156,17 @@ describe('line-offset and line-gap-width', () => {
     }
   });
 
-  test.each([
-    ['a data-driven gap', {
-      'line-gap-width': ['interpolate', ['linear'], ['zoom'], 10, 0, 14, ['get', 'gap']],
-      'line-width': 2
-    }, [2, 8], [[0, 0, 0], [0, 0.5, 0]]],
-    ['a zoom-dependent width', {
-      'line-gap-width': ['get', 'gap'],
-      'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2, 14, 6]
-    }, [8, 16], [[0, 0.5, 0], [0, 0.25, 0]]]
-  ])('re-evaluates the stroke when %s changes with zoom', (_, paint, widths, offsets) => {
+  test('evaluates the gap and the width again when they change with zoom', () => {
     const features = [line({gap: 4})];
-    const [low] = renderLines(paint, features, 10);
-    const [high] = renderLines(paint, features, 14);
-    expect([low, high].flatMap(getWidths)).toEqual(widths);
-    expect([low, high].flatMap(getOffsets)).toEqual(offsets);
-    for (const accessor of ['getLineWidth', 'getOffset']) {
-      expect(low.props.updateTriggers[accessor]).not.toEqual(high.props.updateTriggers[accessor]);
-    }
+    const paint = {
+      'line-gap-width': ['interpolate', ['linear'], ['zoom'], 10, 0, 14, ['get', 'gap']],
+      'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2, 14, 6]
+    };
+    const layers = [10, 14].map(zoom => renderLine(paint, features, zoom));
+    expect(layers.flatMap(getWidths)).toEqual([2, 6]);
+    expect(layers.flatMap(getOffsets)).toEqual([[0, 0, 0], [0, 4, 0]]);
+    const [low, high] = layers.map(layer => layer.props.updateTriggers.getOffset);
+    expect(low).not.toEqual(high);
   });
 
   test.each([undefined, 0])('draws one line with gap %s and a data-driven offset', gap => {
@@ -192,16 +177,13 @@ describe('line-offset and line-gap-width', () => {
     expect(getOffsets(layers[0])).toEqual([[6, 0, 0]]);
   });
 
-  test('updates constant offsets and triggers with zoom', () => {
+  test('updates the offset of all features with zoom', () => {
     const paint = {
       'line-offset': ['interpolate', ['linear'], ['zoom'], 10, 0, 14, 8],
       'line-width': 2
     };
-    const low = renderLine(paint, [line()], 10);
-    const high = renderLine(paint, [line()], 14);
-    expect(getOffsets(low)).toEqual([[0, 0, 0]]);
-    expect(getOffsets(high)).toEqual([[4, 0, 0]]);
-    expect(low.props.updateTriggers.getOffset).not.toEqual(high.props.updateTriggers.getOffset);
+    const layers = [10, 14].map(zoom => renderLine(paint, [line()], zoom));
+    expect(layers.map(layer => layer.props.getOffset)).toEqual([[0, 0, 0], [8, 0, 0]]);
   });
 
   test('updates data-driven offsets with zoom', () => {
@@ -248,8 +230,9 @@ describe('line-offset and line-gap-width', () => {
   test('draws nothing for a feature of no width in a gap', () => {
     const features = [line({width: 0}), line({width: 2})];
     const [layer] = renderLines({'line-gap-width': 4, 'line-width': ['get', 'width']}, features);
-    expect(getWidths(layer)).toEqual([0, 8]);
-    expect(getOffsets(layer)).toEqual([[0, 0, 0], [0, 0.5, 0]]);
+    // The shader gives a line of no width no stroke.
+    expect(getWidths(layer)).toEqual([0, 2]);
+    expect(getOffsets(layer)).toEqual([[0, 4, 0], [0, 4, 0]]);
   });
 
   test.each([false, true])('draws the caps of a gap with its stroke (webgpuDevice %s)', webgpuDevice => {
@@ -291,30 +274,3 @@ describe('line-offset and line-gap-width', () => {
     expect(getOffsets(layers[0])).toEqual([[2, 0, 0]]);
   });
 });
-
-describe('getStrokeWidth', () => {
-  test.each([
-    [3, 0, 3],
-    [2, 4, 8],
-    [2, -4, 2],
-    [0, 4, 0],
-    [-2, 4, -2]
-  ])('gives a line of %s with a gap of %s a stroke of %s', (width, gap, expected) => {
-    expect(getStrokeWidth(width, gap)).toBe(expected);
-  });
-});
-
-describe('getLineOffset', () => {
-  test.each([
-    [6, 0, 3, 0, [2, 0, 0]],
-    [-6, 0, 3, 1, [-2, 0, 1]],
-    [0, 4, 2, 0, [0, 0.5, 0]],
-    [2, 4, 2, 5, [0.25, 0.5, 5]],
-    [2, -4, 2, 0, [1, 0, 0]],
-    [6, 4, 0, 2, [0, 0, 2]],
-    [6, 4, -2, 0, [0, 0, 0]]
-  ])('converts (%s, %s, %s, %s) to %s', (offset, gap, width, blur, expected) => {
-    expect(getLineOffset(offset, gap, width, blur)).toEqual(expected);
-  });
-});
-

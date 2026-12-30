@@ -7,6 +7,8 @@
 // Copyright (c) vis.gl contributors
 
 import {
+  DirectionalLight,
+  LightingEffect,
   MapView,
   FirstPersonView,
   WebMercatorViewport,
@@ -22,6 +24,7 @@ import {
 import {SolidPolygonLayer} from '@deck.gl/layers';
 import {describe, expect, test} from 'vitest';
 import {FillOutlineLayer} from '../src/fill-outline-layer';
+import {BasemapLayer} from '../src/basemap-layer';
 import {getPatternAtlas} from '../src/fill-pattern';
 import {getBasemapLayers} from '../src/index';
 import type {SpriteAtlas} from '../src/sprite';
@@ -906,6 +909,53 @@ export function defineFillStyleTests(options: BackendPaintTestOptions): void {
       expect(countDifferentPixels(image, wall)).toBe(0);
     });
 
+    // With more uniform blocks than a shader stage of WebGPU permits, the complete frame stays empty.
+    test('draws the image with a terrain and the shadows of a light', async () => {
+      const terrain = new SolidPolygonLayer({
+        id: 'terrain',
+        operation: 'terrain',
+        data: [box(-2, -2, 2, 2).geometry.coordinates],
+        getPolygon: (d: any) => d,
+        // Without shadows of the terrain and an outline, a software GPU has fewer shaders to compile.
+        shadowEnabled: false
+      });
+      const paint = {'fill-pattern': 'quadrants', 'fill-antialias': false, 'fill-translate': [8, 0]};
+      const fill = fillTile(paint, WORLD, {
+        zoom: 5,
+        spriteAtlases: [await createQuadrantSprite(8)],
+        // The layer of the tiles cuts each tile with a `ClipExtension`.
+        props: {
+          extensions: [new TerrainExtension(), new ClipExtension()],
+          terrainDrawMode: 'offset',
+          clipBounds: [-2, -2, 2, 2]
+        }
+      });
+      const shadows = new LightingEffect({
+        light: new DirectionalLight({direction: [0, 0, -1], castShadows: true})
+      });
+      // On WebGPU, the first frame of two passes of deck.gl does not bind all textures, and the device
+      // reports an error. The pass of the shadows has no texture of the terrain: only their plugin is
+      // necessary here. The pass of the heights has no shadow maps, before the terrain draws one time.
+      shadows.preRender = () => {};
+      const view = {
+        view: new MapView({id: 'shadows'}),
+        viewState: {longitude: 0, latitude: 0, zoom: 5},
+        effects: [shadows]
+      };
+      // The first layer with a `TerrainExtension` adds the plugin of the terrain, and all shaders change.
+      const draped = new SolidPolygonLayer({
+        id: 'draped',
+        data: [],
+        extensions: [new TerrainExtension()],
+        terrainDrawMode: 'drape'
+      } as any);
+      await draw([terrain, draped], view);
+      const image = await draw([terrain.clone({}), fill], {...view, update: true});
+      expectPatternColor(pixel(image, CENTER + 4, CENTER + 4), BLUE);
+      expectPatternColor(pixel(image, CENTER + 12, CENTER + 4), RED);
+      expectPatternColor(pixel(image, CENTER + 4, CENTER + 12), BLACK);
+    });
+
     // In a view that is almost level, each row of pixels shows much more of the ground than the next one.
     test.each([
       // Two pixels below the horizon, the mask starts at the center of the view.
@@ -1124,6 +1174,56 @@ export function defineFillStyleTests(options: BackendPaintTestOptions): void {
         view
       );
       expect(Math.abs(topEdge(translated) - (plainTop + 10))).toBeLessThanOrEqual(1);
+    });
+
+    test.each([
+      ['map', 'the style'],
+      ['globe', 'the style'],
+      ['map', 'the data'],
+      ['globe', 'the data']
+    ] as const)('follows the zoom on a %s, with the colors of %s', async (mode, source) => {
+      const zoom = 4;
+      const byZoom = (from: unknown, to: unknown) =>
+        ['interpolate', ['linear'], ['zoom'], zoom, from, zoom + 1, to];
+      const colors = {green: 'rgb(0, 255, 0)', red: 'rgb(255, 0, 0)'};
+      const getColor = (name: keyof typeof colors) =>
+        source === 'the data' ? ['to-color', ['get', name]] : colors[name];
+      const view = mode === 'globe' ? new GlobeView({resolution: 36}) : new MapView();
+      /** Draws a square between two steps of the style zoom. */
+      const renderFill = (paint: Record<string, unknown>) =>
+        render(
+          new BasemapLayer({
+            id: 'basemap',
+            mode,
+            style: {
+              version: 8,
+              sources: {
+                area: {type: 'geojson', data: {...box(-1.5, -1.5, 1.5, 1.5), properties: colors}}
+              },
+              layers: [
+                {id: 'background', type: 'background', paint: {'background-color': '#ffffff'}},
+                {id: 'fill', type: 'fill', source: 'area', paint}
+              ]
+            } as any
+          }),
+          {zoom: zoom + 0.2},
+          view
+        );
+      const expected = await renderFill({
+        'fill-color': 'rgb(0, 204, 0)',
+        'fill-opacity': 0.4,
+        'fill-outline-color': 'rgb(204, 0, 0)',
+        'fill-translate': [10, -5]
+      });
+      const image = await renderFill({
+        'fill-color': byZoom(getColor('green'), 'rgb(0, 0, 0)'),
+        'fill-opacity': byZoom(0.25, 1),
+        'fill-outline-color': byZoom(getColor('red'), 'rgb(0, 0, 0)'),
+        'fill-translate': byZoom(['literal', [0, 0]], ['literal', [50, -25]])
+      });
+      const count = (test: (value: number, index: number) => boolean) => image.data.filter(test).length;
+      expect(count(value => value !== 255)).toBeGreaterThan(1000);
+      expect(count((value, index) => Math.abs(value - expected.data[index]) > 3)).toBe(0);
     });
 
     test('moves the pattern with the fill on a map', async () => {

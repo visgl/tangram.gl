@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {MERCATOR_WORLD_SIZE, mercatorWorldToLngLat} from './projected-viewport';
+import {getLastVertex, setLastVertex} from './ring-vertices';
 import {setLocalTileFeatures} from './tile-geometry';
 
 type TileIndex = {x: number; y: number; z: number};
@@ -545,6 +546,7 @@ export function getTileFeaturesInLngLat(
       const result = divided.map(toLngLat);
       if (divided.length > line.length && type.endsWith('Polygon')) {
         setUndividedRing(result, {ring: line, maxStep});
+        setLastVertex(result, toLngLat(getLastVertex(line)));
       }
       return result;
     };

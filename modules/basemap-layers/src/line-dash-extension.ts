@@ -447,8 +447,8 @@ export class LineDashExtension extends LayerExtension {
         instanceLineDashes: {
           size: 4,
           accessor: ['getPath', 'getLineDash'],
-          update: createSegmentAttributeUpdate(({start, end}, row) => [
-            start,
+          update: createSegmentAttributeUpdate(({start, end, phase}, row) => [
+            phase + start,
             end - start,
             ...getAccessorValue(row.props.getLineDash, row)
           ]),

@@ -21,6 +21,8 @@ import {buildBrowserFontAtlas, MAX_CANVAS_WIDTH} from '@luma.gl/engine/text/font
 import type {Texture} from '@luma.gl/core';
 import {isFontCharacter} from './font-characters';
 import {LabelBackgroundLayer, withGlobeHorizonWGSL} from './globe-horizon-extension';
+import {hasGlobeLineGlyphs} from './globe-line-glyph-extension';
+import {isGlobeViewport} from './is-globe-viewport';
 import {getLabelFontRenderer} from './label-font-renderer';
 import {destroyHaloTable, hasHaloTable} from './label-halo-extension';
 import {FRAGMENT_STAGE} from './shader-stages';
@@ -75,6 +77,12 @@ type _LabelTextLayerProps<DataT> = {
    */
   getLineGlyphKey?: ((viewport: any) => string) | null;
   /**
+   * With `getLineGlyphs`, the background box of a label, which picks it: `x, y, width, height` in ems
+   * from the label's position, y down, before `getAngle` and `getPixelOffset`. Null for a label that
+   * is drawn straight. Without it, only the glyphs pick their labels.
+   */
+  getGlyphBox?: ((object: DataT) => [number, number, number, number] | null) | null;
+  /**
    * Mip levels of the font atlas texture (see `LABEL_ATLAS_MIP_LEVELS`). 1 samples the atlas
    * without mipmaps, as MapLibre GL JS samples its 24 px glyphs.
    */
@@ -92,7 +100,8 @@ type _LabelTextLayerProps<DataT> = {
  * character's advance centre is drawn `dx, dy` pixels from the label's position (y down), turned by
  * `angle` degrees counter-clockwise, and `getPixelOffset` is not added; with mode -1 the label is not
  * drawn; with mode 0 it is drawn straight. With a `SymbolPerspectiveExtension`, `dx, dy` change with
- * the depth of the label (see `SYMBOL_LINE_SCALE`).
+ * the depth of the label (see `SYMBOL_LINE_SCALE`). Mode 2 is mode 1 for a label at a point: there,
+ * `dx, dy` change with that depth as the size of the characters.
  */
 export type LineGlyphPlacement = Float32Array;
 
@@ -221,6 +230,7 @@ const defaultProps: DefaultProps<LabelTextLayerProps> = {
   getTextSections: {type: 'accessor', value: null} as any,
   getLineGlyphs: {type: 'function', value: null, optional: true} as any,
   getLineGlyphKey: {type: 'function', value: null, optional: true} as any,
+  getGlyphBox: {type: 'function', value: null, optional: true} as any,
   atlasMipLevels: {type: 'number', value: 2},
   edgeGammaCapped: {type: 'boolean', value: true},
   // Keeps the part of italic glyphs left of their origin (see `getLabelFontRenderer`).
@@ -318,6 +328,18 @@ layout(std140) uniform labelEdgeUniforms {
   float blurCapped;
 } labelEdge;
 `;
+/**
+ * For glyphs on the sphere of a globe, which the view shortens in any direction: the atlas pixels per
+ * device pixel in the direction that it does not shorten. `dx` and `dy` are the changes of the atlas
+ * coordinates along the screen, and the result is the smaller singular value of their matrix.
+ */
+const LABEL_EDGE_RATE_GLSL = /* glsl */ `\
+float labelEdge_getRate(vec2 dx, vec2 dy) {
+  float sum = dot(dx, dx) + dot(dy, dy);
+  float area = dx.x * dy.y - dx.y * dy.x;
+  return abs(area) * sqrt(2.0 / (sum + sqrt(max(sum * sum - 4.0 * area * area, 0.0))));
+}
+`;
 const labelEdgeUniforms = {
   name: 'labelEdge',
   // The vertex shader of the glyphs does not read these two blocks of deck.gl.
@@ -334,9 +356,16 @@ struct LabelEdgeUniforms {
   blurCapped: f32,
 };
 @group(0) @binding(auto) var<uniform> labelEdge: LabelEdgeUniforms;
+
+// The WGSL of LABEL_EDGE_RATE_GLSL.
+fn labelEdge_getRate(dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+  let sum = dot(dx, dx) + dot(dy, dy);
+  let area = dx.x * dy.y - dx.y * dy.x;
+  return abs(area) * sqrt(2.0 / (sum + sqrt(max(sum * sum - 4.0 * area * area, 0.0))));
+}
 `,
   vs: LABEL_EDGE_UNIFORMS_GLSL,
-  fs: LABEL_EDGE_UNIFORMS_GLSL,
+  fs: LABEL_EDGE_UNIFORMS_GLSL + LABEL_EDGE_RATE_GLSL,
   uniformTypes: {distancePerAtlasPixel: 'f32', foreshortening: 'f32', capped: 'f32', blur: 'f32', blurCapped: 'f32'}
 } as const;
 
@@ -346,14 +375,16 @@ const MIN_FORESHORTENING = Math.cos((89 * Math.PI) / 180);
 /**
  * How much the view shortens screen y for the labels of a layer, against screen x: the cosine of a
  * `MapView`'s pitch for labels that lie on the map, which it tilts about screen x, as MapLibre's
- * `u_gamma_scale`. Billboards face the screen, and other views tilt otherwise (a `FirstPersonView`
- * measures its pitch from the horizon): their labels are taken as unforeshortened, 1.
+ * `u_gamma_scale`. As in MapLibre, it is the same for all labels that lie on a globe. Billboards face
+ * the screen, and other views tilt otherwise (a `FirstPersonView` measures its pitch from the
+ * horizon): their labels are taken as unforeshortened, 1.
  */
 export function getLabelForeshortening(viewport: unknown, billboard: boolean): number {
-  if (billboard || !(viewport instanceof WebMercatorViewport)) {
+  if (billboard || !(viewport instanceof WebMercatorViewport || isGlobeViewport(viewport))) {
     return 1;
   }
-  return Math.max(Math.cos((viewport.pitch * Math.PI) / 180), MIN_FORESHORTENING);
+  const {pitch = 0} = viewport as {pitch?: number};
+  return Math.max(Math.cos((pitch * Math.PI) / 180), MIN_FORESHORTENING);
 }
 
 /**
@@ -491,7 +522,14 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
     const haloPaint = getHaloPaintCode(this);
     // Whether the vertex shader gives the color of the halo.
     const hasHaloColor = hasTable || hasPerspective;
+    const isOnGlobe = hasGlobeLineGlyphs(this);
     const lineScale = hasPerspective ? ` * ${SYMBOL_LINE_SCALE}` : '';
+    const getEdges = (edges: string, haloColor: string, dx: string, dy: string) => {
+      const coloredEdges = hasHaloColor ? edges.replace(HALO_COLOR, haloColor) : edges;
+      return isOnGlobe
+        ? coloredEdges.replace(`length(${dx})`, `labelEdge_getRate(${dx}, ${dy})`)
+        : coloredEdges;
+    };
     if (this.context.device.type === 'webgpu') {
       const {source} = iconShaders;
       const clip = '@location(11) instanceClipRect: vec4<f32>,';
@@ -509,13 +547,13 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
         ...iconShaders,
         modules: [...iconShaders.modules, labelEdgeUniforms],
         // Location 12 is reserved for collision priorities.
-        source: withGlobeHorizonWGSL(withSymbolPaint(this, source, this.getColorModeCode())).replace(clip, `${clip}
+        source: withGlobeHorizonWGSL(withSymbolPaint(this, source, this.getColorModeCode()), this).replace(clip, `${clip}
   @location(13) instanceLineGlyphs: vec4<f32>,
   @location(14) instanceGlyphCenters: vec3<f32>,`)
           .replace(turn, `if (inp.instanceLineGlyphs.w > 0.5) {
     pixelOffset.x -= inp.instanceGlyphCenters.x;
     pixelOffset = rotate_by_angle(pixelOffset, inp.instanceLineGlyphs.z) * instanceScale +
-      inp.instanceLineGlyphs.xy${lineScale};
+      inp.instanceLineGlyphs.xy * select(1.0${lineScale}, 1.0, inp.instanceLineGlyphs.w > 1.5);
   } else {
     ${turn}
   }`)
@@ -545,9 +583,12 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
   }`)
           .replace(
             SDF_EDGES_WGSL,
-            hasHaloColor
-              ? LABEL_SDF_EDGES_WGSL.replace(HALO_COLOR, 'inp.labelHaloColor')
-              : LABEL_SDF_EDGES_WGSL
+            getEdges(
+              LABEL_SDF_EDGES_WGSL,
+              'inp.labelHaloColor',
+              'dpdx(atlasPixel)',
+              'dpdy(atlasPixel)'
+            )
           )
       };
     }
@@ -561,7 +602,7 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
         .replace(CHARACTER_INPUT, `${CHARACTER_INPUT}\nin float vColorMode;`)
         .replace(
           SDF_EDGES,
-          hasHaloColor ? LABEL_SDF_EDGES.replace(HALO_COLOR, 'labelHaloColor') : LABEL_SDF_EDGES
+          getEdges(LABEL_SDF_EDGES, 'labelHaloColor', 'dFdx(atlasPixel)', 'dFdy(atlasPixel)')
         )
         .replace(
           FRAGMENT_OUTPUT,
@@ -594,7 +635,8 @@ flat out vec2 labelHalo;${hasHaloColor ? '\nflat out vec4 labelHaloColor;' : ''}
           `if (instanceLineGlyphs.w > 0.5) {
   // A glyph along a line: turned about its advance centre, placed on the line.
   pixelOffset.x -= instanceGlyphCenters.x;
-  pixelOffset = rotate_by_angle(pixelOffset, instanceLineGlyphs.z) * instanceScale + instanceLineGlyphs.xy${lineScale};
+  pixelOffset = rotate_by_angle(pixelOffset, instanceLineGlyphs.z) * instanceScale +
+    instanceLineGlyphs.xy * (instanceLineGlyphs.w > 1.5 ? 1.0 : 1.0${lineScale});
 } else {
 ${TURN_CHARACTER}
 }`
@@ -1113,6 +1155,21 @@ export class LabelTextLayer<DataT = any, ExtraPropsT extends {} = {}> extends Te
     layouts?: WeakMap<object, CachedLayout>;
   };
 
+  constructor(
+    ...props: ConstructorParameters<
+      typeof TextLayer<DataT, Required<_LabelTextLayerProps<DataT>> & ExtraPropsT>
+    >
+  ) {
+    super(...props);
+    // `TextLayer` makes the background box with this accessor, in pixels of the font atlas.
+    const {getBoundingRect} = this as any;
+    (this as any).getBoundingRect = (object: DataT, objectInfo: AccessorContext<DataT>) =>
+      (this.props as any)
+        .getGlyphBox?.(object)
+        ?.map((value: number) => value * this.state.fontAtlasManager.props.fontSize) ??
+      getBoundingRect(object, objectInfo);
+  }
+
   initializeState(): void {
     super.initializeState();
     // deck.gl caches font atlases by their font and settings, not by the renderer that draws their
@@ -1211,7 +1268,8 @@ export class LabelTextLayer<DataT = any, ExtraPropsT extends {} = {}> extends Te
     }
     // The placement slot is a row's, and the sublayers draw this layer's rows: it is handed down
     // as is. deck.gl would otherwise call it with the feature a row was made from.
-    const {getPlacementSlot, getLineGlyphs, getLineGlyphKey, updateTriggers} = this.props as any;
+    const {getPlacementSlot, getLineGlyphs, getLineGlyphKey, getGlyphBox, updateTriggers} = this
+      .props as any;
     if (typeof getPlacementSlot === 'function') {
       props.getPlacementSlot = getPlacementSlot;
     }
@@ -1227,7 +1285,11 @@ export class LabelTextLayer<DataT = any, ExtraPropsT extends {} = {}> extends Te
     }
     // The background box stays straight, about the anchor, where glyphs along a line may not be:
     // it would pick empty space beside a bend. The glyphs pick their labels.
-    if (sublayerProps.id === 'background' && typeof getLineGlyphs === 'function') {
+    if (
+      sublayerProps.id === 'background' &&
+      typeof getLineGlyphs === 'function' &&
+      typeof getGlyphBox !== 'function'
+    ) {
       props.pickable = false;
     }
     return props;

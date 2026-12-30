@@ -227,6 +227,7 @@ describe('format expressions in text-field', () => {
     const context = {
       measureText: (text: string, scales?: number[]) =>
         Array.from(text).reduce((sum, _, i) => sum + 0.5 * (scales?.[i] ?? 1), 0),
+      isWrittenDown: false,
       placed: new Map()
     };
     expect(

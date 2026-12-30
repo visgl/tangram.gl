@@ -264,6 +264,12 @@ export function defineFormatImageTests(
     throw new Error(`Timed out rendering: ${last}`);
   }
 
+  // The glyphs and the images along a line have shaders of their own on a globe.
+  test(`${deviceType}: an image in a label along a line on a globe`, async () => {
+    createDeck('globe', getStyle(beside('tall'), ALONG_LINE));
+    expectImageBetween(getInk(await waitForFrame()), 12, 36);
+  });
+
   describe.each(modes)(`${deviceType}: images in the text of labels on a %s`, mode => {
     test('have a place of their own between the sections, at a point and along a line', async () => {
       createDeck(mode, getStyle(beside('bar')));

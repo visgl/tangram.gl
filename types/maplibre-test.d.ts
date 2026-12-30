@@ -12,6 +12,7 @@ declare module '@maplibre-test/projection' {
     anchorSegment: number, lineStartIndex: number, lineEndIndex: number,
     projectionContext: unknown, rotateToLine: boolean
   ): {point: Point; angle: number} | null;
+  export function pathSlicedToLongestUnoccluded<T extends {isOccluded: boolean}>(path: T[]): T[];
 }
 declare module '@maplibre-test/path-interpolator' {
   import type Point from '@mapbox/point-geometry';
@@ -42,6 +43,18 @@ declare module '@maplibre-test/get-anchors' {
 }
 declare module '@maplibre-test/unicode-properties' {
   export function codePointAllowsIdeographicBreaking(codePoint: number): boolean;
+}
+
+declare module '@maplibre-test/shaping' {
+  type Glyphs = Record<string, {metrics: {advance: number}}>;
+  export function shapeText(
+    text: {sections: object[]}, glyphMap: Record<string, {default: Glyphs}>, glyphPositions: object,
+    imagePositions: object, defaultFontStack: string, maxWidth: number, lineHeight: number,
+    textAnchor: string, textJustify: string, spacing: number, translate: [number, number],
+    writingMode: number, allowVerticalPlacement: boolean, layoutTextSize: number,
+    layoutTextSizeThisZoom: number
+  ): {positionedLines: {positionedGlyphs: {x: number; vertical: boolean; grapheme: string}[]}[]} | false;
+  export const WritingMode: {horizontal: number; vertical: number};
 }
 declare module '@maplibre-test/zoom-history' {
   export class ZoomHistory {

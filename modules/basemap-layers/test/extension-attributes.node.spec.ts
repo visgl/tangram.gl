@@ -16,7 +16,7 @@ import {LineDashExtension} from '../src/line-dash-extension';
 import {LineGradientExtension} from '../src/line-gradient-extension';
 import {LineOffsetExtension} from '../src/line-offset-extension';
 import {LinePatternExtension} from '../src/line-pattern-extension';
-import {ZoomPaintExtension} from '../src/zoom-paint-extension';
+import {packNextLinePaint, ZoomPaintExtension} from '../src/zoom-paint-extension';
 
 const device = new NullDevice({});
 const viewport = new WebMercatorViewport({width: 256, height: 256, longitude: 0, latitude: 0, zoom: 10});
@@ -29,8 +29,13 @@ const DATA = [
 type Variant = {extensions: LayerExtension[]; props?: Record<string, unknown>};
 
 const DASHES = {getLineDash: [3, 1]};
-/** The offset, half the gap, and the blur. */
-const OFFSET = {getOffset: [0.5, 0.25, 2]};
+/** The offset, the gap and the blur, in pixels. */
+const OFFSET = {getOffset: [5, 4, 2]};
+/** The paint of each feature at the next zoom step. */
+const COMPOSITE = {
+  getNextLinePaint: (row: (typeof DATA)[0]) =>
+    packNextLinePaint(3, row.filter, [1, row.blur, 0.5], [1, 2, 3, 255])
+};
 const PATTERN_IMAGE = {x: 1, y: 2, width: 16, height: 8};
 const PATTERN = {
   linePatternMapping: {stripes: PATTERN_IMAGE},
@@ -42,9 +47,10 @@ const PATTERN = {
 const VARIANTS: Record<string, Variant> = {
   'no extension': {extensions: []},
   'zoom paint': {extensions: [new ZoomPaintExtension()], props: {getStylePart: 3}},
+  'the zoom paint of one style layer': {extensions: [new ZoomPaintExtension({singleStyle: true})]},
   'the zoom paint of features': {
     extensions: [new ZoomPaintExtension({composite: true})],
-    props: {getNextLineWidth: 4, getNextLineColor: [1, 2, 3, 4]}
+    props: COMPOSITE
   },
   'a constant blur': {extensions: [new LineBlurExtension()], props: {getBlur: 3}},
   'the blur of features': {
@@ -63,10 +69,43 @@ const VARIANTS: Record<string, Variant> = {
     props: {...DASHES, ...OFFSET}
   },
   'an offset with dashes and a gradient': {
-    extensions: [new LineOffsetExtension({offset: true}), new LineDashExtension(), new LineGradientExtension()],
+    extensions: [
+      new LineOffsetExtension({offset: true}),
+      new LineDashExtension(),
+      new ZoomPaintExtension({singleStyle: true}),
+      new LineGradientExtension()
+    ],
     props: {...DASHES, ...OFFSET}
   },
+  'an offset with dashes and the zoom paint of features': {
+    extensions: [
+      new LineOffsetExtension({offset: true}),
+      new LineDashExtension(),
+      new ZoomPaintExtension({composite: true})
+    ],
+    props: {...DASHES, ...OFFSET, ...COMPOSITE}
+  },
+  'dashes, the blur of features and the zoom paint of features': {
+    extensions: [
+      new LineDashExtension(),
+      new ZoomPaintExtension({composite: true}),
+      new LineBlurExtension({perFeature: true})
+    ],
+    props: {...DASHES, ...COMPOSITE, getBlur: (row: (typeof DATA)[0]) => row.blur}
+  },
+  'dashes and a gradient with the zoom paint of features': {
+    extensions: [new LineDashExtension(), new ZoomPaintExtension({composite: true}), new LineGradientExtension()],
+    props: {...DASHES, ...COMPOSITE}
+  },
   'a pattern': {extensions: [new LinePatternExtension()], props: PATTERN},
+  'an offset with a pattern and the zoom paint of features': {
+    extensions: [
+      new LineOffsetExtension({offset: true}),
+      new ZoomPaintExtension({composite: true}),
+      new LinePatternExtension()
+    ],
+    props: {...PATTERN, ...OFFSET, ...COMPOSITE}
+  },
   'the filter of an application': {
     extensions: [new DataFilterExtension({filterSize: 1}), new MaskExtension()],
     props: {getFilterValue: (row: (typeof DATA)[0]) => row.filter, maskId: 'mask'}
@@ -130,13 +169,18 @@ describe('the attributes of the extensions of a path layer', () => {
     }
   });
 
+  test.each(names)('come from props that deck.gl accepts in its debug mode, with %s', name => {
+    const layer = new DrapedPathLayer(getProps(VARIANTS[name]) as any);
+    expect(() => layer.validateProps()).not.toThrow();
+  });
+
   test.each<[string, string, unknown]>([
     ['dashes', 'getLineDash', [5, 2]],
     ['dashes and a gradient', 'getLineDash', [5, 2]],
     ['dashes and a gradient', 'getLineClip', [0.25, 0.5]],
     ['a gradient', 'getLineClip', [0.25, 0.5]],
     ['a pattern', 'getLinePatternWidth', 9],
-    ['an offset', 'getOffset', [0.5, 0.25, 3]]
+    ['an offset', 'getOffset', [5, 4, 3]]
   ])('of %s follow another constant %s', (name, prop, value) => {
     const {extensions, props} = VARIANTS[name];
     // deck.gl compares only the triggers that the new props have.
@@ -236,6 +280,7 @@ describe('the vertex attributes of a path layer', () => {
   });
 
   test('leave one for a filter of the application, except with dashes, an offset and a gradient', () => {
+    expect(getWarnings(VARIANTS['the zoom paint of features'], FILTER)).toEqual([]);
     expect(getWarnings(PATTERN_WITH_OFFSET, FILTER)).toEqual([]);
     expect(getWarnings(VARIANTS['an offset with dashes'], FILTER)).toEqual([]);
     expect(getWarnings(DASHES_WITH_OFFSET_AND_GRADIENT, FILTER)).toEqual([

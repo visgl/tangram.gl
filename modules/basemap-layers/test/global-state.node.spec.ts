@@ -16,6 +16,8 @@ import {
   bindStyleGlobalState,
   compileStyleFilter,
   compileStylePropertyValue,
+  evaluateStyleLight,
+  evaluateStyleSky,
   getCompiledStyleProperty
 } from '../src/style-expression';
 import type {QueriedTile} from '../src/source-features';
@@ -190,9 +192,32 @@ describe('a style with global state', () => {
     expect(STYLE.layers[1].layout.visibility).toEqual(['global-state', 'roads']);
   });
 
-  test('is the style itself when no style layer reads the global state', () => {
-    const style = {...STYLE, layers: [STYLE.layers[2]]};
+  test('is the style itself when it does not read the global state', () => {
+    const style = {...STYLE, light: {intensity: 0.4}, sky: {}, layers: [STYLE.layers[2]]};
     expect(getStyleWithGlobalState(style, {kind: 'b'}, createGlobalStateCache())).toBe(style);
+  });
+
+  test('gives the state to light and sky, and makes a new object only of the one that reads it', () => {
+    const style = {
+      ...STYLE,
+      light: {position: ['global-state', 'sun'], color: ['global-state', 'color']},
+      sky: {'sky-color': ['interpolate', ['linear'], ['zoom'], 0, ['global-state', 'color'], 10, '#000000']}
+    };
+    const cache = createGlobalStateCache();
+    const first = getStyleWithGlobalState(style, {sun: [1, 90, 45]}, cache);
+    expect(evaluateStyleLight(first.light, 5)).toMatchObject({
+      position: [1, 90, 45],
+      color: [0, 0, 255, 1]
+    });
+    expect(evaluateStyleSky(first.sky, 5)['sky-color']).toEqual([0, 0, 127.5, 1]);
+    // The style itself does not read a state.
+    expect(evaluateStyleLight(style.light, 5).position).toEqual([1.15, 210, 30]);
+
+    expect(getStyleWithGlobalState(style, {sun: [1, 90, 45], other: 1}, cache)).toBe(first);
+    const second = getStyleWithGlobalState(style, {sun: [1, 180, 45]}, cache);
+    expect(second.sky).toBe(first.sky);
+    expect(evaluateStyleLight(second.light, 5).position).toEqual([1, 180, 45]);
+    expect(evaluateStyleLight(first.light, 5).position).toEqual([1, 90, 45]);
   });
 });
 

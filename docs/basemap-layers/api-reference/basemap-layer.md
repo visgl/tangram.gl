@@ -112,9 +112,10 @@ style applies in the same update, without a load, and the next frame draws it. A
 source, the sprite or the glyphs loads the style as above. Give a new style object for each
 change: the same object again does nothing, also when it was changed in place.
 
-A paint value that changes this way goes to its new value over the style's `transition`, as in
-MapLibre GL JS: 300 ms with no delay by default, or the `duration` and `delay` of the property's
-`<property>-transition`. A style that loads draws its values at once.
+A paint value, or a value of the style's `light` or `sky`, that changes this way goes to its new
+value over the style's `transition`, as in MapLibre GL JS: 300 ms with no delay by default, or the
+`duration` and `delay` of the property's `<property>-transition`. A style that loads draws its
+values at once.
 
 The line dash atlas holds up to 4,096 distinct patterns per loaded module, with up to 32 dashes per pattern. A pattern longer than 32 dashes draws as one dash and one gap per period, with the same total dash and gap lengths. A `line-dasharray` that depends on the zoom takes more than one entry: one for each of its patterns, and one for each pattern that fades from other patterns. When the atlas is full, the layer logs a warning once, and a new pattern draws as the pattern that is the most like it.
 
@@ -168,7 +169,7 @@ state rebuilds the extrusions of the style layer when the state changes.
 Type: `BasemapGlobalState | null`
 
 Values of the global state, by name, which `["global-state", name]` reads in the paint, layout and
-filter expressions of the style. It is the state that MapLibre GL JS's
+filter expressions of the style, and in its `light` and `sky`. It is the state that MapLibre GL JS's
 `map.setGlobalStateProperty(name, value)` sets, as data. Each value replaces the `default` of the
 same entry in the style's `state`. A `null` or `undefined` value gives the default, as
 `setGlobalStateProperty(name, null)` does. A name that has no value and no default reads `null`.
@@ -199,6 +200,13 @@ the same values changes nothing. Only the style layers that read a changed value
 new style object changes only their paint, layout or filter. A filter applies again to the tiles
 that are loaded: no tile loads again. `querySourceFeatures` also reads the global state in its
 `filter`.
+
+A paint, `light` or `sky` value that reads a changed value goes to its new value over the style's
+`transition`, as after a new `style` object, and as in MapLibre GL JS: 300 ms by default. A
+data-driven paint value changes at once, and so does a property that has no transition in the style
+specification, such as `fill-antialias`. For a change of all values at once, set
+`"transition": {"duration": 0}` in the style. A `<property>-transition` of the style still applies
+to its property.
 
 A new `style` object with a different `state` changes the defaults. A value of `globalState`
 stays over its default. MapLibre GL JS instead sets each value of the new `state` back to its
@@ -432,7 +440,8 @@ Limits:
 - `MaskExtension` masks a label by its anchor.
 - Of the extensions in this prop, a `heatmap` layer gets only the `_TerrainExtension`.
 - In deck.gl 10.0.0-alpha.1, `MaskExtension` draws its mask in Web Mercator. It does not mask a basemap in a `_CustomProjectionView`.
-- WebGL 2 and WebGPU guarantee 16 vertex attributes for each layer. `DataFilterExtension` needs one for its values (two with `fp64`) and one for its categories. A line has one to three free attributes. But two kinds of lines have none: most lines without a `line-dasharray` whose width, color or opacity depends on both the zoom and the feature, and lines with a `line-gradient`, a `line-dasharray`, and a `line-offset`, a `line-gap-width` or a per-feature `line-blur`. A line without enough free attributes does not draw, and the layer logs a warning. Give the extension to the other style layers only, with [`getStyleLayerProps`](#getstylelayerprops).
+- WebGL 2 and WebGPU guarantee 16 vertex attributes for each layer. `DataFilterExtension` needs one for its values (two with `fp64`) and one for its categories. A line has one to three free attributes. But a line with a `line-gradient`, a `line-dasharray`, and a `line-offset`, a `line-gap-width` or a per-feature `line-blur` has none. A line without enough free attributes does not draw, and the layer logs a warning. Give the extension to the other style layers only, with [`getStyleLayerProps`](#getstylelayerprops).
+- The paint of a line that depends on both the zoom and the features also needs a vertex attribute. Without a free one, all paint of this line changes in steps of 0.25 zoom. In this count, an extension of your own with an `initializeState` method needs two.
 - WebGPU guarantees 12 uniform buffers for each layer. In a `GlobeView`, a line with a `line-dasharray` or a `line-pattern`, but without a `line-offset` or a `line-gap-width`, needs 13 with a mask, a `terrain`, the shadows of a light and a `DataFilterExtension` together. Such a line does not draw on a device with 12.
 
 ### `labels`
@@ -597,8 +606,8 @@ not draw an attribution control. Defaults to `null`.
 
 `BasemapLayer.isLoaded` is `false` while the style resolves, while its sprites load, and while the
 tiles of the current viewport load, as `TileLayer.isLoaded`.
-It is also `false` while an `image` or `video` source has no picture yet, and while a paint
-transition runs, as MapLibre GL JS's `loaded()`. A style, a sprite, a tile, an image or a video that
+It is also `false` while an `image` or `video` source has no picture yet, and while a transition of
+the style runs, as MapLibre GL JS's `loaded()`. A style, a sprite, a tile, an image or a video that
 failed to load counts as loaded, and also a video that the browser does not play or load now, for
 example to save power.
 
@@ -679,7 +688,7 @@ The layer calls the function one time for each style layer when the style or the
 - `extensions` are added after the sublayer's own extensions.
 - `updateTriggers` are merged with the sublayer's own triggers.
 - `id` and `data` are ignored.
-- Other props replace the sublayer's own value.
+- Other props replace the sublayer's own value. A fill or line style layer with `getFillColor`, `getLineColor`, `getLineWidth`, `lineWidthMinPixels` or `lineWidthMaxPixels` takes its paint at steps of 0.25 zoom, not at each frame. A style layer that draws nothing, for example a line with a `line-width` of 0, has no sublayer.
 
 The props go to the fill, line, circle, extrusion and label sublayers of each tile, and to the layer of a background, raster or hillshade style layer. A fill or line style layer with extra props draws in a sublayer of its own: it does not share a sublayer with its neighbors in the style. A style layer that the function gives props for can thus cost one more draw call for each tile.
 
@@ -690,7 +699,7 @@ The function receives the resolved style layer. Select style layers by `id`, `ty
 ## First-person views
 
 In a geospatial `FirstPersonView`, map-aligned line text with `text-pitch-alignment` set to
-`viewport` faces the camera and follows the line's screen direction. In a WebGL `MapView`,
+`viewport` faces the camera and follows the line's screen direction. In a `MapView` or a `GlobeView`,
 pixel-sized, map-aligned text follows the line glyph by glyph wherever it fits.
 
 The size of billboard symbols changes with their distance when `labelSizeUnits` is `'pixels'`
@@ -735,7 +744,7 @@ In a projected view:
 Limits:
 
 - math.gl moves positions outside the area of use of a projection to its edge. A view of EPSG:32632 thus draws UTM zone 32N only, and the background around it.
-- Text along lines is straight. It does not follow the line glyph by glyph, as it does in a `MapView`.
+- Text along lines is straight. It does not follow the line glyph by glyph, as it does in a `MapView` and a `GlobeView`.
 - A view can zoom out past the area that its projection draws well. Where the projection stretches a tile to more than four times the scale at the view center, or the tile lies on a seam of the projection, the tile is divided into smaller tiles, up to four times. The parts that are still stretched are not drawn.
 - A tile can keep its buffer, which covers a part of the next tiles, if the projection draws only a part of the tile or bends its edges too much, as at zoom levels 0 and 1. Translucent lines and polygons can be darker there. While tiles load, this can also occur where more than seven groups of new tiles are above one tile of a lower zoom level.
 - Web Mercator tiles end at 85.051129 degrees north and south. A projected view, such as a polar stereographic one, can show latitudes past that limit, and so can a globe (`mode: 'globe'`). Raster, hillshade and vector tiles have no data past the limit. `geojson` sources are cut at the limit in these views: points past it are not drawn, and lines and polygons end where they cross it. geojson-vt, and MapLibre GL JS, move positions past the limit onto it, so a point at -89.5 degrees would otherwise draw on the -85.05 degree parallel, 135 km away on the Moon. The layer logs one warning per source that has features past the limit. A `MapView` does not show latitudes past the limit, and draws such features as MapLibre GL JS does. To draw data near the poles in full, a tile path that is not Web Mercator is necessary. That work is tracked in [#287](https://github.com/visgl/tangram.gl/issues/287).
@@ -880,7 +889,7 @@ A deck.gl `Tileset2D` that selects tiles with `getProjectedTileIndices` in a pro
 
 ### `ProjectedBitmapLayer`
 
-A deck.gl `BitmapLayer` for one Web Mercator tile image. In a projected view it draws the image on the mesh described above. In a `GlobeView`, the image needs `_imageCoordinateSystem: 'cartesian'`. The mesh there is finer than that of `BitmapLayer`, and goes on to the pole from a tile at latitude 85.05°. In other views it draws as `BitmapLayer` does. Pass `bounds` as `[west, south, east, north]`.
+A deck.gl `BitmapLayer` for one Web Mercator tile image. In a projected view it draws the image on the mesh described above. In a `GlobeView`, the image needs `_imageCoordinateSystem: 'cartesian'`. The mesh there is finer than that of `BitmapLayer`, and goes on to the pole from a tile at latitude 85.05°. In other views it draws as `BitmapLayer` does. But while a map rests, it moves the image to the pixel grid, as MapLibre GL JS does. Pass `bounds` as `[west, south, east, north]`.
 
 ### `getMercatorZoom(viewport)`
 
@@ -894,7 +903,7 @@ Returns the zoom at which a Web Mercator map has the scale of a projected viewpo
 
 Generates the deck.gl sublayers for an already-resolved style definition. Use this when you want the sublayers without creating a `BasemapLayer` instance.
 
-The `zoom` option defaults to 0 and controls style evaluation. Supported WebGL fill, line and circle paint follows the viewport zoom within the same 0.25 zoom step as the supplied zoom. Outside that step, the paint uses the supplied zoom. The color, the opacity and the halo of text and icons are those at the viewport zoom when they depend on the zoom only. Text and icons have their size at the viewport zoom while it is in the same integer zoom level as the supplied zoom.
+The `zoom` option defaults to 0 and controls style evaluation. Supported fill, line and circle paint follows the viewport zoom within the same 0.25 zoom step as the supplied zoom. Outside that step, the paint uses the supplied zoom. The color, the opacity and the halo of text and icons are those at the viewport zoom when they depend on the zoom only. Text and icons have their size at the viewport zoom while it is in the same integer zoom level as the supplied zoom.
 
 The `poleColor` option sets the north-pole cap color in globe mode and takes the same values as the [`poleColor` prop](#polecolor).
 

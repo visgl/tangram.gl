@@ -111,8 +111,8 @@ const VIEWER_CASES: PerspectiveCase[] = [
 
 /**
  * These cases are for a map only. On a globe, MapLibre GL JS bends large symbols that lie on the
- * ground, and `BasemapLayer` draws text along lines as billboards. `symbol-alignment.browser.spec.ts`
- * compares smaller symbols there.
+ * ground. `symbol-alignment.browser.spec.ts` and `globe-line-labels.browser.spec.ts` compare smaller
+ * symbols there.
  */
 const GROUND_CASES: PerspectiveCase[] = [
   {id: 'text on the ground', layout: {...TEXT, 'text-rotation-alignment': 'map'}},

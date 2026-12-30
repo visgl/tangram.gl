@@ -16,6 +16,7 @@ import {afterAll, afterEach, describe, expect, test, vi} from 'vitest';
 import {CollisionFilterExtension, DataFilterExtension} from '@deck.gl/extensions';
 import {SolidPolygonLayer} from '@deck.gl/layers';
 import {BasemapLayer} from '../src/basemap-layer';
+import {ZoomPaintContext} from '../src/globe-layers';
 import {getBasemapLayers} from '../src/index';
 import {
   DEFAULT_FILL_EXTRUSION_LIGHT,
@@ -221,7 +222,7 @@ export type RenderView = {
   pixelRatio?: number;
   /** Whether a layer is ready for the last frame. By default, it is when it is loaded. */
   isLayerReady?: (layer: Layer) => boolean;
-  /** Replaces the layers of the last frame in the same Deck, with its view and view state. */
+  /** Replaces the layers of the last frame in the same Deck, with its view, view state and effects. */
   update?: boolean;
   /** For example a light with shadows. */
   effects?: Effect[];
@@ -231,7 +232,7 @@ export type RenderView = {
 
 /** The state that the clean-up of one backend paint test reads. */
 export type BackendTestResult = {
-  /** The errors that deck.gl reported while the test drew. */
+  /** The errors that deck.gl and the GPU device reported while the test drew. */
   errors: string[];
   /** The last frame that the test drew, a PNG data URL, or null. */
   frame: string | null;
@@ -245,8 +246,8 @@ export type BackendTestResult = {
 
 /**
  * Ends one backend paint test: keeps its last frame, releases what it has drawn, and then fails
- * if deck.gl reported errors. A failed save does not skip the release, and it does not hide the
- * error assertion.
+ * if there were errors. A failed save does not skip the release, and it does not hide the error
+ * assertion.
  */
 export async function finishBackendTest({
   errors,
@@ -273,7 +274,7 @@ export async function finishBackendTest({
 
 /**
  * Returns a function that draws layers on the backend of `options`, and registers the clean-up
- * of each test: the frame's errors must be empty, and the last frame is kept.
+ * of each test: the last frame is kept, and an error of deck.gl or of the GPU device fails the test.
  *
  * One Deck draws the frames of all tests. A new Deck compiles its shaders again, and the software
  * GPU of the test lanes needs some seconds for them, for a terrain more than ten. On WebGPU, its
@@ -302,6 +303,13 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
    * gives the state of a layer to a new layer with its id.
    */
   const releaseLayers = () => (deck as any)?.layerManager?.setLayers([]);
+
+  /** Keeps an error of the current test one time. A draw that fails has the same error in each frame. */
+  const addError = (message: string) => {
+    if (!errors.includes(message)) {
+      errors.push(message);
+    }
+  };
 
   afterEach(async ({task}) => {
     const frame = lastFrame;
@@ -333,10 +341,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       const drawn = ((current as any).layerManager?.getLayers() ?? []) as Layer[];
       const pipelines = drawn.flatMap(layer => layer.getModels().map(model => model.pipeline));
       for (const pipeline of pipelines.filter(candidate => candidate?.isErrored)) {
-        const message = `Pipeline ${pipeline.id} failed`;
-        if (!errors.includes(message)) {
-          errors.push(message);
-        }
+        addError(`Pipeline ${pipeline.id} failed`);
       }
       return (
         frames > 0 &&
@@ -393,12 +398,12 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
         type: deviceType,
         adapters,
         webgl: {preserveDrawingBuffer: true},
-        requiredLimits: {maxVertexAttributes: 16, maxInterStageShaderVariables: 16}
+        requiredLimits: {maxVertexAttributes: 16, maxInterStageShaderVariables: 16},
+        // WebGPU reports a draw that it does not accept only here. The frame then misses this draw.
+        onError: ({message}: Error) => addError(message)
       } as any,
       onDeviceInitialized: device => expect(device.type).toBe(deviceType),
-      onError: error => {
-        errors.push(String(error?.message ?? error));
-      },
+      onError: error => addError(String(error?.message ?? error)),
       onAfterRender: () => {
         frames++;
         if (capture) {
@@ -574,6 +579,49 @@ export function defineBackendPaintTests(options: BackendPaintTestOptions): void 
       expect(Math.abs(start - 4)).toBeLessThan(1);
       expect(Math.abs(end - 14)).toBeLessThan(1);
       expect(Math.abs(inside - 8)).toBeLessThan(1);
+    });
+
+    test('draws the tiles of two zoom steps in one frame, each with its own paint', async () => {
+      // A tile can wait some frames for the sublayers of a new step (see `ZoomStepBudget`). This view
+      // has another zoom than the tiles: each tile draws at the zoom of its sublayers.
+      const zoomPaintContext = new ZoomPaintContext();
+      const styleDefinition = {
+        version: 8,
+        sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+        layers: [{
+          id: 'line',
+          type: 'line',
+          source: 'tiles',
+          paint: {
+            'line-color': '#000000',
+            'line-width': ['interpolate', ['linear'], ['zoom'], 15, 4, 16, ['get', 'width']]
+          }
+        }]
+      } as any;
+      const createTile = (zoom: number, y: number): any[] => {
+        const tileLayer: any = getBasemapLayers({idPrefix: 'test', mode: 'map', zoom, styleDefinition})
+          .find(({id}) => id === 'test-tiles');
+        const geometry = {type: 'LineString', coordinates: [[-50, y], [50, y]]};
+        return tileLayer.props.renderSubLayers({
+          ...TILE_PROPS,
+          id: `tile-${zoom}`,
+          data: [{type: 'Feature', properties: {width: 44}, geometry}],
+          tile: {index: {x: 0, y: 0, z: 5}},
+          zoomPaintContext,
+          webgpuDevice: deviceType === 'webgpu'
+        }).map((layer: Layer) => layer.clone({zoomPaintGeneration: {zoom}} as object));
+      };
+      const image = await render([
+        fullCanvasPolygon([255, 255, 255]),
+        ...createTile(15.05, -SIZE / 4),
+        ...createTile(15.45, SIZE / 4)
+      ]);
+      const widths = [0, SIZE / 2].map(top =>
+        Array.from({length: SIZE / 2}, (_, y) => 1 - pixel(image, SIZE / 2, top + y)[0] / 255)
+          .reduce((sum, coverage) => sum + coverage)
+      );
+      expect(Math.abs(Math.min(...widths) - 6)).toBeLessThan(1);
+      expect(Math.abs(Math.max(...widths) - 22)).toBeLessThan(1);
     });
 
     test('interpolates fill color and opacity at the viewport zoom', async () => {

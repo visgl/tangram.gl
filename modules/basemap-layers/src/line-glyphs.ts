@@ -303,20 +303,54 @@ export function placeLineGlyphs(line: LabelLine, options: LineGlyphOptions): Lin
   return {glyphs, path};
 }
 
+/** A direction of the map, x right and y down, on the screen of a flat map turned by `bearing`. */
+function turnToScreen(x: number, y: number, bearing: number): [number, number] {
+  // A direction of the map plane is drawn turned counter-clockwise by the bearing on screen, as in
+  // `getUprightAngle`.
+  const radians = (bearing * Math.PI) / 180;
+  const [cos, sin] = [Math.cos(radians), Math.sin(radians)];
+  return [x * cos + y * sin, y * cos - x * sin];
+}
+
 /**
- * MapLibre's `requiresOrientationChange` for horizontal text: whether a label placed unflipped reads
- * right to left on screen, its first glyph right of its last, on a flat map turned by `bearing`.
+ * From the first glyph of a label to its last, on the screen (see `turnToScreen`). As in MapLibre, a
+ * single glyph has the direction of the line at its anchor, `angle` degrees counter-clockwise.
+ */
+function getLabelDirection({glyphs}: LineGlyphs, angle: number, bearing: number): [number, number] {
+  const last = glyphs.length - 3;
+  const radians = (angle * Math.PI) / 180;
+  return last > 0
+    ? turnToScreen(glyphs[last] - glyphs[0], glyphs[last + 1] - glyphs[1], bearing)
+    : turnToScreen(Math.cos(radians), -Math.sin(radians), bearing);
+}
+
+/**
+ * MapLibre's `requiresOrientationChange` for horizontal text: whether a label of several glyphs,
+ * placed unflipped, reads right to left on screen, its first glyph right of its last, on a flat map
+ * turned by `bearing`.
  */
 export function shouldFlip(unflipped: LineGlyphs, bearing: number): boolean {
-  const {glyphs} = unflipped;
-  const n = glyphs.length / 3;
-  const dx = glyphs[(n - 1) * 3] - glyphs[0];
-  const dy = glyphs[(n - 1) * 3 + 1] - glyphs[1];
-  // A direction of the map plane is drawn turned counter-clockwise by the bearing on screen, as in
-  // `getUprightAngle`: the chord's x on screen.
-  const radians = (bearing * Math.PI) / 180;
-  const x = dx * Math.cos(radians) + dy * Math.sin(radians);
-  return x < 0;
+  return getLabelDirection(unflipped, 0, bearing)[0] < 0;
+}
+
+/**
+ * MapLibre's `requiresOrientationChange` for text that can also be written vertically: whether the
+ * horizontal label, placed unflipped, is steeper than 45 degrees on the screen. The label is in the
+ * center of the view, which shortens the map down the screen to `tilt` of its length.
+ */
+export function shouldWriteVertically(
+  unflipped: LineGlyphs,
+  angle: number,
+  bearing: number,
+  tilt: number
+): boolean {
+  const [x, y] = getLabelDirection(unflipped, angle, bearing);
+  return Math.abs(y) * tilt > Math.abs(x);
+}
+
+/** As `shouldFlip`, for vertical text: whether it is written up the screen. */
+export function shouldFlipVertical(unflipped: LineGlyphs, angle: number, bearing: number): boolean {
+  return getLabelDirection(unflipped, angle, bearing)[1] < 0;
 }
 
 /**

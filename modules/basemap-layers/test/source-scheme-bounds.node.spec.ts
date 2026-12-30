@@ -313,6 +313,7 @@ function getLayers(zoom: number, style = BOUNDED_STYLE): Record<string, any> {
  */
 async function getRasterRequests(layer: any, viewport: any): Promise<string[]> {
   const requests: string[] = [];
+  layer.initializeState();
   // The options the layer gives its tileset, with a stub loader.
   const tileset = new layer.props.TilesetClass({
     ...layer._getTilesetOptions(),

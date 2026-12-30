@@ -169,14 +169,15 @@ The module evaluates styles with [`@maplibre/maplibre-gl-style-spec`][maplibre-s
 - Evaluates paint expressions given the zoom level
 
 Tile sublayers are made again at each 0.25 zoom step (`STYLE_ZOOM_STEP`), and every visible
-tile uses the same step, so tiles agree at their seams. Between steps, on WebGL, the widths,
-colors and opacities of `fill`, `line` and `circle` layers follow the zoom continuously, as in
-MapLibre: paint that depends only on the zoom is evaluated at the exact zoom of each frame and
-sent to the GPU in a small texture or in uniforms, and paint that also depends on the feature is
-evaluated at the two steps around the zoom into vertex attributes and interpolated on the GPU.
-Zooming within a step writes no attributes and makes no sublayers. Other paint, layout values and
-WebGPU use the zoom rounded down to the step. Filters use the integer zoom, as the style spec
-specifies, and layer visibility uses the exact zoom.
+tile uses the same step, so tiles agree at their seams. Between steps, the widths, colors and
+opacities of `fill`, `line` and `circle` layers, the offsets, gaps and blurs of lines, and the
+translations of fills and lines follow the zoom continuously, as in MapLibre: paint that depends
+only on the zoom is evaluated at the exact zoom of each frame and sent to the GPU in a small table
+or in uniforms, and paint that also depends on the feature is evaluated at the two steps around
+the zoom into vertex attributes and interpolated on the GPU. Zooming within a step writes no
+attributes and makes no sublayers. Other paint and layout values use the zoom rounded down to the
+step. Filters use the integer zoom, as the style spec specifies, and layer visibility uses the
+exact zoom.
 
 ### Icons and sprites
 
@@ -208,9 +209,10 @@ Approximations:
 - Text along lines is drawn glyph by glyph, as MapLibre draws it: each glyph on the line, turned
   to the segment it lands on, and the label hidden where it does not fit on the line. The glyphs
   are placed again at every 1/128 zoom step; a label turns upright at 5° bearing steps, by its
-  first and last glyph. Text keeps its size in pixels under pitch, where MapLibre scales pitched
-  text by its distance from the camera. On a globe, on WebGPU and for multi-line text, labels
-  along lines are drawn straight, turned to the line at their anchor.
+  first and last glyph. On a globe, each glyph lies on the sphere: the glyphs are placed again at
+  every 1/32 zoom step of the scale at the label, and a label turns when it reads from right to left
+  on the screen. Text that faces the viewer on a globe, and text in a projected view, is drawn
+  straight, turned to the line at its anchor.
 - `icon-text-fit` is not applied.
 
 [maplibre-style-spec-js]: https://github.com/maplibre/maplibre-style-spec

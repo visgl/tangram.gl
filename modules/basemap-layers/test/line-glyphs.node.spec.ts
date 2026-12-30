@@ -5,7 +5,11 @@
 import {describe, expect, test, vi} from 'vitest';
 import Point from '@mapbox/point-geometry';
 import {mat4} from 'gl-matrix';
-import {WebMercatorViewport, _GlobeViewport as GlobeViewport} from '@deck.gl/core';
+import {
+  FirstPersonViewport,
+  WebMercatorViewport,
+  _GlobeViewport as GlobeViewport
+} from '@deck.gl/core';
 // MapLibre GL JS's own functions, from the source its package ships, to compare against.
 import {placeGlyphAlongLine} from '@maplibre-test/projection';
 import {PathInterpolator} from '@maplibre-test/path-interpolator';
@@ -17,8 +21,16 @@ import {
   placeSymbol,
   type PlacementSymbol
 } from '../src/label-placement';
-import {getPathCircles, shouldFlip, placeLineGlyphs, type LabelLine} from '../src/line-glyphs';
+import {
+  getPathCircles,
+  shouldFlip,
+  shouldFlipVertical,
+  shouldWriteVertically,
+  placeLineGlyphs,
+  type LabelLine
+} from '../src/line-glyphs';
 import {LINE_GLYPH_STATS, MVTLabelLayer} from '../src/mvt-label-layer';
+import {getSymbolReferenceDepth} from '../src/symbol-perspective-extension';
 import {getTextLayerFontWeight} from '../src/text-font';
 import {FALLBACK_CHARACTER_WIDTH, forgetCharacterWidths} from '../src/text-layout';
 
@@ -181,6 +193,35 @@ describe('placeLineGlyphs, as MapLibre GL JS places glyphs along a line', () => 
     expect(shouldFlip(glyphs, 90)).toBe(false);
     expect(shouldFlip(glyphs, -90)).toBe(true);
   });
+
+  test('writes a label down where its line is steeper than 45 degrees on screen', () => {
+    // One glyph, and several.
+    for (const offsets of [[0], OFFSETS]) {
+      // The line runs down, 60 degrees below east.
+      const steep = placeLineGlyphs(
+        {points: [0, 0, 50, 50 * Math.sqrt(3)], segment: 0, t: 0.5},
+        {offsets, scale: 1, flip: false}
+      )!;
+      expect(shouldWriteVertically(steep, -60, 0, 1)).toBe(true);
+      expect(shouldFlipVertical(steep, -60, 0)).toBe(false);
+      expect(shouldWriteVertically(steep, -60, 180, 1)).toBe(true);
+      expect(shouldFlipVertical(steep, -60, 180)).toBe(true);
+      // 30 degrees above east, then 30 degrees below west.
+      expect(shouldWriteVertically(steep, -60, 90, 1)).toBe(false);
+      expect(shouldWriteVertically(steep, -60, -90, 1)).toBe(false);
+      // A tilted map shortens the line down the screen: to 48 and to 40.9 degrees below east.
+      expect(shouldWriteVertically(steep, -60, 0, Math.cos((50 * Math.PI) / 180))).toBe(true);
+      expect(shouldWriteVertically(steep, -60, 0, Math.cos((60 * Math.PI) / 180))).toBe(false);
+    }
+  });
+
+  test('takes the direction of a single glyph from the line at its anchor', () => {
+    // An offset along the text moves the glyph past a bend, from 30 to 60 degrees below east.
+    const line = {points: [0, 0, 50 * Math.sqrt(3), 50, 50 * Math.sqrt(3) + 50, 137], segment: 0, t: 0.95};
+    const single = placeLineGlyphs(line, {offsets: [0], lineOffsetX: 24, scale: 1, flip: false})!;
+    expect(single.glyphs[2]).toBeCloseTo(-60, 0);
+    expect(shouldWriteVertically(single, -30, 0, 1)).toBe(false);
+  });
 });
 
 describe('getPathCircles, as MapLibre GL JS lays collision circles along a path', () => {
@@ -293,6 +334,112 @@ describe('MVTLabelLayer glyphs along lines', () => {
     }
   });
 
+  test('writes a label down along a bent, steep line as MapLibre does', () => {
+    const down = [
+      [0.4, 0.1],
+      [0.42, 0.3],
+      [0.47, 0.45],
+      [0.5, 0.6],
+      [0.48, 0.9]
+    ];
+    const count = 9;
+    const size = 10;
+    for (const line of [down, [...down].reverse()]) {
+      const layer = lineLayer({'symbol-placement': 'line-center'});
+      const [row] = rowsOf(layer, line, '東京都12号線大手町'.slice(0, count));
+      const {glyphs} = layer.getLineGlyphs(row, {zoom: 14}, 0, 'style')!;
+      const {points, segment, t} = row.line;
+      // Each character takes an em. It is turned about the middle of its own advance, on the line,
+      // and drawn 10 / 24 em from its start.
+      const offsets = Array.from({length: count}, (_, i) => (i - (count - 1) / 2) * size);
+      const shift = (10 / 24 - FALLBACK_CHARACTER_WIDTH / 2) * size;
+      mapLibreGlyphs({points, segment, t}, offsets, 1, line !== down).forEach((glyph, i) => {
+        const [x, y, angle] = glyph!;
+        const radians = (angle * Math.PI) / 180;
+        expect(glyphs[i * 4]).toBeCloseTo(x + shift * Math.cos(radians), 3);
+        expect(glyphs[i * 4 + 1]).toBeCloseTo(y - shift * Math.sin(radians), 3);
+        expect(glyphs[i * 4 + 2]).toBeCloseTo(angle + 90, 3);
+      });
+      // The first character is at the top, whichever way the line runs.
+      expect(glyphs[1]).toBeLessThan(glyphs[(count - 1) * 4 + 1]);
+    }
+  });
+
+  test('writes a label down that is longer than its horizontal text along a folded line', () => {
+    // The line goes down, up through its middle, and down again: the horizontal text ends on the
+    // way up, and the vertical text, which has twice its length, ends below its start.
+    const line = [
+      [-20, -60],
+      [0, 25],
+      [4, -25],
+      [24, 60]
+    ].map(([x, y]) => [0.5 + x / 512, 0.5 + y / 512]);
+    const layer = lineLayer({'symbol-placement': 'line-center', 'text-max-angle': 180});
+    const [row] = rowsOf(layer, line, `東${'1'.repeat(17)}`);
+    const {glyphs} = layer.getLineGlyphs(row, {zoom: 14}, 0, 'style')!;
+    expect(glyphs[1]).toBeLessThan(glyphs[17 * 4 + 1] - 50);
+  });
+
+  test('knows how much a view shortens a line down the screen', () => {
+    const slope = 1.6;
+    const line = [-0.1, 0.1].map(x => [0.5 + x, 0.5 + x * slope]);
+    const layer = lineLayer({'symbol-placement': 'line-center'});
+    const [row] = rowsOf(layer, line, '東京');
+    const isVertical = (viewport: object) => {
+      const {glyphs} = layer.getLineGlyphs(row, viewport, 0, 'style')!;
+      return Math.abs(glyphs[2] - 90 + (Math.atan(slope) * 180) / Math.PI) < 1;
+    };
+    // The pitch of a map is 0 for a view straight down.
+    expect(isVertical({zoom: 14, pitch: 30})).toBe(true);
+    expect(isVertical({zoom: 14, pitch: 60})).toBe(false);
+    // That of a first-person view is 90 there, and 0 at the horizon.
+    const isVerticalInFirstPerson = (pitch: number) =>
+      isVertical(
+        Object.assign(Object.create(FirstPersonViewport.prototype), {
+          isGeospatial: true,
+          zoom: 14,
+          pitch
+        })
+      );
+    expect(isVerticalInFirstPerson(60)).toBe(true);
+    expect(isVerticalInFirstPerson(30)).toBe(false);
+  });
+
+  test('places the glyphs again at a step of the pitch, also without perspective', () => {
+    const layer = lineLayer();
+    rowsOf(layer, EAST);
+    const {getLineGlyphKey} = layer.getLineGlyphProps();
+    const getKey = (pitch: number) =>
+      getLineGlyphKey!(
+        new WebMercatorViewport({
+          width: 100,
+          height: 100,
+          longitude: 0,
+          latitude: 0,
+          zoom: 14,
+          orthographic: true,
+          pitch
+        })
+      );
+    expect(getKey(60)).not.toBe(getKey(0));
+    // Not at each change of the pitch.
+    expect(getKey(61)).toBe(getKey(60));
+  });
+
+  test('places a label that can be written down by the length of its vertical text', () => {
+    // Five ems down a line, and less across it, where the digits are narrow. The line is 46 px long.
+    const line = [
+      [0.5, 0.5],
+      [0.5 + 46 / 512, 0.5]
+    ];
+    const count = (layout = {}) =>
+      rowsOf(lineLayer({'symbol-placement': 'line-center', ...layout}), line, '国道12号').length;
+    expect(count()).toBe(0);
+    // This text is never written down.
+    expect(count({'text-keep-upright': false})).toBe(1);
+    expect(count({'text-rotation-alignment': 'viewport'})).toBe(1);
+  });
+
   test('turns a westward label around to read upright, as MapLibre, unless keep-upright is off', () => {
     const layer = lineLayer();
     const [row] = rowsOf(layer, WEST);
@@ -399,8 +546,154 @@ describe('MVTLabelLayer glyphs along lines', () => {
   });
 
   test('draws rows that are not along a line straight', () => {
-    const row = {position: [0, 0]} as any;
-    expect(lineLayer().getLineGlyphs(row, {zoom: 14}, 0, 'style')).toBeNull();
+    expect(
+      lineLayer().getLineGlyphs({position: [0, 0]} as any, {zoom: 14}, 0, 'style')
+    ).toBeNull();
+  });
+
+  test.each([
+    ['center', 0.5],
+    ['right', 1]
+  ])('places each line of a text along the line, in the middle of the text (%s)', (anchor, end) => {
+    const layer = lineLayer({'text-field': 'Quai\nde Conti', 'text-anchor': anchor});
+    const [row] = rowsOf(layer, EAST);
+    const {glyphs} = layer.getLineGlyphs(row, {zoom: 14}, 0, 'style')!;
+    expect(glyphs.length).toBe('Quai\nde Conti'.length * 4);
+    const width = FALLBACK_CHARACTER_WIDTH * 10;
+    // The text is as wide as its widest line, of 8 characters.
+    const left = -8 * width * end;
+    const offsets = [
+      ...Array.from({length: 4}, (_, i) => left + (i + 2.5) * width),
+      ...Array.from({length: 8}, (_, i) => left + (i + 0.5) * width)
+    ];
+    const drawn = [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12];
+    mapLibreGlyphs(row.line, offsets, 1, false).forEach((glyph, k) => {
+      for (const part of [0, 1, 2]) {
+        expect(glyphs[drawn[k] * 4 + part]).toBeCloseTo(glyph![part], 3);
+      }
+    });
+  });
+
+  /** The glyphs of `row` in `viewport`, as a layer places them. */
+  function getGlyphs(row: any, viewport: any, layout: Record<string, unknown> = {}): Float32Array {
+    const layer = lineLayer(layout);
+    layer.state = {} as any;
+    return layer.getLineGlyphs(row, viewport, 0, 'style')!.glyphs;
+  }
+
+  /** A row on a globe. Its line is `points`, in the pixels of a map at zoom 3. */
+  function globeRow(position: number[], points: number[], angle = 0): any {
+    const segment = Math.floor(points.length / 4) - 1;
+    const line = {points, segment, t: 0.5, zoom: 3};
+    return {position, line, angle, properties: {name: 'Quai de Conti'}};
+  }
+
+  test.each([
+    [0, 0],
+    [40, 50],
+    [-60, 15]
+  ])('on a globe, places glyphs as on a map with the scale at the label (%i, %i)', (...position) => {
+    const viewport: any = new GlobeViewport({
+      width: 400,
+      height: 400,
+      longitude: 0,
+      latitude: 20,
+      zoom: 2.5
+    });
+    const row = globeRow(position, BEND);
+    const glyphs = getGlyphs(row, viewport);
+    // MapLibre GL JS places them on the map of the tile, which has the size of a globe at the equator
+    // of the map. The text takes more of the line the farther it is.
+    const m = viewport.viewProjectionMatrix;
+    const [x, y, z] = viewport.projectPosition([...position, 0]);
+    const depth = (m[3] * x + m[7] * y + m[11] * z + m[15]) / getSymbolReferenceDepth(viewport);
+    const perspective = 0.5 + 0.5 / depth;
+    const cosLatitude = Math.cos((position[1] * Math.PI) / 180);
+    const zoom = Math.log2(Math.PI * viewport.scale * cosLatitude * perspective);
+    // In steps of 1/32 zoom levels.
+    expected(row, 'Quai de Conti', 14 + Math.round(zoom * 32) / 32 - 3, false).forEach((glyph, i) => {
+      expect(glyph).not.toBeNull();
+      expect(glyphs[i * 4]).toBeCloseTo(glyph![0], 3);
+      expect(glyphs[i * 4 + 1]).toBeCloseTo(glyph![1], 3);
+      expect(glyphs[i * 4 + 2]).toBeCloseTo(glyph![2], 3);
+    });
+  });
+
+  test('on a globe, turns a label that reads from the right to the left on the screen', () => {
+    const isTurned = (row: any, bearing: number, name: string) => {
+      const viewport = new GlobeViewport({
+        width: 400,
+        height: 400,
+        longitude: 10,
+        latitude: 75,
+        zoom: 2,
+        bearing
+      });
+      row.properties.name = name;
+      const unturned = getGlyphs(row, viewport, {'text-keep-upright': false});
+      expect(unturned[3]).toBe(1);
+      return Math.abs(getGlyphs(row, viewport)[2] - unturned[2]) > 1;
+    };
+    const east = [0, 0, 1000, 0];
+    const north = [0, 0, 0, -1000];
+    for (const name of ['Quai de Conti', 'Q']) {
+      // In front of the pole, and behind it, where the east is to the left.
+      expect(isTurned(globeRow([10, 60], east), 0, name)).toBe(false);
+      expect(isTurned(globeRow([-170, 80], east), 0, name)).toBe(true);
+      expect(isTurned(globeRow([10, 60], east), 180, name)).toBe(true);
+      expect(isTurned(globeRow([-170, 80], east), 180, name)).toBe(false);
+      // To the north, on both sides of the center.
+      expect(isTurned(globeRow([-20, 60], north, 90), 0, name)).toBe(false);
+      expect(isTurned(globeRow([40, 60], north, 90), 0, name)).toBe(true);
+      // Straight up, whatever the rounding errors are.
+      for (const latitude of [45, 50, 55, 60, 65, 70, 75]) {
+        expect(isTurned(globeRow([10, latitude], north, 90), 0, name)).toBe(false);
+      }
+    }
+  });
+
+  test('on a globe, the end of the segment decides which way a single glyph reads', () => {
+    const getTurn = (longitude: number) => {
+      const viewport = new GlobeViewport({width: 400, height: 400, longitude, latitude: 75, zoom: 0});
+      const position = [80, 70];
+      // The line goes 30 degrees to the east of the glyph, on a map at zoom 3.
+      const reach = (30 / 360) * 512 * 2 ** 3;
+      const row = globeRow(position, [0, 0, 2 * reach, 0]);
+      row.properties.name = 'F';
+      const glyphs = getGlyphs(row, viewport);
+      const [anchorX] = viewport.project(position);
+      const [endX] = viewport.project([110, 70]);
+      return {isTurned: Math.cos((glyphs[2] * Math.PI) / 180) < 0, isLeft: endX < anchorX};
+    };
+    // Near the anchor, the line goes to the right. Its end is to the left.
+    expect(getTurn(0)).toEqual({isTurned: true, isLeft: true});
+    expect(getTurn(60)).toEqual({isTurned: false, isLeft: false});
+  });
+
+  test('on a globe, `text-translate` decides which way a label reads', () => {
+    const viewport: any = new GlobeViewport({
+      width: 400,
+      height: 400,
+      longitude: 10,
+      latitude: 75,
+      zoom: 2
+    });
+    // Far to the east, on the other side of the pole, where the east is to the left.
+    const halfOfMap = 256 * 2 ** viewport.zoom;
+    const layer: any = lineLayer();
+    layer.state = {};
+    layer.context = {viewport, device: {type: 'webgl'}};
+    const row = globeRow([10, 60], [0, 0, 1000, 0]);
+    const getProps = (translate: number[]) => {
+      layer.props.styleLayer.paint = {'text-translate': translate};
+      return layer.getLineGlyphProps();
+    };
+    const isTurned = (translate: number[]) =>
+      Math.cos((getProps(translate).getLineGlyphs(row, viewport)[2] * Math.PI) / 180) < 0;
+    expect(isTurned([0, 0])).toBe(false);
+    expect(isTurned([halfOfMap, 0])).toBe(true);
+    // The characters get the new glyphs.
+    expect(getProps([halfOfMap, 0]).trigger).not.toBe(getProps([0, 0]).trigger);
   });
 
   test('places glyphs once per zoom step and style, whatever the bearing', () => {
@@ -429,6 +722,16 @@ describe('MVTLabelLayer glyphs along lines', () => {
       expect(layer.getLineGlyphs(row, mini, 0, 'style')).toBe(other);
     }
     expect(LINE_GLYPH_STATS.rows).toBe(rows);
+  });
+
+  test('places glyphs again when the first row gives another font', () => {
+    const layer = lineLayer({'text-font': ['case', ['get', 'isBold'], ['literal', ['B']], ['literal', ['A']]]});
+    const getKey = (isBold: boolean) => {
+      layer.state = {labelData: [{__source: {object: {properties: {isBold}}}}]} as any;
+      return layer.getLineGlyphStyleKey();
+    };
+    expect(getKey(true)).not.toBe(getKey(false));
+    expect(getKey(true)).toBe(getKey(true));
   });
 
   test('places glyphs again once the label font has loaded with other advances', () => {
@@ -502,20 +805,25 @@ describe('MVTLabelLayer glyphs along lines', () => {
     }
   });
 
-  test('curves line-aligned text on a flat map on both backends', () => {
+  test('curves line-aligned text on a flat map and on a globe on both backends', () => {
     const layer = lineLayer();
     rowsOf(layer, EAST);
     expect(layer.shouldCurveLineText({zoom: 14})).toBe(true);
-    expect(layer.shouldCurveLineText({zoom: 14, projectionMode: 2})).toBe(false);
+    expect(layer.shouldCurveLineText({zoom: 14, projectionMode: 2})).toBe(true);
     // deck.gl v10 sets `resolution` to 0 on a globe too.
     const camera = {width: 256, height: 256, longitude: 0, latitude: 0, zoom: 2};
     const globe = new GlobeViewport(camera);
     const globeAtResolution0 = new GlobeViewport({...camera, resolution: 0});
-    expect(layer.shouldCurveLineText(globe)).toBe(false);
-    expect(layer.shouldCurveLineText(globeAtResolution0)).toBe(false);
+    expect(layer.shouldCurveLineText(globe)).toBe(true);
+    expect(layer.shouldCurveLineText(globeAtResolution0)).toBe(true);
     (layer.context as any).device = {type: 'webgpu'};
     expect(layer.shouldCurveLineText({zoom: 14})).toBe(true);
-    expect(layer.shouldCurveLineText(globe)).toBe(false);
+    expect(layer.shouldCurveLineText(globe)).toBe(true);
+    // Text that faces the viewer is straight on a globe.
+    const facing = lineLayer({'text-pitch-alignment': 'viewport'});
+    rowsOf(facing, EAST);
+    expect(facing.shouldCurveLineText({zoom: 14})).toBe(true);
+    expect(facing.shouldCurveLineText(globe)).toBe(false);
     const viewport = lineLayer({'text-rotation-alignment': 'viewport'});
     rowsOf(viewport, EAST);
     expect(viewport.shouldCurveLineText({zoom: 14})).toBe(false);

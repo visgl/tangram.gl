@@ -9,7 +9,7 @@ import {defineFormatImageTests} from '../../../modules/basemap-layers/test/forma
 
 declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
 
-// Only on a map, to save time: the images have the same shaders on a globe.
+// Most tests only on a map, to save time: at a point, the images have the same shaders on a globe.
 defineFormatImageTests(
   {
     deviceType: __TEST_DEVICE__,

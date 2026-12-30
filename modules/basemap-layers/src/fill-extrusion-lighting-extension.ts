@@ -9,7 +9,7 @@
 import {LayerExtension} from '@deck.gl/core';
 import type {Layer} from '@deck.gl/core';
 import type {ShaderPlugin} from '@luma.gl/shaders';
-import {getWallDistances} from './fill-extrusion-pattern-extension';
+import {getLayerWallDistances} from './fill-extrusion-pattern-extension';
 import {FILL_PATTERN_BUFFER_GROUP} from './fill-style-extensions';
 import {getFlatPositionProjector} from './flat-positions';
 import {type CornerRounding, getTileWallPlane, getWallTurns} from './rounded-corners';
@@ -196,7 +196,7 @@ float fillExtrusionLighting_turn;
 
 /**
  * What smooth walls read at their two ends: in x and y, how far the normal turns there (see
- * `getWallTurns`). With a pattern, z and w are the distances along the ring (see `getWallDistances`):
+ * `getWallTurns`). With a pattern, z and w are the distances along the ring (see `getLayerWallDistances`):
  * two attributes would leave no room for a filter of the application.
  */
 const getWallEndsInput = (hasPattern: boolean): ShaderPlugin['vertexInputs'] => ({
@@ -432,7 +432,7 @@ function calculateWallEnds(this: Layer<any>, attribute: any): void {
   attribute.startIndices = polygonTesselator.vertexStarts;
   attribute.value = turns;
   if (attribute.size === 4) {
-    const distances = getWallDistances(positions, vertexValid, project, count);
+    const distances = getLayerWallDistances(this);
     attribute.value = Float32Array.from({length: 2 * turns.length}, (_, i) => {
       const index = (i >> 2) * 2 + (i & 1);
       return i & 2 ? distances[index] : turns[index];

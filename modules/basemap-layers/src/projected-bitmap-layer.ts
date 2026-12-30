@@ -6,6 +6,7 @@ import type {Layer, UpdateParameters, Viewport} from '@deck.gl/core';
 import {BitmapLayer} from '@deck.gl/layers';
 import {subdivideTriangleMesh} from '@math.gl/geometry/polygon';
 import {isGlobeViewport} from './is-globe-viewport';
+import {addPixelGrid, getPixelGridUniforms} from './pixel-grid';
 import {
   isProjectedViewport,
   lngLatToMercatorWorld,
@@ -315,7 +316,8 @@ function isRectangularBounds(bounds: unknown): bounds is number[] {
  * a mesh uniform in longitude and latitude there, and its `_imageCoordinateSystem` has no effect.
  * On a globe, an image with the `_imageCoordinateSystem` `'cartesian'` has the mesh of
  * `createGlobeTileMesh`. The mesh of `BitmapLayer` has steps of up to 10 degrees there.
- * In other views it draws as `BitmapLayer` does.
+ * In other views it draws as `BitmapLayer` does. But on a map that rests, it moves the image to the
+ * pixel grid (see `getPixelGridUniforms`).
  */
 export class ProjectedBitmapLayer<ExtraPropsT extends {} = {}> extends BitmapLayer<ExtraPropsT> {
   static layerName = 'ProjectedBitmapLayer';
@@ -354,6 +356,17 @@ export class ProjectedBitmapLayer<ExtraPropsT extends {} = {}> extends BitmapLay
   setChangeFlags(flags: Parameters<Layer['setChangeFlags']>[0]): void {
     keepLayerViewport(this);
     super.setChangeFlags(flags);
+  }
+
+  getShaders() {
+    return addPixelGrid(super.getShaders());
+  }
+
+  draw(options: any): void {
+    this.setShaderModuleProps({
+      pixelGrid: getPixelGridUniforms(this, options.shaderModuleProps?.project?.viewport)
+    });
+    super.draw(options);
   }
 
   protected _createMesh() {
