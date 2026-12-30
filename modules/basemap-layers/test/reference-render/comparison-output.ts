@@ -34,6 +34,13 @@ export async function writeComparison(
   await commands.writeFile(`${OUTPUT_DIRECTORY}/${file}.json`, JSON.stringify(measured, null, 2));
 }
 
+/** Whether WebGL draws in software, without a GPU, as on a CI runner. */
+export function isSoftwareRenderer(): boolean {
+  const gl = document.createElement('canvas').getContext('webgl2')!;
+  const info = gl.getExtension('WEBGL_debug_renderer_info');
+  return /SwiftShader/i.test(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+}
+
 /** What `comparePixels` measures. */
 export type PixelComparison = {
   /** The pixels of the reference that do not have the color of the background. */
