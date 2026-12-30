@@ -58,6 +58,9 @@ All notable changes to the Tangram layers packages are documented here.
   failed for the same reason, and the main thread did their work.
 - Fix fully transparent fills on a globe. `BasemapLayer` drew them as opaque
   black areas, for example the water of the Carto Positron style.
+- Draw the outline of a `BasemapLayer` fill on the same pixels as MapLibre GL JS.
+  Before, some pixels of an outline were one pixel away, for example the green dots
+  at the edges of parks at low zooms.
 - Draw the lines and fills of `BasemapLayer` on a globe only inside the edges of
   their tiles, as MapLibre GL JS does. Before, all fills were opaque, translucent
   lines were darker near the edges of tiles, and an outline of a polygon followed
