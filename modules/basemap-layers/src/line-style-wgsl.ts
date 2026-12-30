@@ -249,8 +249,8 @@ fn lineDash_getDepth(pattern: vec3<f32>, period: f32, across: f32, isRound: bool
   return clamp(depth / period, -0.5, 0.5);
 }
 
-fn lineDash_update(across: f32, pathPosition: f32, pathLength: f32) {
-  let along = lineDash_segment.y * clamp(pathPosition / max(pathLength, 1e-6), 0.0, 1.0);
+fn lineDash_update(across: f32) {
+  let along = lineDash_segment.y * clamp(lineDash_along, 0.0, 1.0);
   let pixelSize = max(length(vec2<f32>(dpdx(along), dpdy(along))), 1e-4);
   let isRound = path.capType > 0.5;
   let capLength = select(0.0, 2.0 * sqrt(max(1.0 - across * across, 0.0)), isRound);
@@ -293,9 +293,15 @@ fn lineDash_update(across: f32, pathPosition: f32, pathLength: f32) {
 `
   },
   vertexInputs: {instanceLineDashes: 'vec4<f32>'},
-  interStageVariables: {lineDash_segment: {type: 'vec4<f32>', interpolation: 'flat'}},
+  interStageVariables: {
+    lineDash_segment: {type: 'vec4<f32>', interpolation: 'flat'},
+    // The position between the start and the end of the segment. At a join, other extensions change
+    // `vPathPosition.y` after this.
+    lineDash_along: {type: 'f32'}
+  },
   injections: {
     'wgsl:vs:DECKGL_PATH_STYLE_COORDINATES': /* wgsl */ `
+  lineDash_along = (*pathPosition).y / max(*pathLength, 1e-6);
   if (instanceLineDashes.z > 0.0) {
     lineDash_segment = vec4<f32>(
       instanceLineDashes.xy * lineDash.scale / instanceLineDashes.z, instanceLineDashes.w,
@@ -318,7 +324,7 @@ fn lineDash_update(across: f32, pathPosition: f32, pathLength: f32) {
   let lineDash_across =
     lineDash_x / (1.0 + 0.5 * length(vec2<f32>(dpdx(lineDash_x), dpdy(lineDash_x))));
 #endif
-  lineDash_update(lineDash_across, varyings.vPathPosition.y, varyings.vPathLength);
+  lineDash_update(lineDash_across);
 `,
     'wgsl:fs:DECKGL_PATH_STYLE_COLOR': /* wgsl */ `
 if (lineDash_segment.z != 0.0) {

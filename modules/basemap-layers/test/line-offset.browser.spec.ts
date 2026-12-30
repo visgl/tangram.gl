@@ -294,6 +294,27 @@ describe('the joins and caps of offset lines', () => {
     expect(Math.abs(lastInkedRow(image, CENTER) + 0.5 - chordRow)).toBeLessThanOrEqual(1);
   });
 
+  test('the gap between two dashes goes on to the corner of the offset line', async () => {
+    // The first segment is 67.9 pixels long. Its last dash ends 1.9 pixels before the path's vertex.
+    const image = await render(
+      styleSublayers(
+        {'line-width': 12, 'line-offset': 12, 'line-dasharray': [1 / 2, 7 / 6]},
+        [feature('LineString', RIGHT_ANGLE)],
+        {'line-join': 'miter'}
+      )
+    );
+    /** The most ink across the offset line, this many pixels to the left of its corner. */
+    const getInk = (distance: number) => {
+      const depths = [8, 9, 10, 11, 12, 13, 14, 15, 16].map(offset => offset * Math.SQRT2 - distance);
+      return Math.max(
+        ...depths.map(depth => inkAt(image, CENTER - distance, Math.round(CENTER + VERTEX_DEPTH + depth)))
+      );
+    };
+    expect(getInk(1)).toBeLessThan(0.05);
+    // The last dash, 5 pixels before the vertex: the offset line is 12 pixels longer.
+    expect(getInk(Math.round(17 * Math.SQRT1_2))).toBeGreaterThan(0.9);
+  });
+
   test('the center of an offset round cap has the full color', async () => {
     // The end is a quarter of a pixel from a pixel's center, on the end's side.
     const path = [
