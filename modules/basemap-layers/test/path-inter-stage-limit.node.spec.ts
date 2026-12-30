@@ -16,6 +16,7 @@ import {LineGradientExtension} from '../src/line-gradient-extension';
 import {LinePatternExtension} from '../src/line-pattern-extension';
 import {GapCapOffsetExtension, LineShapeExtension, PackedPathStyleExtension} from '../src/line-shape-extension';
 import {pathRangeClip} from '../src/path-range-clip';
+import {ProjectedTileClipExtension} from '../src/projected-tile-clip-extension';
 import {TileClipExtension} from '../src/tile-clip-extension';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 
@@ -126,14 +127,14 @@ function getShadowPlugins(): unknown[] {
 type Case = {name: string; extensions: LayerExtension[]; props: Record<string, unknown>};
 
 /** Orders the extensions as `getBasemapLayers` does. */
-function getCases(): Case[] {
+function getCases(clips = CLIPS): Case[] {
   const cases: Case[] = [];
   for (const [styleName, style] of Object.entries(LINE_STYLES)) {
     const geometry = style.filter(extension => typeof extension !== 'string');
     const gradient = (style as unknown[]).includes('gradient');
     const pattern = (style as unknown[]).includes('pattern');
     const dashed = styleName.includes('dash');
-    for (const [clipName, clip] of Object.entries(CLIPS)) {
+    for (const [clipName, clip] of Object.entries(clips)) {
       for (const [paintName, [zoomPaint, props]] of Object.entries(ZOOM_PAINTS)) {
         if (paintName === 'packed' && !dashed) continue;
         // `MapPathBatches` takes only solid and dashed lines with layer-constant paint and blur.
@@ -196,5 +197,14 @@ describe('basemap path WGSL inter-stage variables', () => {
     const count = (plugins: unknown[]) => getVertexOutputs([], {}, plugins).length;
     expect(count(DEFAULT_PLUGINS[name])).toBeGreaterThan(count([]));
     expect(getOverflows(getCases(), DEFAULT_PLUGINS[name])).toEqual([]);
+  });
+
+  test('the clip of a projected view adds no variable, so each line style also fits with a mask and shadows', () => {
+    const projectedClip = {projected: [new ProjectedTileClipExtension()]};
+    const count = ({extensions, props}: Case) => getVertexOutputs(extensions, props).length;
+    expect(getCases(projectedClip).map(count)).toEqual(getCases({none: []}).map(count));
+    const cases = getCases(projectedClip);
+    for (const {extensions} of cases) extensions.push(MASK);
+    expect(getOverflows(cases, DEFAULT_PLUGINS.shadow)).toEqual([]);
   });
 });

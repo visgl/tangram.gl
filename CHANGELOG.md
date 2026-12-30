@@ -19,6 +19,9 @@ All notable changes to the Tangram layers packages are documented here.
   the tile with the highest zoom level, as MapLibre GL JS does. The same applies
   to circles, and to the extrusions of a map. Before, translucent layers were too
   dark where a tile of a lower zoom level was below the new tiles.
+- In a projected view, draw the lines, fills and extrusions of `BasemapLayer` only
+  inside the edges of their tiles, and each circle one time. Before, translucent
+  features were too dark in the buffers of the tiles, and below new tiles.
 - Make `TangramLayer` maps with many labels faster while the view moves. The
   label layout reads and places only the labels near the screen.
 - Publish the types of `@tangram.gl/tangram-layers/experimental/webxr` as

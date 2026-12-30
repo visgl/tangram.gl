@@ -94,6 +94,7 @@ import {
 import {DrapedPathLayer, DrapedPolygonLayer} from './draped-geometry';
 import {FillOutlineLayer} from './fill-outline-layer';
 import {GlobeTileClipExtension} from './globe-tile-clip-extension';
+import {ProjectedTileClipExtension} from './projected-tile-clip-extension';
 import {TileClipExtension} from './tile-clip-extension';
 import {TileCovers} from './tile-covers';
 import {LineBlurExtension, getBlurredLineWidth} from './line-blur-extension';
@@ -509,9 +510,10 @@ const OFFSET_EXTENSION = new GapCapOffsetExtension({offset: true});
 const DASH_OFFSET_EXTENSION = new GapCapOffsetExtension({dash: true, dashMode: 'path', offset: true});
 const LINE_DASH_EXTENSION = new LineDashExtension();
 const LINE_SHAPE_EXTENSION = new LineShapeExtension();
-/** They cut a tile at its edges, on a map and on a globe. Shared for the same reason. */
+/** They cut a tile at its edges on a map, on a globe and in a projected view. Shared for the same reason. */
 const TILE_CLIP_EXTENSION = new TileClipExtension();
 const GLOBE_TILE_CLIP_EXTENSION = new GlobeTileClipExtension();
+const PROJECTED_TILE_CLIP_EXTENSION = new ProjectedTileClipExtension();
 /** `line-blur`, shared for the same reason: by layer, and per feature. */
 const LINE_BLUR_EXTENSION = new LineBlurExtension();
 const LINE_BLUR_PER_FEATURE_EXTENSION = new LineBlurExtension({perFeature: true});
@@ -2547,7 +2549,6 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     const {x, y, z} = props.tile.index;
     const scale = MERCATOR_WORLD_SIZE / 2 ** z;
     const globe = isGlobeViewport(this.context.viewport);
-    const {styleSource} = this.props as {styleSource?: BasemapSource};
     return super.renderSubLayers({
       ...props,
       autoHighlight: false,
@@ -2559,14 +2560,18 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       coordinateSystem: globe ? 'lnglat' : 'cartesian',
       // On a globe, the sublayers of lines and fills cut the tile (see `createGeometrySubLayer`).
       ...(globe
-        ? {
-            globeTile: [x, y, z],
-            // Known for a GeoJSON source. The features of a vector tile show it (see `hasTileBuffer`).
-            hasGlobeTileBuffer:
-              styleSource?.type === 'geojson' ? getGeoJsonVtOptions(styleSource).buffer! > 0 : undefined
-          }
+        ? {globeTile: [x, y, z], hasTileBuffer: this.hasSourceTileBuffer()}
         : {extensions: [...(props.extensions || []), TILE_CLIP_EXTENSION]})
     });
+  }
+
+  /**
+   * Whether the tiles of a GeoJSON source have a buffer. The features of a vector tile show it (see
+   * `hasTileBuffer`).
+   */
+  private hasSourceTileBuffer(): boolean | undefined {
+    const {styleSource} = this.props as {styleSource?: BasemapSource};
+    return styleSource?.type === 'geojson' ? getGeoJsonVtOptions(styleSource).buffer! > 0 : undefined;
   }
 
   /** Projected views need extra vertices along long lines and rings. */
@@ -2578,7 +2583,9 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       data: getTileFeaturesInLngLat(getAllTileFeatures(props.data) || [], props.tile.index),
       modelMatrix: new Matrix4(),
       coordinateOrigin: [0, 0, 0],
-      coordinateSystem: 'lnglat'
+      coordinateSystem: 'lnglat',
+      // The sublayers of lines, fills and extrusions cut the tile.
+      ...{projectedTile: props.tile, hasTileBuffer: this.hasSourceTileBuffer()}
     }) ?? [];
   }
 
@@ -3294,7 +3301,7 @@ function createStyledVectorSubLayer({
       },
       id: getStyleSubLayerId(props.id, styleLayer.id),
       styleLayer,
-      globeBounds: mode === 'globe' ? props.tile?.bbox : undefined,
+      globeBounds: mode === 'globe' || props.projectedTile ? props.tile?.bbox : undefined,
       wrapped,
       features,
       tileFeatures: props.data,
@@ -3696,9 +3703,9 @@ function createVectorLayerGroup({
           if (style.drawsFill || style.drawsLines || style.deferredPaint) {
             // A batch draws all of its style layers in one tile before the next tile. Tiles are
             // clipped to their bounds, so that draws the same pixels as each style layer across all
-            // tiles in turn. On a globe, features that end at the edges of the tile are not clipped
-            // (see `GlobeTileClipExtension`): their wide lines reach into the next tile, where a
-            // later style layer would draw under a neighbour's earlier one.
+            // tiles in turn. On a globe and in a projected view, features that end at the edges of the
+            // tile are not clipped (see `isCutAtTileEdges`): their wide lines reach into the next tile,
+            // where a later style layer would draw under a neighbour's earlier one.
             // A highlight colors one object of a sublayer: in a batch, a feature drawn by two
             // style layers would be highlighted only under the second one's copy.
             // A style layer with extra props draws in a sublayer of its own, which takes them.
@@ -4991,15 +4998,23 @@ export function mergeStyleAccessors<T>(
 }
 
 /**
- * Whether a tile cuts the lines and fills of a style layer at its edges. On a globe, features that end
- * at the edges, without a buffer, are not cut (see `GlobeTileClipExtension`).
+ * Whether a tile cuts the lines and polygons of a style layer at its edges. On a globe and in a projected
+ * view, features that end at the edges, without a buffer, are not cut (see `GlobeTileClipExtension`).
  */
 function isCutAtTileEdges(props: any, styleLayer: BasemapStyleLayer): boolean {
   return (
-    !props.globeTile ||
-    (props.hasGlobeTileBuffer ??
+    !(props.globeTile || props.projectedTile) ||
+    (props.hasTileBuffer ??
       hasTileBuffer(getTileFeatures(props.data) as any[], styleLayer['source-layer']))
   );
+}
+
+/** The props that cut the lines and polygons of a style layer in a projected view. */
+function getProjectedTileClipProps(props: any, styleLayer: BasemapStyleLayer) {
+  return {
+    projectedTile: props.projectedTile,
+    hasProjectedTileBuffer: isCutAtTileEdges(props, styleLayer)
+  };
 }
 
 /**
@@ -5071,8 +5086,13 @@ function createGeometrySubLayer({
     return null;
   }
   const baseProps = getSubLayerBaseProps(props);
-  const tileExtensions = props.globeTile
-    ? [...(baseProps.extensions || []), GLOBE_TILE_CLIP_EXTENSION]
+  const tileClipExtension = props.globeTile
+    ? GLOBE_TILE_CLIP_EXTENSION
+    : props.projectedTile
+      ? PROJECTED_TILE_CLIP_EXTENSION
+      : null;
+  const tileExtensions = tileClipExtension
+    ? [...(baseProps.extensions || []), tileClipExtension]
     : baseProps.extensions;
   // The tile's content keys the batches of its features.
   const tileFeatures = getTileFeatures(props.data) as any[];
@@ -5264,6 +5284,7 @@ function createGeometrySubLayer({
           hasGlobeTileBuffer: isCutAtTileEdges(props, first.styleLayer)
         }
       : {}),
+    ...(props.projectedTile && getProjectedTileClipProps(props, first.styleLayer)),
     ...(subLayerTypes ? {
       _subLayerProps: shareOutline
         ? {...subLayerTypes, 'polygons-stroke': zoomPaint ? ZOOM_PAINT_TILE_OUTLINE : TILE_OUTLINE}
@@ -5677,8 +5698,10 @@ function createExtrusionSubLayer(
     parameters,
     // With deck.gl lights, the drawn extrusions cast deck.gl shadows; the depth pass does not.
     ...(deckLighting ? {shadowEnabled: !depthOnly} : {}),
+    ...(props.projectedTile && getProjectedTileClipProps(props, styleLayer)),
     extensions: [
       ...(baseProps.extensions || []),
+      ...(props.projectedTile ? [PROJECTED_TILE_CLIP_EXTENSION] : []),
       // The pattern before the light, which shades it in the fragment stage on WebGPU.
       ...(pattern ? [EXTRUSION_FILL_PATTERN_EXTENSION] : []),
       ...(styleLighting ? [FILL_EXTRUSION_LIGHTING_EXTENSION] : []),

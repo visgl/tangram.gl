@@ -28,7 +28,9 @@ describe('findTileCovers', () => {
 
   test('joins tiles that are side by side', () => {
     const tiles = ['5/4/4', '5/5/4', '5/4/5'].map(name => createTile(name, {parent}));
-    expect(findTileCovers([parent, ...tiles]).map(format)).toEqual(['5: 4/4 2x1', '5: 4/5 1x1']);
+    const covers = findTileCovers([parent, ...tiles]);
+    expect(covers.map(format)).toEqual(['5: 4/4 2x1', '5: 4/5 1x1']);
+    expect(covers.map(cover => cover.tiles)).toEqual([tiles.slice(0, 2), tiles.slice(2)]);
   });
 
   test('joins the tiles of a view into few boxes', () => {

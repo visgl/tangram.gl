@@ -70,8 +70,15 @@ type Harness = {
   deck: Deck<CustomProjectionView>;
   canvas: HTMLCanvasElement;
   errors: string[];
-  view: {center: number[]; zoom: number; width: number; height: number};
-  setView: (view: {center?: number[]; zoom?: number}) => void;
+  view: {
+    center: number[];
+    zoom: number;
+    pitch: number;
+    bearing: number;
+    width: number;
+    height: number;
+  };
+  setView: (view: {center?: number[]; zoom?: number; pitch?: number; bearing?: number}) => void;
   render: () => Promise<ImageData>;
   /** The frame `render` last read, as a PNG data URL. */
   getLastFrame: () => string | null;
@@ -103,12 +110,17 @@ afterEach(async () => {
   }
 });
 
+/** Where the view starts in the canvas, and the number of device pixels for each pixel. */
+type Frame = {left: number; top: number; pixelRatio: number};
+const FULL_FRAME: Frame = {left: 0, top: 0, pixelRatio: 1};
+
 /** A `BasemapLayer` in a `_CustomProjectionView`, drawn on the backend of the test lane. */
 function createHarness(
   projection: Projection,
   style: Record<string, unknown>,
   zoom: number,
-  center: number[] = projection.center
+  center: number[] = projection.center,
+  {left, top, pixelRatio}: Frame = FULL_FRAME
 ): Harness {
   // The tiles are cut in the page, so that a frame does not wait for a worker.
   setGeoJsonWorkerEnabled(false);
@@ -117,7 +129,8 @@ function createHarness(
   canvas.style.cssText = `position: absolute; left: 0; top: 0; width: ${WIDTH}px; height: ${HEIGHT}px;`;
   document.body.append(canvas);
   const errors: string[] = [];
-  const view = {center: [...center], zoom, width: WIDTH, height: HEIGHT};
+  const size = {width: WIDTH - left, height: HEIGHT - top};
+  const view = {center: [...center], zoom, pitch: 0, bearing: 0, ...size};
   let capture: ((image: string) => void) | null = null;
   let lastFrame: string | null = null;
   /** Frames drawn, and the count at which the last view change has been drawn. */
@@ -125,16 +138,18 @@ function createHarness(
   let viewFrame = 1;
   const getViewState = () => ({
     center: [view.center[0], view.center[1], 0] as [number, number, number],
-    zoom: view.zoom
+    zoom: view.zoom,
+    pitch: view.pitch,
+    bearing: view.bearing
   });
   const deck = new Deck<CustomProjectionView>({
     canvas,
     width: WIDTH,
     height: HEIGHT,
-    useDevicePixels: false,
+    useDevicePixels: pixelRatio,
     deviceProps: {type: DEVICE_TYPE, adapters},
     onDeviceInitialized: device => expect(device.type).toBe(DEVICE_TYPE),
-    views: new CustomProjectionView({id: 'projected', crs: projection.crs}),
+    views: new CustomProjectionView({id: 'projected', crs: projection.crs, x: left, y: top, ...size}),
     viewState: getViewState(),
     layers: [new BasemapLayer({id: 'basemap', style: style as any, labelPlacementInterval: 0})],
     onError: error => errors.push(String(error?.message ?? error)),
@@ -289,6 +304,14 @@ function createVectorStyle(features: unknown[], layers: unknown[]) {
     sources: {shapes: {type: 'geojson', data: {type: 'FeatureCollection', features}}},
     layers: [BACKGROUND, ...layers]
   };
+}
+
+/** The center of the tile of a zoom level at a position: a corner of four tiles of the next level. */
+function getTileCenter(lngLat: number[], z: number): [number, number] {
+  const [x, y] = getTilePixel(lngLat, 0, 0, z).map(
+    pixels => (Math.floor(pixels / TILE_SIZE) + 0.5) / 2 ** z
+  );
+  return [360 * x - 180, (180 / Math.PI) * Math.atan(Math.sinh(Math.PI * (1 - 2 * y)))];
 }
 
 /** The area and centroid of a polygon given by its corner pixels. */
@@ -596,9 +619,150 @@ function serveFiles(respond: (path: string) => Promise<Response> | Response | nu
   return requests;
 }
 
+function createRedImage(): OffscreenCanvas {
+  const image = new OffscreenCanvas(8, 8);
+  const context = image.getContext('2d')!;
+  context.fillStyle = '#ff0000';
+  context.fillRect(0, 0, 8, 8);
+  return image;
+}
+
 async function toPngResponse(canvas: OffscreenCanvas): Promise<Response> {
   return new Response(await canvas.convertToBlob({type: 'image/png'}), {
     headers: {'content-type': 'image/png'}
+  });
+}
+
+/** Style layers that draw a translucent red over the background, one time for each pixel. */
+const EDGE_STYLE_LAYERS = {
+  fill: {type: 'fill', paint: {'fill-color': '#ff0000', 'fill-opacity': 0.5}},
+  line: {type: 'line', paint: {'line-color': '#ff0000', 'line-opacity': 0.5, 'line-width': 12}},
+  circle: {type: 'circle', paint: {'circle-color': '#ff0000', 'circle-opacity': 0.5, 'circle-radius': 8}},
+  // With a pattern, only the nearest surface of the extrusions is visible.
+  'fill-extrusion': {
+    type: 'fill-extrusion',
+    paint: {
+      'fill-extrusion-pattern': 'red',
+      'fill-extrusion-opacity': 0.5,
+      'fill-extrusion-vertical-gradient': false,
+      'fill-extrusion-height': ['get', 'height']
+    }
+  }
+};
+
+/** Draws a style layer over the corner of four tiles. Its features go on in the buffers of the tiles. */
+async function renderTileCorner(
+  projection: Projection,
+  type: keyof typeof EDGE_STYLE_LAYERS,
+  {level, source, frame = FULL_FRAME, ...view}: {
+    level: number;
+    pitch?: number;
+    bearing?: number;
+    source?: Record<string, unknown>;
+    frame?: Frame;
+  }
+) {
+  const corner = getTileCenter(projection.center, level - 1);
+  /** The size of a tile, in degrees of longitude. */
+  const size = 360 / 2 ** level;
+  /** The position at a distance from the corner, in tiles. */
+  const getPosition = (x: number, y: number) => [
+    corner[0] + x * size,
+    corner[1] + y * size * Math.cos((corner[1] * Math.PI) / 180)
+  ];
+  const getBox = (y: number, width: number, height: number) =>
+    [[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]].map(([left, bottom]) =>
+      getPosition((left * width) / 2, y + (bottom * height) / 2)
+    );
+  const steps = [-3, -2, -1, 0, 1, 2, 3];
+  // Those in the middle row and column are on the edges of the tiles.
+  const positions = steps.flatMap(row => steps.map(column => getPosition(column / 14, row / 14)));
+  const geometries = {
+    fill: [{type: 'Polygon', coordinates: [getBox(0, 2.9, 2.9)]}],
+    line: steps.map(row => ({
+      type: 'LineString',
+      coordinates: [-4, ...steps, 4].map(column => getPosition(column / 14, row / 14))
+    })),
+    circle: positions.map(coordinates => ({type: 'Point', coordinates})),
+    'fill-extrusion': steps.map(row => ({type: 'Polygon', coordinates: [getBox(row / 6, 0.8, 0.06)]}))
+  };
+  serveFiles(path =>
+    path.endsWith('.json')
+      ? Response.json({red: {x: 0, y: 0, width: 8, height: 8, pixelRatio: 1}})
+      : toPngResponse(createRedImage())
+  );
+  const style = createVectorStyle(
+    geometries[type].map(geometry => ({type: 'Feature', properties: {height: size * 5000}, geometry})),
+    [{id: 'red', source: 'shapes', ...EDGE_STYLE_LAYERS[type]}]
+  );
+  Object.assign(style.sources.shapes, source);
+  Object.assign(style, {sprite: `${TILE_URL}sprite`, light: {intensity: 0}});
+  harness?.destroy();
+  harness = createHarness(projection, style, level + 0.7, corner, frame);
+  harness.setView(view);
+  const image = await harness.render();
+  const getColor = (position: number[]) => {
+    const [x, y] = getProjectedPixel(projection.project, position, harness!.view);
+    return getPixel(image, (frame.left + x) * frame.pixelRatio, (frame.top + y) * frame.pixelRatio);
+  };
+  return {image, getColors: () => positions.map(getColor)};
+}
+
+/**
+ * The number of pixels whose red is not between those of the pixels around them in another image. The
+ * positions in a larger tile have larger steps, so an outline can move by a part of a pixel.
+ */
+function countOutliers(image: ImageData, expected: ImageData): number {
+  let count = 0;
+  for (let y = 1; y < image.height - 1; y++) {
+    for (let x = 1; x < image.width - 1; x++) {
+      const [red] = getPixel(image, x, y);
+      const reds = [-1, 0, 1].flatMap(row =>
+        [-1, 0, 1].map(column => getPixel(expected, x + column, y + row)[0])
+      );
+      if (red < Math.min(...reds) - 4 || red > Math.max(...reds) + 4) {
+        count++;
+      }
+    }
+  }
+  return count;
+}
+
+/** Whether one layer of `EDGE_STYLE_LAYERS` is above the background. */
+const isSingle = ([red]: number[]) => Math.abs(red - 136) < 4;
+
+for (const projection of PROJECTIONS) {
+  test.each([
+    // The edges of these tiles are curves.
+    {level: 5},
+    {level: 12},
+    {level: 12, pitch: 50, bearing: 25}
+  ])(`${DEVICE_TYPE}: ${projection.name} draws each pixel of a translucent fill once: %o`, async view => {
+    const {image} = await renderTileCorner(projection, 'fill', view);
+    expect(findPixels(image, color => !isSingle(color)).count).toBe(0);
+  });
+
+  test.each([
+    {type: 'line'},
+    {type: 'circle'},
+    {type: 'line', frame: {left: 41, top: 11, pixelRatio: 1.5}}
+  ] as const)(`${DEVICE_TYPE}: ${projection.name} draws each pixel of a translucent layer once: %o`, async ({type, ...view}) => {
+    const {image, getColors} = await renderTileCorner(projection, type, {level: 5, ...view});
+    expect(getColors().filter(color => !isSingle(color))).toEqual([]);
+    // On a software renderer, the triangles at the end of a line can draw a pixel twice, also in one tile.
+    expect(findPixels(image, ([red]) => red > 140).count).toBeLessThan(5);
+  });
+
+  test(`${DEVICE_TYPE}: ${projection.name} draws extrusions with a pattern at the edges of tiles as one tile does`, async () => {
+    const view = {level: 12, pitch: 40};
+    const {image: expected} = await renderTileCorner(projection, 'fill-extrusion', {
+      ...view,
+      source: {maxzoom: 11}
+    });
+    const {image} = await renderTileCorner(projection, 'fill-extrusion', view);
+    expect(findPixels(expected, isBackground).count).toBeLessThan(WIDTH * HEIGHT * 0.5);
+    // A few pixels have two tiles: the extrusions overlap by a small part of a pixel, against gaps.
+    expect(countOutliers(image, expected)).toBeLessThan(20);
   });
 }
 

@@ -322,15 +322,15 @@ function cutGeometry(geometry: any, range: CutRange): any {
 
 const geographicTiles = new WeakMap<object, Map<string, any[]>>();
 
-/** What the layers of a tile on a globe need to know, for its converted features. */
-type GlobeTileContent = {
+/** What the layers of a tile need to know, for its features converted for a view. */
+type TileContent = {
   /** The size of the cells of its polygons, in degrees, or 0 for none. */
   cellSize: number;
   /** The source layers whose lines and polygons end at the edges of the tile. */
   unbufferedSourceLayers: Set<unknown>;
 };
 
-const globeTileContents = new WeakMap<object, GlobeTileContent>();
+const tileContents = new WeakMap<object, TileContent>();
 
 /** The features of a tile that were converted to longitude and latitude. */
 type ConvertedTile = {
@@ -439,10 +439,11 @@ function getUnbufferedSourceLayers(features: any[]): Set<unknown> {
 
 /**
  * Whether the lines and polygons of a source layer go on past the edges of the tile, in a buffer.
- * `features` are the converted features of a tile on a globe (see `getTileFeaturesInLngLat`).
+ * `features` are the converted features of a tile on a globe or in a projected view (see
+ * `getTileFeaturesInLngLat`).
  */
 export function hasTileBuffer(features: any[], sourceLayer?: string): boolean {
-  return !globeTileContents.get(features)?.unbufferedSourceLayers.has(sourceLayer);
+  return !tileContents.get(features)?.unbufferedSourceLayers.has(sourceLayer);
 }
 
 /**
@@ -450,7 +451,7 @@ export function hasTileBuffer(features: any[], sourceLayer?: string): boolean {
  * none. `features` are the converted features of the tile, and `z` is its zoom level.
  */
 export function getGlobeCellSize(features: any[], z: number): number {
-  return globeTileContents.get(features)?.cellSize ?? getCellSize(z, getMaxGlobeStep(z));
+  return tileContents.get(features)?.cellSize ?? getCellSize(z, getMaxGlobeStep(z));
 }
 
 /** The size of the cells of a tile, in degrees, for a step as a share of the tile's side. */
@@ -540,7 +541,9 @@ export function getTileFeaturesInLngLat(
         budget = createBudget(2 * budget.maxStep);
         converted = convertFeatures();
       }
-      globeTileContents.set(converted, {
+    }
+    if (view) {
+      tileContents.set(converted, {
         cellSize: budget.cellSize,
         unbufferedSourceLayers: getUnbufferedSourceLayers(features)
       });
