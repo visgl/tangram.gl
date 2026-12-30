@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import type {Layer, LayerExtension} from '@deck.gl/core';
+import type {ClipExtensionProps} from '@deck.gl/extensions';
 import type {Feature, LineString, MultiLineString, Position} from 'geojson';
 import {PATH_TILE_LIMIT, pathRangeClip} from './path-range-clip';
 
@@ -73,16 +74,20 @@ function isEligibleLayer(layer: Layer): layer is Input {
   return result;
 }
 
-/** Only flat, untranslated lines and implicit fill outlines with layer-constant zoom paint. */
+/**
+ * Only flat, untranslated lines and implicit fill outlines with layer-constant zoom paint. The clip
+ * of a shared draw tests each pixel, so a layer with `clipByInstance` keeps its own draw.
+ */
 function checkLayerEligibility(layer: Layer): boolean {
-  const p = layer.props as Partial<Input['props']>;
+  const p = layer.props as Partial<Input['props'] & ClipExtensionProps>;
   return Boolean(p.tile && !p.wrapLongitude && p.styleLayerIds && p.stroked && p.drawsLineStrings &&
+    !p.clipByInstance &&
     (!p.filled || (p.mapFill && p.styleLayerIds.length === 1 && outlineStyles.has(p.styleLayerIds[0]))) &&
     p.coordinateSystem === 'cartesian' && p.modelMatrix?.[0] && p.modelMatrix[5] === -p.modelMatrix[0] &&
     p.coordinateOrigin && String(p.clipBounds) === '0,0,1,1' && (p.zoomPaint || p.mapFill) &&
     p.zoomPaintBucket == null && typeof p.getLineWidth !== 'function' &&
     typeof p.getLineColor !== 'function' && typeof p.getBlur !== 'function' &&
-    p.extensions?.some(e => getExtensionName(e) === 'ClipExtension') &&
+    p.extensions?.filter(e => getExtensionName(e) === 'ClipExtension').length === 1 &&
     ((p.mapFill && !p.zoomPaint && p.extensions.length === 1) || p.extensions.some(e => getExtensionName(e) === 'ZoomPaintExtension' &&
       !(e.opts && typeof e.opts === 'object' && 'composite' in e.opts && e.opts.composite))) &&
     p.extensions.every(e => allowed.has(getExtensionName(e)) && !(e.opts && typeof e.opts === 'object' && 'offset' in e.opts && e.opts.offset)) &&

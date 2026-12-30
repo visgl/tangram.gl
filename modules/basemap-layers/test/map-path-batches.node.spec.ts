@@ -177,6 +177,30 @@ test('Only a single-style polygon stroke can use the constant tile input', () =>
   expect(batches.collect([single], shown, isSameProps)[0]).toBe(draw);
 });
 
+test('A layer that clips by instance, or that clips two times, keeps its own draw', () => {
+  const batches = new MapPathBatches();
+  const polygon: Feature = {type: 'Feature', properties: {},
+    geometry: {type: 'Polygon', coordinates: [[[0, 0], [0, 1], [1, 1], [0, 0]]]}};
+  const collect = (clipByInstance?: boolean, props = {}) => {
+    const stroke = makeTile(1, 'boundary', true, {clipByInstance}).clone({data: [polygon], ...props});
+    const lines = [2, 3].map(x => makeTile(x, 'road', false, {clipByInstance}).clone(props));
+    const layers = [stroke, ...lines];
+    return {layers, drawn: batches.collect(layers, () => true, isSameProps)};
+  };
+  // The rows of a shared draw move to the origin of the group, and one test of the clip bounds
+  // for a path cannot follow them.
+  const own = collect(true);
+  expect(own.drawn).toEqual(own.layers);
+  const twice = collect(false, {extensions: [...extensions, new ClipExtension()]});
+  expect(twice.drawn).toEqual(twice.layers);
+  // The other two values cut each pixel, as the shared draw does.
+  for (const clipByInstance of [undefined, false]) {
+    const shared = collect(clipByInstance);
+    expect(shared.drawn).toHaveLength(2);
+    expect(shared.drawn[0]).not.toBe(shared.layers[0]);
+  }
+});
+
 test('A full group compacts in draw order without changing old pick owners', () => {
   const batches = new MapPathBatches();
   const tiles = Array.from({length: 11}, (_, x) => makeTile(x));
