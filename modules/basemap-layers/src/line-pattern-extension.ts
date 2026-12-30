@@ -73,19 +73,8 @@ struct LinePatternUniforms {
     linePattern_position: {type: 'vec4<f32>'}
   },
   injections: {
-    'wgsl:vs:#decl': 'var<private> linePattern_widthRatio: f32 = 1.0;',
-    // LineBlurExtension includes half a device pixel at each edge on WebGL.
-    // Use the same image extent without changing the WebGPU stroke geometry.
-    'wgsl:vs:DECKGL_FILTER_SIZE': /* wgsl */ `
-#ifndef PATH_STYLE_OFFSET
-  let halfWidth = (*size).x;
-  if (halfWidth > 0.0) {
-    linePattern_widthRatio = halfWidth / (halfWidth + 0.5 / project.devicePixelRatio);
-  }
-#endif
-`,
     'wgsl:vs:DECKGL_FILTER_PATH_COLOR_VERTEX': /* wgsl */ `
-  linePattern_position = vec4<f32>(lineSegment_position, pathPosition.x * linePattern_widthRatio);
+  linePattern_position = vec4<f32>(lineSegment_position, pathPosition.x);
   linePattern_ends = instanceLinePatterns.xy * linePattern.pixelsPerUnit;
   {
     let high = floor(instanceLinePatterns.zw * ${1 / FRAME_RADIX});

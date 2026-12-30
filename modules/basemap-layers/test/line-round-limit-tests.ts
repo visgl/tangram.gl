@@ -104,8 +104,8 @@ export function defineLineRoundLimitTests(options: BackendPaintTestOptions): voi
   const {deviceType} = options;
   const render = createBackendRenderer(options);
 
-  test(`${deviceType}: a round join below line-round-limit has the shape of a miter join`, async () => {
-    const rows = [...LIMIT_ROWS, DASHED_ROW].map(createRow);
+  const draw = (lines: Row[]) => {
+    const rows = lines.map(createRow);
     const basemap = new BasemapLayer({
       id: 'basemap',
       mode: 'map',
@@ -118,10 +118,14 @@ export function defineLineRoundLimitTests(options: BackendPaintTestOptions): voi
         ]
       } as any
     });
-    const image = await render([basemap], {
+    return render([basemap], {
       view: new MapView({id: 'round-limit'}),
       viewState: {longitude: CENTER, latitude: CENTER, zoom: ZOOM}
     });
+  };
+
+  test(`${deviceType}: a round join below line-round-limit has the shape of a miter join`, async () => {
+    const image = await draw([...LIMIT_ROWS, DASHED_ROW]);
     LIMIT_ROWS.forEach((_, row) => {
       const miter = getCoverage(image, MITER, row);
       const limited = getCoverage(image, LIMITED, row);
@@ -149,5 +153,14 @@ export function defineLineRoundLimitTests(options: BackendPaintTestOptions): voi
     });
     expect(getSum(dashes)).toBeGreaterThan(80);
     expect(getSum(join)).toBeLessThan(1);
+  });
+
+  test(`${deviceType}: a blurred round join below line-round-limit fades as a miter join`, async () => {
+    const image = await draw([{path: CORNER, lines: [MITER, LIMITED], paint: {'line-blur': RADIUS}}]);
+    const miter = getCoverage(image, MITER, 0);
+    const limited = getCoverage(image, LIMITED, 0);
+    expect(getSum(miter)).toBeGreaterThan(40);
+    const differences = miter.map((value, index) => Math.abs(value - limited[index]));
+    expect(getSum(differences)).toBeLessThan(1);
   });
 }

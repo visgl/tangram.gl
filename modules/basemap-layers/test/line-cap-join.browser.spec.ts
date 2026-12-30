@@ -196,19 +196,22 @@ describe('line-cap in the browser', () => {
   });
 
   test('square caps on a gap extend by half the gap plus the line width', async () => {
-    const image = await renderLine(LINE, {'line-cap': 'square'}, 2, {
+    // A tenth of a pixel longer at each end. As in MapLibre, the caps are half a pixel longer than
+    // that: they end 47.6 pixels from the center.
+    const line = [[-40.1, 0], [40.1, 0]];
+    const image = await renderLine(line, {'line-cap': 'square'}, 2, {
       'line-gap-width': 10,
       'line-offset': 3,
       'line-dasharray': [50, 5]
     });
     const end = CENTER + 40;
-    for (const x of [CENTER - 46, end + 5]) {
+    for (const x of [CENTER - 48, end + 7]) {
       // Offsetting by 3px puts the two strokes 3px and 9px from the original center,
-      // on opposite sides. Both should have ink 6px past the endpoint.
+      // on opposite sides. Both should have ink 7px past the endpoint.
       const inkedRows = Array.from({length: SIZE}, (_, y) => y).filter(y => isInked(image, x, y));
       expect(inkedRows).toHaveLength(4);
     }
-    for (const x of [CENTER - 48, end + 7]) {
+    for (const x of [CENTER - 49, end + 8]) {
       expect(Array.from({length: SIZE}, (_, y) => y).some(y => isInked(image, x, y))).toBe(false);
     }
   });

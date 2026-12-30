@@ -203,6 +203,10 @@ All notable changes to the Tangram layers packages are documented here.
   changed in steps of 0.25 zoom, and a casing with `line-gap-width` did not fit
   its road between two steps. Style layers with the same `line-blur` now draw
   together, so a style with many of them draws faster.
+- Make the distant lines of a `BasemapLayer` in a tilted view, and the lines near
+  the horizon of a globe, as strong as in MapLibre. Before, they were too faint on
+  WebGL and too strong on WebGPU. Lines with an offset or a gap were too strong on
+  both.
 - Draw the colors and the widths that `getStyleLayerProps` of `BasemapLayer` gives
   to a fill or a line. Before, WebGL drew the color of the style, and multiplied
   `lineWidthMinPixels` by the width of the line.

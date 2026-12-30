@@ -18,8 +18,11 @@ const ZOOM = 5;
 const WORLD_PIXELS = 512 * 2 ** ZOOM;
 /** The center of a tile, in pixels from the world's northwest corner. */
 const CENTER = [16.5 * 512, 11.5 * 512];
-/** The length of each of the two segments, in pixels. */
-const SEGMENT = 113;
+/**
+ * The length of each of the two segments, in pixels. MapLibre cuts the distance along a line to 1/8
+ * of a pixel. After this length, it does not cut much at the turns of these tests.
+ */
+const SEGMENT = 113.04;
 
 /** The longitude and latitude of a position in pixels east and south of the view's center. */
 function toLongitudeLatitude([x, y]: number[]): [number, number] {
@@ -180,7 +183,7 @@ test.each(['miter', 'round'])('line-pattern at a %s join of a line with a gap', 
     const style = await getStyle(turn, join, {...GAPS[0], 'line-pattern': 'road_4'});
     // MapLibre stretches the image across the gap and both lines. With the image across each of the
     // lines, half of the pixels have another color.
-    await expectSameLine(style, `${turn} degrees`, 0.02);
+    await expectSameLine(style, `${turn} degrees`, 0.015);
   }
 }, 120_000);
 

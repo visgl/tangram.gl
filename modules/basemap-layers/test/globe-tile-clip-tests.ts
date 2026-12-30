@@ -428,7 +428,8 @@ export function defineGlobeTileClipTests(options: BackendPaintTestOptions): void
     });
 
     test('a stroke has no gaps where it goes on past the horizon', async () => {
-      const stroke = {type: 'line', paint: {'line-color': '#ff0000', 'line-width': 6, 'line-offset': -20}};
+      // All of the stroke is past the horizon. The view shows it from the side: it covers a pixel.
+      const stroke = {type: 'line', paint: {'line-color': '#ff0000', 'line-width': 10, 'line-offset': -22}};
       const image = await draw('globe', stroke, lines([[60, 60], [60, -60]]), {
         camera: {longitude: 0, latitude: 0, zoom: -0.6}
       });

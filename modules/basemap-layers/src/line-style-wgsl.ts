@@ -134,10 +134,7 @@ ${projectPointsWGSL('lineShape_projectPoints')}
   };
 }
 
-/**
- * PathLayer already extends its WebGPU geometry by half a device pixel for antialiasing.
- * A layer-wide blur is a uniform, which needs no inter-stage variable.
- */
+/** The shader of `LineBlurExtension`: see its GLSL. */
 export function getLineBlurWGSL(perFeature: boolean): ShaderPlugin {
   return {
     name: 'lineBlur',
@@ -150,32 +147,58 @@ struct LineBlurUniforms { blur: f32 };
       uniformTypes: {blur: 'f32'}
     },
     vertexInputs: perFeature ? {instanceLineBlur: 'f32'} : {},
-    interStageVariables: perFeature ? {lineBlur_blur: {type: 'f32'}} : {},
     injections: {
+      // Dashes of the application are measured in the drawn width too.
+      'wgsl:vs:DECKGL_FILTER_SIZE': /* wgsl */ `
+lineFade_blur = ${perFeature ? 'lineBlur_pixels' : 'lineBlur.blur'};
+#ifdef ANTIALIASING
+#ifndef PATH_STYLE_OFFSET
+#ifndef DASH_ENABLED
+if ((*size).x > 0.0) {
+  *size += vec3<f32>(vec2<f32>(0.5 / project.devicePixelRatio), 0.0);
+}
+#endif
+#endif
+#endif
+`,
       ...(perFeature && {
         // `ZoomPaintExtension` blends this value between two zoom steps.
         'wgsl:vs:#decl': 'var<private> lineBlur_pixels: f32;',
-        'wgsl:vs:#main-start': 'lineBlur_pixels = instanceLineBlur;',
-        'wgsl:vs:DECKGL_PATH_STYLE_COORDINATES':
-          'lineBlur_blur = lineBlur_pixels * project.devicePixelRatio;'
+        'wgsl:vs:#main-start': 'lineBlur_pixels = instanceLineBlur;'
       }),
-      'wgsl:fs:#decl': 'var<private> lineBlur_edge: f32; var<private> lineBlur_halfWidth: f32;' +
-        (perFeature ? '' : ' var<private> lineBlur_blur: f32;'),
+      'wgsl:fs:#decl': 'var<private> lineBlur_fade: f32;',
       // Evaluate derivatives before PathLayer discards fragments outside the stroke.
-      'wgsl:fs:#main-start': (perFeature ? '' : /* wgsl */ `
-lineBlur_blur = lineBlur.blur * project.devicePixelRatio;
-`) + /* wgsl */ `
+      'wgsl:fs:#main-start': /* wgsl */ `
 #ifdef ANTIALIASING
 {
-  let x = varyings.vPathPosition.x;
+  let position = varyings.vPathPosition;
+  let across = vec2<f32>(dpdx(position.x), dpdy(position.x));
+#ifdef LINE_ROUND_ENABLED
+  let along = vec2<f32>(dpdx(lineRound_along), dpdy(lineRound_along));
+#else
+  let along = vec2<f32>(dpdx(position.y), dpdy(position.y));
+#endif
+  let scale = lineFade_getScale(varyings.position.w, across, along);
   let corner = length(varyings.vCornerOffset);
-  lineBlur_halfWidth = 1.0 / max(length(vec2<f32>(dpdx(x), dpdy(x))), 1e-6);
-  let bodyPixels = (1.0 - abs(x)) * lineBlur_halfWidth;
   let normal = varyings.vCornerOffset / max(corner, 1e-6);
   let slope = vec2<f32>(dot(normal, dpdx(varyings.vCornerOffset)), dot(normal, dpdy(varyings.vCornerOffset)));
-  let cornerPixels = (1.0 - corner) / max(length(slope), 1e-6);
-  let outside = varyings.vPathPosition.y < 0.0 || varyings.vPathPosition.y > varyings.vPathLength;
-  lineBlur_edge = select(bodyPixels, min(bodyPixels, cornerPixels), outside && varyings.vJointType > 0.5);
+  var inside = 1.0 - abs(position.x);
+  let isCorner = position.y < 0.0 || position.y > varyings.vPathLength;
+  if (isCorner && varyings.vJointType > 0.5) {
+    inside = min(inside, (1.0 - corner) * length(across) / max(length(slope), 1e-6));
+  }
+#ifdef PATH_STYLE_OFFSET
+  inside += 0.5 * length(across);
+#else
+#ifdef LINE_SHAPE_CUTS
+  // The cut edge of a bevel fades too.
+  inside = min(inside, -max(lineShape_distance.x, lineShape_distance.y));
+#endif
+#ifdef DASH_ENABLED
+  inside += 0.5 * length(across);
+#endif
+#endif
+  lineBlur_fade = clamp(inside * scale, 0.0, 1.0);
 }
 #endif
 `,
@@ -183,15 +206,7 @@ lineBlur_blur = lineBlur.blur * project.devicePixelRatio;
 #ifdef ANTIALIASING
 {
   if (pathCoverage > 0.0 && picking.isActive <= 0.5) {
-    var edge = lineBlur_edge;
-#ifdef LINE_SHAPE_CUTS
-#ifndef PATH_STYLE_OFFSET
-    // The cut edge of a bevel fades too.
-    edge = min(edge, -max(lineShape_distance.x, lineShape_distance.y) * lineBlur_halfWidth);
-#endif
-#endif
-    let fade = clamp((edge + 0.5) / (lineBlur_blur + 1.0), 0.0, 1.0);
-    (*color).a *= fade / pathCoverage;
+    (*color).a *= lineBlur_fade / pathCoverage;
   }
 }
 #endif
@@ -346,11 +361,7 @@ fn lineDash_update(across: f32) {
 #ifdef LINE_OFFSET_ENABLED
   let lineDash_across = lineOffset_across;
 #else
-  // As in MapLibre, 1 is the edge of a stroke that is half a pixel wider. PathLayer draws this
-  // stroke, but keeps the coordinates of the line.
-  let lineDash_x = varyings.vPathPosition.x;
-  let lineDash_across =
-    lineDash_x / (1.0 + 0.5 * length(vec2<f32>(dpdx(lineDash_x), dpdy(lineDash_x))));
+  let lineDash_across = varyings.vPathPosition.x;
 #endif
   lineDash_update(lineDash_across);
 `,

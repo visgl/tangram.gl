@@ -5,6 +5,7 @@
 import type {Layer} from '@deck.gl/core';
 import type {PathStyleExtensionProps} from '@deck.gl/extensions';
 import type {ShaderPlugin} from '@luma.gl/shaders';
+import {lineFadePlugin} from './line-fade';
 import {isPathLayer, LinePathStyleExtension} from './line-path-style-extension';
 import type {PackedPathAttribute} from './line-path-style-extension';
 import {BEVEL_LIMIT, MIN_TURN_COSINE} from './line-segment-position';
@@ -23,12 +24,10 @@ const MIN_HALF_TURN_COSINE = 0.01;
 const VS = /* glsl */ `
 out vec2 lineOffset_beyond;
 out vec2 lineOffset_turn;
-out vec2 lineOffset_gapAndBlur;
+flat out float lineOffset_gap;
 
 // The offset, the gap and the blur of the line, in pixels.
 vec3 lineOffset_pixels;
-// The width of the gap, in widths of the stroke.
-float lineOffset_gap;
 
 /** The tangent of half the turn between two segments, positive to the left, and lineOffset_turn. */
 vec2 lineOffset_getTurn(
@@ -57,27 +56,27 @@ vec2 lineOffset_getTurn(
 `;
 
 /**
- * Widens a line to the stroke that draws it: the gap and the two lines at its sides. A line without
- * width draws no gap. PathStyleExtension takes the offset in widths of the stroke.
+ * Widens a line to the stroke that draws it: the gap, the two lines at its sides, and half a device
+ * pixel at each edge (see `lineFadePlugin`). The edges of the gap are half a pixel wider too. A line
+ * without width draws no gap. PathStyleExtension takes the offset in widths of the stroke.
  */
 const VS_SIZE = /* glsl */ `
   {
+    lineFade_blur = max(lineOffset_pixels.z, 0.0);
     float lineWidth = 2.0 * (path.billboard ? size.x : size.x * project.scale);
     float gap = max(lineOffset_pixels.y, 0.0);
-    float strokeWidth = gap > 0.0 ? gap + 2.0 * lineWidth : lineWidth;
+    float edges = 1.0 / project.devicePixelRatio;
+    float strokeWidth = (gap > 0.0 ? gap + 2.0 * lineWidth : lineWidth) + edges;
     bool hasStroke = lineWidth > 0.0;
     size *= hasStroke ? strokeWidth / lineWidth : 0.0;
     instanceOffsets = hasStroke ? lineOffset_pixels.x / strokeWidth : 0.0;
-    lineOffset_gap = hasStroke ? gap / strokeWidth : 0.0;
+    lineOffset_gap = hasStroke && gap > 0.0 ? (gap + edges) / strokeWidth : 0.0;
   }
 `;
 
 const VS_MAIN = /* glsl */ `
-  lineOffset_beyond = vec2(-1.0);
+  lineOffset_beyond = vec2(-vPathPosition.y, vPathPosition.y - vPathLength);
   lineOffset_turn = vec2(0.0);
-  lineOffset_gapAndBlur = vec2(
-    lineOffset_gap, max(lineOffset_pixels.z, 0.0) * project.devicePixelRatio
-  );
   if (!path.billboard) {
     bool endVertex = positions.x > 0.0;
     // Select the inputs, not the calls: one inlined projection, not two.
@@ -107,8 +106,7 @@ const VS_MAIN = /* glsl */ `
     vec2 endTurn = lineOffset_getTurn(
       segment, after, endCap, isRoundCap, path.jointType, miterLimit
     );
-    lineOffset_beyond = vec2(-vPathPosition.y, vPathPosition.y - vPathLength) -
-      2.0 * instanceOffsets * vec2(startTurn.x, endTurn.x);
+    lineOffset_beyond -= 2.0 * instanceOffsets * vec2(startTurn.x, endTurn.x);
     lineOffset_turn = vec2(startTurn.y, endTurn.y);
     // The fragment shader tests the joins of the line. PathLayer would test those of the wide
     // stroke. Its test of a cap stays: its circle around the end of the path has the cap in it.
@@ -122,7 +120,7 @@ const VS_MAIN = /* glsl */ `
 const FS = /* glsl */ `
 in vec2 lineOffset_beyond;
 in vec2 lineOffset_turn;
-in vec2 lineOffset_gapAndBlur;
+flat in float lineOffset_gap;
 
 // The position across the stroke, from -1 at its right edge to 1 at its left edge.
 float lineOffset_across;
@@ -180,11 +178,9 @@ void lineOffset_update(float x) {
   vec2 endGradient = vec2(dFdx(lineOffset_beyond.y), dFdy(lineOffset_beyond.y));
   mat2 startGradients = mat2(gradient, startGradient);
   mat2 endGradients = mat2(gradient, endGradient);
-  // MapLibre draws the stroke half a device pixel wider at each edge, also in its joins.
-  float scale = 1.0 / (1.0 + 0.5 * length(gradient));
-  vec2 fromStart = scale * vec2(x, lineOffset_beyond.x);
-  vec2 fromEnd = scale * vec2(x, lineOffset_beyond.y);
-  vec4 across = vec4(fromStart.x, gradient, -1e6);
+  vec2 fromStart = vec2(x, lineOffset_beyond.x);
+  vec2 fromEnd = vec2(x, lineOffset_beyond.y);
+  vec4 across = vec4(x, gradient, -1e6);
   across = lineOffset_getJoin(across, fromStart, lineOffset_turn.x, startGradients);
   across = lineOffset_getJoin(across, fromEnd, lineOffset_turn.y, endGradients);
   lineOffset_across = across.x;
@@ -197,17 +193,16 @@ void lineOffset_update(float x) {
     float radius = length(fromEnd);
     across = vec4(radius, endGradients * (fromEnd / radius), 0.0);
   }
-  // In device pixels, from the edges of the wider stroke.
-  float halfWidth = 1.0 / max(length(across.yz), 1e-6);
-  float fromCenter = abs(across.x) * (halfWidth + 0.5);
-  float inside = halfWidth + 0.5 - fromCenter;
-  float blur = lineOffset_gapAndBlur.y;
-  if (lineOffset_gapAndBlur.x > 0.0) {
-    inside = min(inside, fromCenter - lineOffset_gapAndBlur.x * halfWidth + blur + 0.5);
+  // The lengths of the fade in half the width of the stroke, across this part of it.
+  float scale = lineFade_getScale(lineFade_position, gradient, endGradient) *
+    length(gradient) / max(length(across.yz), 1e-6);
+  float fade = (1.0 - abs(across.x)) * scale;
+  if (lineOffset_gap > 0.0) {
+    fade = min(fade, (abs(across.x) - lineOffset_gap) * scale + 1.0);
   }
-  lineOffset_fade = clamp(inside / (blur + 1.0), 0.0, 1.0) *
-    lineOffset_getFlipBevel(vec2(x, lineOffset_beyond.x), lineOffset_turn.x, startGradients) *
-    lineOffset_getFlipBevel(vec2(x, lineOffset_beyond.y), lineOffset_turn.y, endGradients);
+  lineOffset_fade = clamp(fade, 0.0, 1.0) *
+    lineOffset_getFlipBevel(fromStart, lineOffset_turn.x, startGradients) *
+    lineOffset_getFlipBevel(fromEnd, lineOffset_turn.y, endGradients);
 }
 `;
 
@@ -220,8 +215,8 @@ void lineOffset_update(float x) {
  * segments, to the corner where the offset segments meet, and builds the join there. Each vertex
  * of a triangle has the position across the stroke, which is 0 at the center. The distance from
  * the center, in pixels, is this position times half the width of the stroke. The coverage follows
- * from it: it fades from both edges of the stroke and from both edges of the gap over `line-blur`
- * and one device pixel. So the gap and the blur go around a corner with the join.
+ * from it: it fades from both edges of the stroke and from both edges of the gap (see
+ * `lineFadePlugin`). So the gap and the blur go around a corner with the join.
  *
  * `PathStyleExtension` draws an offset line as a part of a wider stroke around the path. Its joins
  * and caps are around the path. The vertex shader finds the corner of the line at each end of the
@@ -233,8 +228,7 @@ void lineOffset_update(float x) {
  *   join after a turn of more than 120 degrees. Another value has the sign of the outer side of the
  *   join in `vPathPosition.x`. It is the cosine of half the turn, for a bevel from `MIN_JOIN_COSINE`
  *   on, and for a "flip bevel" below it. For a round join, it is that and `ROUND_JOIN`.
- * - `lineOffset_gapAndBlur`: the width of the gap in widths of the stroke, and the blur in device
- *   pixels.
+ * - `lineOffset_gap`: the width of the gap, in widths of the stroke.
  *
  * The triangles of a bevel or round join are between the inner corner of the join and its outer
  * edge: a chord between the outer corners of the two segments, or an arc. There the position across
@@ -251,8 +245,8 @@ const LINE_OFFSET_PLUGIN = createShaderInjectionPlugin({
     'vs:DECKGL_FILTER_SIZE': {order: -1, injection: VS_SIZE},
     // After PathStyleExtension maps the coordinates of the wide stroke to the line.
     'vs:#main-end': {order: 1, injection: VS_MAIN},
-    // Before any fragment of the quad is discarded.
-    'fs:#main-start': 'lineOffset_update(vPathPosition.x);',
+    // Before any fragment of the quad is discarded, also by a mask.
+    'fs:#main-start': {order: -1, injection: 'lineOffset_update(vPathPosition.x);'},
     'fs:#main-end': /* glsl */ `
   if (lineOffset_fade <= 0.0) {
     discard;
@@ -329,16 +323,15 @@ fn lineOffset_getFlipBevel(p: vec2<f32>, turn: f32, gradients: mat2x2<f32>) -> f
   return clamp(0.5 - dot(outward, p) / max(length(gradients * outward), 1e-6), 0.0, 1.0);
 }
 
-fn lineOffset_update(x: f32) {
+fn lineOffset_update(depth: f32, x: f32) {
   let gradient = vec2<f32>(dpdx(x), dpdy(x));
   let startGradient = vec2<f32>(dpdx(lineOffset_beyond.x), dpdy(lineOffset_beyond.x));
   let endGradient = vec2<f32>(dpdx(lineOffset_beyond.y), dpdy(lineOffset_beyond.y));
   let startGradients = mat2x2<f32>(gradient, startGradient);
   let endGradients = mat2x2<f32>(gradient, endGradient);
-  let scale = 1.0 / (1.0 + 0.5 * length(gradient));
-  let fromStart = scale * vec2<f32>(x, lineOffset_beyond.x);
-  let fromEnd = scale * vec2<f32>(x, lineOffset_beyond.y);
-  var across = vec4<f32>(fromStart.x, gradient, -1e6);
+  let fromStart = vec2<f32>(x, lineOffset_beyond.x);
+  let fromEnd = vec2<f32>(x, lineOffset_beyond.y);
+  var across = vec4<f32>(x, gradient, -1e6);
   across = lineOffset_getJoin(across, fromStart, lineOffset_turn.x, startGradients);
   across = lineOffset_getJoin(across, fromEnd, lineOffset_turn.y, endGradients);
   lineOffset_across = across.x;
@@ -350,17 +343,15 @@ fn lineOffset_update(x: f32) {
     let radius = length(fromEnd);
     across = vec4<f32>(radius, endGradients * (fromEnd / radius), 0.0);
   }
-  let halfWidth = 1.0 / max(length(across.yz), 1e-6);
-  let fromCenter = abs(across.x) * (halfWidth + 0.5);
-  let gap = lineOffset_gapAndBlur.x;
-  let blur = lineOffset_gapAndBlur.y;
-  var inside = halfWidth + 0.5 - fromCenter;
-  if (gap > 0.0) {
-    inside = min(inside, fromCenter - gap * halfWidth + blur + 0.5);
+  let scale = lineFade_getScale(depth, gradient, endGradient) *
+    length(gradient) / max(length(across.yz), 1e-6);
+  var fade = (1.0 - abs(across.x)) * scale;
+  if (lineOffset_gap > 0.0) {
+    fade = min(fade, (abs(across.x) - lineOffset_gap) * scale + 1.0);
   }
-  lineOffset_fade = clamp(inside / (blur + 1.0), 0.0, 1.0) *
-    lineOffset_getFlipBevel(vec2<f32>(x, lineOffset_beyond.x), lineOffset_turn.x, startGradients) *
-    lineOffset_getFlipBevel(vec2<f32>(x, lineOffset_beyond.y), lineOffset_turn.y, endGradients);
+  lineOffset_fade = clamp(fade, 0.0, 1.0) *
+    lineOffset_getFlipBevel(fromStart, lineOffset_turn.x, startGradients) *
+    lineOffset_getFlipBevel(fromEnd, lineOffset_turn.y, endGradients);
 }
 ${projectPointsWGSL('lineOffset_projectPoints')}
 `;
@@ -372,7 +363,7 @@ const lineOffsetWGSL: ShaderPlugin = {
   interStageVariables: {
     lineOffset_beyond: {type: 'vec2<f32>'},
     lineOffset_turn: {type: 'vec2<f32>'},
-    lineOffset_gapAndBlur: {type: 'vec2<f32>'}
+    lineOffset_gap: {type: 'f32', interpolation: 'flat'}
   },
   injections: [
     {
@@ -381,7 +372,6 @@ const lineOffsetWGSL: ShaderPlugin = {
       wgsl: /* wgsl */ `
 var<private> lineOffset_input: Attributes;
 var<private> lineOffset_pixels: vec3<f32>;
-var<private> lineOffset_gap: f32;
 `
     },
     {
@@ -395,16 +385,18 @@ var<private> lineOffset_gap: f32;
       order: -1,
       wgsl: /* wgsl */ `
 {
+  lineFade_blur = max(lineOffset_pixels.z, 0.0);
   // The hook has half the width in pixels.
   let lineWidth = 2.0 * (*size).x;
   let gap = max(lineOffset_pixels.y, 0.0);
-  let strokeWidth = select(lineWidth, gap + 2.0 * lineWidth, gap > 0.0);
+  let edges = 1.0 / project.devicePixelRatio;
+  let strokeWidth = select(lineWidth, gap + 2.0 * lineWidth, gap > 0.0) + edges;
   instanceOffsets = 0.0;
   lineOffset_gap = 0.0;
   if (lineWidth > 0.0) {
     *size *= strokeWidth / lineWidth;
     instanceOffsets = lineOffset_pixels.x / strokeWidth;
-    lineOffset_gap = gap / strokeWidth;
+    lineOffset_gap = select(0.0, (gap + edges) / strokeWidth, gap > 0.0);
   }
 }
 `
@@ -416,11 +408,8 @@ var<private> lineOffset_gap: f32;
       wgsl: /* wgsl */ `
 {
   let p = lineOffset_input;
-  lineOffset_beyond = vec2<f32>(-1.0);
+  lineOffset_beyond = vec2<f32>(-(*pathPosition).y, (*pathPosition).y - *pathLength);
   lineOffset_turn = vec2<f32>(0.0);
-  lineOffset_gapAndBlur = vec2<f32>(
-    lineOffset_gap, max(lineOffset_pixels.z, 0.0) * project.devicePixelRatio
-  );
   if (path.billboard == 0) {
     let points = lineOffset_projectPoints(p, 4u);
     let rotation = project_needs_rotation(select(points[0], points[1], p.positions.x > 0.0));
@@ -436,9 +425,7 @@ var<private> lineOffset_gap: f32;
       isPoint || p.instanceTypes == 2.0 || p.instanceTypes == 3.0 || length(after) == 0.0;
     let startTurn = lineOffset_getTurn(before, segment, startCap);
     let endTurn = lineOffset_getTurn(segment, after, endCap);
-    let along = (*pathPosition).y;
-    lineOffset_beyond = vec2<f32>(-along, along - *pathLength) -
-      2.0 * instanceOffsets * vec2<f32>(startTurn.x, endTurn.x);
+    lineOffset_beyond -= 2.0 * instanceOffsets * vec2<f32>(startTurn.x, endTurn.x);
     lineOffset_turn = vec2<f32>(startTurn.y, endTurn.y);
     // PathLayer tests a join of the wide stroke only past the end of the segment.
     if (!startCap) { (*pathPosition).y = max((*pathPosition).y, 0.0); }
@@ -457,7 +444,7 @@ var<private> lineOffset_gap: f32;
       target: '#main-start',
       // Before LineDashExtension reads the result.
       order: -1,
-      wgsl: 'lineOffset_update(varyings.vPathPosition.x);'
+      wgsl: 'lineOffset_update(varyings.position.w, varyings.vPathPosition.x);'
     },
     {
       stage: 'fragment',
@@ -514,7 +501,7 @@ export class LineOffsetExtension extends LinePathStyleExtension {
     const plugin = this.context.device.type === 'webgpu' ? lineOffsetWGSL : LINE_OFFSET_PLUGIN;
     return {
       ...shaders,
-      plugins: [...shaders.plugins, plugin],
+      plugins: [...shaders.plugins, lineFadePlugin, plugin],
       defines: {...shaders.defines, LINE_OFFSET_ENABLED: true}
     };
   }
