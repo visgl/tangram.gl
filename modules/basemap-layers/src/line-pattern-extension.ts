@@ -6,6 +6,7 @@ import type {ShaderPlugin} from '@luma.gl/shaders';
 import {LayerExtension} from '@deck.gl/core';
 import type {Layer} from '@deck.gl/core';
 import {createSegmentAttributeUpdate} from './line-metrics';
+import {getCommonUnitScale} from './projected-viewport';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
 const SHADER_MODULE_NAME = 'linePattern';
@@ -116,8 +117,9 @@ type PatternFrame = {x: number; y: number; width: number; height: number};
  *
  * `linePatternAtlas` holds the images, each with a 1 pixel border copied from its opposite edge
  * (see `getPatternAtlas`), at `linePatternMapping`'s rectangles; `getLinePattern` names a path's
- * image. `linePatternPixelsPerUnit` is 2 to the integer zoom: pixels per common unit at that
- * zoom.
+ * image. `linePatternPixelsPerUnit` is 2 to the integer zoom: pixels per common unit of a Web
+ * Mercator map at that zoom. In a projected view, the extension converts it to the common units of
+ * the view, in which it measures the distances.
  */
 export class LinePatternExtension extends LayerExtension {
   static extensionName = 'LinePatternExtension';
@@ -173,7 +175,8 @@ export class LinePatternExtension extends LayerExtension {
     const linePattern: LinePatternModuleProps = {
       linePattern_texture: texture,
       textureSize: [texture.width, texture.height],
-      pixelsPerUnit: Number(this.props.linePatternPixelsPerUnit) || 1
+      pixelsPerUnit:
+        (Number(this.props.linePatternPixelsPerUnit) || 1) / getCommonUnitScale(this.context.viewport)
     };
     this.setShaderModuleProps({[SHADER_MODULE_NAME]: linePattern});
   }

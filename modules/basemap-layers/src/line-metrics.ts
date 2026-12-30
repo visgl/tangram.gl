@@ -4,8 +4,10 @@
 
 import {createIterable} from '@deck.gl/core';
 import type {Attribute, Layer} from '@deck.gl/core';
+import {getFlatPositionProjector, wrapWorld} from './flat-positions';
+import {isGlobeViewport} from './is-globe-viewport';
 
-/** The distances of one rendered segment of a path, in common units. */
+/** The distances of one rendered segment of a path, in units of flat common space. */
 export type SegmentDistances = {
   /** From the start of the path to the segment's start. */
   start: number;
@@ -18,9 +20,9 @@ export type SegmentDistances = {
 /**
  * An attribute `update` for a `PathLayer` that writes `size` values per rendered segment, from
  * `getValues` given the segment's distances and its path's object. The distances are measured
- * between the positions as deck.gl projects them, in the order the path runs, from 0 at each
- * path's start: as MapLibre GL JS measures a line's distance from the start of the line within its
- * tile. Padding and joint vertices get 0.
+ * between the positions as deck.gl projects them, on a globe in Web Mercator, in the order the path
+ * runs, from 0 at each path's start: as MapLibre GL JS measures a line's distance from the start of
+ * the line within its tile. Padding and joint vertices get 0.
  *
  * WebGL2 guarantees 16 vertex attributes, and a `PathLayer` with dashes and offsets uses all of
  * them: each value of a segment that a layer can compute on the CPU goes in one such attribute.
@@ -48,11 +50,8 @@ export function createSegmentAttributeUpdate(
     const last = vertexStarts[lastRow] ?? output.length / size;
     output.fill(0, first * size, last * size);
 
-    const project = (index: number) =>
-      this.projectPosition(
-        [positions[index * 3], positions[index * 3 + 1], positions[index * 3 + 2] || 0],
-        {autoOffset: false}
-      );
+    const project = getFlatPositionProjector(this);
+    const isGlobe = isGlobeViewport(this.context.viewport);
     const starts: number[] = [];
     const ends: number[] = [];
     const {iterable, objectInfo} = createIterable(this.props.data, firstRow, lastRow);
@@ -66,10 +65,12 @@ export function createSegmentAttributeUpdate(
       let previous = -2;
       let previousEnd: number[] | null = null;
       for (const segment of segments) {
-        const a = segment === previous + 1 && previousEnd ? previousEnd : project(segment);
-        const b = project(segment + 1);
+        const a =
+          segment === previous + 1 && previousEnd ? previousEnd : project(positions, segment);
+        const b = project(positions, segment + 1);
+        const dx = b[0] - a[0];
         starts.push(distance);
-        distance += Math.hypot(b[0] - a[0], b[1] - a[1], (b[2] || 0) - (a[2] || 0));
+        distance += Math.hypot(isGlobe ? wrapWorld(dx) : dx, b[1] - a[1], (b[2] || 0) - (a[2] || 0));
         ends.push(distance);
         previous = segment;
         previousEnd = b;

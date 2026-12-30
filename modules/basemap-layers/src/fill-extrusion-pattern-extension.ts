@@ -5,45 +5,15 @@
 import {LayerExtension} from '@deck.gl/core';
 import type {Layer} from '@deck.gl/core';
 import type {ShaderInjection, ShaderPlugin} from '@luma.gl/shaders';
-import type {FillPatternGroup} from './fill-pattern';
 import {FILL_PATTERN_BUFFER_GROUP} from './fill-style-extensions';
-import {isGlobeViewport} from './is-globe-viewport';
-import type {StyleFeature} from './style-expression';
+import {type FlatPositionProjector, getFlatPositionProjector, wrapWorld} from './flat-positions';
 
 /**
- * Common units per meter of wall height, as MapLibre GL JS measures a wall's pattern: a height of
- * `h` meters is `h * 2^z / 65536` pixels at the tile's zoom `z`, at every latitude.
+ * Common units of a Web Mercator map per meter of wall height, as MapLibre GL JS measures a wall's
+ * pattern: a height of `h` meters is `h * 2^z / 65536` pixels at the tile's zoom `z`, at every
+ * latitude.
  */
 export const FILL_EXTRUSION_PATTERN_HEIGHT_SCALE = 1 / 65536;
-
-/**
- * The offset, in repeats, of a group's pattern (`getFillPatternOffset`) that places its rows as
- * MapLibre GL JS places them: from the top of the world, in pixels at the integer zoom. deck.gl
- * places the rows from the bottom of the world, which is a fraction of a repeat away unless the
- * image height divides the world height. A constant for one image, else per feature.
- */
-export function getPatternRowOffset(
-  group: FillPatternGroup,
-  zoom: number
-): [number, number] | ((feature: StyleFeature) => [number, number]) {
-  const worldPixels = 512 * 2 ** Math.floor(zoom);
-  const getOffset = (name: string, pixelRatio: number): [number, number] => {
-    const repeats = (worldPixels * pixelRatio) / group.atlas.mapping[name].height;
-    return [0, repeats - Math.floor(repeats)];
-  };
-  const {getFillPattern, getPixelRatio} = group;
-  if (typeof getFillPattern === 'string' && typeof getPixelRatio === 'number') {
-    return getOffset(getFillPattern, getPixelRatio);
-  }
-  const name = (feature: StyleFeature) =>
-    typeof getFillPattern === 'string' ? getFillPattern : getFillPattern(feature);
-  const ratio = (feature: StyleFeature) =>
-    typeof getPixelRatio === 'number' ? getPixelRatio : getPixelRatio(feature);
-  return feature => getOffset(name(feature), ratio(feature));
-}
-
-/** Projects vertex `index` of a flat array of 3D positions to Web Mercator common space. */
-export type FlatPositionProjector = (positions: ArrayLike<number>, index: number) => number[];
 
 /**
  * The distance along its ring at the start and at the end of the wall from each vertex to the
@@ -75,53 +45,6 @@ export function getWallDistances(
   return result;
 }
 
-/** The size of the world in common units. */
-const WORLD_SIZE = 512;
-
-/**
- * An x difference the short way round the world. On a globe, x comes from a longitude that jumps
- * from 180 to -180 degrees; no wall is half the world long.
- */
-function wrapWorld(dx: number): number {
-  return dx - WORLD_SIZE * Math.round(dx / WORLD_SIZE);
-}
-
-/** The Web Mercator common position of a longitude and latitude, in degrees. */
-function lngLatToCommon(longitude: number, latitude: number): number[] {
-  const phi = (latitude * Math.PI) / 180;
-  return [
-    ((longitude + 180) / 360) * WORLD_SIZE,
-    ((Math.PI + Math.log(Math.tan(Math.PI / 4 + phi / 2))) / (2 * Math.PI)) * WORLD_SIZE
-  ];
-}
-
-/**
- * A layer's projection of its tessellated positions to the flat common space that deck.gl places
- * fill patterns in: the view's common space on a map, and Web Mercator on a globe, as
- * `FillPatternExtension` places the roofs' pattern.
- */
-function getFlatPositionProjector(layer: Layer): FlatPositionProjector {
-  const {viewport} = layer.context;
-  const {preproject, packedCrs} = layer.state as {preproject?: unknown; packedCrs?: any};
-  const position = [0, 0, 0];
-  const toCommon = (positions: ArrayLike<number>, index: number): number[] => {
-    position[0] = positions[index * 3];
-    position[1] = positions[index * 3 + 1];
-    position[2] = positions[index * 3 + 2];
-    // As `SolidPolygonLayer` triangulates its polygons where the shader draws them.
-    return preproject
-      ? (viewport as any).projectPosition(position, {sourceCrs: packedCrs})
-      : layer.projectPosition(position, {viewport, autoOffset: false});
-  };
-  if (!isGlobeViewport(viewport)) {
-    return toCommon;
-  }
-  return (positions, index) => {
-    const [longitude, latitude] = viewport.unprojectPosition(toCommon(positions, index));
-    return lngLatToCommon(longitude, latitude);
-  };
-}
-
 /** The attribute updater of `fillExtrusionPatternDistances`, called on the layer. */
 function calculateWallDistances(this: Layer, attribute: any): void {
   const {polygonTesselator} = this.state as any;
@@ -134,8 +57,14 @@ function calculateWallDistances(this: Layer, attribute: any): void {
   );
 }
 
-/** The wall's pattern coordinates, in common units, from the distances and the wall's height. */
-const WALL_UV = `vec2(fillExtrusionPattern_distance, -fillExtrusionPattern_height * ${FILL_EXTRUSION_PATTERN_HEIGHT_SCALE.toExponential()})`;
+/**
+ * The wall's pattern coordinates, in common units, from the distances and the wall's height. In a
+ * projected view, `fill.patternUnitScale` converts the units of the Web Mercator map.
+ */
+const WALL_UV = `vec2(
+      fillExtrusionPattern_distance,
+      -fillExtrusionPattern_height * ${FILL_EXTRUSION_PATTERN_HEIGHT_SCALE.toExponential()} * fill.patternUnitScale
+    )`;
 
 const FRAGMENT_INJECTIONS_GLSL: ShaderInjection[] = [
   // The vertex color is the light (see `FILL_EXTRUSION_PATTERN` in the lighting extension), which

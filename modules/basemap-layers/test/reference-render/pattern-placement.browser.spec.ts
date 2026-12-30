@@ -3,25 +3,26 @@
 // Copyright (c) vis.gl contributors
 
 /**
- * `background-pattern` draws as MapLibre GL JS draws it: the sprite image repeated across the
- * whole map, anchored to the map, at its CSS-pixel size at the integer zoom, scaled with the map
- * between integer zooms, times `background-opacity`. Each case draws a style of only a patterned
- * background with both renderers and compares every pixel. As a control, the same background in
- * `background-color` must differ. With `VITE_BACKGROUND_PATTERN_OUTPUT=1`, the renders and the
- * measured values of each case are written to `__output__/`.
+ * `background-pattern` and `fill-pattern` draw as MapLibre GL JS draws them: the sprite image
+ * repeated across the whole map, anchored to the map, at its CSS-pixel size at the integer zoom,
+ * scaled with the map between integer zooms, times the opacity. Each case draws a style of only a
+ * patterned layer, which covers the view, with both renderers and compares every pixel. As a
+ * control, the same layer in a plain color must differ. With `VITE_PATTERN_PLACEMENT_OUTPUT=1`, the
+ * renders and the measured values of each case are written to `__output__/`.
  */
 
 import {describe, expect, test} from 'vitest';
 import {writeComparison} from './comparison-output';
 import {loadReferenceStyle} from './fixtures';
+import {createGlobeRenderer} from './globe-renderer';
 import {renderBasemapLayer, renderMapLibre} from './renderers';
 import {VIEWPORT, type ReferenceScene} from './scenes';
 
 const env = (import.meta as any).env || {};
-const OUTPUT = env.VITE_BACKGROUND_PATTERN_OUTPUT === '1';
+const OUTPUT = env.VITE_PATTERN_PLACEMENT_OUTPUT === '1';
 
 const SCENE: ReferenceScene = {
-  id: 'background-pattern-z3.3',
+  id: 'pattern-placement-z3.3',
   style: 'ofm-liberty',
   center: [10, 45],
   zoom: 3.3
@@ -29,9 +30,15 @@ const SCENE: ReferenceScene = {
 
 type PatternCase = {
   id: string;
-  paint: Record<string, unknown>;
+  pattern: unknown;
+  opacity?: number;
   zoom?: number;
 };
+
+const renderGlobe = createGlobeRenderer();
+
+const LAYER_TYPES = ['background', 'fill'] as const;
+type PatternLayerType = (typeof LAYER_TYPES)[number];
 
 /**
  * `us-highway_3` (21 x 17 pixels, its top unlike its bottom) and `road_4` (31 x 14), from the
@@ -39,18 +46,18 @@ type PatternCase = {
  * but MapLibre's origin, or flipped, draws its repeats elsewhere.
  */
 const CASES: PatternCase[] = [
-  {id: 'highway shield', paint: {'background-pattern': 'us-highway_3'}},
-  {id: 'road shield', paint: {'background-pattern': 'road_4'}},
-  {id: 'half opacity', paint: {'background-pattern': 'road_4', 'background-opacity': 0.5}},
+  {id: 'highway shield', pattern: 'us-highway_3'},
+  {id: 'road shield', pattern: 'road_4'},
+  {id: 'half opacity', pattern: 'road_4', opacity: 0.5},
   // Between integer zooms, the pattern scales with the map: 2^0.8 times its size here.
-  {id: 'scaled between integer zooms, z3.8', paint: {'background-pattern': 'road_4'}, zoom: 3.8},
+  {id: 'scaled between integer zooms, z3.8', pattern: 'road_4', zoom: 3.8},
   // Far from the map's origin in pixels, where single precision would misplace the repeats.
-  {id: 'high zoom, z16.3', paint: {'background-pattern': 'us-highway_3'}, zoom: 16.3},
+  {id: 'high zoom, z16.3', pattern: 'us-highway_3', zoom: 16.3},
   // The image of the integer zoom, at rest: MapLibre cross-fades from the previous one only for
   // its `fadeDuration` after the zoom crosses an integer.
   {
     id: 'image by zoom, z4.2',
-    paint: {'background-pattern': ['step', ['zoom'], 'road_4', 4, 'us-highway_3']},
+    pattern: ['step', ['zoom'], 'road_4', 4, 'us-highway_3'],
     zoom: 4.2
   }
 ];
@@ -67,20 +74,24 @@ const MEDIAN_PIXEL_TOLERANCE = 24;
  */
 const P95_PIXEL_TOLERANCE = 60;
 
-async function getStyle(paint: Record<string, unknown>): Promise<any> {
+/** A style of one layer that covers the view, in a plain color or with a pattern. */
+async function getStyle(type: PatternLayerType, pattern?: unknown, opacity = 1): Promise<any> {
   const {sprite} = await loadReferenceStyle(SCENE.style);
+  const ring = [[-170, -80], [170, -80], [170, 80], [-170, 80], [-170, -80]];
+  const paint = {
+    [`${type}-color`]: '#ff00ff',
+    [`${type}-opacity`]: opacity,
+    ...(pattern !== undefined && {[`${type}-pattern`]: pattern})
+  };
   return {
     version: 8,
     sprite,
-    // A source of no features: a render is complete once the tiles of its sources have loaded.
-    sources: {empty: {type: 'geojson', data: {type: 'FeatureCollection', features: []}}},
+    // A render is complete once the tiles of its sources have loaded: the source of a background has
+    // a layer without features.
+    sources: {world: {type: 'geojson', data: {type: 'Polygon', coordinates: [ring]}}},
     layers: [
-      {
-        id: 'background',
-        type: 'background',
-        paint: {'background-color': '#ff00ff', ...paint}
-      },
-      {id: 'empty', type: 'line', source: 'empty'}
+      {id: 'pattern', type, ...(type === 'fill' && {source: 'world'}), paint},
+      {id: 'empty', type: 'line', source: 'world', filter: ['==', ['geometry-type'], 'Point']}
     ]
   };
 }
@@ -112,6 +123,35 @@ function comparePixels(
   return {medianDifference: percentile(0.5), p95Difference: percentile(0.95)};
 }
 
+/**
+ * The 95th percentile of the difference between each pixel of one image and the pixel of the other
+ * image within one pixel of it that has the nearest color. Both renderers draw a globe as a mesh of
+ * flat triangles, and their meshes are different.
+ */
+function compareNearbyPixels(reference: Uint8ClampedArray, candidate: Uint8ClampedArray): number {
+  const {width, height} = VIEWPORT;
+  const differences: number[] = [];
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const r = (y * width + x) * 4;
+      let nearest = Infinity;
+      for (const dy of [-1, 0, 1]) {
+        for (const dx of [-1, 0, 1]) {
+          const c = r + (dy * width + dx) * 4;
+          const difference = [0, 1, 2].reduce(
+            (sum, channel) => sum + Math.abs(reference[r + channel] - candidate[c + channel]),
+            0
+          );
+          nearest = Math.min(nearest, difference);
+        }
+      }
+      differences.push(nearest);
+    }
+  }
+  differences.sort((a, b) => a - b);
+  return differences[Math.floor(differences.length * 0.95)];
+}
+
 function expectWithinTolerance(
   label: string,
   comparison: {medianDifference: number; p95Difference: number}
@@ -124,29 +164,27 @@ function expectWithinTolerance(
   );
 }
 
-describe('background-pattern', () => {
-  test.each(CASES)('$id', async ({id, paint, zoom}) => {
+describe.each(LAYER_TYPES)('%s-pattern', type => {
+  test.each(CASES)('$id', async ({id, pattern, opacity, zoom}) => {
     const scene = zoom ? {...SCENE, zoom} : SCENE;
-    const style = await getStyle(paint);
+    const style = await getStyle(type, pattern, opacity);
     const reference = await renderMapLibre(structuredClone(style), scene);
     const candidate = await renderBasemapLayer(structuredClone(style), scene);
-    const plainStyle = structuredClone(style);
-    delete plainStyle.layers[0].paint['background-pattern'];
-    const plain = await renderBasemapLayer(plainStyle, scene);
+    const plain = await renderBasemapLayer(await getStyle(type, undefined, opacity), scene);
     expect(reference.problems).toEqual([]);
     expect(candidate.problems).toEqual([]);
 
-    const pattern = comparePixels(reference.pixels, candidate.pixels);
+    const patterned = comparePixels(reference.pixels, candidate.pixels);
     const control = comparePixels(reference.pixels, plain.pixels);
     if (OUTPUT) {
       await writeComparison(
-        `background-pattern-${id}`,
+        `${type}-pattern-${id}`,
         [reference.pixels, candidate.pixels, plain.pixels],
-        {pattern, control}
+        {patterned, control}
       );
     }
-    expectWithinTolerance(id, pattern);
-    expect(control.p95Difference, 'background-color differs').toBeGreaterThan(
+    expectWithinTolerance(id, patterned);
+    expect(control.p95Difference, 'the plain color differs').toBeGreaterThan(
       2 * P95_PIXEL_TOLERANCE
     );
   }, 120_000);
@@ -154,7 +192,7 @@ describe('background-pattern', () => {
   test('stays anchored to the map when the map pans', async () => {
     // East by 50 pixels, which is no whole number of either image's repeats.
     const PAN = 50;
-    const style = await getStyle({'background-pattern': 'us-highway_3'});
+    const style = await getStyle(type, 'us-highway_3');
     const panned: ReferenceScene = {
       ...SCENE,
       center: [SCENE.center[0] + (PAN * 360) / (512 * 2 ** SCENE.zoom), SCENE.center[1]]
@@ -172,7 +210,7 @@ describe('background-pattern', () => {
     const matchesMapLibre = comparePixels(reference.pixels, after.pixels);
     if (OUTPUT) {
       await writeComparison(
-        'background-pattern-pan',
+        `${type}-pattern-pan`,
         [reference.pixels, after.pixels, before.pixels],
         {moved, inPlace, matchesMapLibre}
       );
@@ -182,5 +220,34 @@ describe('background-pattern', () => {
     expect(inPlace.p95Difference, 'the pan moves the pattern').toBeGreaterThan(
       2 * P95_PIXEL_TOLERANCE
     );
+  }, 120_000);
+});
+
+describe('fill-pattern on a globe', () => {
+  test.each([
+    {pattern: 'road_4', zoom: 3.3},
+    {pattern: 'us-highway_3', zoom: 8.8}
+  ])('$pattern, z$zoom', async ({pattern, zoom}) => {
+    const scene = {...SCENE, zoom};
+    const style = {...(await getStyle('fill', pattern)), projection: {type: 'globe'}};
+    style.layers.unshift({id: 'page', type: 'background', paint: {'background-color': '#ffffff'}});
+    const [longitude, latitude] = scene.center;
+    const reference = await renderMapLibre(structuredClone(style), scene);
+    const candidate = await renderGlobe(structuredClone(style), {longitude, latitude, zoom});
+    const plainStyle = structuredClone(style);
+    delete plainStyle.layers[1].paint['fill-pattern'];
+    const plain = await renderGlobe(plainStyle, {longitude, latitude, zoom});
+    expect(reference.problems).toEqual([]);
+
+    const patterned = compareNearbyPixels(reference.pixels, candidate);
+    const control = compareNearbyPixels(reference.pixels, plain);
+    if (OUTPUT) {
+      await writeComparison(`fill-pattern-globe-${pattern}-z${zoom}`, [reference.pixels, candidate, plain], {
+        patterned,
+        control
+      });
+    }
+    expect(patterned).toBeLessThanOrEqual(P95_PIXEL_TOLERANCE);
+    expect(control, 'the plain color differs').toBeGreaterThan(2 * P95_PIXEL_TOLERANCE);
   }, 120_000);
 });

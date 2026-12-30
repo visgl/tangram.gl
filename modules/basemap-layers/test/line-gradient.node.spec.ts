@@ -3,7 +3,16 @@
 // Copyright (c) vis.gl contributors
 
 import {afterEach, describe, expect, test, vi} from 'vitest';
-import {log} from '@deck.gl/core';
+import {
+  _CustomProjectionViewport as CustomProjectionViewport,
+  _GlobeViewport as GlobeViewport,
+  LayerExtension,
+  WebMercatorViewport,
+  log
+} from '@deck.gl/core';
+import {PathLayer} from '@deck.gl/layers';
+import {testLayer} from '@deck.gl/test-utils/vitest';
+import {projectionEngine} from '@math.gl/geospatial/projection';
 import {getBasemapLayers} from '../src/index';
 import {getGeoJsonTileFeatures, getGeoJsonVtOptions} from '../src/geojson-source';
 import {
@@ -12,6 +21,7 @@ import {
   getLineGradientRamp
 } from '../src/line-gradient-extension';
 import {createSegmentAttributeUpdate} from '../src/line-metrics';
+import {getCommonUnitScale} from '../src/projected-viewport';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -137,6 +147,7 @@ describe('segment distances', () => {
     const positions = [0, 0, 0, 3, 4, 0, 3, 10, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0];
     return {
       props: {data: [{clip: [0.5, 1]}, {clip: [0, 0.25]}]},
+      context: {viewport: new WebMercatorViewport({})},
       state: {
         pathTesselator: {
           vertexStarts: [0, 4],
@@ -168,6 +179,62 @@ describe('segment distances', () => {
     const update = createSegmentAttributeUpdate(({end}) => [end]);
     update.call(fakePathLayer() as any, attribute, {startRow: 1, endRow: 2});
     expect(Array.from(attribute.value)).toEqual([-1, -1, -1, -1, 2, 0, 0]);
+  });
+
+  /** The length of a path as a `PathLayer` in a view measures it. */
+  function measurePath(viewport: any, path: number[][]): number {
+    class LengthExtension extends LayerExtension {
+      initializeState(this: any) {
+        const update = createSegmentAttributeUpdate(({length}) => [length]);
+        this.getAttributeManager().addInstanced({lengths: {size: 1, accessor: 'getPath', update}});
+      }
+    }
+    let lengths: number[] = [];
+    testLayer({
+      Layer: PathLayer,
+      viewport,
+      onError: (error: Error) => expect(error).toBeUndefined(),
+      testCases: [
+        {
+          title: 'path',
+          props: {data: [path], getPath: (d: any) => d, extensions: [new LengthExtension()]},
+          onAfterUpdate: ({layer}: any) => {
+            lengths = Array.from(layer.getAttributeManager().getAttributes().lengths.value);
+          }
+        }
+      ]
+    } as any);
+    return Math.max(...lengths);
+  }
+
+  const VIEW = {longitude: 10, latitude: 48, zoom: 6, width: 512, height: 512};
+
+  test('are lengths on the Web Mercator map in each kind of view', async () => {
+    const path = [
+      [9, 47],
+      [10.5, 48.5],
+      [11, 49]
+    ];
+    const length = measurePath(new WebMercatorViewport(VIEW), path);
+    expect(length).toBeGreaterThan(5);
+    expect(Math.abs(measurePath(new GlobeViewport(VIEW), path) / length - 1)).toBeLessThan(0.001);
+
+    // A projected view has other common units: the size of a pattern is converted to them.
+    const crs = await projectionEngine.getCRS('EPSG:32632');
+    const projected = new CustomProjectionViewport({...VIEW, crs, center: [10, 48, 0]} as any);
+    const projectedLength = measurePath(projected, path) / getCommonUnitScale(projected);
+    expect(Math.abs(projectedLength / length - 1)).toBeLessThan(0.01);
+  });
+
+  test('on a globe, go on to longitude 180, which is -180 too', () => {
+    const viewport = new GlobeViewport({...VIEW, longitude: 178, latitude: 10});
+    for (const side of [1, -1]) {
+      const path = [
+        [178 * side, 10],
+        [180 * side, 10]
+      ];
+      expect(measurePath(viewport, path)).toBeCloseTo((2 / 360) * 512, 3);
+    }
   });
 });
 

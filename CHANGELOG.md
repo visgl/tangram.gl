@@ -84,6 +84,8 @@ All notable changes to the Tangram layers packages are documented here.
   in MapLibre. Before, the fill showed the colors of the image.
 - Draw the outline of a `BasemapLayer` fill with its `fill-pattern` when the style
   has no `fill-outline-color`, as MapLibre does. Before, such a fill had no outline.
+- Start the images of a `fill-pattern` of `BasemapLayer` at the north edge of the
+  world, as MapLibre GL JS does. Before, they were up to one image height away.
 - Draw the outline of a translucent `BasemapLayer` fill in one color where it
   crosses the edge of a tile on a map. Before, two tiles drew the pixels there.
 - Read `clusterProperties` and `filter` of a `geojson` source of `BasemapLayer`,
@@ -94,6 +96,10 @@ All notable changes to the Tangram layers packages are documented here.
   Before, the copy of 100,000 points stopped the main thread for about 0.4 s.
 - Draw the outline of a `BasemapLayer` fill over a deck.gl layer on the ground in a
   pitched view. Before, the ground hid a part of the outline.
+- Draw `line-pattern` and `line-gradient` of `BasemapLayer` on a globe as MapLibre
+  GL JS does. Before, the images of a line were up to 3 times too short.
+- Draw the patterns of `BasemapLayer` in a projected view in the size of the Web
+  Mercator map of the same scale. Before, they were too large away from the equator.
 - Start `@tangram.gl/tangram-renderer` and `@tangram.gl/tangram-layers` in
   webpack applications. Before, the page stopped with
   "`__filename is not defined`". The workers of `@tangram.gl/basemap-layers`
