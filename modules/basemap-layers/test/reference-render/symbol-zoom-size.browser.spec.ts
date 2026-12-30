@@ -3,9 +3,10 @@
 // Copyright (c) vis.gl contributors
 
 /**
- * `text-size` and `icon-size` between two integer zooms, measured against MapLibre GL JS. Each case
- * draws a red, a green and a blue symbol over black with both renderers, and compares the box around
- * the pixels of each symbol. With `VITE_SYMBOL_ZOOM_SIZE_OUTPUT=1`, the renders and the boxes of
+ * The layout properties of symbols between two integer zooms, measured against MapLibre GL JS:
+ * `text-size` and `icon-size`, which change with each zoom, and the others, which keep their value of
+ * the integer zoom. Each case draws a red, a green and a blue symbol over black with both renderers,
+ * and compares the box around the pixels of each symbol. With `VITE_SYMBOL_ZOOM_SIZE_OUTPUT=1`, the renders and the boxes of
  * each case are written to `__output__/`.
  */
 
@@ -211,14 +212,17 @@ async function compareSizes(pictureName: string, sizeName: string, view: View): 
   expectSameBoxes(expected, actual);
 }
 
+/** The largest distance between two sides of a box. */
+const getDistance = (first: number[], second: number[]) =>
+  Math.max(...first.map((side, i) => Math.abs(side - second[i])));
+
 /** Each symbol has the same box in both renderers, or none. */
 function expectSameBoxes(expected: number[][], actual: number[][]): void {
   expected.forEach((box, i) => {
     const message = JSON.stringify({symbol: i, expected: box, actual: actual[i]});
     expect.soft(isDrawn(actual[i]), message).toBe(isDrawn(box));
     if (isDrawn(box)) {
-      const largest = Math.max(...box.map((side, k) => Math.abs(side - actual[i][k])));
-      expect.soft(largest, message).toBeLessThan(0.5);
+      expect.soft(getDistance(box, actual[i]), message).toBeLessThan(0.5);
     }
   });
 }
@@ -239,16 +243,58 @@ describe.each(Object.keys(PICTURES))('symbols between two integer zooms, %s', pi
   ] as [string, View][])('on %s', (_, view) => compareSizes(picture, 'by zoom and feature', view));
 });
 
+const TEXT = {'text-field': 'HH', 'text-size': 20};
+const ICON = {'icon-image': 'disc'};
+/** Layout properties, two values of each, and the other properties of the symbol. */
+const LAYOUTS: [name: string, before: unknown, after: unknown, layout: object][] = [
+  ['text-field', 'HH', 'HHHH', {'text-size': 20}],
+  ['text-offset', [0, 0], [0, 1], TEXT],
+  ['text-radial-offset', 0, 1, {...TEXT, 'text-variable-anchor': ['top']}],
+  ['text-letter-spacing', 0, 0.5, TEXT],
+  ['text-max-width', 10, 2, {...TEXT, 'text-field': 'HH HH'}],
+  ['text-line-height', 1, 2, {...TEXT, 'text-field': 'HH\nHH'}],
+  ['text-anchor', 'center', 'left', TEXT],
+  ['text-transform', 'none', 'uppercase', {...TEXT, 'text-field': 'nn'}],
+  ['text-rotate', 0, 90, TEXT],
+  ['icon-offset', [0, 0], [0, 10], ICON],
+  ['icon-anchor', 'center', 'left', ICON],
+  ['icon-text-fit-padding', [0, 0, 0, 0], [8, 8, 8, 8], {...TEXT, ...ICON, 'icon-text-fit': 'both'}]
+];
+const getLiteral = (value: unknown) => (Array.isArray(value) ? ['literal', value] : value);
+const byStep = (before: unknown, after: unknown) =>
+  ['step', ['zoom'], getLiteral(before), 4.5, getLiteral(after)];
+
+test.each([0, 3, 6, 9])('other layout properties have their value of zoom 4, from property %i', async start => {
+  const cases = LAYOUTS.slice(start, start + 3);
+  const getSymbolStyle = (getValue: (before: unknown, after: unknown) => unknown) =>
+    getStyle(
+      cases.map(([name, before, after, layout], i) => ({
+        layout: {...layout, [name]: getValue(before, after)},
+        geometry: {type: 'Point', coordinates: [CENTER[0], LATITUDES[i]]}
+      }))
+    );
+  const view: View = {place: 'map', zoom: 4.8};
+  const [expected, actual] = await getBoxes(`layout-${start}`, await getSymbolStyle(byStep), view);
+  expectSameBoxes(expected, actual);
+  // The symbols are different with the value that the expression has at the zoom of the view.
+  const scene = {id: 'symbol-zoom-size', style: 'ofm-positron', center: CENTER, zoom: view.zoom} as const;
+  const {pixels} = await renderMapLibre(await getSymbolStyle((_, after) => after), scene);
+  expected.forEach((box, i) => {
+    const other = getColorBox({data: pixels, ...VIEWPORT}, i);
+    expect.soft(getDistance(box, other), cases[i][0]).toBeGreaterThan(3);
+  });
+});
+
 /**
- * Which of three symbols are drawn at zoom 4.1. The second one is `distance` pixels from the first
+ * Which of three symbols are drawn at `zoom`. The second one is `distance` pixels from the first
  * one, and is placed before it. The third one is far from both. Both renderers draw the same.
  */
 async function getDrawnSymbols(
   name: string,
   distance: number,
-  layouts: [first: object, second?: object]
+  layouts: [first: object, second?: object],
+  zoom = 4.1
 ): Promise<boolean[]> {
-  const zoom = 4.1;
   const pixelsPerDegree = (512 / 360) * 2 ** zoom;
   const [first, second = first] = layouts;
   const symbols = [0, distance, 200].map((x, i) => ({
@@ -261,7 +307,7 @@ async function getDrawnSymbols(
   return expected.map(isDrawn);
 }
 
-const getText = (size: unknown, padding = 0) => ({
+const getText = (size: unknown, padding: unknown = 0) => ({
   'text-field': 'HH',
   'text-size': size,
   'text-padding': padding
@@ -293,4 +339,11 @@ test('text that has no size at the next integer zoom takes the room of its paddi
   const layouts: [object, object] = [getText(12), getText(0, 10)];
   expect(await getDrawnSymbols('padding', 15, layouts)).toEqual([false, false, true]);
   expect(await getDrawnSymbols('padding', 30, layouts)).toEqual([true, false, true]);
+});
+
+test('symbols collide with their padding of the integer zoom', async () => {
+  const text = getText(12, byStep(0, 20));
+  const icon = {...ICON, 'icon-size': 0.5, 'icon-padding': byStep([0], [20])};
+  expect(await getDrawnSymbols('text-padding', 30, [text], 4.8)).toEqual([true, true, true]);
+  expect(await getDrawnSymbols('icon-padding', 30, [icon], 4.8)).toEqual([true, true, true]);
 });

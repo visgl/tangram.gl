@@ -170,7 +170,7 @@ describe('MVTLabelLayer text-font', () => {
     expect(text.props.fontWeight).toBe('italic 400');
   });
 
-  test('a zoom-dependent text-font is evaluated at the zoom step', () => {
+  test('a zoom-dependent text-font is evaluated at the integer zoom', () => {
     const layout = {
       'text-font': [
         'step',
