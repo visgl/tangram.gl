@@ -33,12 +33,11 @@ export function getShadowPlugins(): ShaderPlugin[] {
   return plugins;
 }
 
-/** The names in `blocks` that a stage of a WGSL shader reads, in its entry point or in a function. */
-function getReadBlocks(source: string, stage: 'vertex' | 'fragment', blocks: string[]): string[] {
-  const code = source.replace(
-    /\/\*[\s\S]*?\*\/|\/\/.*|struct\s+\w+\s*\{[^}]*\}|.*var<uniform>.*/g,
-    ''
-  );
+/** The uniform blocks that a stage of a WGSL shader reads, in its entry point or in a function. */
+function getReadBlocks(source: string, stage: 'vertex' | 'fragment'): string[] {
+  const declarations = source.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '');
+  const blocks = [...declarations.matchAll(/var<uniform>\s+(\w+)/g)].map(([, name]) => name);
+  const code = declarations.replace(/struct\s+\w+\s*\{[^}]*\}|.*var<uniform>.*/g, '');
   const functions = new Map(
     code
       .split(/\bfn\s+/)
@@ -73,7 +72,7 @@ export function expectUniformBuffersInLimit(
     const names = buffers.filter(({visibility = bit}) => visibility & bit).map(({name}) => name);
     expect(names.length, `${stage} stage of ${id}: ${names}`).toBeLessThanOrEqual(MAX_UNIFORM_BUFFERS);
     expect(names, `${stage} stage of ${id}`).toEqual(
-      expect.arrayContaining(getReadBlocks(source, stage, blocks))
+      expect.arrayContaining(getReadBlocks(source, stage))
     );
   }
 }
