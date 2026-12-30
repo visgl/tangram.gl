@@ -16,7 +16,7 @@ built `dist` files.
 
 | Upstream | License | Files in this package |
 | --- | --- | --- |
-| [MapLibre GL JS](https://github.com/maplibre/maplibre-gl-js) v6.13.0, which contains code from mapbox-gl-js v1.13 and earlier | BSD-3-Clause | Bundled from `map-utils/src/text/bidi.ts` and `map-utils/src/text/arabic-shaping.ts`; also `src/hillshade-layer.ts`, `src/image-source-layer.ts`, `src/color-relief-layer.ts`, `src/raster-color-extension.ts`, `src/text-layout.ts`, `src/text-sections.ts` |
+| [MapLibre GL JS](https://github.com/maplibre/maplibre-gl-js) v6.13.0, which contains code from mapbox-gl-js v1.13 and earlier | BSD-3-Clause | Bundled from `map-utils/src/text/bidi.ts` and `map-utils/src/text/arabic-shaping.ts`; also `src/hillshade-layer.ts`, `src/image-source-layer.ts`, `src/color-relief-layer.ts`, `src/raster-color-extension.ts`, `src/pixel-grid.ts`, `src/text-layout.ts`, `src/text-sections.ts` |
 | [Unicode Character Database](https://www.unicode.org/ucd/) 17.0.0 | Unicode-3.0 | Bundled from `map-utils/src/text/arabic-shaping.ts` |
 
 ## MapLibre GL JS
@@ -33,6 +33,8 @@ Source: <https://github.com/maplibre/maplibre-gl-js/blob/v6.13.0/LICENSE.txt>
   (`calculateImageWarp`) and the warped position of `src/shaders/glsl/raster.vertex.glsl`.
 - `src/raster-color-extension.ts` ports the color adjustments of
   `src/shaders/glsl/raster.fragment.glsl`, which come from mapbox-gl-js v1.13 and earlier.
+- `src/pixel-grid.ts` ports the shift of the tiles to the pixel grid of
+  `src/geo/projection/mercator_transform.ts` (`_calcMatrices`).
 - `src/text-layout.ts` follows the line breaking of `src/symbol/tagged_string.ts`.
 - `src/text-sections.ts` follows the line heights and the vertical alignment of
   `src/symbol/shaping.ts`.

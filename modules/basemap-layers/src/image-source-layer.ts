@@ -42,8 +42,8 @@
 
 import {CompositeLayer} from '@deck.gl/core';
 import type {CompositeLayerProps, DefaultProps, UpdateParameters} from '@deck.gl/core';
-import type {BitmapBoundingBox} from '@deck.gl/layers';
-import {BitmapLayer} from '@deck.gl/layers';
+import type {BitmapBoundingBox, BitmapLayer} from '@deck.gl/layers';
+import {ProjectedBitmapLayer} from './projected-bitmap-layer';
 import {
   MAX_MERCATOR_LATITUDE,
   lngLatToMercatorWorld,
@@ -311,7 +311,7 @@ export function hasFlippedWinding([topLeft, topRight, bottomRight]: ImageSourceC
 }
 
 /** A `BitmapLayer` that draws an image warped onto four corners (see `createImageMesh`). */
-class ImageQuadLayer extends BitmapLayer<{corners: ImageSourceCorners}> {
+class ImageQuadLayer extends ProjectedBitmapLayer<{corners: ImageSourceCorners}> {
   static layerName = 'ImageQuadLayer';
 
   protected _createMesh() {

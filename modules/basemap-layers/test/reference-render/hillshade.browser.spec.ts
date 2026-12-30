@@ -28,9 +28,8 @@ const DEM_TILES = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{
 
 /**
  * The north-west corner of tile 11/331/722, where the four recorded tiles meet, at a zoom that
- * draws them 300 pixels wide. MapLibre GL JS snaps raster and hillshade tiles to the pixel grid
- * when the map is still, moving them by up to half a pixel; `BasemapLayer` does not. At this zoom
- * the snap is zero, so that the comparison sees the shading alone.
+ * draws them 300 pixels wide. The tiles lie on the pixel grid here without a shift, so that the
+ * comparison sees the shading alone. `raster-pixel-grid.browser.spec.ts` compares the shift.
  */
 const SCENE: ReferenceScene = {
   id: 'mount-rainier-hillshade',

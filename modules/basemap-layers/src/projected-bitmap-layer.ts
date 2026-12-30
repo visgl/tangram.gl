@@ -4,6 +4,7 @@
 
 import {BitmapLayer} from '@deck.gl/layers';
 import {subdivideTriangleMesh} from '@math.gl/geometry/polygon';
+import {addPixelGrid, getPixelGridUniforms} from './pixel-grid';
 import {
   isProjectedViewport,
   lngLatToMercatorWorld,
@@ -237,10 +238,22 @@ function isRectangularBounds(bounds: unknown): bounds is number[] {
  * A `BitmapLayer` for Web Mercator tile images that also draws in a projected view (deck.gl's
  * `_CustomProjectionView`), with the mesh of `createMercatorTileMesh`. `BitmapLayer` itself draws
  * a mesh uniform in longitude and latitude there, and its `_imageCoordinateSystem` has no effect.
- * In other views it draws as `BitmapLayer` does.
+ * In other views it draws as `BitmapLayer` does. But on a map that rests, it moves the image to the
+ * pixel grid (see `getPixelGridUniforms`).
  */
 export class ProjectedBitmapLayer<ExtraPropsT extends {} = {}> extends BitmapLayer<ExtraPropsT> {
   static layerName = 'ProjectedBitmapLayer';
+
+  getShaders() {
+    return addPixelGrid(super.getShaders());
+  }
+
+  draw(options: any): void {
+    this.setShaderModuleProps({
+      pixelGrid: getPixelGridUniforms(this, options.shaderModuleProps?.project?.viewport)
+    });
+    super.draw(options);
+  }
 
   protected _createMesh() {
     const {bounds} = this.props;
