@@ -21,6 +21,8 @@ import {buildBrowserFontAtlas, MAX_CANVAS_WIDTH} from '@luma.gl/engine/text/font
 import type {Texture} from '@luma.gl/core';
 import {isFontCharacter} from './font-characters';
 import {LabelBackgroundLayer, withGlobeHorizonWGSL} from './globe-horizon-extension';
+import {hasGlobeLineGlyphs} from './globe-line-glyph-extension';
+import {isGlobeViewport} from './is-globe-viewport';
 import {getLabelFontRenderer} from './label-font-renderer';
 import {destroyHaloTable, hasHaloTable} from './label-halo-extension';
 import {FRAGMENT_STAGE} from './shader-stages';
@@ -326,6 +328,18 @@ layout(std140) uniform labelEdgeUniforms {
   float blurCapped;
 } labelEdge;
 `;
+/**
+ * For glyphs on the sphere of a globe, which the view shortens in any direction: the atlas pixels per
+ * device pixel in the direction that it does not shorten. `dx` and `dy` are the changes of the atlas
+ * coordinates along the screen, and the result is the smaller singular value of their matrix.
+ */
+const LABEL_EDGE_RATE_GLSL = /* glsl */ `\
+float labelEdge_getRate(vec2 dx, vec2 dy) {
+  float sum = dot(dx, dx) + dot(dy, dy);
+  float area = dx.x * dy.y - dx.y * dy.x;
+  return abs(area) * sqrt(2.0 / (sum + sqrt(max(sum * sum - 4.0 * area * area, 0.0))));
+}
+`;
 const labelEdgeUniforms = {
   name: 'labelEdge',
   // The vertex shader of the glyphs does not read these two blocks of deck.gl.
@@ -342,9 +356,16 @@ struct LabelEdgeUniforms {
   blurCapped: f32,
 };
 @group(0) @binding(auto) var<uniform> labelEdge: LabelEdgeUniforms;
+
+// The WGSL of LABEL_EDGE_RATE_GLSL.
+fn labelEdge_getRate(dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+  let sum = dot(dx, dx) + dot(dy, dy);
+  let area = dx.x * dy.y - dx.y * dy.x;
+  return abs(area) * sqrt(2.0 / (sum + sqrt(max(sum * sum - 4.0 * area * area, 0.0))));
+}
 `,
   vs: LABEL_EDGE_UNIFORMS_GLSL,
-  fs: LABEL_EDGE_UNIFORMS_GLSL,
+  fs: LABEL_EDGE_UNIFORMS_GLSL + LABEL_EDGE_RATE_GLSL,
   uniformTypes: {distancePerAtlasPixel: 'f32', foreshortening: 'f32', capped: 'f32', blur: 'f32', blurCapped: 'f32'}
 } as const;
 
@@ -354,14 +375,16 @@ const MIN_FORESHORTENING = Math.cos((89 * Math.PI) / 180);
 /**
  * How much the view shortens screen y for the labels of a layer, against screen x: the cosine of a
  * `MapView`'s pitch for labels that lie on the map, which it tilts about screen x, as MapLibre's
- * `u_gamma_scale`. Billboards face the screen, and other views tilt otherwise (a `FirstPersonView`
- * measures its pitch from the horizon): their labels are taken as unforeshortened, 1.
+ * `u_gamma_scale`. As in MapLibre, it is the same for all labels that lie on a globe. Billboards face
+ * the screen, and other views tilt otherwise (a `FirstPersonView` measures its pitch from the
+ * horizon): their labels are taken as unforeshortened, 1.
  */
 export function getLabelForeshortening(viewport: unknown, billboard: boolean): number {
-  if (billboard || !(viewport instanceof WebMercatorViewport)) {
+  if (billboard || !(viewport instanceof WebMercatorViewport || isGlobeViewport(viewport))) {
     return 1;
   }
-  return Math.max(Math.cos((viewport.pitch * Math.PI) / 180), MIN_FORESHORTENING);
+  const {pitch = 0} = viewport as {pitch?: number};
+  return Math.max(Math.cos((pitch * Math.PI) / 180), MIN_FORESHORTENING);
 }
 
 /**
@@ -499,7 +522,14 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
     const haloPaint = getHaloPaintCode(this);
     // Whether the vertex shader gives the color of the halo.
     const hasHaloColor = hasTable || hasPerspective;
+    const isOnGlobe = hasGlobeLineGlyphs(this);
     const lineScale = hasPerspective ? ` * ${SYMBOL_LINE_SCALE}` : '';
+    const getEdges = (edges: string, haloColor: string, dx: string, dy: string) => {
+      const coloredEdges = hasHaloColor ? edges.replace(HALO_COLOR, haloColor) : edges;
+      return isOnGlobe
+        ? coloredEdges.replace(`length(${dx})`, `labelEdge_getRate(${dx}, ${dy})`)
+        : coloredEdges;
+    };
     if (this.context.device.type === 'webgpu') {
       const {source} = iconShaders;
       const clip = '@location(11) instanceClipRect: vec4<f32>,';
@@ -517,7 +547,7 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
         ...iconShaders,
         modules: [...iconShaders.modules, labelEdgeUniforms],
         // Location 12 is reserved for collision priorities.
-        source: withGlobeHorizonWGSL(withSymbolPaint(this, source, this.getColorModeCode())).replace(clip, `${clip}
+        source: withGlobeHorizonWGSL(withSymbolPaint(this, source, this.getColorModeCode()), this).replace(clip, `${clip}
   @location(13) instanceLineGlyphs: vec4<f32>,
   @location(14) instanceGlyphCenters: vec3<f32>,`)
           .replace(turn, `if (inp.instanceLineGlyphs.w > 0.5) {
@@ -553,9 +583,12 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
   }`)
           .replace(
             SDF_EDGES_WGSL,
-            hasHaloColor
-              ? LABEL_SDF_EDGES_WGSL.replace(HALO_COLOR, 'inp.labelHaloColor')
-              : LABEL_SDF_EDGES_WGSL
+            getEdges(
+              LABEL_SDF_EDGES_WGSL,
+              'inp.labelHaloColor',
+              'dpdx(atlasPixel)',
+              'dpdy(atlasPixel)'
+            )
           )
       };
     }
@@ -569,7 +602,7 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
         .replace(CHARACTER_INPUT, `${CHARACTER_INPUT}\nin float vColorMode;`)
         .replace(
           SDF_EDGES,
-          hasHaloColor ? LABEL_SDF_EDGES.replace(HALO_COLOR, 'labelHaloColor') : LABEL_SDF_EDGES
+          getEdges(LABEL_SDF_EDGES, 'labelHaloColor', 'dFdx(atlasPixel)', 'dFdy(atlasPixel)')
         )
         .replace(
           FRAGMENT_OUTPUT,

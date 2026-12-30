@@ -14,7 +14,9 @@ import {
   splitLine
 } from '../src/line-placement';
 import {getTextLengthEms, MVTLabelLayer, rotatePixelOffset} from '../src/mvt-label-layer';
+import {GlobeHorizonExtension} from '../src/globe-horizon-extension';
 import {GlobeLineAngleExtension} from '../src/globe-line-angle-extension';
+import {GlobeLineGlyphExtension} from '../src/globe-line-glyph-extension';
 import {getSpriteIconMapping, type SpriteAtlas} from '../src/sprite';
 import {getTextLayerFontWeight} from '../src/text-font';
 import {GlyphStore, MAX_GLYPH_STACKS} from '../src/glyph-store';
@@ -955,26 +957,53 @@ describe('MVTLabelLayer line label rendering', () => {
     expect(typeof text.props.getAngle).not.toBe('function');
   });
 
-  test('turns line labels to their lines on a globe in the shader', () => {
-    const onGlobe = (layer: MVTLabelLayer, bearing: number) => {
-      layer.state = {labelData: [{position: [0.5, 0.5], angle: 170} as any]};
-      layer.context = {viewport: {bearing, projectionMode: 2}} as any;
-      layer.internalState = {subLayers: []} as any;
-      return layer.renderLayers().at(-1);
-    };
-    const getLineAngle = (text: any) =>
-      text.props.extensions.find((extension: any) => extension instanceof GlobeLineAngleExtension);
+  /** The text sublayer of `layer`, with one label along a line, on a globe. */
+  function onGlobe(layer: MVTLabelLayer, bearing: number): any {
+    layer.state = {labelData: [{position: [0.5, 0.5], angle: 170} as any]};
+    layer.context = {viewport: {bearing, projectionMode: 2}} as any;
+    layer.internalState = {subLayers: []} as any;
+    return layer.renderLayers().at(-1);
+  }
+
+  function findExtension(text: any, type: new (...args: any[]) => unknown): any {
+    return text.props.extensions.find((extension: any) => extension instanceof type);
+  }
+
+  test('draws line labels on the sphere of a globe, glyph by glyph', () => {
     const text = onGlobe(lineLayer(), 120);
+    expect(findExtension(text, GlobeLineGlyphExtension)).toBeDefined();
+    expect(text.props.getLineGlyphs).toBeInstanceOf(Function);
+    // The extension tests the horizon for each vertex, and the glyphs are turned on the map.
+    expect(findExtension(text, GlobeHorizonExtension)).toBeUndefined();
+    expect(findExtension(text, GlobeLineAngleExtension)).toBeUndefined();
+    // The other labels of a globe, and those of a flat map.
+    for (const other of [
+      onGlobe(lineLayer({}, {'text-pitch-alignment': 'viewport'}), 120),
+      onGlobe(lineLayer({}, {'text-rotation-alignment': 'viewport'}), 120),
+      onGlobe(lineLayer({}, {'symbol-placement': 'point'}), 120),
+      onGlobe(lineLayer({billboard: false}), 120),
+      renderText(lineLayer(), 120)
+    ]) {
+      expect(findExtension(other, GlobeLineGlyphExtension)).toBeUndefined();
+      expect(findExtension(other, GlobeHorizonExtension)).toBeDefined();
+    }
+  });
+
+  test('turns line labels that face the viewer to their lines on a globe in the shader', () => {
+    const facingLayer = (layout: Record<string, unknown> = {}) =>
+      lineLayer({}, {'text-pitch-alignment': 'viewport', ...layout});
+    const getLineAngle = (text: any) => findExtension(text, GlobeLineAngleExtension);
+    const text = onGlobe(facingLayer(), 120);
     expect(text.props.billboard).toBe(true);
     // The angle is taken from north up, whatever the bearing: the shader turns it on screen, and
     // keeps it upright there, without turning its text-offset around.
     expect(text.props.getAngle({angle: 170})).toBe(350);
     expect(getLineAngle(text)?.opts).toEqual({keepUpright: true, keepOffsetSide: true});
-    const free = onGlobe(lineLayer({}, {'text-keep-upright': false}), 120);
+    const free = onGlobe(facingLayer({'text-keep-upright': false}), 120);
     expect(getLineAngle(free)?.opts).toEqual({keepUpright: false});
-    expect(getLineAngle(renderText(lineLayer(), 120))).toBeUndefined();
+    expect(getLineAngle(renderText(facingLayer(), 120))).toBeUndefined();
     expect(
-      getLineAngle(onGlobe(lineLayer({}, {'symbol-placement': 'point'}), 120))
+      getLineAngle(onGlobe(facingLayer({'symbol-placement': 'point'}), 120))
     ).toBeUndefined();
     const flat = onGlobe(lineLayer({billboard: false}), 120);
     expect(getLineAngle(flat)).toBeUndefined();

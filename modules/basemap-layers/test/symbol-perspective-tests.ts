@@ -314,8 +314,8 @@ export function defineSymbolPerspectiveTests({
       // MapLibre GL JS's `perspective_ratio`.
       const getRatio = (depth: number) => {
         const perspective = symbolCase.isConstant ? 1 : 0.5 + (0.5 * centerDepth) / depth;
-        // The distances between glyphs along a line change by this on a map, where they lie on it.
-        return symbolCase.line && place === 'map' ? 2 - 1 / perspective : perspective;
+        // The distances between glyphs along a line, which lie on the ground, change by this.
+        return symbolCase.line ? 2 - 1 / perspective : perspective;
       };
       expect(farDepth / middleDepth).toBeGreaterThan(1.2);
       expect(nearDepth / middleDepth).toBeLessThan(0.95);

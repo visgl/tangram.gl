@@ -74,6 +74,12 @@ import {
   SymbolPaint
 } from './symbol-paint';
 import {
+  getGlobePath,
+  getGlobePlanePoint,
+  getGlobePlaneZoom,
+  GlobeLineGlyphExtension
+} from './globe-line-glyph-extension';
+import {
   getPlanePerspective,
   getScreenPerspective,
   getSymbolReferenceDepth,
@@ -525,6 +531,8 @@ const LABEL_PARAMETERS = {
  * hides those whose anchor is beyond the horizon (and `getPlacementSymbols` places none of them).
  */
 const GLOBE_HORIZON_EXTENSION = new GlobeHorizonExtension();
+/** Draws text along lines on the sphere of a globe. It hides each part that is beyond the horizon. */
+const GLOBE_LINE_GLYPH_EXTENSION = new GlobeLineGlyphExtension();
 
 /** Draws each label sublayer's objects where the shared placement placed them. */
 const LABEL_PLACEMENT_EXTENSION = new LabelPlacementExtension();
@@ -892,7 +900,13 @@ type MVTLabelLayerState = {
    * Each row's glyphs along its line, with what they were placed for, by the id of the view they
    * were placed in, the first view placed in first (see `getLineGlyphs`).
    */
-  lineGlyphs?: Map<string, WeakMap<LabelRow, {key: string; placements: RowGlyphPlacements | null}>>;
+  lineGlyphs?: Map<
+    string,
+    WeakMap<
+      LabelRow,
+      {zoom: number; sizeZoom: number; styleKey: string; placements: RowGlyphPlacements | null}
+    >
+  >;
   /** The halos of the label rows. */
   halos?: LabelHalos;
   /** The rows in draw order, style inputs and font atlas `halos` was computed with. */
@@ -1068,6 +1082,14 @@ const LINE_GLYPH_ZOOM_STEPS = 128;
  * under its text.
  */
 const LINE_GLYPH_DEPTH_STEPS = 16;
+
+/**
+ * On a globe, the scale of the map at a label changes as the view moves, with the depth of the label
+ * and with the latitude of the center. Its glyphs are placed again when it changes by a step of
+ * `1 / LINE_GLYPH_GLOBE_STEPS` zoom levels: between steps, the line is scaled by at most 1.1% under
+ * its text.
+ */
+const LINE_GLYPH_GLOBE_STEPS = 32;
 
 /**
  * A row's glyphs along its line: `dx, dy, angle, mode` per character (see `LineGlyphPlacement`),
@@ -4191,13 +4213,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The map bearing in `BEARING_STEP` steps, against which upright line labels are turned. Globe
-   * labels are billboards, drawn in screen space, so their bearing is 0.
+   * The map bearing in `BEARING_STEP` steps, against which upright line labels are turned. It is 0
+   * for the billboards of a globe, which the shader turns on the screen.
    */
   getBearingStep(
     viewport: {bearing?: number; projectionMode?: number} | undefined = this.context?.viewport
   ): number {
-    if (!viewport || isGlobeViewport(viewport)) {
+    if (!viewport || (isGlobeViewport(viewport) && !this.shouldCurveLineText(viewport))) {
       return 0;
     }
     return Math.round((viewport.bearing || 0) / BEARING_STEP) * BEARING_STEP;
@@ -4390,22 +4412,25 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /**
    * Whether the glyphs of this layer's labels along lines are each placed on the line, as MapLibre
-   * draws them: text turned to lines on a flat map (where it is drawn in the map plane), sized in
-   * pixels. Otherwise labels are drawn straight, turned to their anchor's segment. On a
-   * globe, labels are billboards turned on screen, and stay straight.
+   * draws them: text turned to lines and sized in pixels, on a flat map (where it is drawn in the
+   * map plane) and on a globe (see `GlobeLineGlyphExtension`). Otherwise labels are drawn straight,
+   * turned to their anchor's segment, as those of a globe that face the viewer.
    */
   shouldCurveLineText(viewport: any = this.context?.viewport): boolean {
     // In a projected view, glyph offsets along a line, measured in Web Mercator space, have
     // another direction and length: labels stay straight there.
-    if (!viewport || isGeographicViewport(viewport) || this.shouldUseMercatorLineBillboard(viewport)) {
+    if (!viewport || isProjectedViewport(viewport) || this.shouldUseMercatorLineBillboard(viewport)) {
       return false;
     }
     if (this.props.labelSizeUnits !== 'pixels' || !this.getStyleProperty('text-field')) {
       return false;
     }
-    const placement = this.getSymbolPlacement();
-    const alignment = this.evaluateStyleProperty('text-rotation-alignment');
-    return isLinePlacement(placement) && isAlignedToMap(alignment, placement);
+    const {rotation, pitch} = this.getAlignment('text');
+    return (
+      isLinePlacement(this.getSymbolPlacement()) &&
+      rotation === 'map' &&
+      (!isGlobeViewport(viewport) || (Boolean(this.props.billboard) && pitch === 'map'))
+    );
   }
 
   /** The zoom glyphs along lines are placed at: the viewport's, in `LINE_GLYPH_ZOOM_STEPS`. */
@@ -4417,34 +4442,46 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * The zoom the glyphs of `row` are placed along its line at: `getGlyphZoom`, and in a pitched map
    * view a step for the depth of its anchor. As in MapLibre GL JS, text far from the camera takes
    * more of its line, and text near it less, as at a zoom moved by the logarithm of
-   * `getScreenPerspective`. The shader draws the exact distances (see `SYMBOL_LINE_SCALE`).
+   * `getScreenPerspective`. The shader draws the exact distances (see `SYMBOL_LINE_SCALE`). On a
+   * globe, it is the zoom of a map with the scale of the globe at the row.
    */
   getRowGlyphZoom(row: LabelRow, viewport: any = this.context?.viewport): number {
-    const zoom = this.getGlyphZoom(viewport);
+    const isGlobe = isGlobeViewport(viewport);
     const referenceDepth = isGeographicFirstPersonViewport(viewport)
       ? 0
       : getSymbolReferenceDepth(viewport);
-    if (!(referenceDepth > 0)) {
-      return zoom;
+    if (!isGlobe && !(referenceDepth > 0)) {
+      return this.getGlyphZoom(viewport);
     }
     const m = viewport.pixelProjectionMatrix as number[];
-    const [x, y, z] = this.projectPosition(row.position, {viewport, autoOffset: false});
+    const common = isGlobe
+      ? this.getRowCommon(row, viewport)
+      : this.projectPosition(row.position, {viewport, autoOffset: false});
+    const [x, y, z] = common;
     const perspective = getScreenPerspective(
       referenceDepth,
       m[3] * x + m[7] * y + m[11] * z + m[15]
     );
-    return zoom + Math.round(Math.log2(perspective) * LINE_GLYPH_DEPTH_STEPS) / LINE_GLYPH_DEPTH_STEPS;
+    if (isGlobe) {
+      const zoom = getGlobePlaneZoom(common, viewport.scale * perspective);
+      return Math.round(zoom * LINE_GLYPH_GLOBE_STEPS) / LINE_GLYPH_GLOBE_STEPS;
+    }
+    const depthStep = Math.round(Math.log2(perspective) * LINE_GLYPH_DEPTH_STEPS);
+    return this.getGlyphZoom(viewport) + depthStep / LINE_GLYPH_DEPTH_STEPS;
   }
 
   /**
    * What the depths of the anchors, against that of the center, depend on in `viewport`. It is the
-   * same for every view of a map without pitch at a zoom.
+   * same for every view of a map without pitch at a zoom. On a globe, the whole view decides which way
+   * a label reads (see `getChordOnGlobe`).
    */
   getGlyphDepthKey(viewport: any): string {
     const m = viewport?.pixelProjectionMatrix;
-    return m && !isGeographicFirstPersonViewport(viewport)
-      ? [m[3], m[7], m[11], m[15], getSymbolReferenceDepth(viewport)].join()
-      : '';
+    if (!m || isGeographicFirstPersonViewport(viewport)) {
+      return '';
+    }
+    const values = isGlobeViewport(viewport) ? m : [m[3], m[7], m[11], m[15]];
+    return [...values, getSymbolReferenceDepth(viewport)].join();
   }
 
   /**
@@ -4458,7 +4495,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   /** The style values glyphs along lines are placed by. */
   getLineGlyphStyleTrigger(): string {
     const triggers = this.getLabelUpdateTriggers();
-    return `${triggers.getText}|${triggers.getSize}|${triggers.getPixelOffset}|${triggers.getTextAnchor}|${this.getStyleUpdateTrigger('text-keep-upright')}`;
+    // A data-driven `text-font` takes the font from the first row, which another tile can change.
+    return `${triggers.getText}|${triggers.getSize}|${triggers.getPixelOffset}|${triggers.getTextAnchor}|${this.getStyleUpdateTrigger('text-keep-upright')}|${this.getFontKey()}`;
   }
 
   /**
@@ -4504,17 +4542,33 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     }
     const styleTrigger = this.getLineGlyphStyleTrigger();
     const widthsRevision = this.getLineGlyphWidthsRevision();
+    // The same string for all rows, which compares fast.
+    let style = {revision: Number.NaN, key: ''};
+    const getStyleKey = () => {
+      const revision = widthsRevision();
+      if (revision !== style.revision) {
+        style = {revision, key: `${styleTrigger}|${revision}`};
+      }
+      return style.key;
+    };
+    // What all rows share in a view.
+    let view: {viewport: any; bearingStep: number; offset: [number, number] | null} | null = null;
     return {
-      getLineGlyphs: (row, viewport) =>
-        this.getLineGlyphs(
-          row,
-          viewport,
-          this.getBearingStep(viewport),
-          `${styleTrigger}|${widthsRevision()}`
-        )?.glyphs ?? null,
+      getLineGlyphs: (row, viewport) => {
+        if (view?.viewport !== viewport) {
+          const bearingStep = this.getBearingStep(viewport);
+          view = {viewport, bearingStep, offset: this.getGroundOffset('text', viewport)};
+        }
+        const {bearingStep, offset} = view!;
+        const placed = this.getLineGlyphs(row, viewport, bearingStep, getStyleKey(), offset);
+        return placed?.glyphs ?? null;
+      },
       getLineGlyphKey: viewport =>
         `${this.getGlyphZoom(viewport)}|${this.getBearingStep(viewport)}|${getGroundTilt(viewport)}|${widthsRevision()}|${this.getGlyphDepthKey(viewport)}`,
-      trigger: styleTrigger
+      // On a globe, the place where a label is drawn decides which way it reads.
+      trigger: isGlobeViewport(this.context?.viewport)
+        ? `${styleTrigger}|${this.getStyleUpdateTrigger('text-translate', 'text-translate-anchor')}`
+        : styleTrigger
     };
   }
 
@@ -4522,17 +4576,19 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * Where each glyph of `row`'s label is drawn along its line at `viewport`'s zoom, as MapLibre GL
    * JS's `placeGlyphsAlongLine`: each advance centre on the line, turned to the segment it lands on,
    * the whole label turned around to read upright at `bearingStep` (from its first and last glyph,
-   * placed unturned). Null for a row that is not along a line. The placements are cached per row
-   * for the zoom step and style, both ways round, so that every text sublayer and the placement
-   * share them, and a bearing step only checks which way each reads. Each view keeps its own, so
-   * that views at different zooms, as a main map and a minimap, do not place the glyphs again in
-   * turn.
+   * placed unturned), or on the screen of a globe. Null for a row that is not along a line. The
+   * placements are cached per row for the zoom step and style, both ways round, so that every text
+   * sublayer and the placement share them, and a bearing step only checks which way each reads.
+   * Each view keeps its own, so that views at different zooms, as a main map and a minimap, do not
+   * place the glyphs again in turn. `groundOffset` is how far `text-translate` moves the label (see
+   * `getGroundOffset`).
    */
   getLineGlyphs(
     row: LabelRow,
     viewport: any,
     bearingStep: number,
-    styleKey: string
+    styleKey: string,
+    groundOffset: [number, number] | null = null
   ): RowLineGlyphs | null {
     const {line} = row;
     if (!line) {
@@ -4540,8 +4596,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     }
     const zoom = this.getRowGlyphZoom(row, viewport);
     // The depth of the anchor does not change the size at which the style draws the text.
-    const sizeZoom = this.getGlyphZoom(viewport);
-    const key = `${zoom}|${this.getStyleProperty('text-size')?.isZoomDependent ? sizeZoom : ''}|${styleKey}`;
+    const sizeZoom = this.getStyleProperty('text-size')?.isZoomDependent
+      ? this.getGlyphZoom(viewport)
+      : 0;
     if (!this.state.lineGlyphs) {
       this.state.lineGlyphs = new Map();
     }
@@ -4557,14 +4614,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       }
     }
     let entry = cache.get(row);
-    if (entry && entry.key === key) {
+    if (entry && entry.zoom === zoom && entry.sizeZoom === sizeZoom && entry.styleKey === styleKey) {
       LINE_GLYPH_STATS.cacheHits++;
     } else {
       LINE_GLYPH_STATS.rows++;
       const feature = (row as any).__source?.object ?? row;
       const text = this.getLabel(feature);
       entry = {
-        key,
+        zoom,
+        sizeZoom,
+        styleKey,
         placements: text ? this.placeRowGlyphs(row, line, feature, text, zoom, sizeZoom) : null
       };
       cache.set(row, entry);
@@ -4573,24 +4632,38 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (!placements) {
       return null;
     }
-    const vertical =
-      placements.getVertical &&
-      shouldWriteVertically(placements.layout!, row.angle ?? 0, bearingStep, getGroundTilt(viewport))
-        ? placements.getVertical()
-        : null;
+    const getChordOnGlobe = (layout: LineGlyphs) =>
+      this.getChordOnGlobe(row, line, viewport, layout, zoom, groundOffset);
+    const isGlobe = isGlobeViewport(viewport);
+    let vertical: ReturnType<NonNullable<RowGlyphPlacements['getVertical']>> | null = null;
+    if (placements.getVertical) {
+      const [x, y] = isGlobe ? getChordOnGlobe(placements.layout!) : [0, 0];
+      const isSteep = isGlobe
+        ? Math.abs(y) > Math.abs(x)
+        : shouldWriteVertically(placements.layout!, row.angle ?? 0, bearingStep, getGroundTilt(viewport));
+      vertical = isSteep ? placements.getVertical() : null;
+    }
     if (vertical) {
-      return vertical.layout && shouldFlipVertical(vertical.layout, row.angle ?? 0, bearingStep)
-        ? vertical.turned
-        : vertical.unturned;
+      const {layout} = vertical;
+      const flipVertical =
+        layout &&
+        (isGlobe
+          ? getChordOnGlobe(layout)[1] < 0
+          : shouldFlipVertical(layout, row.angle ?? 0, bearingStep));
+      return flipVertical ? vertical.turned : vertical.unturned;
     }
     if (!placements.unturned.path || !placements.turned) {
       return placements.unturned;
     }
-    const flip =
-      placements.count > 1
-        ? shouldFlip(placements.layout!, bearingStep)
-        : // MapLibre turns a single glyph by its anchor's segment.
-          getUprightAngle(row.angle ?? 0, bearingStep, true) !== (row.angle ?? 0);
+    let flip: boolean;
+    if (isGlobe) {
+      flip = isPointingLeft(...getChordOnGlobe(placements.layout!));
+    } else if (placements.count > 1) {
+      flip = shouldFlip(placements.layout!, bearingStep);
+    } else {
+      // MapLibre turns a single glyph by its anchor's segment.
+      flip = getUprightAngle(row.angle ?? 0, bearingStep, true) !== (row.angle ?? 0);
+    }
     return flip ? placements.turned : placements.unturned;
   }
 
@@ -4606,6 +4679,37 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       !sections?.scales.some(scale => scale !== 1) &&
       canWriteVertically(decodeFontText(this.props.glyphs, text))
     );
+  }
+
+  /**
+   * From the first glyph of a label to its last on the screen of a globe, x right and y down. The
+   * label is placed unturned at `zoom`. For a single glyph, from its anchor to the end of its segment.
+   * As in MapLibre GL JS, a label reads from the right to the left if this points to the left.
+   */
+  private getChordOnGlobe(
+    row: LabelRow,
+    line: RowLine,
+    viewport: any,
+    {glyphs}: LineGlyphs,
+    zoom: number,
+    groundOffset: [number, number] | null
+  ): [number, number] {
+    let common = this.getRowCommon(row, viewport);
+    if (groundOffset) {
+      common = getTranslatedAnchor(viewport, common, groundOffset, true);
+    }
+    const project = (x: number, y: number) =>
+      projectAnchor(viewport.pixelProjectionMatrix, getGlobePlanePoint(common, [x, y], zoom));
+    const last = glyphs.length - 3;
+    let [start, end] = [project(glyphs[0], glyphs[1]), project(glyphs[last], glyphs[last + 1])];
+    if (last === 0) {
+      const {points, segment, t} = line;
+      const [x, y] = [0, 1].map(k => points[2 * segment + 2 + k] - points[2 * segment + k]);
+      const scale = (1 - t) * 2 ** (zoom - line.zoom);
+      start = project(0, 0);
+      end = project(x * scale, y * scale);
+    }
+    return [end.x - start.x, end.y - start.y];
   }
 
   /**
@@ -4774,8 +4878,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The extensions that turn billboards to their lines in screen space. Globe labels, icons that
-   * face the viewer and viewport-pitched road text use the direction the view draws the line at
+   * The extensions that turn billboards to their lines in screen space. Globe labels that face the
+   * viewer, such icons and viewport-pitched road text use the direction the view draws the line at
    * every frame. With `isRotated`, for icons with `icon-rotate`, the shader projects the line's
    * direction and keeps the turn of the icon against it (the layer's `getLineRotation`). Text keeps
    * its `text-offset` on its side of the line as it turns around.
@@ -4789,7 +4893,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const isGlobe = isGlobeViewport(this.context?.viewport);
     const isBillboard =
       isGlobe || !isText ? this.props.billboard : this.shouldUseMercatorLineBillboard();
-    if (!turnsWithLine || !isBillboard) {
+    if (!turnsWithLine || !isBillboard || (isText && this.shouldCurveLineText())) {
       return [];
     }
     const isUpright =
@@ -5401,6 +5505,18 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     };
   }
 
+  /**
+   * How far `getSymbolTranslate` moves a part on the ground in `viewport`, in pixels x east and y
+   * south, or null.
+   */
+  private getGroundOffset(part: 'text' | 'icon', viewport: any): [number, number] | null {
+    const translate = this.getSymbolTranslate(part);
+    const offset =
+      translate &&
+      getFillTranslateOffset(translate.fillTranslate, translate.fillTranslateAnchor, viewport.bearing || 0);
+    return offset && (offset[0] || offset[1]) ? offset : null;
+  }
+
   /** The extension and props of `getSymbolTranslate` for a text or icon sublayer. */
   getSymbolTranslateProps(part: 'text' | 'icon'): {
     extensions: SymbolTranslateExtension[];
@@ -5727,7 +5843,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       }
     };
     // Glyphs placed along lines, as drawn (see `getLineGlyphProps`).
-    const curves = textInMapPlane && this.shouldCurveLineText(viewport);
+    const curves = Boolean(lineProps.getAngle) && this.shouldCurveLineText(viewport);
+    // On a globe, such text can be visible while its anchor is beyond the horizon.
+    const isTextOnGlobe = curves && isGlobe;
     const bearingStep = curves ? this.getBearingStep(viewport) : 0;
     const styleKey = curves ? this.getLineGlyphStyleKey() : '';
     const styleZoom = getStyleZoom(viewport);
@@ -5736,15 +5854,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const textBillboardTurn = this.getLineAngleExtensions(Boolean(lineProps.getAngle), 'text-keep-upright')[0];
     // `text-translate` and `icon-translate` move the text and the icon on the ground, and they
     // collide where they are drawn, as in MapLibre GL JS.
-    const getGroundOffset = (part: 'text' | 'icon') => {
-      const translate = this.getSymbolTranslate(part);
-      const offset =
-        translate &&
-        getFillTranslateOffset(translate.fillTranslate, translate.fillTranslateAnchor, viewport.bearing || 0);
-      return offset && (offset[0] || offset[1]) ? offset : null;
-    };
-    const textGround = rules.hasTextData ? getGroundOffset('text') : null;
-    const iconGround = rules.hasIconData ? getGroundOffset('icon') : null;
+    const textGround = rules.hasTextData ? this.getGroundOffset('text', viewport) : null;
+    const iconGround = rules.hasIconData ? this.getGroundOffset('icon', viewport) : null;
     // Icons along lines that the shader turns to the line on the screen.
     const iconTurn = iconAngleProps?.extensions.find(
       extension => extension instanceof GlobeLineAngleExtension
@@ -5865,7 +5976,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             ? Math.max(h, (10 / 24) * this.getLabelSize((row as any).__source?.object ?? row))
             : h;
         const curved =
-          curves && !isTextTooFar ? this.getLineGlyphs(row, viewport, bearingStep, styleKey) : null;
+          curves && !isTextTooFar
+            ? this.getLineGlyphs(row, viewport, bearingStep, styleKey, textGround)
+            : null;
         // As in MapLibre GL JS, the view does not foreshorten the circles of text along a line.
         const [ax, ay, bx, by] = textInMapPlane ? toScreen : [1, 0, 0, 1];
         const circleRadius =
@@ -5885,19 +5998,25 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             text = {circles: []};
           } else {
             // The path is in pixels at the zoom of `getRowGlyphZoom`.
-            const step = 1 / ((viewport.scale || 1) * textPerspective);
+            const scale = (viewport.scale || 1) * textPerspective;
             const screenPath: number[] = [];
             let isBehindCamera = false;
-            for (let k = 0; k < path.length; k += 2) {
-              const cx = common[0] + path[k] * step;
-              const cy = common[1] - path[k + 1] * step;
-              const cz = common[2];
+            const addPoint = (cx: number, cy: number, cz: number) => {
               const cw = m[3] * cx + m[7] * cy + m[11] * cz + m[15];
               isBehindCamera ||= cw <= 0;
               screenPath.push(
                 (m[0] * cx + m[4] * cy + m[8] * cz + m[12]) / cw + padding,
                 (m[1] * cx + m[5] * cy + m[9] * cz + m[13]) / cw + padding
               );
+            };
+            if (horizon) {
+              // As in MapLibre GL JS, only the text before the horizon collides.
+              const points = getGlobePath(common, path, getGlobePlaneZoom(common, scale), horizon);
+              points.forEach(([cx, cy, cz]) => addPoint(cx, cy, cz));
+            } else {
+              for (let k = 0; k < path.length; k += 2) {
+                addPoint(common[0] + path[k] / scale, common[1] - path[k + 1] / scale, common[2]);
+              }
             }
             LINE_GLYPH_STATS.placementPaths++;
             // As in MapLibre GL JS, text that reaches behind the camera has no circles.
@@ -5977,7 +6096,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             };
           }
         }
-        if (textAnchor.occluded) {
+        if (textAnchor.occluded && !isTextOnGlobe) {
           for (const shape of textAnchors?.shapes ?? [text]) {
             shape.occluded = true;
           }
@@ -6061,24 +6180,28 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return geometry.commons.positions;
     }
     const labelData = this.state.labelData!;
+    const positions = new Float64Array(labelData.length * 3);
+    labelData.forEach((row, i) => positions.set(this.getRowCommon(row, viewport, kind), i * 3));
+    geometry.commons = {kind, positions};
+    return positions;
+  }
+
+  /**
+   * The common-space position of a row in longitude/latitude, for the kind of viewport (see
+   * `getPlacementCommons`). Kept while the kind is the same.
+   */
+  private getRowCommon(row: LabelRow, viewport: any, kind = 'globe'): number[] {
     let cache = this.state.placementCommons;
     if (cache?.kind !== kind) {
       cache = {kind, positions: new WeakMap()};
       this.state.placementCommons = cache;
     }
-    const positions = new Float64Array(labelData.length * 3);
-    labelData.forEach((row, i) => {
-      let common = cache!.positions.get(row);
-      if (!common) {
-        common = viewport.projectPosition([row.position[0], row.position[1], 0]) as number[];
-        cache!.positions.set(row, common);
-      }
-      positions[i * 3] = common[0];
-      positions[i * 3 + 1] = common[1];
-      positions[i * 3 + 2] = common[2];
-    });
-    geometry.commons = {kind, positions};
-    return positions;
+    let common = cache.positions.get(row);
+    if (!common) {
+      common = viewport.projectPosition([row.position[0], row.position[1], 0]) as number[];
+      cache.positions.set(row, common);
+    }
+    return common;
   }
 
   /**
@@ -6199,7 +6322,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           extensions: [
             ...(this.props.extensions || []),
             LABEL_PLACEMENT_EXTENSION,
-            GLOBE_HORIZON_EXTENSION,
+            this.shouldCurveLineText() && isGlobeViewport(this.context?.viewport)
+              ? GLOBE_LINE_GLYPH_EXTENSION
+              : GLOBE_HORIZON_EXTENSION,
             TEXT_HALO_BLUR_EXTENSION,
             ...(haloTable ? [LABEL_HALO_EXTENSION] : []),
             ...this.getLineAngleExtensions('getAngle' in lineLabelProps, 'text-keep-upright'),

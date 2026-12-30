@@ -12,6 +12,7 @@ declare module '@maplibre-test/projection' {
     anchorSegment: number, lineStartIndex: number, lineEndIndex: number,
     projectionContext: unknown, rotateToLine: boolean
   ): {point: Point; angle: number} | null;
+  export function pathSlicedToLongestUnoccluded<T extends {isOccluded: boolean}>(path: T[]): T[];
 }
 declare module '@maplibre-test/path-interpolator' {
   import type Point from '@mapbox/point-geometry';

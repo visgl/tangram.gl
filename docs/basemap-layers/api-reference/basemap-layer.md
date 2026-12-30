@@ -691,7 +691,7 @@ The function receives the resolved style layer. Select style layers by `id`, `ty
 ## First-person views
 
 In a geospatial `FirstPersonView`, map-aligned line text with `text-pitch-alignment` set to
-`viewport` faces the camera and follows the line's screen direction. In a WebGL `MapView`,
+`viewport` faces the camera and follows the line's screen direction. In a `MapView` or a `GlobeView`,
 pixel-sized, map-aligned text follows the line glyph by glyph wherever it fits.
 
 The size of billboard symbols changes with their distance when `labelSizeUnits` is `'pixels'`
@@ -736,7 +736,7 @@ In a projected view:
 Limits:
 
 - math.gl moves positions outside the area of use of a projection to its edge. A view of EPSG:32632 thus draws UTM zone 32N only, and the background around it.
-- Text along lines is straight. It does not follow the line glyph by glyph, as it does in a `MapView`.
+- Text along lines is straight. It does not follow the line glyph by glyph, as it does in a `MapView` and a `GlobeView`.
 - A view can zoom out past the area that its projection draws well. Where the projection stretches a tile to more than four times the scale at the view center, or the tile lies on a seam of the projection, the tile is divided into smaller tiles, up to four times. The parts that are still stretched are not drawn.
 - A tile can keep its buffer, which covers a part of the next tiles, if the projection draws only a part of the tile or bends its edges too much, as at zoom levels 0 and 1. Translucent lines and polygons can be darker there. While tiles load, this can also occur where more than seven groups of new tiles are above one tile of a lower zoom level.
 - Web Mercator tiles end at 85.051129 degrees north and south. A projected view, such as a polar stereographic one, can show latitudes past that limit, and so can a globe (`mode: 'globe'`). Raster, hillshade and vector tiles have no data past the limit. `geojson` sources are cut at the limit in these views: points past it are not drawn, and lines and polygons end where they cross it. geojson-vt, and MapLibre GL JS, move positions past the limit onto it, so a point at -89.5 degrees would otherwise draw on the -85.05 degree parallel, 135 km away on the Moon. The layer logs one warning per source that has features past the limit. A `MapView` does not show latitudes past the limit, and draws such features as MapLibre GL JS does. To draw data near the poles in full, a tile path that is not Web Mercator is necessary. That work is tracked in [#287](https://github.com/visgl/tangram.gl/issues/287).
