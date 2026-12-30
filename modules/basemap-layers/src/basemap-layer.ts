@@ -1671,7 +1671,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       if (this.state.insertedLayers.has(layer)) return layer;
       const separate = this.getSeparateLayer(layer);
       const extended = extensions.length ? this.addExtensions(separate) : separate;
-      return terrainLayer ? addTerrainExtension(extended) : extended;
+      // The sky is not on the ground.
+      return !terrainLayer || layer instanceof BasemapSkyLayer ? extended : addTerrainExtension(extended);
     });
     if (terrainLayer) {
       // The surface is drawn over the sky, which is the first layer of a style that has one, and

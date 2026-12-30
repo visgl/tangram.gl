@@ -176,6 +176,14 @@ All notable changes to the Tangram layers packages are documented here.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.
+- Draw the fills, lines and patterns on a `terrain` of a `BasemapLayer` with
+  their sizes in pixels, as MapLibre GL JS does. Before, a line had about half
+  of its width at most zooms, and was up to 8 times too wide far above the
+  `maxzoom` of the `raster-dem` source, with blurred edges. A pick now finds
+  lines and fills on a `terrain` also from zoom 11.5. While the map zooms, each
+  frame draws the textures of a few tiles of the `terrain`, not of all tiles. A
+  still view no longer draws them in each frame. Before, a `GlobeView` did this,
+  and a `MapView` with dashed lines or patterns.
 - Draw the labels along lines of a `BasemapLayer` at the same places as MapLibre
   GL JS when the view zooms in past the last zoom of a vector source.
 - Draw the text and the icons of a `BasemapLayer` at the size of MapLibre GL JS

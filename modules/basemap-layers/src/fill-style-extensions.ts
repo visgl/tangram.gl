@@ -29,6 +29,7 @@ import {getPatternUnitScale} from './projected-viewport';
 import {SDF_ICON_EDGE} from './sdf-image';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {VERTEX_STAGE} from './shader-stages';
+import {getDrawView, requestFadeFrame} from './terrain-cover';
 
 /** Whether a layer's device runs the GLSL injections of these extensions. */
 function isGLSLDevice(layer: Layer): boolean {
@@ -248,11 +249,12 @@ export class FillTranslateExtension extends LayerExtension {
     return {plugins: [isGLSLDevice(this) ? fillTranslateModule : fillTranslatePluginWGSL]};
   }
 
-  draw(this: Layer<FillTranslateExtensionProps>) {
+  draw(this: Layer<FillTranslateExtensionProps>, options: any) {
     const {fillTranslate = [0, 0], fillTranslateAnchor = 'map'} = this.props;
-    const {viewport} = this.context;
-    const {bearing = 0} = viewport as {bearing?: number};
+    const {bearing = 0} = this.context.viewport as {bearing?: number};
     const offset = getFillTranslateOffset(fillTranslate, fillTranslateAnchor, bearing);
+    // The view of the pass: the cover of a terrain has a flat one.
+    const {viewport} = getDrawView(this, options);
     const globe = isGlobeViewport(viewport) ? getGlobeTranslate(offset, viewport.zoom) : [0, 0, 0];
     this.setShaderModuleProps({fillTranslate: {offset, globe}});
   }
@@ -332,8 +334,8 @@ export class SymbolTranslateExtension extends FillTranslateExtension {
     return {plugins: isGLSLDevice(this) ? [fillTranslateModule, symbolTranslateGlobeModule] : [symbolTranslatePluginWGSL]};
   }
 
-  draw(this: Layer<FillTranslateExtensionProps & {billboard?: boolean}>) {
-    FillTranslateExtension.prototype.draw.call(this);
+  draw(this: Layer<FillTranslateExtensionProps & {billboard?: boolean}>, options: any) {
+    FillTranslateExtension.prototype.draw.call(this, options);
     this.setShaderModuleProps({
       fillTranslate: {isBillboard: this.props.billboard === false ? 0 : 1}
     });
@@ -1039,12 +1041,12 @@ export class FillPatternExtension extends FillStyleExtension {
     }
     if (extension.perPixel) {
       // The view of the pass: the cover of a terrain has a flat one.
-      const viewport = params.shaderModuleProps?.project?.viewport ?? this.context.viewport;
+      const {viewport} = getDrawView(this, params);
       const frame = this.state.commonFrame as [number, number] | null;
       this.setShaderModuleProps({globePattern: getGlobePatternUniforms(viewport, frame)});
     }
     const now = (this.props.fillPatternFadeClock || defaultPatternFadeClock)();
-    const fade = getViewCrossfade(this.context, now, this.props.fillPatternFadeDuration);
+    const fade = getViewCrossfade(this, params, now, this.props.fillPatternFadeDuration);
     const enabled = Boolean(this.props.getFillPatternFadeIn);
     this.setShaderModuleProps({
       fillFade: {
@@ -1056,7 +1058,7 @@ export class FillPatternExtension extends FillStyleExtension {
       }
     } as any);
     if (enabled && fade.timeFactor < 1) {
-      this.setNeedsRedraw();
+      requestFadeFrame(this, params);
     }
   }
 }

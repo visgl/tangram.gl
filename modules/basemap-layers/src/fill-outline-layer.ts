@@ -2,10 +2,17 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {AttributeManager, type Attribute, type Layer, type UpdateParameters} from '@deck.gl/core';
+import {
+  AttributeManager,
+  type Attribute,
+  type Layer,
+  type UpdateParameters,
+  type Viewport
+} from '@deck.gl/core';
 import {PathLayer} from '@deck.gl/layers';
 import {getPathSubdivisionStep, shouldSkipDrapedGeometry} from './draped-geometry';
 import {recordOwnAttributes, updateExtensionState} from './extension-state';
+import {getLayerViewport, keepLayerViewport} from './terrain-cover';
 import {Model} from '@luma.gl/engine';
 import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
 
@@ -915,6 +922,15 @@ export class FillOutlineLayer extends PathLayer<any> {
      */
     outlineChanged?: boolean | {startRow: number; endRow?: number}[];
   };
+
+  activateViewport(viewport: Viewport): void {
+    super.activateViewport(getLayerViewport(this, viewport));
+  }
+
+  setChangeFlags(flags: Parameters<Layer['setChangeFlags']>[0]): void {
+    keepLayerViewport(this);
+    super.setChangeFlags(flags);
+  }
 
   getSubdivisionStep(): number {
     return getPathSubdivisionStep(this, super.getSubdivisionStep());

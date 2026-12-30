@@ -25,6 +25,7 @@ import {getStyleZoom} from './projected-viewport';
 import {getZoomPaintZoom} from './style-accessor';
 import {getCompiledStyleProperty, type CompiledStyleProperty} from './style-expression';
 import type {ResolvedBasemapStyleLayer as BasemapStyleLayer} from './style-resolver';
+import {COVER_PASS} from './terrain-culling';
 
 type RenderPass = LayerDrawOptions['renderPass'];
 
@@ -342,8 +343,12 @@ export class LayerOpacityLayer extends Layer<Required<LayerOpacityLayerProps> & 
     const index = deckViewports.indexOf(viewport);
     // A pass that draws a texture has its own viewport.
     const viewports = index < 0 ? [viewport] : deckViewports.slice(index);
+    const renderPass =
+      index < 0 && this.state.terrainDrawMode === 'drape' ? COVER_PASS : undefined;
     for (const layer of this.props.layers.flatMap(getLayerTree)) {
-      const layerViewport = viewports.find(candidate => isDrawnInViewport(layer, candidate));
+      const layerViewport = viewports.find(candidate =>
+        isDrawnInViewport(layer, candidate, renderPass)
+      );
       if (layerViewport) {
         layer.activateViewport(layerViewport);
       }
@@ -360,9 +365,10 @@ export class LayerOpacityLayer extends Layer<Required<LayerOpacityLayerProps> & 
     const {viewport} = this.context;
     const {styleLayerIndex, layerOpacities} = this.props;
     const {terrainDrawMode} = this.state;
+    const isCover = terrainDrawMode === 'drape' && Boolean(shaderModuleProps.terrain?.dummyHeightMap);
     const layers = this.props.layers
       .flatMap(getDrawingLayers)
-      .filter(layer => isDrawnInViewport(layer, viewport));
+      .filter(layer => isDrawnInViewport(layer, viewport, isCover ? COVER_PASS : undefined));
     if (layers.length === 0) {
       return;
     }

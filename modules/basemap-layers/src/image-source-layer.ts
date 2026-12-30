@@ -46,7 +46,8 @@ import type {
   DefaultProps,
   Layer,
   LayerContext,
-  UpdateParameters
+  UpdateParameters,
+  Viewport
 } from '@deck.gl/core';
 import type {BitmapBoundingBox} from '@deck.gl/layers';
 import {BitmapLayer} from '@deck.gl/layers';
@@ -57,6 +58,7 @@ import {
 } from './projected-viewport';
 import type {BasemapTransformRequest} from './basemap-request';
 import type {BasemapLoadOptions, BasemapSource} from './style-resolver';
+import {getLayerViewport, keepLayerViewport} from './terrain-cover';
 import {VideoTexture} from './video-texture';
 
 /** A longitude and a latitude, in degrees. */
@@ -332,6 +334,15 @@ export function hasFlippedWinding([topLeft, topRight, bottomRight]: ImageSourceC
 class ImageQuadLayer extends BitmapLayer<{corners: ImageSourceCorners}> {
   static layerName = 'ImageQuadLayer';
 
+  activateViewport(viewport: Viewport): void {
+    super.activateViewport(getLayerViewport(this, viewport));
+  }
+
+  setChangeFlags(flags: Parameters<Layer['setChangeFlags']>[0]): void {
+    keepLayerViewport(this);
+    super.setChangeFlags(flags);
+  }
+
   protected _createMesh() {
     return createImageMesh(this.props.corners, this.getSubdivisionStep()) as ReturnType<
       BitmapLayer['_createMesh']
@@ -367,10 +378,12 @@ const defaultProps: DefaultProps<ImageSourceLayerProps> = {
       [0, 0],
       [0, 0]
     ],
-    compare: true
+    // The corners are arrays.
+    compare: 2
   },
   textureParameters: {type: 'object', value: null, compare: true},
-  loadOptions: {type: 'object', value: null, compare: true}
+  // Another object loads an image that failed again.
+  loadOptions: {type: 'object', value: null, compare: false}
 };
 
 /**

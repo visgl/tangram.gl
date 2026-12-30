@@ -102,7 +102,7 @@ describe('the deprecated globe.config prop', () => {
     expect(getSubLayerNames(basemap({mode: 'globe'}))).toContain('StyledMVTLayer');
     const layer = basemap({mode: 'globe', globe: {config: {basemap: false}}});
     // Only the globe's fallback background is left.
-    expect(getSubLayerNames(layer)).toEqual(['SolidPolygonLayer']);
+    expect(getSubLayerNames(layer)).toEqual(['DrapedPolygonLayer']);
   });
 
   test('logs a deprecation warning, and the flat props do not', () => {

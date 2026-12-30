@@ -28,9 +28,22 @@ import {isGlobeViewport} from './is-globe-viewport';
 import {wrapLongitude} from './projected-tile-selection';
 import {demAdapter} from './projected-tileset';
 import {getHeightScale, isTerrainTileInCullRect, WORLD_EDGE_LATITUDE} from './terrain-culling';
-import {isProjectedViewport, lngLatToMercatorWorld, MERCATOR_WORLD_SIZE} from './projected-viewport';
+import {
+  getStyleZoom,
+  isProjectedViewport,
+  lngLatToMercatorWorld,
+  MERCATOR_WORLD_SIZE
+} from './projected-viewport';
 import {isTileInBounds, type SourceTileBounds, WORLD_TILE_EXTENT} from './source-tiles';
 import type {BasemapSource, ResolvedBasemapStyle} from './style-resolver';
+import {
+  getTileDistance,
+  getTilesPerFrame,
+  isTileInTile,
+  TerrainCoverExtension,
+  TerrainCoverUpdater,
+  TerrainSurfaceExtension
+} from './terrain-cover';
 import {TerrainFogExtension, type TerrainFogExtensionProps} from './terrain-fog-extension';
 import {NORTH_POLE_V, SOUTH_POLE_V, TerrainGlobeExtension} from './terrain-globe-extension';
 
@@ -139,22 +152,13 @@ function getMeshGrid(dim: number): {stride: number; segments: number} {
 }
 
 /**
- * The exaggerated elevation of the mesh of a DEM tile (see `createTerrainMesh`) at a longitude and
- * latitude in the tile: the height of the triangle that shows there, interpolated as the GPU
- * interpolates it, linearly in Web Mercator.
+ * The exaggerated elevation of the mesh of a DEM tile (see `createTerrainMesh`) at a point of the
+ * tile, given as shares of its sides from the north-west corner: the height of the triangle that shows
+ * there, interpolated as the GPU interpolates it, linearly in Web Mercator.
  */
-function getMeshElevation(
-  mesh: TerrainMesh,
-  dim: number,
-  {west, south, east, north}: TileBox,
-  longitude: number,
-  latitude: number
-): number {
+function getMeshElevation(mesh: TerrainMesh, dim: number, u: number, v: number): number {
   const {stride, segments} = getMeshGrid(dim);
   const side = segments + 1;
-  const northY = latitudeToMercatorY(north);
-  const v = (northY - latitudeToMercatorY(latitude)) / (northY - latitudeToMercatorY(south));
-  const u = (longitude - west) / (east - west);
   // The square of the grid, and the point's place in it from its north-west corner.
   const cellAt = (pixel: number) => {
     const cell = Math.min(Math.max(Math.floor(pixel / stride), 0), segments - 1);
@@ -185,19 +189,63 @@ function getMeshElevation(
  */
 export function createTerrainMesh(
   dem: DemTile,
-  {west, south, east, north}: TileBox,
+  bbox: TileBox,
   exaggeration: number,
   getNeighbor: DemNeighbors = () => null,
   origin: readonly [number, number] = [0, 0]
 ): TerrainMesh {
-  const [originLongitude, originLatitude] = origin;
   const {dim} = dem;
   const getElevation = getBorderedElevations(dem, getNeighbor);
   const {stride, segments} = getMeshGrid(dim);
-  const side = segments + 1;
-  const gridCount = side * side;
+  const pixels = Array.from({length: segments + 1}, (_, index) => Math.min(index * stride, dim));
+  const lines = pixels.map(pixel => pixel / dim);
+  const getMeanElevation = (pixelX: number, pixelY: number) =>
+    (getElevation(pixelX - 1, pixelY - 1) +
+      getElevation(pixelX, pixelY - 1) +
+      getElevation(pixelX - 1, pixelY) +
+      getElevation(pixelX, pixelY)) /
+    4;
+  const getHeight = (column: number, row: number) =>
+    getMeanElevation(pixels[column], pixels[row]) * exaggeration;
+  return createGridMesh(bbox, lines, lines, getHeight, origin);
+}
+
+/**
+ * The mesh of the part of a DEM tile that a tile of a higher zoom covers. It has the grid lines of
+ * `mesh`, the mesh of the DEM tile, and the same skirt. The surface is the same when the number of
+ * squares on a side of the DEM tile is a power of two, as it is for the usual sizes.
+ */
+function createPartMesh(mesh: TerrainMesh, dim: number, demIndex: TileIndex, index: TileIndex, bbox: TileBox): TerrainMesh {
+  const {stride, segments} = getMeshGrid(dim);
+  const size = 2 ** (demIndex.z - index.z);
+  const [startX, startY] = [index.x * size - demIndex.x, index.y * size - demIndex.y];
+  const getLines = (start: number) => {
+    const lines = Array.from({length: segments}, (_, line) => ((line * stride) / dim - start) / size);
+    return [0, ...lines.filter(line => line > 1e-6 && line < 1 - 1e-6), 1];
+  };
+  const [columns, rows] = [getLines(startX), getLines(startY)];
+  const getHeight = (column: number, row: number) =>
+    getMeshElevation(mesh, dim, startX + columns[column] * size, startY + rows[row] * size);
+  const skirtBottom = mesh.header.boundingBox[0][2];
+  return createGridMesh(bbox, columns, rows, getHeight, getMeshOrigin(index.z, bbox), skirtBottom);
+}
+
+/**
+ * A mesh with a grid of `columns` and `rows`, given as shares of the sides of the tile from its north-west
+ * corner, and a skirt down to `skirtBottom` (see `createTerrainMesh`).
+ */
+function createGridMesh(
+  {west, south, east, north}: TileBox,
+  columns: number[],
+  rows: number[],
+  getHeight: (column: number, row: number) => number,
+  [originLongitude, originLatitude]: readonly [number, number],
+  skirtBottom?: number
+): TerrainMesh {
+  const [side, rowCount] = [columns.length, rows.length];
+  const gridCount = side * rowCount;
   // The grid, then for each side of the tile one skirt point below each of its edge points.
-  const vertexCount = gridCount + 4 * side;
+  const vertexCount = gridCount + 2 * (side + rowCount);
   const positions = new Float32Array(vertexCount * 3);
   const texCoords = new Float32Array(vertexCount * 2);
   const northY = latitudeToMercatorY(north);
@@ -205,20 +253,12 @@ export function createTerrainMesh(
 
   let minElevation = Infinity;
   let maxElevation = -Infinity;
-  for (let row = 0; row < side; row++) {
-    const pixelY = Math.min(row * stride, dim);
-    const v = pixelY / dim;
+  for (let row = 0; row < rowCount; row++) {
+    const v = rows[row];
     const latitude = mercatorYToLatitude(northY + (southY - northY) * v) - originLatitude;
     for (let column = 0; column < side; column++) {
-      const pixelX = Math.min(column * stride, dim);
-      const u = pixelX / dim;
-      const elevation =
-        ((getElevation(pixelX - 1, pixelY - 1) +
-          getElevation(pixelX, pixelY - 1) +
-          getElevation(pixelX - 1, pixelY) +
-          getElevation(pixelX, pixelY)) /
-          4) *
-        exaggeration;
+      const u = columns[column];
+      const elevation = getHeight(column, row);
       minElevation = Math.min(minElevation, elevation);
       maxElevation = Math.max(maxElevation, elevation);
       const index = row * side + column;
@@ -230,10 +270,11 @@ export function createTerrainMesh(
     }
   }
 
-  const indices = new Uint32Array(segments * segments * 6 + 4 * segments * 6);
+  const [columnSegments, rowSegments] = [side - 1, rowCount - 1];
+  const indices = new Uint32Array((columnSegments * rowSegments + 2 * (columnSegments + rowSegments)) * 6);
   let offset = 0;
-  for (let row = 0; row < segments; row++) {
-    for (let column = 0; column < segments; column++) {
+  for (let row = 0; row < rowSegments; row++) {
+    for (let column = 0; column < columnSegments; column++) {
       const a = row * side + column;
       const b = a + 1;
       const c = a + side;
@@ -247,21 +288,22 @@ export function createTerrainMesh(
   // which is flat at sea level: below sea level and the tile, by a fifth of the tile width, as the
   // skirt of MapLibre GL JS.
   const skirtLength = (EARTH_CIRCUMFERENCE * Math.abs(east - west)) / 360 / 5;
-  const skirtBottom = Math.min(minElevation, 0) - skirtLength;
-  // The sides in order around the tile: the first grid point of each, and the step to the next one.
+  const lowest = skirtBottom ?? Math.min(minElevation, 0) - skirtLength;
+  // The sides in order around the tile: the first grid point of each, the step to the next one, and the
+  // number of squares.
   const sides = [
-    {start: 0, step: 1, poleV: north > WORLD_EDGE_LATITUDE ? NORTH_POLE_V : undefined},
-    {start: segments, step: side},
-    {start: gridCount - 1, step: -1, poleV: south < -WORLD_EDGE_LATITUDE ? SOUTH_POLE_V : undefined},
-    {start: gridCount - side, step: -side}
+    {start: 0, step: 1, segments: columnSegments, poleV: north > WORLD_EDGE_LATITUDE ? NORTH_POLE_V : undefined},
+    {start: columnSegments, step: side, segments: rowSegments},
+    {start: gridCount - 1, step: -1, segments: columnSegments, poleV: south < -WORLD_EDGE_LATITUDE ? SOUTH_POLE_V : undefined},
+    {start: gridCount - side, step: -side, segments: rowSegments}
   ];
-  sides.forEach(({start, step, poleV}, sideIndex) => {
-    for (let i = 0; i < side; i++) {
+  let index = gridCount;
+  for (const {start, step, segments, poleV} of sides) {
+    for (let i = 0; i <= segments; i++, index++) {
       const gridIndex = start + i * step;
-      const index = gridCount + sideIndex * side + i;
       positions[index * 3] = positions[gridIndex * 3];
       positions[index * 3 + 1] = positions[gridIndex * 3 + 1];
-      positions[index * 3 + 2] = skirtBottom;
+      positions[index * 3 + 2] = lowest;
       texCoords[index * 2] = texCoords[gridIndex * 2];
       texCoords[index * 2 + 1] = poleV ?? texCoords[gridIndex * 2 + 1];
       if (i < segments) {
@@ -271,7 +313,7 @@ export function createTerrainMesh(
         offset += 6;
       }
     }
-  });
+  }
 
   return {
     attributes: {
@@ -282,7 +324,7 @@ export function createTerrainMesh(
     header: {
       vertexCount,
       boundingBox: [
-        [west - originLongitude, south - originLatitude, skirtBottom],
+        [west - originLongitude, south - originLatitude, lowest],
         [east - originLongitude, north - originLatitude, maxElevation]
       ]
     },
@@ -317,10 +359,27 @@ function createFlatMesh(zoom: number, bbox: TileBox): TerrainMesh {
 }
 
 /**
- * A tile of the surface at sea level, and the ids of the views that draw it. It has no layers when the
- * props changed after they were made.
+ * A tile of the surface that is not a DEM tile, and the ids of the views that draw it. It has no layers
+ * when the props changed after they were made.
  */
-type FlatTile = {mesh: TerrainMesh; layers: Layer[] | null; viewIds: Set<string>};
+type ViewTile = {
+  mesh: TerrainMesh;
+  /** The mesh of the DEM tile that this tile is a part of, or null for a tile at sea level. */
+  demMesh: TerrainMesh | null;
+  layers: Layer[] | null;
+  viewIds: Set<string>;
+};
+
+/** The mesh of a part of a DEM tile, and that of the DEM tile. */
+type PartMesh = {mesh: TerrainMesh; demMesh: TerrainMesh};
+
+/**
+ * The size in pixels of the parts that a DEM tile is divided into: 512, as the terrain tiles of
+ * MapLibre GL JS. deck.gl draws the draped layers into a texture for each tile of the surface. It
+ * then has 1.4 to 2.8 pixels for each pixel of the view. The small rest is for a view at exactly half
+ * a zoom level: with 512, its tiles would get, and keep, textures with half of these pixels.
+ */
+const VIEW_TILE_SIZE = 512.001;
 
 /**
  * The exaggerated elevation of the displayed surface at a longitude and latitude, from the mesh of
@@ -337,7 +396,9 @@ function getSurfaceElevation(
     const bbox = tile.bbox as TileBox;
     const {west, south, east, north} = bbox;
     if (longitude >= west && longitude <= east && latitude >= south && latitude <= north) {
-      return getMeshElevation(mesh, (tile.content as DemTile).dim, bbox, longitude, latitude);
+      const northY = latitudeToMercatorY(north);
+      const v = (northY - latitudeToMercatorY(latitude)) / (northY - latitudeToMercatorY(south));
+      return getMeshElevation(mesh, (tile.content as DemTile).dim, (longitude - west) / (east - west), v);
     }
   }
   return 0;
@@ -379,18 +440,98 @@ function getRayRange(
  * around those of `tiles`.
  */
 function getUncoveredTiles({x, y, z}: TileIndex, tiles: TileIndex[]): TileIndex[] {
-  if (tiles.some(tile => tile.z <= z && x >> (z - tile.z) === tile.x && y >> (z - tile.z) === tile.y)) {
+  if (tiles.some(tile => isTileInTile({x, y, z}, tile))) {
     return [];
   }
-  const inside = tiles.filter(
-    tile => tile.z > z && tile.x >> (tile.z - z) === x && tile.y >> (tile.z - z) === y
-  );
+  const inside = tiles.filter(tile => isTileInTile(tile, {x, y, z}));
   if (!inside.length) {
     return [{x, y, z}];
   }
   return [0, 1, 2, 3].flatMap(child =>
     getUncoveredTiles({x: 2 * x + (child % 2), y: 2 * y + (child >> 1), z: z + 1}, inside)
   );
+}
+
+/** A flat tile, or a part of a DEM tile. */
+type SurfaceTile = {
+  index: TileIndex;
+  /** The DEM tile that the tile is a part of. A flat tile has none. */
+  demTile?: DemTileHeader;
+};
+
+/** The tiles that make the surface of a view. */
+type ViewSurface = {
+  tiles: SurfaceTile[];
+  /** The DEM tiles that draw with their own mesh. */
+  wholeTiles: DemTileHeader[];
+  /** The DEM tiles that draw in parts. */
+  dividedTiles: DemTileHeader[];
+  /** The ids of the tiles that stay until a later frame replaces them. */
+  waitingIds?: Set<string>;
+};
+
+/** The id of the `tile` of the layers of a flat tile or a part. */
+function getViewTileId({x, y, z}: TileIndex): string {
+  return `view-${z}-${x}-${y}`;
+}
+
+/**
+ * The surface that a view draws in this frame: a step from the `shown` one to the `next` one. A view
+ * that comes to the next zoom level needs up to 50 new tiles, each with a new mesh and a new cover.
+ * So each frame replaces only some of the shown tiles by the smaller tiles in them, from the center of
+ * the view outward. All other new tiles come at once.
+ */
+function getSurfaceStep(shown: ViewSurface | undefined, next: ViewSurface, viewport: Viewport): ViewSurface {
+  if (!shown || !next.tiles.length) {
+    return next;
+  }
+  const {tiles, wholeTiles, dividedTiles} = next;
+  const nextIds = new Set(tiles.map(({index}) => getViewTileId(index)));
+  const shownTiles: {index: TileIndex; wholeTile?: DemTileHeader}[] = [
+    ...shown.tiles.filter(({index}) => !nextIds.has(getViewTileId(index))),
+    ...shown.wholeTiles.map(wholeTile => ({index: wholeTile.index, wholeTile}))
+  ];
+  const groups = shownTiles
+    .map(({index, wholeTile}) => ({
+      index,
+      wholeTile,
+      distance: getTileDistance(viewport, index),
+      newTiles: tiles.filter(tile => isTileInTile(tile.index, index))
+    }))
+    .filter(({index, wholeTile, newTiles}) => {
+      const demTile = newTiles[0]?.demTile;
+      const hasSameGround = demTile
+        ? demTile.index.z <= index.z
+        : !wholeTiles.some(whole => isTileInTile(whole.index, index));
+      return (
+        newTiles.length > 0 &&
+        newTiles.every(tile => tile.index.z <= index.z + 1 && tile.demTile === demTile) &&
+        hasSameGround &&
+        (!wholeTile || wholeTile === demTile)
+      );
+    })
+    .sort((a, b) => a.distance - b.distance);
+  let newCount = 0;
+  const nextGroup = groups.findIndex(({newTiles}, group) => {
+    newCount += newTiles.length;
+    return group > 0 && newCount > getTilesPerFrame(tiles.length);
+  });
+  if (nextGroup < 0) {
+    return next;
+  }
+  const waiting = groups.slice(nextGroup);
+  const laterTiles = new Set(waiting.flatMap(({newTiles}) => newTiles));
+  const keptTiles = waiting.filter(({wholeTile}) => !wholeTile);
+  const keptWholeTiles = waiting.flatMap(({wholeTile}) => wholeTile ?? []);
+  return {
+    tiles: [
+      ...tiles.filter(tile => !laterTiles.has(tile)),
+      ...keptTiles.map(({index, newTiles}) => ({index, demTile: newTiles[0].demTile}))
+    ],
+    wholeTiles: [...wholeTiles, ...keptWholeTiles],
+    dividedTiles: dividedTiles.filter(tile => !keptWholeTiles.includes(tile)),
+    waitingIds: new Set([...keptTiles.map(({index}) => getViewTileId(index)), ...keptWholeTiles.map(({id}) => id)])
+  };
 }
 
 /** Whether `bounds` hold the whole Web Mercator world: the tiles in its corners, at any zoom of a view. */
@@ -401,7 +542,11 @@ function isWorldBounds(bounds: SourceTileBounds): boolean {
 }
 
 /** Shared by all meshes, so that deck.gl does not see their extensions change. */
-const SURFACE_EXTENSIONS = [new TerrainFogExtension(), new TerrainGlobeExtension()];
+const SURFACE_EXTENSIONS = [
+  new TerrainFogExtension(),
+  new TerrainGlobeExtension(),
+  new TerrainSurfaceExtension()
+];
 
 /**
  * Only the faces toward the camera, as in MapLibre: the far side of a globe does not show through
@@ -451,8 +596,9 @@ function getSurfaceMeshProps(mesh: TerrainMesh, {sky, fogOnEmptyGround}: Terrain
 /**
  * The terrain surface of a style: one mesh per tile of its `raster-dem` source, whose decoded tiles
  * it shares with the source's `hillshade` and `color-relief` layers (see `DemTileLayer`), and flat
- * tiles where a view has no such mesh. Each mesh is a deck.gl terrain layer (see
- * `getSurfaceMeshProps`): it shows the basemap layers that have `TerrainExtension`, and no color of its own.
+ * tiles where a view has no such mesh. Above the `maxzoom` of the source, a view divides the DEM tiles
+ * into tiles of its own zoom. Each mesh is a deck.gl terrain layer (see `getSurfaceMeshProps`): it
+ * shows the basemap layers that have `TerrainExtension`, and no color of its own.
  */
 export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
   static layerName = 'TerrainTileLayer';
@@ -465,8 +611,16 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
   };
 
   declare state: DemTileLayer['state'] & {
-    /** The flat tiles by the `id` of the `tile` of their layers. */
-    flatTiles?: Map<string, FlatTile>;
+    /** The flat tiles and the parts of DEM tiles, by the `id` of the `tile` of their layers. */
+    viewTiles?: Map<string, ViewTile>;
+    /** The surfaces by the id of their view. */
+    viewSurfaces?: Map<string, ViewSurface>;
+    /**
+     * The meshes of the parts by their id: those that the current update uses, and those of the last one.
+     * A DEM tile can have thousands of parts.
+     */
+    partMeshes?: [current: Map<string, PartMesh>, last?: Map<string, PartMesh>];
+    coverUpdater?: TerrainCoverUpdater;
   };
 
   updateState(params: UpdateParameters<this>): void {
@@ -474,104 +628,191 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     if (propsOrDataChanged || updateTriggersChanged) {
       // The layers are made again with the new props, as deck.gl does with those of the DEM tiles. The
       // meshes stay: another mesh would make the model of a layer again.
-      this.state.flatTiles?.forEach(tile => {
+      this.state.viewTiles?.forEach(tile => {
         tile.layers = null;
       });
     }
     super.updateState(params);
+    this.state.coverUpdater ??= new TerrainCoverUpdater(this);
+    this.state.coverUpdater.update();
+  }
+
+  finalizeState(): void {
+    super.finalizeState();
+    this.state.coverUpdater?.finalize();
   }
 
   /**
-   * The meshes of the DEM tiles, and flat tiles where a view has no such mesh: while DEM tiles load,
-   * where they fail or have no data, below the source's `minzoom` and outside its `bounds`.
-   * MapLibre GL JS also draws the map flat there. Without a surface, deck.gl would not draw the
-   * draped layers at all.
+   * The meshes of the DEM tiles, or of their parts, and flat tiles where a view has no such mesh:
+   * while DEM tiles load, where they fail or have no data, below the source's `minzoom` and outside
+   * its `bounds`. MapLibre GL JS also draws the map flat there. Without a surface, deck.gl would not
+   * draw the draped layers at all.
    */
   renderLayers(): Layer | null | LayersList {
     const demLayers = super.renderLayers();
     if (!this.state.tileset || !Array.isArray(demLayers)) {
       return demLayers;
     }
-    const layers = ([demLayers, this.renderFlatTiles()] as LayersList).flat(3) as (Layer | null)[];
+    const layers = ([demLayers, this.renderViewTiles()] as LayersList).flat(3) as (Layer | null)[];
     // The depth of all meshes comes before their colors (see `renderMesh`).
     const isDepthLayer = (layer: Layer | null) => layer?.props.operation === 'draw';
     return [...layers.filter(isDepthLayer), ...layers.filter(layer => !isDepthLayer(layer))];
   }
 
   /**
-   * The flat tiles of all views. They need no request, so that a view has a surface from its first
-   * frame.
+   * The flat tiles and the parts of DEM tiles of all views. The flat tiles need no request, so that a
+   * view has a surface from its first frame.
    */
-  private renderFlatTiles(): Layer[] {
+  private renderViewTiles(): Layer[] {
     const {layerManager, viewport: currentViewport} = this.context;
-    const previousTiles = this.state.flatTiles;
-    const flatTiles = new Map<string, FlatTile>();
+    const {viewTiles: previousTiles, viewSurfaces: previousSurfaces} = this.state;
+    const viewTiles = new Map<string, ViewTile>();
+    const viewSurfaces = new Map<string, ViewSurface>();
+    this.state.partMeshes = [new Map(), this.state.partMeshes?.[0]];
     for (const viewport of layerManager?.getViewports() ?? [currentViewport]) {
-      for (const index of this.getFlatTileIndexes(viewport)) {
-        const id = `flat-${index.z}-${index.x}-${index.y}`;
-        let flatTile = flatTiles.get(id);
-        if (!flatTile) {
-          flatTile = {...this.renderFlatTile(id, index, viewport, previousTiles?.get(id)), viewIds: new Set()};
-          flatTiles.set(id, flatTile);
+      const viewId = viewport.id || 'default';
+      const surface = getSurfaceStep(previousSurfaces?.get(viewId), this.getViewSurface(viewport), viewport);
+      viewSurfaces.set(viewId, surface);
+      for (const {index, demTile} of surface.tiles) {
+        // A part has the id of the flat tile that it replaces: its texture stays.
+        const id = getViewTileId(index);
+        let viewTile = viewTiles.get(id);
+        if (!viewTile) {
+          const previous = previousTiles?.get(id);
+          viewTile = {...this.renderViewTile(id, index, viewport, demTile, previous), viewIds: new Set()};
+          viewTiles.set(id, viewTile);
         }
-        flatTile.viewIds.add(viewport.id || 'default');
+        viewTile.viewIds.add(viewId);
       }
     }
-    this.state.flatTiles = flatTiles;
-    return [...flatTiles.values()].flatMap(({layers}) => layers!);
+    this.state.viewTiles = viewTiles;
+    this.state.viewSurfaces = viewSurfaces;
+    const waitingIds = [...viewSurfaces.values()].flatMap(surface => [...(surface.waitingIds ?? [])]);
+    this.state.coverUpdater?.redrawOldCovers(new Set(waitingIds));
+    return [...viewTiles.values()].flatMap(({layers}) => layers!);
   }
 
-  private renderFlatTile(
+  private renderViewTile(
     id: string,
     index: TileIndex,
     viewport: Viewport,
-    previous?: FlatTile
-  ): Omit<FlatTile, 'viewIds'> {
-    if (previous?.layers) {
+    demTile?: DemTileHeader,
+    previous?: ViewTile
+  ): Omit<ViewTile, 'viewIds'> {
+    const demMesh = demTile ? this.getDrawnMesh(demTile) : null;
+    const hasSameMesh = previous?.demMesh === demMesh;
+    if (previous?.layers && hasSameMesh) {
       return previous;
     }
-    const {tileSize} = this.props;
-    const bbox = demAdapter.getTileBoundingBox({viewState: viewport, tileSize}, index) as TileBox;
+    const bbox = this.getTileBox(index, viewport);
     const {west, south, east, north} = bbox;
     // As the tiles of a tileset: deck.gl draws the draped layers for the whole box of a tile.
     const tile = {id, index, bbox, boundingBox: [[west, south], [east, north]]};
-    const mesh = previous?.mesh ?? createFlatMesh(index.z, bbox);
-    return {mesh, layers: this.renderMesh({...this.getSubLayerProps({id}), _offset: 0, tile}, mesh)};
+    const mesh = hasSameMesh
+      ? previous!.mesh
+      : demTile ? this.getPartMesh(demTile, index, viewport) : createFlatMesh(index.z, bbox);
+    const layers = this.renderMesh({...this.getSubLayerProps({id}), _offset: 0, tile}, mesh);
+    return {mesh, demMesh, layers};
   }
 
-  /** The tiles that cover a view, without the parts where the meshes of DEM tiles show. */
-  private getFlatTileIndexes(viewport: Viewport): TileIndex[] {
-    const {tileLayers, tilesetViews} = this.state;
-    const view = tilesetViews.get(viewport.id || 'default');
+  private getTileBox(index: TileIndex, viewport: Viewport): TileBox {
+    const {tileSize} = this.props;
+    return demAdapter.getTileBoundingBox({viewState: viewport, tileSize}, index) as TileBox;
+  }
+
+  /** The mesh in the layer of a DEM tile, or null when the tile has no layer. */
+  private getDrawnMesh(tile: DemTileHeader): TerrainMesh | null {
+    const layer = this.state.tileLayers.get(tile.id)?.[0];
+    return layer ? (layer.props as unknown as {mesh: TerrainMesh}).mesh : null;
+  }
+
+  /** The mesh of a part of a DEM tile. It is kept until an update does not use it. */
+  private getPartMesh(demTile: DemTileHeader, index: TileIndex, viewport: Viewport): TerrainMesh {
+    const demMesh = this.getDrawnMesh(demTile)!;
+    if (index.z === demTile.index.z) {
+      return demMesh;
+    }
+    const [current, last] = this.state.partMeshes!;
+    const id = getViewTileId(index);
+    let part = current.get(id) ?? last?.get(id);
+    if (part?.demMesh !== demMesh) {
+      const {dim} = demTile.content as DemTile;
+      part = {mesh: createPartMesh(demMesh, dim, demTile.index, index, this.getTileBox(index, viewport)), demMesh};
+    }
+    current.set(id, part);
+    return part.mesh;
+  }
+
+  /**
+   * The surface that a view needs: the meshes of the DEM tiles, and flat tiles in the parts of the view
+   * where no such mesh shows. A view divides the DEM tiles into parts where they are larger than usual,
+   * above the `maxzoom` of the source. The texture of a whole tile has too few pixels there.
+   */
+  private getViewSurface(viewport: Viewport): ViewSurface {
+    const view = this.state.tilesetViews.get(viewport.id || 'default');
     if (!view) {
-      return [];
+      return {tiles: [], wholeTiles: [], dividedTiles: []};
     }
     const {sourceBounds, tileSize, maxZoom} = this.props;
-    const hasMesh = (tile: DemTileHeader) => Boolean(tileLayers.get(tile.id)?.length);
-    const isCovered = Boolean(view.selectedTiles?.length && view.selectedTiles.every(hasMesh));
-    if (isCovered && (!sourceBounds || isWorldBounds(sourceBounds))) {
-      return [];
-    }
-    const meshIndexes = view.visibleTiles.filter(hasMesh).map(tile => tile.index);
+    const demZoom = getStyleZoom(viewport) + Math.log2(512 / tileSize);
+    const hasMesh = (tile: DemTileHeader) => Boolean(this.getDrawnMesh(tile));
     // A world extent keeps the zoom-0 tiles when the view zooms out below zoom 0, for example a
     // whole globe. Without it, no tile is selected there and the draped basemap has no surface.
-    const options = {tileSize, minZoom: 0, maxZoom: maxZoom ?? undefined, extent: WORLD_TILE_EXTENT};
-    return demAdapter
-      .getTileIndices({viewState: viewport, ...options})
-      .flatMap(index => getUncoveredTiles(index, meshIndexes));
+    const options = {viewState: viewport, minZoom: 0, extent: WORLD_TILE_EXTENT};
+    const demTiles = view.visibleTiles.filter(hasMesh);
+    if (typeof maxZoom !== 'number' || demZoom <= maxZoom + 0.5) {
+      const isCovered = Boolean(view.selectedTiles?.length && view.selectedTiles.every(hasMesh));
+      if (isCovered && (!sourceBounds || isWorldBounds(sourceBounds))) {
+        return {tiles: [], wholeTiles: demTiles, dividedTiles: []};
+      }
+      const meshIndexes = demTiles.map(tile => tile.index);
+      const tiles = demAdapter
+        .getTileIndices({...options, tileSize, maxZoom: maxZoom ?? undefined})
+        .flatMap(index => getUncoveredTiles(index, meshIndexes))
+        .map(index => ({index}));
+      return {tiles, wholeTiles: demTiles, dividedTiles: []};
+    }
+    // High ground shows in front of the ground at sea level.
+    const heights = demTiles.flatMap(tile => this.getDrawnMesh(tile)!.elevationRange);
+    const zRange: [number, number] = [Math.min(0, ...heights), Math.max(0, ...heights)];
+    const indexes = demAdapter.getTileIndices({...options, tileSize: VIEW_TILE_SIZE, zRange});
+    // Far from the camera, a tile of the view can be larger than a DEM tile.
+    const isDivided = ({index: {x, y, z}}: DemTileHeader) =>
+      !indexes.some(index => index.z < z && isTileInTile({x, y, z}, index));
+    const dividedTiles = demTiles.filter(isDivided).sort((a, b) => b.index.z - a.index.z);
+    const wholeTiles = demTiles.filter(tile => !isDivided(tile));
+    const wholeIndexes = wholeTiles.map(tile => tile.index);
+    const {x, y, width, height} = viewport;
+    const tiles = indexes.flatMap((index): SurfaceTile[] => {
+      const demTile = dividedTiles.find(tile => isTileInTile(index, tile.index));
+      if (!demTile) {
+        return getUncoveredTiles(index, wholeIndexes).map(uncovered => ({index: uncovered}));
+      }
+      // The skirt shows down to the ground beside the tile, which is not below `zRange`.
+      const {west, south, east, north} = this.getTileBox(index, viewport);
+      const [, maxElevation] = this.getPartMesh(demTile, index, viewport).elevationRange;
+      const box: [number[], number[]] = [[west, south, zRange[0]], [east, north, maxElevation]];
+      // The test is for the plane of a map. On a globe, it can remove tiles that show.
+      return isGlobeViewport(viewport) || isTerrainTileInCullRect(viewport, {x, y, width, height}, box)
+        ? [{index, demTile}]
+        : [];
+    });
+    return {tiles, wholeTiles, dividedTiles};
   }
 
   filterSubLayer(context: FilterContext): boolean {
     const {layer, viewport, cullRect} = context;
     const {tile, mesh} = layer.props as unknown as {tile: {id: string}; mesh: TerrainMesh};
-    const flatTile = this.state.flatTiles?.get(tile.id);
+    const viewId = viewport.id || 'default';
+    const viewTile = this.state.viewTiles?.get(tile.id);
     // deck.gl culls a tile by its box at elevation 0. A raised mesh shows above that box on a
     // pitched view, and a pick there would miss the draped layers. The mesh's own elevations
     // are used, as deck.gl's `TerrainLayer` does with `zRange`.
     const pickRect = isProjectedViewport(viewport) ? undefined : cullRect;
-    const isInView = flatTile
-      ? flatTile.viewIds.has(viewport.id || 'default')
-      : super.filterSubLayer(pickRect ? {...context, cullRect: undefined} : context);
+    const isInView = viewTile
+      ? viewTile.viewIds.has(viewId)
+      : !this.state.viewSurfaces?.get(viewId)?.dividedTiles.some(({id}) => id === tile.id) &&
+        super.filterSubLayer(pickRect ? {...context, cullRect: undefined} : context);
     if (!isInView || !pickRect) {
       return isInView;
     }
@@ -701,6 +942,7 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
 
 /** One extension for every draped layer, so that deck.gl does not see their extensions change. */
 const TERRAIN_EXTENSION = new TerrainExtension();
+const TERRAIN_COVER_EXTENSION = new TerrainCoverExtension();
 
 /**
  * Whether one of the extensions of a layer lets the layer draw on a terrain. The application can have
@@ -720,9 +962,13 @@ export function hasTerrainExtension(extensions: LayerExtension[] = []): boolean 
  */
 export function addTerrainExtension(layer: Layer): Layer {
   const extensions = layer.props.extensions || [];
-  return hasTerrainExtension(extensions)
-    ? layer
-    : layer.clone({extensions: [...extensions, TERRAIN_EXTENSION]});
+  return layer.clone({
+    extensions: [
+      ...extensions,
+      TERRAIN_COVER_EXTENSION,
+      ...(hasTerrainExtension(extensions) ? [] : [TERRAIN_EXTENSION])
+    ]
+  });
 }
 
 /**

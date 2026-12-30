@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {LayerContext} from '@deck.gl/core';
+import type {Layer} from '@deck.gl/core';
 import {getStyleZoom} from './projected-viewport';
+import {getCoverZoom} from './terrain-cover';
 
 /**
  * The cross-fade of `*-pattern` images between integer zooms, as the style specification defines
@@ -155,19 +156,22 @@ export function getPatternZoomHistory(owner: object, viewId: string): PatternZoo
 
 /**
  * The cross-fade of the view that a layer draws in, at time `now`, and the zoom of this view. It
- * records the zoom in the history of the view.
+ * records the zoom in the history of the view. `options` are those of the `draw` of the layer.
  *
  * deck.gl draws the texture of a terrain in a viewport with the id of the view, and another zoom. This
- * is not a zoom of the view: two zooms in each frame would start the fade again and again.
+ * is not a zoom of the view: two zooms in each frame would start the fade again and again. The textures
+ * of a style's `terrain` show the view at one zoom, also when they draw in different frames.
  */
 export function getViewCrossfade(
-  context: Pick<LayerContext, 'layerManager' | 'viewport'>,
+  layer: Layer,
+  options: Parameters<typeof getCoverZoom>[1],
   now: number,
   duration?: number
 ): PatternCrossfade & {zoom: number} {
+  const {context} = layer;
   const {layerManager, viewport} = context;
   const view = layerManager.getViewports().find(({id}) => id === viewport.id) ?? viewport;
-  const zoom = getStyleZoom(view);
+  const zoom = getCoverZoom(layer, options) ?? getStyleZoom(view);
   const history = getPatternZoomHistory(context, view.id);
   history.update(zoom, now);
   return {zoom, ...getPatternCrossfade(zoom, history, now, duration)};

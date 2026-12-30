@@ -23,6 +23,7 @@ import {
 } from './pattern-crossfade';
 import {getCommonUnitScale} from './projected-viewport';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
+import {requestFadeFrame} from './terrain-cover';
 
 /** The most dashes that a pattern can store before it draws as one dash and one gap. */
 export const MAX_DASH_INTERVALS = 32;
@@ -464,12 +465,12 @@ export class LineDashExtension extends LayerExtension {
   }
 
   /** Binds the atlas of the device, with the rows registered since the last draw, and the fade. */
-  draw(this: Layer<LineDashExtensionProps>, params: unknown, extension: this) {
+  draw(this: Layer<LineDashExtensionProps>, params: any, extension: this) {
     if (!extension.isEnabled(this)) {
       return;
     }
     const now = (this.props.lineDashFadeClock || defaultPatternFadeClock)();
-    const {zoom, ...fade} = getViewCrossfade(this.context, now, this.props.lineDashFadeDuration);
+    const {zoom, ...fade} = getViewCrossfade(this, params, now, this.props.lineDashFadeDuration);
     const dashZoom = this.props.lineDashZoom ?? 0;
     this.setShaderModuleProps({
       lineDash: {
@@ -480,7 +481,7 @@ export class LineDashExtension extends LayerExtension {
       }
     });
     if (fade.timeFactor < 1) {
-      this.setNeedsRedraw();
+      requestFadeFrame(this, params);
     }
   }
 

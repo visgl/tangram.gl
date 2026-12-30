@@ -11,6 +11,7 @@ import type {DataTable} from './data-table';
 import {getStyleZoom} from './projected-viewport';
 import {getZoomBucket, getZoomPaintZoom} from './style-accessor';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
+import {getDrawView} from './terrain-cover';
 
 /** The most style layers whose paint one layer can take from `ZoomPaintExtension`. */
 export const MAX_ZOOM_PAINT_PARTS = 64;
@@ -494,7 +495,7 @@ export class ZoomPaintExtension extends LayerExtension<{composite: boolean; pack
     }
     const table = zoomPaint.getTable(
       this.context.device,
-      getZoomPaintZoom(getStyleZoom(this.context.viewport), zoomPaintGeneration?.zoom),
+      getZoomPaintZoom(getStyleZoom(getDrawView(this, params).viewport), zoomPaintGeneration?.zoom),
       zoomPaintBucket ?? undefined
     );
     const models = this.getModels();

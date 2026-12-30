@@ -307,10 +307,10 @@ function expectDrapedShapes(pixels: Uint8ClampedArray) {
 
 /**
  * A layer of DEM tiles (terrain, hillshade or color relief), or one of its tile layers. A flat tile
- * of the terrain, which needs no DEM tile, is not one.
+ * of the terrain, which needs no DEM tile, is not one. No test here divides a DEM tile.
  */
 function isDemLayer(layer: any): boolean {
-  if (layer.id.includes(':terrain-flat-')) {
+  if (layer.id.includes(':terrain-view-')) {
     return false;
   }
   for (let current = layer; current; current = current.parent) {

@@ -32,6 +32,22 @@ function boxAround([lng, lat]: number[], minZ: number, maxZ: number): [number[],
   ];
 }
 
+describe('getTerrainFilterContext', () => {
+  test('a cover shows the tiles of the first view of the deck, also when this view gets another id', () => {
+    const getView = (id: string) => new WebMercatorViewport({width: 64, height: 64, zoom: 3, id});
+    const layer = {
+      state: {terrainDrawMode: 'drape'},
+      context: {layerManager: {getViewports: () => [getView('new'), getView('other')]}}
+    };
+    const getViewId = (renderPass?: string) =>
+      getTerrainFilterContext({layer, viewport: getView('old'), renderPass} as any).viewport.id;
+    expect(getViewId('terrain-cover-dem')).toBe('new');
+    expect(getViewId('terrain-cover-picking-dem')).toBe('new');
+    expect(getViewId('screen')).toBe('old');
+    expect(getViewId()).toBe('old');
+  });
+});
+
 describe('isTerrainTileInCullRect', () => {
   test('keeps a raised tile that shows at the pixel', () => {
     // The pixel's ray meets 3000 m south of where it meets elevation 0.

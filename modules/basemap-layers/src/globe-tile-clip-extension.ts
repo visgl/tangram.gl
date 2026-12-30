@@ -12,6 +12,7 @@ import {MAX_MERCATOR_LATITUDE, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {getScreenRays, type ScreenRays} from './screen-rays';
 import {FRAGMENT_STAGE} from './shader-stages';
 import {MAX_TILE_COVERS, type TileCovers, type WorldBox} from './tile-covers';
+import {getDrawView} from './terrain-cover';
 
 // The features of a vector tile go on past its edges, in a buffer that covers part of the next tile.
 // On a map, `ClipExtension` cuts them at the edges, with coordinates that the GPU interpolates in each
@@ -494,18 +495,18 @@ export class GlobeTileClipExtension extends LayerExtension {
     return {plugins: [globeTileClipPlugin]};
   }
 
-  draw(this: Layer<Required<GlobeTileClipExtensionProps>>, {shaderModuleProps}: DrawOptions): void {
-    const {device, viewport} = this.context;
+  draw(this: Layer<Required<GlobeTileClipExtensionProps>>, options: DrawOptions): void {
+    const {device} = this.context;
     const {globeTile, globeCellSize, hasGlobeTileBuffer, tileCovers} = this.props;
     // The view of the pass: the cover of a terrain has a flat one.
-    const {viewport: passViewport = viewport, devicePixelRatio} = shaderModuleProps?.project ?? {};
+    const {viewport, pixelRatio} = getDrawView(this as Layer, options);
     // A shadow map shows the layer from a light, not along the rays of the view.
-    const isShadowMap = Boolean(shaderModuleProps?.deckShadowMap?.caster);
+    const isShadowMap = Boolean(options.shaderModuleProps?.deckShadowMap?.caster);
     const covers = isShadowMap
       ? undefined
       : tileCovers
-          ?.getCovers(viewport.id, 1 / 2 ** globeTile[2])
-          .map(cover => getTileEdges(cover, passViewport));
+          ?.getCovers(this.context.viewport.id, 1 / 2 ** globeTile[2])
+          .map(cover => getTileEdges(cover, viewport));
     this.setShaderModuleProps({
       globeTileCovers: covers?.length
         ? {
@@ -521,8 +522,8 @@ export class GlobeTileClipExtension extends LayerExtension {
           isStroke: (this as Layer) instanceof PathLayer,
           isFillOutline: (this as Layer) instanceof FillOutlineLayer,
           cellSize: globeCellSize,
-          viewport: passViewport,
-          pixelRatio: devicePixelRatio,
+          viewport,
+          pixelRatio,
           isWebGPU: device.type === 'webgpu'
         }),
         ...(isShadowMap && NO_LIMITS)

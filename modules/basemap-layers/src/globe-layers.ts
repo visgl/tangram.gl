@@ -35,6 +35,7 @@ import {getTileTaskPool, triangulateTileFills} from './fill-worker';
 import {isTileBytes, loadTileWithTask, VectorTileLoader} from './tile-task-loader';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
+import {getPassZoom, redrawCovers} from './terrain-cover';
 import {getTerrainFilterContext} from './terrain-culling';
 import {getSourceTileBounds, getSourceTileTemplates, WORLD_TILE_EXTENT} from './source-tiles';
 import {
@@ -1111,11 +1112,10 @@ function createBackgroundLayer({
       parameters
     });
   }
-  return new SolidPolygonLayer({
+  return new DrapedPolygonLayer({
     id,
     data,
     getPolygon: d => d,
-    stroked: false,
     filled: true,
     ...patternProps,
     getFillColor,
@@ -3035,7 +3035,7 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
     return (
       (!deferredZoomPaint ||
         Boolean(zoomPaint?.isVisible(
-          getZoomPaintZoom(getStyleZoom(context.viewport), zoomPaintGeneration?.zoom),
+          getZoomPaintZoom(getPassZoom(this.context, context), zoomPaintGeneration?.zoom),
           zoomPaintBucket ?? undefined,
           filled,
           stroked
@@ -3492,9 +3492,14 @@ function getTileGeoJsonLayer(
   const inputs = previous && tileLayerInputs.get(previous);
   if (inputs && isSameProps(props, inputs)) {
     const generation = previous.props.zoomPaintGeneration;
-    if (generation && zoomPaintGenerationZoom !== undefined) {
+    if (
+      generation &&
+      zoomPaintGenerationZoom !== undefined &&
+      generation.zoom !== zoomPaintGenerationZoom
+    ) {
       // The drawing layers share this value, so reusing them still updates their fallback zoom.
       generation.zoom = zoomPaintGenerationZoom;
+      redrawCovers(previous, tileProps.tile.index);
     }
     keptTileLayers.add(previous);
     return previous;
@@ -6707,11 +6712,10 @@ function getGlobePreLayers({
   );
   if (mode === 'globe' && !hasBackground) {
     layers.push(
-      new SolidPolygonLayer({
+      new DrapedPolygonLayer({
         id: `${idPrefix}-background-fallback`,
         data: GLOBE_BACKGROUND_DATA,
         getPolygon: d => d,
-        stroked: false,
         filled: true,
         getFillColor: GLOBE_FALLBACK_COLOR,
         parameters: getBackgroundParameters(mode)
@@ -6738,11 +6742,10 @@ function getGlobePostLayers({
   const {poleColor} = config;
   if (mode === 'globe' && config.basemap && poleColor) {
     layers.push(
-      new SolidPolygonLayer({
+      new DrapedPolygonLayer({
         id: `${idPrefix}-background-north-pole`,
         data: BACKGROUND_NORTH_POLE_DATA,
         getPolygon: d => d,
-        stroked: false,
         filled: true,
         getFillColor: [poleColor[0], poleColor[1], poleColor[2], poleColor[3] ?? 255],
         parameters: getBackgroundParameters(mode)

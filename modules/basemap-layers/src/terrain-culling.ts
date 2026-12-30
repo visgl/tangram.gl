@@ -18,20 +18,34 @@ const POLE_FACE_DEPTH = 5941;
 /** A screen rectangle in pixels, as deck.gl's `cullRect`. */
 type CullRect = {x: number; y: number; width: number; height: number};
 
+/** How the names of deck.gl's passes start that draw the layers into a cover. */
+export const COVER_PASS = 'terrain-cover';
+
+/** Whether a pass of deck.gl draws the layers into a cover, the texture of a terrain tile, also for a pick. */
+export function isCoverPass(renderPass: string | undefined): boolean {
+  return Boolean(renderPass?.startsWith(COVER_PASS));
+}
+
 /**
  * The filter context of a tile sublayer, without the screen rectangle of a pick when the sublayer
- * has `TerrainExtension`.
+ * has `TerrainExtension`, and with the view that the covers show.
  *
  * deck.gl picks a pixel with a `cullRect` around it. A tile layer culls a tile whose box at its
  * `zRange` (0 when not set) is outside that rectangle. On a pitched view, a layer on the terrain
  * is not at elevation 0: the pixel shows a tile that the box test drops, and the pick misses.
  * A layer with a `terrainDrawMode` is drawn into the terrain cover, or moved to the height of the
  * surface: it is not culled by the rectangle. Rendering has no `cullRect`, so only picking changes.
+ *
+ * A tile layer finds the tiles of a view by the `id` of the viewport. A cover keeps the `id` of its
+ * first draw. The application can give the view another one.
  */
 export function getTerrainFilterContext<ContextT extends FilterContext>(context: ContextT): ContextT {
-  const {layer, cullRect} = context;
+  const {layer, cullRect, renderPass} = context;
   const terrainDrawMode = (layer.state as {terrainDrawMode?: string} | undefined)?.terrainDrawMode;
-  return cullRect && terrainDrawMode ? {...context, cullRect: undefined} : context;
+  const [view] = isCoverPass(renderPass) ? layer.context.layerManager.getViewports() : [];
+  return terrainDrawMode && (cullRect || view)
+    ? {...context, cullRect: undefined, viewport: view ?? context.viewport}
+    : context;
 }
 
 /**
