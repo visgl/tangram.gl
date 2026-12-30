@@ -27,6 +27,14 @@ All notable changes to the Tangram layers packages are documented here.
   its tiles and back.
 - Draw each Chinese, Japanese or Korean character of the labels once, not each
   time that a label layer uses it. The first zoom on a map has less work.
+- Draw the sections of a `format` expression in `text-field` of `BasemapLayer`
+  with their `font-scale`, `text-color` and `vertical-align`, as in MapLibre.
+  Before, all the text had the size and the color of the label. The Americana
+  style uses `font-scale` for the local names of places.
+- Draw each label of `BasemapLayer` in its own `text-font`, when the style has
+  `glyphs`. Before, a `text-font` that depends on the data used the font of the
+  first label for all labels of the layer. Sections of a `format` expression
+  can also have a `text-font`.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.

@@ -249,9 +249,10 @@ installed or loaded by the page. The `fontFamily` prop overrides the mapping, wi
 list or a function from the font names to a family list, weight and style. `getLabelFont(fontStack)`
 exposes the default mapping.
 
-`TextLayer` takes one font per layer, so `text-font` is evaluated once per style layer and zoom
-step; with browser fonts, the weight and style come from the first font of the stack. A
-data-driven `text-font` uses the value of the first label feature in each tile.
+With `glyphs`, each label has its own `text-font`, and each section of a `format` expression can
+have another one. The mapping to CSS fonts has one font for each style layer and zoom step: the
+weight and style come from the first font of the stack, and a data-driven `text-font` uses the
+value of the first label of the layer.
 
 ### Icons and sprites
 

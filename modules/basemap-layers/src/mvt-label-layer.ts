@@ -32,6 +32,7 @@ import {SharedTextureSet} from './shared-texture';
 import {isSameList} from './util';
 import {getZoomBucket, withOpacity} from './style-accessor';
 import {
+  colorToArray,
   getBoundGlobalStateId,
   getCompiledStyleProperty,
   getStylePropertyDefault,
@@ -73,6 +74,7 @@ import {
   getGlyphFontRenderer
 } from './glyph-font-renderer';
 import {getGlyphMetricVersion, type GlyphStore} from './glyph-store';
+import {decodeFontText, encodeFontCharacter, removeFontCharacters} from './font-characters';
 import {
   getPathCircles,
   shouldFlip,
@@ -84,6 +86,7 @@ import {
   canUseLetterSpacing,
   canMeasureText,
   forgetCharacterWidths,
+  layOutStyledText,
   getCharacterWidthsRevision,
   getCharacterWidthMeasurer,
   orderBidirectionalText,
@@ -91,6 +94,14 @@ import {
   wrapText
 } from './text-layout';
 import type {WrapBudget} from './text-layout';
+import {
+  getFormattedText,
+  getSectionsHeight,
+  hasFormatExpression,
+  reorderTextSections,
+  type FormattedText,
+  type TextSections
+} from './text-sections';
 import {
   DEFAULT_POLE_SEARCH_SEGMENT_TESTS,
   getPoleOfInaccessibility,
@@ -345,6 +356,9 @@ type PointWrap = {
   wrapped: string;
 };
 const pointWraps = new WeakMap<FeatureLike, PointWrap>();
+
+/** Whether each compiled `text-field` has a `format` expression (see `hasFormattedText`). */
+const formattedProperties = new WeakMap<CompiledStyleProperty, boolean>();
 
 /** The tile-local `[0, 1)` square, as `ClipExtension` clips tile sublayers to it by anchor. */
 const TILE_SQUARE = [0, 0, 1, 1];
@@ -781,6 +795,8 @@ type MVTLabelLayerState = {
     key: [string, LabelRow[] | undefined, string];
     budget: WrapBudget;
     labels: WeakMap<FeatureLike, string | undefined>;
+    /** The sections of the labels with formatted text (see `getLabelSections`). */
+    sections: WeakMap<FeatureLike, TextSections>;
     /** Per label row, whether it has text (see `getRowsWithText`). */
     rowsWithText?: boolean[];
   };
@@ -847,6 +863,13 @@ const LABEL_FONT_SETTINGS = {
 };
 
 const GLYPH_FONT_RENDERER_FACTORIES = new WeakMap<GlyphStore, Map<string, () => unknown>>();
+
+/**
+ * The font stack of a layer whose `text-font` depends on the data: it has no glyphs, so every
+ * character has a code of its own (see `getFontEncoder`), and neither the font atlas nor the text
+ * depends on which label comes first.
+ */
+const DATA_DRIVEN_FONT_STACK = '';
 
 /** `TextLayer`'s `_getFontRenderer` for a font stack of a glyph store, the same each time. */
 function getGlyphFontRendererFactory(glyphs: GlyphStore, fontStack: string): () => unknown {
@@ -1275,7 +1298,7 @@ function isBoxInside(outer: number[], inner: number[]): boolean {
  * and the anchors placed so far per label text (see `isNearSameText`).
  */
 type LinePlacementContext = {
-  measureText: (text: string) => number;
+  measureText: (text: string, scales?: number[]) => number;
   placed: Map<string, number[][]>;
 };
 
@@ -2113,8 +2136,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   /**
    * The CSS font of this layer's labels, from `text-font` at the stepped zoom, or the style
    * spec's default font when the layer does not set it, with the `fontFamily` override applied.
-   * `TextLayer` takes one font per layer, so a data-driven `text-font` is evaluated for the first
-   * label feature only.
+   * `TextLayer` takes one CSS font per layer, so a data-driven `text-font` is evaluated for the
+   * first label feature only. With `glyphs`, see `getFontEncoder`.
    */
   getFont(): LabelFont {
     const textFont = this.getStyleProperty('text-font');
@@ -2132,6 +2155,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    */
   getFontStack(feature?: FeatureLike): string {
     const textFont = this.getStyleProperty('text-font');
+    if (!feature && this.props.glyphs && textFont?.isFeatureDependent) {
+      return DATA_DRIVEN_FONT_STACK;
+    }
     const row = (this.state?.fontRow ?? this.state?.labelData?.[0]) as
       | (LabelRow & {__source?: {object: FeatureLike}})
       | undefined;
@@ -2145,6 +2171,55 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   /** `TextLayer`'s font atlas settings: of the style's glyphs, or of the browser's fonts. */
   getFontSettings(): typeof LABEL_FONT_SETTINGS {
     return this.props.glyphs ? GLYPH_FONT_SETTINGS : LABEL_FONT_SETTINGS;
+  }
+
+  /**
+   * The characters that stand for those of a label in the font atlas of the layer, which holds the
+   * glyphs of the layer's font stack (`getFontStack`): characters of other font stacks, from a
+   * data-driven `text-font` or from the sections of formatted text, have codes of their own. Null
+   * when every character is of the layer's font stack.
+   */
+  getFontEncoder(
+    feature: FeatureLike,
+    fonts?: (string | null)[]
+  ): ((character: string, index: number) => string) | null {
+    const {glyphs} = this.props;
+    if (!glyphs || (!fonts && !this.getStyleProperty('text-font')?.isFeatureDependent)) {
+      return null;
+    }
+    const layerStack = this.getFontStack();
+    const labelStack = this.getFontStack(feature);
+    if (labelStack === layerStack && !fonts?.some(font => font && font !== layerStack)) {
+      return null;
+    }
+    return (character, index) => {
+      const fontStack = fonts?.[index] || labelStack;
+      return fontStack === layerStack
+        ? character
+        : encodeFontCharacter(glyphs, fontStack, character);
+    };
+  }
+
+  /** The font stacks a label is drawn in, with the text of each: its glyphs must load. */
+  getLabelFontTexts(feature: FeatureLike): Map<string, string> {
+    const texts = new Map<string, string>();
+    const text = this.getUnwrappedLabelText(feature);
+    if (!text) {
+      return texts;
+    }
+    const labelStack = this.getFontStack(feature);
+    const fonts = this.getFormattedLabel(feature)?.sections?.fonts;
+    if (!fonts?.some(Boolean)) {
+      return texts.set(labelStack, text);
+    }
+    Array.from(text).forEach((character, index) => {
+      if (character === '\n' || character === '\r') {
+        return;
+      }
+      const fontStack = fonts[index] || labelStack;
+      texts.set(fontStack, (texts.get(fontStack) || '') + character);
+    });
+    return texts;
   }
 
   /** The advance of a character in ems, in the font or glyphs the labels are drawn with. */
@@ -2220,8 +2295,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   removeRefusedLabels(features: FeatureLike[], refused: ReadonlySet<string>): FeatureLike[] {
     return refused.size
       ? features.filter(
-          feature =>
-            !this.getUnwrappedLabelText(feature) || !refused.has(this.getFontStack(feature))
+          feature => !Array.from(this.getLabelFontTexts(feature).keys()).some(s => refused.has(s))
         )
       : features;
   }
@@ -2254,9 +2328,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       if (linePlacement && /Point$/.test(feature.geometry.type)) {
         continue;
       }
-      const text = this.getUnwrappedLabelText(feature);
-      if (text) {
-        const fontStack = this.getFontStack(feature);
+      for (const [fontStack, text] of this.getLabelFontTexts(feature)) {
         if (!glyphs.retain(this.state, fontStack)) {
           refused.add(fontStack);
           continue;
@@ -2316,6 +2388,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   /**
    * The label text of a feature as `getLabel` returns it, whatever its `text-size` at the map's
    * zoom. Labels along lines are placed at the tile's zoom, where the text may be visible.
+   * Characters of other font stacks than the layer's have codes of their own (`getFontEncoder`).
    */
   getLabelText(feature: FeatureLike): string | undefined {
     // `updateState` discards these when the text's update trigger or the font changes. A label is
@@ -2325,8 +2398,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (kept !== undefined) {
       return kept || undefined;
     }
+    const formatted = this.getFormattedLabel(feature);
+    if (formatted?.sections) {
+      const {text, sections} = this.layOutFormattedLabel(feature, formatted.text, formatted.sections);
+      this.state?.labelText?.sections.set(feature, sections);
+      labels?.set(feature, text);
+      return text || undefined;
+    }
     let label = this.getUnwrappedLabelText(feature);
     if (label) {
+      const encode = this.getFontEncoder(feature);
       if (this.getSymbolPlacement() === 'point') {
         const maxWidth = Number(
           this.evaluateStyleProperty('text-max-width', feature) ??
@@ -2336,7 +2417,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         const spacing = this.getLetterSpacing(feature, label);
         const entry = this.state?.labelText;
         const {tiles, glyphs} = this.props;
-        const version = tiles && glyphs && entry ? getGlyphMetricVersion(glyphs) : undefined;
+        const version = tiles && glyphs && entry && !encode ? getGlyphMetricVersion(glyphs) : undefined;
         const cached = version && pointWraps.get(feature);
         if (
           cached &&
@@ -2359,7 +2440,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             maxWidth,
             character => {
               measure ??= this.getCharacterMeasurer();
-              return measure(character) + spacing;
+              return measure(encode ? encode(character, 0) : character) + spacing;
             },
             entry?.budget
           );
@@ -2381,9 +2462,98 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         // As MapLibre, a label along a line is drawn along it in the order it is read.
         label = orderBidirectionalText(label);
       }
+      if (encode) {
+        label = Array.from(label, encode).join('');
+      }
       labels?.set(feature, label);
     }
     return label || undefined;
+  }
+
+  /** Whether `text-field` has a `format` expression. An edited value is compiled, and read, again. */
+  hasFormattedText(): boolean {
+    const textField = this.getStyleProperty('text-field');
+    if (!textField) {
+      return false;
+    }
+    let hasFormat = formattedProperties.get(textField);
+    if (hasFormat === undefined) {
+      hasFormat = hasFormatExpression(this.props.styleLayer?.layout?.['text-field']);
+      formattedProperties.set(textField, hasFormat);
+    }
+    return hasFormat;
+  }
+
+  /**
+   * The label text of a feature whose `text-field` is a `format` expression, before wrapping and
+   * in logical order, and the style of its characters, if any has one of its own.
+   */
+  getFormattedLabel(feature: FeatureLike): FormattedText | null {
+    if (!this.hasFormattedText()) {
+      return null;
+    }
+    const formatted = getFormattedText(
+      this.evaluateStyleProperty('text-field', feature),
+      this.evaluateStyleProperty('text-transform', feature),
+      colorToArray
+    );
+    return formatted && this.props.glyphs
+      ? {...formatted, text: removeFontCharacters(formatted.text)}
+      : formatted;
+  }
+
+  /** Wraps and orders formatted text as `getLabelText` does, with the sections of its characters. */
+  private layOutFormattedLabel(
+    feature: FeatureLike,
+    text: string,
+    sections: TextSections
+  ): {text: string; sections: TextSections} {
+    const isPoint = this.getSymbolPlacement() === 'point';
+    const maxWidth = isPoint
+      ? Number(
+          this.evaluateStyleProperty('text-max-width', feature) ??
+            getStylePropertyDefault('text-max-width')
+        )
+      : null;
+    const spacing = this.getLetterSpacing(feature, text);
+    const encode = this.getFontEncoder(feature, sections.fonts);
+    let measure: ((character: string) => number) | undefined;
+    const layout = layOutStyledText(
+      text,
+      maxWidth,
+      (character, index) => {
+        measure ??= this.getCharacterMeasurer();
+        const encoded = encode ? encode(character, index) : character;
+        return measure(encoded) * sections.scales[index] + spacing;
+      },
+      this.state?.labelText?.budget
+    );
+    const isCentered = this.getTextAnchors(feature) !== null;
+    return {
+      text: encode
+        ? Array.from(layout.text, (character, i) => encode(character, layout.sources[i])).join('')
+        : layout.text,
+      sections: {...reorderTextSections(sections, layout.sources), isCentered}
+    };
+  }
+
+  /**
+   * The style of each character of `getLabelText`, for a `format` expression with sizes or colors
+   * of its own, else null.
+   */
+  getLabelSections(feature: FeatureLike): TextSections | null {
+    if (!this.hasFormattedText()) {
+      return null;
+    }
+    const kept = this.state?.labelText;
+    if (kept) {
+      this.getLabelText(feature);
+      return kept.sections.get(feature) ?? null;
+    }
+    const formatted = this.getFormattedLabel(feature);
+    return formatted?.sections
+      ? this.layOutFormattedLabel(feature, formatted.text, formatted.sections).sections
+      : null;
   }
 
   /**
@@ -2395,6 +2565,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (!textField) {
       return undefined;
     }
+    const formatted = this.getFormattedLabel(feature);
+    if (formatted) {
+      return formatted.text || undefined;
+    }
     const value = this.evaluateStyleProperty('text-field', feature);
     const text = value === null || value === undefined ? '' : String(value);
     const isExpression = Array.isArray(this.props.styleLayer?.layout?.['text-field']);
@@ -2402,9 +2576,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       isExpression || textField.isFeatureDependent
         ? text.trim()
         : resolveTokenString(text, feature.properties)?.trim();
-    return label
-      ? transformText(label, this.evaluateStyleProperty('text-transform', feature))
-      : undefined;
+    if (!label) {
+      return undefined;
+    }
+    const transformed = transformText(label, this.evaluateStyleProperty('text-transform', feature));
+    // A CSS font can have glyphs in the private planes.
+    return this.props.glyphs ? removeFontCharacters(transformed) : transformed;
   }
 
   /**
@@ -2416,7 +2593,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       this.evaluateStyleProperty('text-letter-spacing', feature) ??
         getStylePropertyDefault('text-letter-spacing')
     );
-    return Number.isFinite(spacing) && spacing && canUseLetterSpacing(text) ? spacing : 0;
+    return Number.isFinite(spacing) &&
+      spacing &&
+      canUseLetterSpacing(decodeFontText(this.props.glyphs, text))
+      ? spacing
+      : 0;
   }
 
   /**
@@ -2468,6 +2649,20 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // The style spec's default `text-color` is black.
     const fallbackColor = this.props.textColor || [0, 0, 0, 255];
     return opacity === undefined ? fallbackColor : withOpacity(fallbackColor, opacity);
+  }
+
+  /**
+   * The color of a label as `LabelTextLayer` reads it: `getLabelColor`, or one color per character
+   * where a section of a `format` expression has a `text-color`, with `text-opacity`.
+   */
+  getCharacterColors(feature: FeatureLike): number[] | number[][] {
+    const color = this.getLabelColor(feature);
+    const colors = this.getLabelSections(feature)?.colors;
+    if (!colors?.some(Boolean) || !this.getLabel(feature)) {
+      return color;
+    }
+    const opacity = Number(this.evaluateStyleProperty('text-opacity', feature) ?? 1);
+    return colors.map(sectionColor => (sectionColor ? withOpacity(sectionColor, opacity) : color));
   }
 
   /**
@@ -2558,7 +2753,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   /** Update triggers for the text accessors (see `getStyleUpdateTrigger`). */
   getLabelUpdateTriggers(): Record<string, string> {
     const getTrigger = (...propertyNames: string[]) => this.getStyleUpdateTrigger(...propertyNames);
-    const {fontFamily} = this.props;
+    const {fontFamily, glyphs} = this.props;
     const fontFamilyKey =
       typeof fontFamily === 'function'
         ? `fn${getFunctionId(fontFamily)}`
@@ -2571,10 +2766,20 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         'text-max-width',
         'text-letter-spacing',
         'symbol-placement',
-        'text-font'
-      )}|${this.getLabelSizeTextTrigger()}|${fontFamilyKey}`,
+        'text-font',
+        // Formatted text is laid out about its middle with variable anchors (see `TextSections`).
+        ...(this.hasFormattedText() ? ['text-variable-anchor', 'text-variable-anchor-offset'] : [])
+      )}|${this.getLabelSizeTextTrigger()}|${fontFamilyKey}${
+        // Each store gives the characters of other font stacks codes of its own.
+        glyphs && (this.getStyleProperty('text-font')?.isFeatureDependent || this.hasFormattedText())
+          ? `|${glyphs.id}`
+          : ''
+      }`,
       getSize: getTrigger('text-size'),
-      getColor: getTrigger('text-color', 'text-opacity'),
+      // The sections of a `format` expression have colors of their own.
+      getColor: this.hasFormattedText()
+        ? getTrigger('text-color', 'text-opacity', 'text-field')
+        : getTrigger('text-color', 'text-opacity'),
       // A layer's slots move when it needs more of them.
       getPlacementSlot: String(this.state?.placementSlotBase ?? -1),
       // Text along a line turns its offset by the line (see `withLineDirection`).
@@ -2649,18 +2854,41 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const label = this.getLabel(feature) || '';
     const size = this.getLabelSize(feature);
     const spacing = this.getLetterSpacing(feature, label);
+    const scales = this.getLabelSections(feature)?.scales;
     const lines = label.split('\n');
     let textWidth = 0;
+    let index = 0;
     for (const line of lines) {
       const characters = Array.from(line);
       let lineWidth = 0;
       for (const character of characters) {
-        lineWidth += measure(character);
+        lineWidth += measure(character) * (scales?.[index++] ?? 1);
       }
+      // The line break.
+      index++;
       lineWidth += Math.max(0, characters.length - 1) * spacing;
       textWidth = Math.max(textWidth, lineWidth);
     }
-    return [textWidth * size, lines.length * lineHeight * size];
+    const height = scales ? getSectionsHeight(label, scales, lineHeight) : lines.length * lineHeight;
+    return [textWidth * size, height * size];
+  }
+
+  /** The width of the widest line of `text` in ems, with `spacing` between its characters. */
+  private measureWidestLine(
+    text: string,
+    measureText: (text: string, scales?: number[]) => number,
+    spacing: number,
+    scales?: number[]
+  ): number {
+    let width = 0;
+    let start = 0;
+    for (const line of text.split('\n')) {
+      const {length} = Array.from(line);
+      const advance = measureText(line, scales?.slice(start, start + length));
+      width = Math.max(width, advance + Math.max(0, length - 1) * spacing);
+      start += length + 1;
+    }
+    return width;
   }
 
   /** `icon-text-fit` at the stepped zoom. */
@@ -2881,15 +3109,19 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * length is estimated from the character count instead (`getTextLengthEms`), and the layer
    * updates, placing the labels again, once the font has loaded.
    */
-  getLineTextMeasurer(): (text: string) => number {
+  getLineTextMeasurer(): (text: string, scales?: number[]) => number {
     if (!this.props.glyphs && (!canMeasureText() || this.isLineTextFontLoading())) {
-      return getTextLengthEms;
+      return (text, scales) =>
+        scales
+          ? Array.from(text).reduce((ems, c, i) => ems + getTextLengthEms(c) * scales[i], 0)
+          : getTextLengthEms(text);
     }
     const measure = this.getCharacterMeasurer();
-    return text => {
+    return (text, scales) => {
       let ems = 0;
+      let index = 0;
       for (const character of text) {
-        ems += measure(character);
+        ems += measure(character) * (scales?.[index++] ?? 1);
       }
       return ems;
     };
@@ -2967,12 +3199,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // As MapLibre's shaping, the letter spacing follows every character but the last. MapLibre
     // lays symbols out at the tile's zoom, so the spacing is the one at the placement zoom, not
     // at the map's.
-    const letterSpacing = text && canUseLetterSpacing(text) ? evaluate('text-letter-spacing') : 0;
+    const letterSpacing = text && canUseLetterSpacing(decodeFontText(this.props.glyphs, text))
+      ? evaluate('text-letter-spacing') : 0;
     const textLength =
       text && featureBudget.steps > 0
-        ? (context.measureText(text) +
-            (Array.from(text).length - 1) * (Number.isFinite(letterSpacing) ? letterSpacing : 0)) *
-          textSize
+        ? this.measureWidestLine(
+            text,
+            context.measureText,
+            Number.isFinite(letterSpacing) ? letterSpacing : 0,
+            this.getLabelSections(feature)?.scales
+          ) * textSize
         : 0;
     const iconLength = icon
       ? (icon.entry.width / icon.entry.pixelRatio) * evaluate('icon-size')
@@ -3009,11 +3245,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         : null;
     // MapLibre's `anchorIsTooClose`: labels of the same text repeat no closer than this.
     const repeatDistance = options.placement === 'line' && text ? spacing / 2 : 0;
+    const repeatText = decodeFontText(this.props.glyphs, text || '');
     // Each part of a split tile drops its own repeated labels, as a tile does. The labels of a line
     // that is not split count in the parts that they are in.
     const getRepeatKey = ([x, y]: number[]) => {
       if (!tileBox) {
-        return text!;
+        return repeatText;
       }
       const count = 2 ** splitLevels;
       // A label on the right or bottom edge of the tile is in the last part.
@@ -3021,7 +3258,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         Math.min(count - 1, Math.floor(((value - min) / (max - min)) * count));
       const column = getIndex(x, tileBox[0], tileBox[2]);
       const row = getIndex(y, tileBox[1], tileBox[3]);
-      return `${column},${row},${text}`;
+      return `${column},${row},${repeatText}`;
     };
 
     const placements = lines.flatMap(line => {
@@ -3106,7 +3343,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       const {type, coordinates} = feature.geometry || {};
       const line =
         type === 'LineString' ? coordinates : type === 'MultiLineString' ? coordinates?.[0] : null;
-      return line ? {text: this.getLabelText(feature), line} : {text: null, line: []};
+      // As in MapLibre, lines with the same text join, whatever their fonts.
+      const text = this.getLabelText(feature);
+      return line
+        ? {text: text && decodeFontText(this.props.glyphs, text), line}
+        : {text: null, line: []};
     });
     return mergeLines(lines).map((line, index) => {
       if (line === null) {
@@ -3210,7 +3451,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             // The text is measured in the label font, once it has loaded.
             ...(this.getStyleProperty('text-field')
               ? this.props.glyphs
-                ? [this.getFontKey()]
+                ? [this.getFontKey(), this.getStyleUpdateTrigger('text-font')]
                 : [this.getFont(), this.isLineTextFontLoading()]
               : [])
           ]
@@ -3600,7 +3841,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const measure = this.getCharacterMeasurer();
     // Advance centres from the anchor, as MapLibre's shaping places them: `text-anchor` across the
     // text, the letter spacing after every character but the last.
-    const widths = characters.map(character => measure(character) * size);
+    const scales = this.getLabelSections(feature)?.scales;
+    const widths = characters.map((character, i) => measure(character) * (scales?.[i] ?? 1) * size);
     const width = widths.reduce((sum, w) => sum + w, 0) + Math.max(0, count - 1) * spacing;
     const [ax] =
       ANCHOR_FRACTIONS[String(this.evaluateStyleProperty('text-anchor', feature))] ||
@@ -3826,11 +4068,14 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         tiles && key[0] === lastTrigger && key[2] === lastFont && this.state.labelText
           ? this.state.labelText.labels
           : new WeakMap();
+      const sections =
+        labels === this.state.labelText?.labels ? this.state.labelText.sections : new WeakMap();
       this.setState({
         labelText: {
           key,
           budget: {steps: TILE_WRAP_BUDGET_STEPS * tileCount},
-          labels
+          labels,
+          sections
         }
       });
     }
@@ -3920,7 +4165,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // A feature array can outlive the glyph stack that supplied its line advances.
     // Compare the version by identity. Serializing it into the anchor key loses that identity.
     const metricVersion = textLine && this.props.glyphs
-      ? getGlyphMetricVersion(this.props.glyphs, this.getFontStack())
+      ? // The advances of a data-driven font, or of formatted text, come from several font stacks.
+        this.getStyleProperty('text-font')?.isFeatureDependent || this.hasFormattedText()
+        ? getGlyphMetricVersion(this.props.glyphs)
+        : getGlyphMetricVersion(this.props.glyphs, this.getFontStack())
       : undefined;
     const tileRows = tiles.map(tile => {
       const {x, y, z} = tile.index;
@@ -4658,6 +4906,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         const x1 = textBoxes[t];
         const y1 = textBoxes[t + 1];
         const h = textBoxes[t + 3];
+        // As MapLibre's `CollisionFeature`: the circles of small text along a line are at least 10 of
+        // 24 parts of the text size across, before the padding.
+        const getCircleHeight = () =>
+          h > 0
+            ? Math.max(h, (10 / 24) * this.getLabelSize((row as any).__source?.object ?? row))
+            : h;
         const curved = curves ? this.getLineGlyphs(row, viewport, bearingStep, styleKey) : null;
         if (curved && common) {
           // Circles along the line under the text, as MapLibre's: the path from its first glyph to
@@ -4666,7 +4920,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           // line unturned has none, and is not drawn (see `LineGlyphPlacement`); text that fits
           // only unturned but must turn has its unturned circles, and is not drawn.
           const [ax, ay, bx, by] = toScreen;
-          const screenRadius = (h / 2 + textPadding) * Math.sqrt(Math.abs(ax * by - ay * bx));
+          const screenRadius = (getCircleHeight() / 2 + textPadding) * Math.sqrt(Math.abs(ax * by - ay * bx));
           const {path} = curved;
           if (!path) {
             text = {circles: []};
@@ -4699,7 +4953,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           }
           const ux = Math.cos(angle);
           const uy = -Math.sin(angle);
-          const radius = (h / 2) * textScale + textPadding;
+          const radius = (getCircleHeight() / 2) * textScale + textPadding;
           const textWidth = w * textScale;
           // The text turns with its upright angle, and its offset with the line (see
           // `withLineDirection`), as drawn.
@@ -4970,9 +5224,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           getPosition: (d: LabelRow) => d.position,
           getSize: forGroupRows((feature: FeatureLike) => this.getLabelSize(feature), 0),
           getColor: forGroupRows(
-            (feature: FeatureLike) => this.getLabelColor(feature),
+            (feature: FeatureLike) => this.getCharacterColors(feature) as number[],
             [0, 0, 0, 0]
           ),
+          getTextSections: this.hasFormattedText()
+            ? forGroupRows((feature: FeatureLike) => this.getLabelSections(feature), null)
+            : null,
           // `text-rotate` turns the text with its anchor and offset about the point, as an icon
           // turns (see `withIconAngle`).
           getPixelOffset: withIconAngle(

@@ -7,7 +7,12 @@
 // Copyright (c) vis.gl contributors
 
 // Line breaking follows MapLibre GL JS's src/symbol/shaping.ts (BSD-3-Clause).
-import {applyArabicShaping, containsRightToLeftText, orderVisualText} from '@tangram.gl/map-utils/text/explicit';
+import {
+  applyArabicShaping,
+  containsRightToLeftText,
+  orderVisualText,
+  processBidirectionalLines
+} from '@tangram.gl/map-utils/text/explicit';
 
 const WHITESPACE = new Set([0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20]);
 const BREAKABLE = new Set([
@@ -83,10 +88,10 @@ export function transformText(text: string, transform: unknown): string {
 function determineAverageLineWidth(
   characters: string[],
   maxWidth: number,
-  measure: (character: string) => number
+  measure: (character: string, index: number) => number
 ): number {
   let totalWidth = 0;
-  for (const character of characters) totalWidth += measure(character);
+  for (let i = 0; i < characters.length; i++) totalWidth += measure(characters[i], i);
   const lineCount = Math.max(1, Math.ceil(totalWidth / maxWidth));
   return totalWidth / lineCount;
 }
@@ -160,7 +165,7 @@ function getLeastBadBreaks(lastLineBreak: LineBreak | null): number[] {
 function determineLineBreaks(
   characters: string[],
   maxWidth: number,
-  measure: (character: string) => number
+  measure: (character: string, index: number) => number
 ): number[] {
   const potentialLineBreaks: LineBreak[] = [];
   const targetWidth = determineAverageLineWidth(characters, maxWidth, measure);
@@ -168,7 +173,7 @@ function determineLineBreaks(
   let currentX = 0;
   for (let i = 0; i < characters.length; i++) {
     const codePoint = characters[i].codePointAt(0)!;
-    if (!WHITESPACE.has(codePoint)) currentX += measure(characters[i]);
+    if (!WHITESPACE.has(codePoint)) currentX += measure(characters[i], i);
     if (i < characters.length - 1) {
       const nextCodePoint = characters[i + 1].codePointAt(0)!;
       const ideographicBreak = canBreakIdeographicCharacter(codePoint);
@@ -245,7 +250,7 @@ export function orderBidirectionalText(text: string): string {
 function getLineBreaks(
   text: string,
   maxWidth: number,
-  measure: (character: string) => number,
+  measure: (character: string, index: number) => number,
   budget?: WrapBudget
 ): number[] | null {
   if (text.length > MAX_WRAPPED_TEXT_LENGTH) {
@@ -272,13 +277,92 @@ function getLineBreaks(
   return determineLineBreaks(characters, maxWidth, measure);
 }
 
-/** Trims whitespace from both ends of a line, given as code points. */
-function trimLine(characters: string[]): string {
+/** Text in the order it is drawn, and per code point the index of its source, -1 for a line break. */
+export type StyledTextLayout = {text: string; sources: number[]};
+
+/**
+ * As {@link wrapText}, or as {@link orderBidirectionalText} when `maxWidth` is null, for text whose
+ * characters have styles of their own: `measure` also takes the index of the character, and the
+ * result tells which character of `text` each drawn character is. Indexes count code points.
+ */
+export function layOutStyledText(
+  text: string,
+  maxWidth: number | null,
+  measure: (character: string, index: number) => number,
+  budget?: WrapBudget
+): StyledTextLayout {
+  const characters = Array.from(text);
+  // Text that is not wrapped still ends a line at each line break.
+  const breaks =
+    (maxWidth === null ? null : getLineBreaks(text, maxWidth, measure, budget)) ||
+    characters.flatMap((character, index) => (character === '\n' ? [index + 1] : []));
+  if (breaks[breaks.length - 1] !== characters.length) {
+    breaks.push(characters.length);
+  }
+  const lines: {characters: string[]; sources: number[]}[] = [];
+  if (containsRightToLeftText(text)) {
+    // The bidirectional algorithm counts UTF-16 code units.
+    const indexes = new Map<number, number>();
+    const offsets: number[] = [];
+    let offset = 0;
+    characters.forEach((character, index) => {
+      indexes.set(offset, index);
+      offsets.push(offset);
+      offset += character.length;
+    });
+    offsets.push(offset);
+    const ends = breaks.map(end => offsets[end]);
+    for (const line of processBidirectionalLines(text, ends)) {
+      lines.push({
+        characters: Array.from(line.text),
+        sources: line.sources.map(source => indexes.get(source)!)
+      });
+    }
+  } else {
+    let start = 0;
+    for (const end of breaks) {
+      const sources = Array.from({length: end - start}, (_, i) => start + i);
+      lines.push({characters: characters.slice(start, end), sources});
+      start = end;
+    }
+  }
+  const drawn: string[] = [];
+  const sources: number[] = [];
+  lines.forEach((line, lineIndex) => {
+    if (lineIndex) {
+      drawn.push('\n');
+      sources.push(-1);
+    }
+    // As MapLibre's `TaggedString.trim`, which trims every kind of whitespace, but not the base of
+    // a combining mark or a joiner.
+    const [first, last] = getTrimmedRange(
+      line.characters,
+      (character, next) => !character.trim() && !/^[\p{M}\u200d]/u.test(next || '')
+    );
+    for (let i = first; i < last; i++) {
+      drawn.push(line.characters[i]);
+      sources.push(line.sources[i]);
+    }
+  });
+  return {text: drawn.join(''), sources};
+}
+
+/** The range of a line, given as code points, without the whitespace at both its ends. */
+function getTrimmedRange(
+  characters: string[],
+  isSpace: (character: string, next?: string) => boolean = character =>
+    WHITESPACE.has(character.codePointAt(0)!)
+): [number, number] {
   let first = 0;
   let last = characters.length;
-  while (first < last && WHITESPACE.has(characters[first].codePointAt(0)!)) first++;
-  while (last > first && WHITESPACE.has(characters[last - 1].codePointAt(0)!)) last--;
-  return characters.slice(first, last).join('');
+  while (first < last && isSpace(characters[first], characters[first + 1])) first++;
+  while (last > first && isSpace(characters[last - 1])) last--;
+  return [first, last];
+}
+
+/** Trims whitespace from both ends of a line, given as code points. */
+function trimLine(characters: string[]): string {
+  return characters.slice(...getTrimmedRange(characters)).join('');
 }
 
 /**
