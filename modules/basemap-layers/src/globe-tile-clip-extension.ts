@@ -369,16 +369,20 @@ function getGlobeRadius(viewport: Viewport): number {
  * The center of a viewport and the steps to its right and top edges, in pixels. The pixels of the
  * viewport have their centers at whole numbers plus a half. WebGL drops the fractions of a viewport's
  * position and size, and counts rows from the bottom. WebGPU keeps them, and counts rows from the top.
+ * On WebGPU, the center is in the pixels of the frame. On WebGL, it is in the pixels of the viewport.
  */
-function getViewportPixels(viewport: Viewport, pixelRatio: number, isWebGPU: boolean): Vector4 {
+export function getViewportPixels(viewport: Viewport, pixelRatio: number, isWebGPU: boolean): Vector4 {
   const width = viewport.width * pixelRatio;
   const height = viewport.height * pixelRatio;
   if (!isWebGPU) {
     return [Math.trunc(width) / 2, Math.trunc(height) / 2, Math.trunc(width) / 2, Math.trunc(height) / 2];
   }
-  const left = viewport.x * pixelRatio;
-  const top = viewport.y * pixelRatio;
-  return [left - Math.floor(left) + width / 2, top - Math.floor(top) + height / 2, width / 2, -height / 2];
+  return [
+    viewport.x * pixelRatio + width / 2,
+    viewport.y * pixelRatio + height / 2,
+    width / 2,
+    -height / 2
+  ];
 }
 
 /** The tile of level 0. It has no edges on a globe. */

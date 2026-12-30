@@ -22,6 +22,7 @@ import {LinePathStyleExtension} from '../src/line-path-style-extension';
 import {LinePatternExtension} from '../src/line-pattern-extension';
 import {GapCapOffsetExtension, LineShapeExtension} from '../src/line-shape-extension';
 import {pathRangeClip} from '../src/path-range-clip';
+import {ProjectedTileClipExtension} from '../src/projected-tile-clip-extension';
 import {TileClipExtension} from '../src/tile-clip-extension';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 
@@ -158,14 +159,19 @@ const FILTER = new DataFilterExtension({filterSize: 1});
 type Case = {name: string; extensions: LayerExtension[]; props: Record<string, unknown>};
 
 /** Orders the extensions as `getBasemapLayers` does. */
-function getCases(styles = LINE_STYLES, blurs = BLURS, zoomPaints = ZOOM_PAINTS): Case[] {
+function getCases(
+  styles = LINE_STYLES,
+  blurs = BLURS,
+  zoomPaints = ZOOM_PAINTS,
+  clips = CLIPS
+): Case[] {
   const cases: Case[] = [];
   for (const [styleName, style] of Object.entries(styles)) {
     const geometry = style.filter(extension => typeof extension !== 'string');
     const gradient = (style as unknown[]).includes('gradient');
     const pattern = (style as unknown[]).includes('pattern');
     const dashed = styleName.includes('dash');
-    for (const [clipName, clip] of Object.entries(CLIPS)) {
+    for (const [clipName, clip] of Object.entries(clips)) {
       for (const [paintName, [zoomPaint, props]] of Object.entries(zoomPaints)) {
         if (paintName === 'packed' && !dashed) continue;
         // `MapPathBatches` takes only solid and dashed lines with layer-constant paint and blur.
@@ -272,5 +278,16 @@ describe('basemap path WGSL locations', () => {
       const outputs = getVertexOutputs(assembleWGSL(extensions, props));
       expect(outputs.filter(output => !output.name.startsWith('packedVariables_')), name).toEqual([]);
     }
+  });
+
+  test('the clip of a projected view adds no variable, so each line style also fits with a mask and shadows', () => {
+    const projectedClip = {projected: [new ProjectedTileClipExtension()]};
+    const getClippedCases = (clips: Record<string, LayerExtension[]>) =>
+      getCases(LINE_STYLES, BLURS, ZOOM_PAINTS, clips);
+    const count = ({extensions, props}: Case) => getVertexOutputs(assembleWGSL(extensions, props)).length;
+    expect(getClippedCases(projectedClip).map(count)).toEqual(getClippedCases({none: []}).map(count));
+    const cases = getClippedCases(projectedClip);
+    for (const {extensions} of cases) extensions.push(MASK);
+    expect(getOverflows(cases, getVertexOutputs, MAX_INTER_STAGE_LOCATIONS, SHADOWS)).toEqual([]);
   });
 });

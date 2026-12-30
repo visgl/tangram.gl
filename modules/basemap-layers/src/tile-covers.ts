@@ -28,6 +28,7 @@ export type WorldBox = {west: number; north: number; east: number; south: number
 
 /** One or more tiles of one zoom level, side by side, that a view draws over a tile of a lower level. */
 export type TileCover = WorldBox & {
+  tiles: readonly CoverTile[];
   /** The width of one of the tiles, as a share of the width of the world. */
   tileSize: number;
 };
@@ -47,15 +48,17 @@ function hasDrawnAncestor(tile: CoverTile, drawn: ReadonlySet<CoverTile>): boole
 /** Joins the tiles of one zoom level that are side by side: first those of a row, then equal rows. */
 function joinTiles(tiles: readonly CoverTile[], z: number): TileCover[] {
   const count = 2 ** z;
-  const rows: {x: number; y: number; width: number; height: number}[] = [];
-  const positions = tiles.map(({index: {x, y}}) => ({x, y})).sort((a, b) => a.y - b.y || a.x - b.x);
-  for (const {x, y} of positions) {
+  const rows: {x: number; y: number; width: number; height: number; tiles: CoverTile[]}[] = [];
+  const sorted = [...tiles].sort((a, b) => a.index.y - b.index.y || a.index.x - b.index.x);
+  for (const tile of sorted) {
+    const {x, y} = tile.index;
     const last = rows[rows.length - 1];
     // On a globe, two meridians enclose a part of the sphere only if it is less than a half of it.
     if (last && last.y === y && last.x + last.width === x && 2 * (last.width + 1) < count) {
       last.width++;
+      last.tiles.push(tile);
     } else {
-      rows.push({x, y, width: 1, height: 1});
+      rows.push({x, y, width: 1, height: 1, tiles: [tile]});
     }
   }
   const boxes: typeof rows = [];
@@ -63,15 +66,17 @@ function joinTiles(tiles: readonly CoverTile[], z: number): TileCover[] {
     const last = boxes[boxes.length - 1];
     if (last && last.x === row.x && last.width === row.width && last.y + last.height === row.y) {
       last.height++;
+      last.tiles.push(...row.tiles);
     } else {
       boxes.push(row);
     }
   }
-  return boxes.map(({x, y, width, height}) => ({
-    west: x / count,
-    north: y / count,
-    east: (x + width) / count,
-    south: (y + height) / count,
+  return boxes.map(box => ({
+    west: box.x / count,
+    north: box.y / count,
+    east: (box.x + box.width) / count,
+    south: (box.y + box.height) / count,
+    tiles: box.tiles,
     tileSize: 1 / count
   }));
 }

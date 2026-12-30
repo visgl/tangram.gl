@@ -359,12 +359,15 @@ describe('style layers that draw alone', () => {
     expect(idsOf(layers.filter(layer => !layer.id.endsWith('-gap')))).toEqual(['a', 'b']);
   });
 
-  test('every style layer on a globe whose tiles have no buffer and are not cut at their edges', () => {
-    const draw = (hasGlobeTileBuffer: boolean) =>
+  test.each([
+    ['on a globe', 'globe', {globeTile: [0, 0, 12]}],
+    ['in a projected view', 'map', {projectedTile: {index: {x: 0, y: 0, z: 12}}}]
+  ] as const)('every style layer %s whose tiles have no buffer and are not cut at their edges', (_name, mode, tileProps) => {
+    const draw = (hasTileBuffer: boolean) =>
       idsOf(
-        renderTile([line('a', {}), line('b', {'line-width': 9})], [road], 12, 'globe', {
-          globeTile: [0, 0, 12],
-          hasGlobeTileBuffer
+        renderTile([line('a', {}), line('b', {'line-width': 9})], [road], 12, mode, {
+          ...tileProps,
+          hasTileBuffer
         })
       );
     // The end of a wide line goes on into the next tile, over the lines of that tile.
