@@ -3,9 +3,12 @@
 // Copyright (c) vis.gl contributors
 
 import {getVitestConfig} from '@vis.gl/dev-tools';
+import {relative} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {BaseSequencer} from 'vitest/node';
 import {COVERAGE_MODULES} from './scripts/coverage-modules.mjs';
 import {OFFLINE_BROWSER_ARGUMENTS} from './test/browser-arguments.js';
+import {divideTestFiles} from './test/test-shards.js';
 
 const GENERATED_OR_EXTERNAL_COVERAGE_PATHS = [
   '**/build/**',
@@ -154,4 +157,19 @@ config.test.projects.push(
   })
 );
 headless.test.exclude = [...(headless.test.exclude || []), BASEMAP_LAYERS_BROWSER_TESTS];
+
+/**
+ * Gives the shards of the browser tests about the same time. Vitest gives them the same number of
+ * files, and the longest shard then needed four times as long as the shortest.
+ */
+class ShardSequencer extends BaseSequencer {
+  async shard(specifications) {
+    const {root, shard} = this.ctx.config;
+    const getFile = ({moduleId}) => relative(root, moduleId).replaceAll('\\', '/');
+    const files = divideTestFiles(new Set(specifications.map(getFile)), shard.count)[shard.index - 1];
+    return specifications.filter(specification => files.includes(getFile(specification)));
+  }
+}
+config.test.sequence = {...config.test.sequence, sequencer: ShardSequencer};
+
 export default config;

@@ -176,6 +176,10 @@ vendored, declaration and test files are outside the denominator.
 `yarn test-coverage` is a **browser-only**, incomplete report. Do not use it
 as the final merged percentage.
 
+CI divides the browser tests between jobs (`--shard`) that need about the same
+time. `test/test-shards.js` has the seconds of the longest test files. Add a
+file there if it needs more than a minute in the log of a CI job.
+
 Set `TANGRAM_COVERAGE_ENFORCE=1` only when merging Node and Chromium reports,
 as in `.github/workflows/test.yml`. `yarn coverage:scope` audits a generated
 merged report against the authored source inventory. Never lower a threshold
