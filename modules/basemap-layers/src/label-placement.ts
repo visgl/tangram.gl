@@ -51,8 +51,10 @@ export type PlacementSymbol = {
   text: PlacementShape | null;
   /** `null` when the symbol draws no icon. */
   icon: PlacementShape | null;
-  /** Hidden whatever its collisions: beyond a globe's horizon. */
-  occluded?: boolean;
+  /** Whether its text is hidden whatever its collisions: beyond a globe's horizon. */
+  textOccluded?: boolean;
+  /** The same for its icon. `icon-translate` can move it to another place than its text. */
+  iconOccluded?: boolean;
   /**
    * Its icon is still loading. Unless the icon is optional, the symbol is not placed until it has
    * loaded, as MapLibre GL JS lays out no symbol until its images have loaded: its text, placed
@@ -160,24 +162,29 @@ export function placeSymbol(
   rules: SymbolPlacementRules,
   previousAnchor = -1
 ): number {
+  const {icon, textAnchors, textOccluded, iconOccluded} = symbol;
+  let {text} = symbol;
   // Beyond the horizon, or waiting for its icon: neither drawn nor in the way of the symbols placed
   // after it.
-  if (symbol.occluded || (symbol.iconPending && !rules.iconOptional)) {
+  if (
+    ((textOccluded || !text) && (iconOccluded || !icon)) ||
+    (symbol.iconPending && !rules.iconOptional)
+  ) {
     return 0;
   }
-  const {icon, textAnchors} = symbol;
-  let {text} = symbol;
   let anchor = 0;
   let placeText: boolean;
-  if (text && textAnchors && textAnchors.shapes.length > 1) {
+  if (!text || textOccluded) {
+    placeText = false;
+  } else if (textAnchors && textAnchors.shapes.length > 1) {
     const index = getTextAnchor(grid, textAnchors.shapes, rules.textOverlap, previousAnchor);
     placeText = index >= 0;
     anchor = Math.max(index, 0);
     text = textAnchors.shapes[anchor];
   } else {
-    placeText = Boolean(text) && isPlaceable(grid, text!, rules.textOverlap);
+    placeText = isPlaceable(grid, text, rules.textOverlap);
   }
-  let placeIcon = Boolean(icon) && isPlaceable(grid, icon!, rules.iconOverlap);
+  let placeIcon = Boolean(icon) && !iconOccluded && isPlaceable(grid, icon!, rules.iconOverlap);
 
   const iconWithoutText = rules.textOptional || !text;
   const textWithoutIcon = rules.iconOptional || !icon;
@@ -201,8 +208,8 @@ export function placeSymbol(
   const alwaysShowText = textAlways && (iconAlways || !rules.hasIconData || rules.iconOptional);
   const alwaysShowIcon = iconAlways && (textAlways || !rules.hasTextData || rules.textOptional);
   return (
-    (placeText || (alwaysShowText && Boolean(text)) ? TEXT_VISIBLE : 0) |
-    (placeIcon || (alwaysShowIcon && Boolean(icon)) ? ICON_VISIBLE : 0) |
+    (placeText || (alwaysShowText && Boolean(text) && !textOccluded) ? TEXT_VISIBLE : 0) |
+    (placeIcon || (alwaysShowIcon && Boolean(icon) && !iconOccluded) ? ICON_VISIBLE : 0) |
     (anchor << ANCHOR_SHIFT)
   );
 }

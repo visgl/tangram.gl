@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {describe, expect, test} from 'vitest';
-import {WebMercatorViewport} from '@deck.gl/core';
+import {_GlobeViewport as GlobeViewport, WebMercatorViewport} from '@deck.gl/core';
 import {SymbolTranslateExtension} from '../src/fill-style-extensions.ts';
 import type {PlacementSymbol} from '../src/label-placement.ts';
 import {MVTLabelLayer} from '../src/mvt-label-layer.ts';
@@ -22,13 +22,18 @@ function mapViewport(bearing: number, pitch = 0): any {
   return new WebMercatorViewport({...VIEWPORT, longitude: 0, latitude: 0, zoom: 8, bearing, pitch});
 }
 
-/** A label layer with one symbol, text and icon, at longitude and latitude 0, at `zoom`. */
-function symbolLayer(paint: Record<string, unknown>, zoom = 8, viewport = mapViewport(0)): any {
+/** A label layer with one symbol, text and icon, at `position`, at `zoom`. */
+function symbolLayer(
+  paint: Record<string, unknown>,
+  zoom = 8,
+  viewport = mapViewport(0),
+  {layout = {}, position = [0, 0]}: {layout?: object; position?: number[]} = {}
+): any {
   const layer: any = new MVTLabelLayer({
     id: 'labels',
     config: {labels: true},
     styleLayer: {
-      layout: {'text-field': 'abcd', 'text-size': 10, 'icon-image': 'dot'},
+      layout: {'text-field': 'abcd', 'text-size': 10, 'icon-image': 'dot', ...layout},
       paint
     },
     zoom,
@@ -39,8 +44,8 @@ function symbolLayer(paint: Record<string, unknown>, zoom = 8, viewport = mapVie
   layer.state = {
     labelData: [
       {
-        position: [0, 0],
-        __source: {object: {geometry: {type: 'Point', coordinates: [0, 0]}, properties}, index: 0}
+        position,
+        __source: {object: {geometry: {type: 'Point', coordinates: position}, properties}, index: 0}
       }
     ]
   };
@@ -180,6 +185,61 @@ describe('text-translate and icon-translate', () => {
           expect(Math.hypot(textShift[0] - 20, textShift[1] - 10)).toBeGreaterThan(10);
         }
       }
+    });
+  });
+
+  describe('on a globe', () => {
+    /** The common-space offset is that of a Web Mercator map at the zoom of the view. */
+    const getMovedAnchor = (zoom: number, [x, y]: number[]) => {
+      const radiansPerPixel = (2 * Math.PI) / (512 * 2 ** zoom);
+      const latitude = Math.atan(Math.sinh(-y * radiansPerPixel));
+      return [x * radiansPerPixel, latitude].map(angle => (angle * 180) / Math.PI);
+    };
+
+    test('collide where they are drawn', () => {
+      const zoom = 2;
+      const viewport = new GlobeViewport({...VIEWPORT, longitude: 12, latitude: 25, zoom});
+      const base = placedCentres(symbolLayer({}, zoom, viewport as any), viewport);
+      const paint = {'text-translate': [50, 10], 'icon-translate': [-30, -40]};
+      const placed = placedCentres(symbolLayer(paint, zoom, viewport as any), viewport);
+      for (const part of ['text', 'icon'] as const) {
+        const anchor = viewport.project([0, 0]);
+        const moved = viewport.project(getMovedAnchor(zoom, paint[`${part}-translate`]));
+        expect(placed[part][0] - base[part][0]).toBeCloseTo(moved[0] - anchor[0], 3);
+        expect(placed[part][1] - base[part][1]).toBeCloseTo(moved[1] - anchor[1], 3);
+      }
+    });
+
+    test('a text that turns with the map has the direction of its moved place', () => {
+      const zoom = 0;
+      const viewport: any = new GlobeViewport({...VIEWPORT, longitude: 40, latitude: 50, zoom});
+      const layout = {'text-rotation-alignment': 'map'};
+      const getTextBox = (translate: number[], position: number[]) => {
+        const layer = symbolLayer({'text-translate': translate}, zoom, viewport, {layout, position});
+        const out: PlacementSymbol[] = [];
+        layer.getPlacementSymbols(viewport, 0, out);
+        return out[0].text!.box!;
+      };
+      const expected = getTextBox([0, 0], getMovedAnchor(zoom, [60, 0]));
+      getTextBox([60, 0], [0, 0]).forEach((value, index) => {
+        expect(value).toBeCloseTo(expected[index], 2);
+      });
+    });
+
+    test('are beyond the horizon where they are drawn, for text and icon apart', () => {
+      // The horizon is 80 degrees from the center of this view, and a pixel is 1.4 degrees.
+      const zoom = -1;
+      const getOccluded = (longitude: number, paint: Record<string, unknown>) => {
+        const viewport = new GlobeViewport({...VIEWPORT, longitude, latitude: 0, zoom});
+        const layer = symbolLayer(paint, zoom, viewport as any);
+        const out: PlacementSymbol[] = [];
+        layer.getPlacementSymbols(viewport, 0, out);
+        return [out[0].textOccluded, out[0].iconOccluded];
+      };
+      expect(getOccluded(70, {})).toEqual([false, false]);
+      expect(getOccluded(95, {})).toEqual([true, true]);
+      expect(getOccluded(95, {'icon-translate': [18, 0]})).toEqual([true, false]);
+      expect(getOccluded(70, {'text-translate': [-14, 0]})).toEqual([true, false]);
     });
   });
 });
