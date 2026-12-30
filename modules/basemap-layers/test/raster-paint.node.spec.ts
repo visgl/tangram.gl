@@ -235,11 +235,24 @@ describe('raster-resampling', () => {
   });
 
   // WebGPU makes no sampler with both, and some WebGL drivers then magnify with the linear filter.
-  test.each(['webgl', 'webgpu'])('nearest tiles have no anisotropic filter on %s', deviceType => {
-    const rasterLayer = getRasterLayer({'raster-resampling': 'nearest'});
-    expect(renderTile(rasterLayer, deviceType).props.textureParameters).toEqual({
-      magFilter: 'nearest'
-    });
+  test.each([
+    ['webgl', ['texture-filterable-anisotropic-webgl'], true],
+    ['webgl', [], false],
+    ['webgpu', [], false]
+  ])(
+    'nearest tiles start without an anisotropic filter on %s with the features %j',
+    (deviceType, features, hasPitchedFilter) => {
+      const tile = renderTile(getRasterLayer({'raster-resampling': 'nearest'}), deviceType, features);
+      expect(tile.props.textureParameters).toEqual({magFilter: 'nearest'});
+      expect(tile.props.hasPitchedFilter).toBe(hasPitchedFilter);
+    }
+  );
+
+  test('nearest tiles keep the anisotropy of the application', () => {
+    const textureParameters = {magFilter: 'nearest', maxAnisotropy: 4};
+    const tile = renderTile(getRasterLayer(undefined).clone({textureParameters}));
+    expect(tile.props.textureParameters).toEqual(textureParameters);
+    expect(tile.props.hasPitchedFilter).toBe(false);
   });
 
   test('tiles have no anisotropic filter on a WebGL device without the extension', () => {

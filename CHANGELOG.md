@@ -493,7 +493,7 @@ All notable changes to the Tangram layers packages are documented here.
   raster basemap was blurred at an integer zoom.
 - Keep the raster tiles of `BasemapLayer` sharp far from the camera on a pitched map or
   globe, as MapLibre does, if the device has an anisotropic filter. Before, they were
-  blurred. Tiles with `raster-resampling: nearest` do not change.
+  blurred. With `raster-resampling: nearest`, this applies to WebGL only.
 - Draw the background of `BasemapLayer` when a projected view changes to a map or
   a globe. Before, deck.gl reported an error, and the background was missing. A
   `background-pattern` could keep the scale of the view before the change.

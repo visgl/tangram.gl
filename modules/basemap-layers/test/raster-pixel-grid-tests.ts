@@ -361,6 +361,8 @@ export function defineRasterPixelGridTests({
     return frame!;
   }
 
+  const getLayers = (): any[] => (deck as any)?.layerManager?.getLayers() ?? [];
+
   async function save(name: string): Promise<void> {
     await saveFrame?.(
       `raster-pixel-grid-${name.replaceAll(' ', '-')}`,
@@ -399,8 +401,8 @@ export function defineRasterPixelGridTests({
 
     test.each([
       {resampling: 'linear', isAnisotropic: true},
-      // No anisotropic filter goes with the nearest texel (see `RasterFadeTileLayer`).
-      {resampling: 'nearest', isAnisotropic: false}
+      // WebGPU does not permit an anisotropic filter with the nearest texel.
+      {resampling: 'nearest', isAnisotropic: deviceType === 'webgl'}
     ])(
       '$resampling: the far tiles of a pitched map are sharp: $isAnisotropic',
       async ({resampling, isAnisotropic}) => {
@@ -415,6 +417,34 @@ export function defineRasterPixelGridTests({
         } else {
           expect(contrast).toBeLessThan(MIN_FAR_CONTRAST);
         }
+      },
+      TIMEOUT
+    );
+
+    test(
+      'the filter of nearest tiles changes at a pitch of 20 degrees, and the textures stay',
+      async () => {
+        await draw('raster', {paint: {'raster-resampling': 'nearest'}});
+        const flat = await waitForRest(4);
+        const getTiles = () => getLayers().filter(layer => layer.id.endsWith('-nearest'));
+        const getTextures = () => new Map(getTiles().map(({id, props}) => [id, props.image]));
+        const textures = getTextures();
+        expect(textures.size).toBeGreaterThan(0);
+        const getMaxAnisotropy = () => [
+          ...new Set([...textures.values()].map(({sampler}) => sampler.props.maxAnisotropy ?? 1))
+        ];
+        for (const [pitch, maxAnisotropy] of [[20, 1], [21, 16], [20, 1], [0, 1]]) {
+          drawView(getView([0, 0], {pitch}), 1000);
+          expect(getMaxAnisotropy(), `${pitch}`).toEqual([deviceType === 'webgl' ? maxAnisotropy : 1]);
+          for (const [id, texture] of textures) {
+            expect(texture.sampler.props, id).toMatchObject({magFilter: 'nearest', minFilter: 'linear'});
+            expect(getTextures().get(id), id).toBe(texture);
+            expect(texture.destroyed, id).toBe(false);
+          }
+        }
+        // The nearest texels are there again.
+        expect(getDifference(await waitForRest(4), flat)).toBeLessThanOrEqual(1);
+        expect(errors).toEqual([]);
       },
       TIMEOUT
     );

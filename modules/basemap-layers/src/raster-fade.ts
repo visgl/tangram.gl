@@ -24,6 +24,7 @@ import {basemapTilesetAdapter} from './projected-tileset';
 import {isProjectedViewport} from './projected-viewport';
 import type {RasterColorAdjustments} from './raster-color-extension';
 import {type RasterFade, RasterTileRefinement} from './raster-tile-refinement';
+import {getDrawView} from './terrain-cover';
 import {getTerrainFilterContext} from './terrain-culling';
 import {getLayerPaintZoom} from './zoom-paint-extension';
 
@@ -191,6 +192,8 @@ export type RasterFadeExtensionProps = {
   getRasterOpacity?: GetRasterOpacity | null;
   /** The zoom of the paint for a view in another zoom step (see `getZoomPaintZoom`). */
   zoomPaintGeneration?: {zoom: number} | null;
+  /** Whether the tile has the anisotropic filter only in a pitched view (see `setPitchedFilter`). */
+  hasPitchedFilter?: boolean;
 };
 
 /** The last fade that `RasterFadeExtension` drew on a layer in a view. */
@@ -219,7 +222,8 @@ export class RasterFadeExtension extends LayerExtension {
     rasterFadeClock: {type: 'function', value: defaultRasterFadeClock},
     rasterTileViews: {type: 'object', value: null},
     getRasterOpacity: {type: 'function', value: null, ignore: false, optional: true},
-    zoomPaintGeneration: {type: 'object', value: null, compare: 1}
+    zoomPaintGeneration: {type: 'object', value: null, compare: 1},
+    hasPitchedFilter: false
   };
 
   getShaders(this: Layer<RasterFadeExtensionProps>) {
@@ -230,7 +234,7 @@ export class RasterFadeExtension extends LayerExtension {
     this: Layer<RasterFadeExtensionProps & {image?: unknown; tile?: Tile2D}>,
     options: Parameters<typeof getLayerPaintZoom>[1]
   ) {
-    const {rasterTileViews, tile, getRasterOpacity, image} = this.props;
+    const {rasterTileViews, tile, getRasterOpacity, image, hasPitchedFilter} = this.props;
     const state = this.state as RasterFadeState;
     if (getRasterOpacity || state.hasPaintOpacity) {
       // The shader draws with `opacity ** (1 / 2.2)`, before it adds a `transparentColor`.
@@ -244,6 +248,15 @@ export class RasterFadeExtension extends LayerExtension {
     const time = (this.props.rasterFadeClock || defaultRasterFadeClock)();
     const values = fade ? getRasterFadeValues(fade, time) : {opacity: 1, mix: 0};
     const parentTexture = fade?.parent ? rasterTileViews!.getTexture(fade.parent.tile) : null;
+    if (hasPitchedFilter) {
+      const {viewport} = getDrawView(this, options);
+      for (const texture of [image, parentTexture]) {
+        // A texture that the application made keeps its filters.
+        if (texture instanceof Texture && !isTileContent(texture, [tile, fade?.parent?.tile])) {
+          setPitchedFilter(texture, viewport);
+        }
+      }
+    }
     this.setShaderModuleProps({
       rasterFade: {
         parentTopLeft: fade?.parent?.topLeft ?? [0, 0],
@@ -322,6 +335,42 @@ const CACHE_SCALE = 5;
  * compressed image, which WebGPU does not permit here.
  */
 const ANISOTROPIC_FILTER = {mipmapFilter: 'linear', maxAnisotropy: 16} as const;
+
+/** Whether a texture is the data of a tile, and not a texture that deck.gl made from the data. */
+function isTileContent(texture: Texture, tiles: (Tile2D | undefined)[]): boolean {
+  return tiles.some(tile => tile?.content === texture);
+}
+
+/** The pitch in degrees above which MapLibre GL JS uses an anisotropic filter. */
+const MIN_ANISOTROPIC_PITCH = 20;
+
+/**
+ * Sets the filter of a tile that magnifies with the nearest texel, for a draw in a view on WebGL. With an
+ * anisotropic filter, some drivers magnify such a texture with the linear filter. So the tile has this
+ * filter only at the pitches at which MapLibre GL JS uses it. The texture stays the same.
+ */
+function setPitchedFilter(texture: Texture, viewport: Viewport): void {
+  const {pitch = 0} = viewport as {pitch?: number};
+  const maxAnisotropy = pitch > MIN_ANISOTROPIC_PITCH ? ANISOTROPIC_FILTER.maxAnisotropy : 1;
+  const {props} = texture.sampler;
+  if ((props.maxAnisotropy ?? 1) !== maxAnisotropy) {
+    texture.setSampler({...props, maxAnisotropy});
+  }
+}
+
+/**
+ * Whether a tile has the anisotropic filter in a pitched view only. WebGPU makes no sampler with this
+ * filter and the nearest texel. An application that sets `maxAnisotropy` keeps its value.
+ */
+function needsPitchedFilter(device: Device, textureParameters?: SamplerProps | null): boolean {
+  const {magFilter, maxAnisotropy} = textureParameters ?? {};
+  return (
+    device.type === 'webgl' &&
+    magFilter === 'nearest' &&
+    maxAnisotropy === undefined &&
+    canFilterAnisotropically(device, {...textureParameters, magFilter: 'linear'})
+  );
+}
 
 /**
  * Whether a device draws an anisotropic filter with some texture parameters. With a filter that is not
@@ -480,7 +529,11 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
     const props = super.getSubLayerProps(sublayerProps);
     // `_subLayerProps` of a tile can have `null`, for the filters of deck.gl.
     const {textureParameters = this.props.textureParameters} = props;
-    return canFilterAnisotropically(this.context.device, textureParameters)
+    const {device} = this.context;
+    if (needsPitchedFilter(device, textureParameters)) {
+      return {...props, hasPitchedFilter: true};
+    }
+    return canFilterAnisotropically(device, textureParameters)
       ? {...props, textureParameters: {...ANISOTROPIC_FILTER, ...textureParameters}}
       : props;
   }
