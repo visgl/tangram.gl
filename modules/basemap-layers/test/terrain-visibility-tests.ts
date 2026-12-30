@@ -317,8 +317,8 @@ export function defineTerrainVisibilityTests(options: BackendPaintTestOptions): 
       expect(part, 'part in front of the ridge').toBeLessThan(1.05);
     });
 
-    test.each(MAIN_KINDS)('are not picked behind a ridge: %s', async kind => {
-      const row = rows.find(symbols => symbols.kind === kind)!;
+    test.each([...rows].reverse())('are not picked behind a ridge: $kind', async row => {
+      const {kind} = row;
       const ridge = createBasemap(getRidgeHeight, [row]);
       const [behind, inFront] = row.places.map(place => project(view, place, LEVEL));
       const picked: Record<string, Kind[]> = {};

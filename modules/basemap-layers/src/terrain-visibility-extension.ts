@@ -59,8 +59,9 @@ const SHORTEST_STEP_OF_WAY = 1 / 40;
 const SHORTEST_STEP_TEXELS = 0.5;
 
 /**
- * The share of this step for the first steps of the second search. It starts just before the crest that the
- * first ray met, and the higher second ray can be in this crest for less than half a texel.
+ * The share of this step for the first steps of a second search that continues the first one. It starts just
+ * before the crest that the first ray met, and the higher second ray can be in this crest for less than half a
+ * texel.
  */
 const SECOND_SEARCH_STEP = 0.4;
 
@@ -447,7 +448,8 @@ const createTerrainVisibilityPlugin = (
     if (opacity <= 0.95) {
       // MapLibre GL JS also reads the depth of the ground 0.01 higher in the clip space. If this ray is above
       // the first one, ground that does not reach the first ray does not hide it. Then the second search starts
-      // where the first ray was free. The point can be farther from the ground in front of it.
+      // where the first ray was free, if this place is known. The point can be farther from the ground in front
+      // of it. In other cases, the second search looks at the complete ray.
       vec3 forward = terrainVisibility_getAxis(3);
       forward = forward == vec3(0.0) ? terrainVisibility_getAxis(2) : forward;
       vec3 up = cross(terrainVisibility_getAxis(0), forward);
@@ -490,7 +492,8 @@ const createTerrainVisibilityPlugin = (
     if (opacity <= 0.95) {
       // MapLibre GL JS also reads the depth of the ground 0.01 higher in the clip space. If this ray is above
       // the first one, ground that does not reach the first ray does not hide it. Then the second search starts
-      // where the first ray was free. The point can be farther from the ground in front of it.
+      // where the first ray was free, if this place is known. The point can be farther from the ground in front
+      // of it. In other cases, the second search looks at the complete ray.
       var forward = terrainVisibility_getAxis(3);
       forward = select(forward, terrainVisibility_getAxis(2), all(forward == vec3<f32>(0.0)));
       let up = cross(terrainVisibility_getAxis(0), forward);
