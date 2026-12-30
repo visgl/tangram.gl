@@ -130,6 +130,10 @@ All notable changes to the Tangram layers packages are documented here.
   a `TerrainExtension` and shadows, also with all three together. Before, many
   lines used more vertex outputs than WebGPU permits, and the frame was empty.
   The values of deck.gl's path shader and of all extensions now share them.
+- Draw the `fill-pattern` and the `fill-extrusion-pattern` of a `BasemapLayer` on
+  WebGPU with a terrain and the shadows of a deck.gl light. Before, the shaders
+  had more uniform buffers than WebGPU permits, and the frame was empty. A moved
+  pattern with a terrain and a deck.gl `MaskExtension` had the same fault.
 - Read `line-round-limit` in `BasemapLayer`, on WebGL and WebGPU. A round join
   with a miter shorter than the limit is a miter, as in MapLibre. The default
   limit is 1.05, so round joins at shallow turns are miters now.

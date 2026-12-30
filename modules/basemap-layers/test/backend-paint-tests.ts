@@ -221,7 +221,7 @@ export type RenderView = {
   pixelRatio?: number;
   /** Whether a layer is ready for the last frame. By default, it is when it is loaded. */
   isLayerReady?: (layer: Layer) => boolean;
-  /** Replaces the layers of the last frame in the same Deck, with its view and view state. */
+  /** Replaces the layers of the last frame in the same Deck, with its view, view state and effects. */
   update?: boolean;
   /** For example a light with shadows. */
   effects?: Effect[];

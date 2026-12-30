@@ -29,7 +29,7 @@ import {getGlobePatternUniforms, globePatternCoordinatesPlugin} from './globe-pa
 import {getPatternUnitScale} from './projected-viewport';
 import {SDF_ICON_EDGE} from './sdf-image';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
-import {VERTEX_STAGE} from './shader-stages';
+import {FRAGMENT_STAGE, VERTEX_STAGE} from './shader-stages';
 import {getDrawBearing, getDrawView, requestFadeFrame} from './terrain-cover';
 
 /** Whether a layer's device runs the GLSL injections of these extensions. */
@@ -555,6 +555,28 @@ function getImagePatternPlugin(plugin: ShaderPlugin): ShaderPlugin {
   return result;
 }
 
+/**
+ * Tells luma.gl which stage reads these blocks of deck.gl in a layer with a pattern, on WebGPU (see
+ * `shader-stages.ts`). With a terrain and the shadows of a light, such a layer has up to 14 blocks.
+ */
+function createPatternStagesPlugin(layer: Layer): ShaderPlugin {
+  const {clipByInstance} = layer.props as {clipByInstance?: boolean};
+  return {
+    name: 'patternStages',
+    module: {
+      name: 'patternStages',
+      bindingLayout: [
+        // The vertex shader computes the light of a polygon.
+        {name: 'solidPolygon', group: 0, visibility: VERTEX_STAGE},
+        {name: 'gouraudMaterial', group: 3, visibility: VERTEX_STAGE},
+        {name: 'shadow', group: 2, visibility: FRAGMENT_STAGE},
+        // With `clipByInstance`, the vertex shader cuts, not the fragment shader.
+        ...(clipByInstance ? [] : [{name: 'clip', group: 2, visibility: FRAGMENT_STAGE}])
+      ]
+    }
+  };
+}
+
 /** The coordinates of the images. */
 const PATTERN_COORDINATES = ['fill_uv', 'fillFade_uv'];
 const pluginsWithoutCoordinates = new WeakMap<ShaderPlugin, ShaderPlugin>();
@@ -990,7 +1012,8 @@ export class FillPatternExtension extends FillStyleExtension {
         ]
       : [
           ...patternPlugins,
-          ...(crossfade ? [fillFadeWGSL] : [])
+          ...(crossfade ? [fillFadeWGSL] : []),
+          createPatternStagesPlugin(this)
         ];
     if (extension.perPixel) {
       return {...shaders, plugins: [...plugins.map(omitCoordinates), globePatternCoordinatesPlugin]};

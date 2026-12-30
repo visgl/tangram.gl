@@ -245,6 +245,7 @@ struct GlobeTileCoversUniforms {
 
 const globeTileClipModule: ShaderModule = {
   name: 'globeTileClip',
+  bindingLayout: [{name: 'globeTileClip', group: 0, visibility: FRAGMENT_STAGE}],
   dependencies: [project, globeTileCoversModule],
   vs: VERTEX_GLSL,
   fs: FRAGMENT_GLSL,
