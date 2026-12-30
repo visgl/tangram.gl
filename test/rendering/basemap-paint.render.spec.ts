@@ -9,34 +9,18 @@ import {webgl2Adapter} from '@luma.gl/core/webgl';
 import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {BasemapLayer} from '@tangram.gl/basemap-layers';
 import {defineBackendPaintTests} from '../../modules/basemap-layers/test/backend-paint-tests';
-import {defineCirclePitchTests} from '../../modules/basemap-layers/test/circle-pitch-tests';
-import {defineCircleVertexTests} from '../../modules/basemap-layers/test/circle-vertex-tests';
-import {defineHeatmapTests} from '../../modules/basemap-layers/test/heatmap-tests';
-import {defineExtrusionPatternTests} from '../../modules/basemap-layers/test/extrusion-pattern-tests';
-import {defineFillStyleTests} from '../../modules/basemap-layers/test/fill-style-tests';
-import {defineGlobeTileClipTests} from '../../modules/basemap-layers/test/globe-tile-clip-tests';
-import {defineSkyTests} from '../../modules/basemap-layers/test/sky-tests';
-import {defineTranslateTests} from '../../modules/basemap-layers/test/translate-tests';
 import {RenderingHarness, readCanvasPixels} from './harness';
 
 declare const __TEST_DEVICE__: 'webgl' | 'webgpu';
 
 // The paint properties that `BasemapLayer` draws with its own shader code, on the backend of the
-// test lane (see `vitest.rendering.config.ts`), against MapLibre GL JS's formulas.
-const options = {
+// test lane (see `vitest.rendering.config.ts`), against MapLibre GL JS's formulas. The other modules
+// with shared tests have their own files in `paint/`.
+defineBackendPaintTests({
   deviceType: __TEST_DEVICE__,
   adapters: [webgl2Adapter, webgpuAdapter],
-  saveFrame: (name: string, image: string) => commands.saveRenderingArtifact(name, image)
-};
-defineBackendPaintTests(options);
-defineFillStyleTests(options);
-defineExtrusionPatternTests(options);
-defineTranslateTests(options);
-defineCirclePitchTests(options);
-defineGlobeTileClipTests(options);
-defineCircleVertexTests(options);
-defineHeatmapTests(options);
-defineSkyTests(options);
+  saveFrame: (name, image) => commands.saveRenderingArtifact(name, image)
+});
 
 test(`${__TEST_DEVICE__}: viewport-pitched road text billboards and follows the line in FirstPersonView`, async () => {
   const harness = new RenderingHarness('first-person');
