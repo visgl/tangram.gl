@@ -35,31 +35,36 @@ const TEXT = {'text-field': 'HB', 'text-size': 32, 'text-font': ['Noto Sans Regu
 /** The type, the source, the paint and the layout of the layer in each cell. */
 type Cells = Record<string, [type: string, source: string, paint: object, layout?: object]>;
 
+/**
+ * The patterns are in the cells near the center of the view. On a globe, MapLibre GL JS interpolates
+ * an image on flat triangles of up to 73 pixels, and `BasemapLayer` places it at each pixel. The
+ * mean difference is about 0.1 pixels near the center, and more than 0.2 pixels in the last cell.
+ */
 const FLAT_LAYERS: Cells = {
   'raster-opacity': ['raster', 'image', {'raster-opacity': byZoom(0, 1)}],
   'raster-brightness-min': ['raster', 'image', {'raster-brightness-min': byZoom(0, 1)}],
   'raster-brightness-max': ['raster', 'image', {'raster-brightness-max': byZoom(1, 0)}],
   'raster-saturation': ['raster', 'image', {'raster-saturation': byZoom(-1, 1)}],
   'raster-contrast': ['raster', 'image', {'raster-contrast': byZoom(-1, 1)}],
-  'raster-hue-rotate': ['raster', 'image', {'raster-hue-rotate': byZoom(0, 180)}],
-  'circle-translate': ['circle', 'point', {'circle-radius': 20, 'circle-translate': TRANSLATE}],
-  'text-translate': ['symbol', 'point', {'text-translate': TRANSLATE}, TEXT],
-  'icon-translate': ['symbol', 'point', {'icon-translate': TRANSLATE}, {'icon-image': 'other:framed'}],
-  'fill-opacity of a pattern': [
+  'fill-color of a pattern': [
     'fill',
-    'square',
-    {'fill-pattern': 'other:framed', 'fill-opacity': byZoom(0, 1)}
+    'polygon',
+    {'fill-pattern': 'disc', 'fill-color': byZoom('#ff0000', '#00ffff')}
   ],
   'fill-translate of a pattern': [
     'fill',
-    'square',
+    'polygon',
     {'fill-pattern': 'other:framed', 'fill-translate': TRANSLATE}
   ],
-  'fill-color of a pattern': [
+  'raster-hue-rotate': ['raster', 'image', {'raster-hue-rotate': byZoom(0, 180)}],
+  'circle-translate': ['circle', 'point', {'circle-radius': 20, 'circle-translate': TRANSLATE}],
+  'text-translate': ['symbol', 'point', {'text-translate': TRANSLATE}, TEXT],
+  'fill-opacity of a pattern': [
     'fill',
-    'square',
-    {'fill-pattern': 'disc', 'fill-color': byZoom('#ff0000', '#00ffff')}
-  ]
+    'polygon',
+    {'fill-pattern': 'other:framed', 'fill-opacity': byZoom(0, 1)}
+  ],
+  'icon-translate': ['symbol', 'point', {'icon-translate': TRANSLATE}, {'icon-image': 'other:framed'}]
 };
 /** A building is less than a pixel high at this zoom, so that only its color shows. */
 const HEIGHT = {'fill-extrusion-height': 1000};
@@ -99,7 +104,13 @@ async function getStyle(cells: Cells, isGlobe: boolean): Promise<any> {
   const getSource = (index: number) => {
     const [x, y] = getCenter(index);
     const at = (dx: number, dy: number) => viewport.unproject([x + dx, y + dy]);
-    const square = [at(-32, -32), at(32, -32), at(32, 32), at(-32, 32)];
+    const getSquare = (half: number) => [
+      at(-half, -half),
+      at(half, -half),
+      at(half, half),
+      at(-half, half)
+    ];
+    const createPolygon = (ring: number[][]) => createData('Polygon', [[...ring, ring[0]]]);
     const createData = (type: string, coordinates: unknown) => ({
       type: 'geojson',
       // Without a buffer, a point is in one tile only.
@@ -107,9 +118,11 @@ async function getStyle(cells: Cells, isGlobe: boolean): Promise<any> {
       data: {type: 'Feature', properties: {}, geometry: {type, coordinates}}
     });
     const sources: Record<string, object> = {
-      image: {type: 'image', url: IMAGE, coordinates: square},
+      image: {type: 'image', url: IMAGE, coordinates: getSquare(32)},
       point: createData('Point', at(0, 0)),
-      square: createData('Polygon', [[...square, square[0]]])
+      square: createPolygon(getSquare(32)),
+      // GPUs differ in the pixels of an edge that is exactly between two pixels.
+      polygon: createPolygon(getSquare(32.3))
     };
     return sources[cells[names[index]][1]];
   };
