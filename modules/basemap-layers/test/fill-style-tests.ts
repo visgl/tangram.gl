@@ -930,12 +930,20 @@ export function defineFillStyleTests(options: BackendPaintTestOptions): void {
           clipBounds: [-2, -2, 2, 2]
         }
       });
-      const light = new DirectionalLight({direction: [0, 0, -1], castShadows: true});
-      const image = await draw([terrain, fill], {
+      const shadows = new LightingEffect({
+        light: new DirectionalLight({direction: [0, 0, -1], castShadows: true})
+      });
+      // On WebGPU, the first frame of two passes of deck.gl does not bind all textures, and the device
+      // reports an error. The pass of the shadows has no texture of the terrain: only their plugin is
+      // necessary here. The pass of the heights has no shadow maps, before the terrain draws one time.
+      shadows.preRender = () => {};
+      const view = {
         view: new MapView({id: 'shadows'}),
         viewState: {longitude: 0, latitude: 0, zoom: 5},
-        effects: [new LightingEffect({light})]
-      });
+        effects: [shadows]
+      };
+      await draw([terrain], view);
+      const image = await draw([terrain.clone({}), fill], {...view, update: true});
       expectPatternColor(pixel(image, CENTER + 4, CENTER + 4), BLUE);
       expectPatternColor(pixel(image, CENTER + 12, CENTER + 4), RED);
       expectPatternColor(pixel(image, CENTER + 4, CENTER + 12), BLACK);
