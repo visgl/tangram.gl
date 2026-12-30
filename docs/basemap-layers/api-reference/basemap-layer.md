@@ -125,7 +125,7 @@ Type: `'auto' | 'map' | 'globe'`
 
 Selects whether the sublayers draw as a flat map or on a globe. Defaults to `'auto'`.
 
-- `'auto'`: the layer reads the mode from the viewport. It draws globe sublayers in a deck.gl `GlobeView` and map sublayers in other views. A layer that draws in two views (for example a `MapView` and a `GlobeView` in one deck) uses the mode of each view.
+- `'auto'`: the layer reads the mode from the viewport. It draws globe sublayers in a deck.gl `GlobeView` and map sublayers in other views. A layer that draws in several views uses the mode of the first one for all of them. For a `MapView` and a `GlobeView` in one deck, use one layer for each view (see [Several views](#several-views)).
 - `'map'`: always draw map sublayers.
 - `'globe'`: draw globe sublayers. Above zoom 12, `GlobeView` uses a Web Mercator viewport, and the layer draws map sublayers there, as with `'auto'`.
 
@@ -759,6 +759,45 @@ Limits:
 - A view can zoom out past the area that its projection draws well. Where the projection stretches a tile to more than four times the scale at the view center, or the tile lies on a seam of the projection, the tile is divided into smaller tiles, up to four times. The parts that are still stretched are not drawn.
 - A tile can keep its buffer, which covers a part of the next tiles, if the projection draws only a part of the tile or bends its edges too much, as at zoom levels 0 and 1. Translucent lines and polygons can be darker there. While tiles load, this can also occur where more than seven groups of new tiles are above one tile of a lower zoom level.
 - Web Mercator tiles end at 85.051129 degrees north and south. A projected view, such as a polar stereographic one, can show latitudes past that limit, and so can a globe (`mode: 'globe'`). Raster, hillshade and vector tiles have no data past the limit. `geojson` sources are cut at the limit in these views: points past it are not drawn, and lines and polygons end where they cross it. geojson-vt, and MapLibre GL JS, move positions past the limit onto it, so a point at -89.5 degrees would otherwise draw on the -85.05 degree parallel, 135 km away on the Moon. The layer logs one warning per source that has features past the limit. A `MapView` does not show latitudes past the limit, and draws such features as MapLibre GL JS does. To draw data near the poles in full, a tile path that is not Web Mercator is necessary. That work is tracked in [#287](https://github.com/visgl/tangram.gl/issues/287).
+
+## Several views
+
+One `BasemapLayer` can draw in several views of a deck. It selects the style layers and makes most of their sublayers for the zoom and the mode of the first view that draws it. So, in a view with a different zoom, these parts of the style can be those of the first view:
+
+- the style layers that the zoom shows (`minzoom` and `maxzoom`)
+- the colors and the sizes that change with the zoom. Some of them, for example a symbol color that depends only on the zoom, follow the zoom of each view.
+
+Each view draws the tiles for its own place and zoom. A `background-pattern` on a map covers only the area around the first view. One layer is a good choice for views with the same mode, zoom and place.
+
+For views with different zooms, for example a map with an overview map, or for a map and a globe, use one `BasemapLayer` for each view. The `layerFilter` of the deck selects the view of each layer:
+
+```ts
+import {Deck, MapView} from '@deck.gl/core';
+import {BasemapLayer} from '@tangram.gl/basemap-layers';
+
+const style = 'https://example.com/style.json';
+
+new Deck({
+  views: [
+    new MapView({id: 'main', controller: true}),
+    new MapView({id: 'overview', x: '75%', y: '75%', width: '25%', height: '25%', clear: true})
+  ],
+  initialViewState: {
+    main: {longitude: 11.58, latitude: 48.14, zoom: 12},
+    overview: {longitude: 11.58, latitude: 48.14, zoom: 4}
+  },
+  layers: [
+    new BasemapLayer({id: 'basemap-main', style}),
+    new BasemapLayer({id: 'basemap-overview', style})
+  ],
+  layerFilter: ({layer, viewport}) =>
+    !layer.id.startsWith('basemap-') || layer.id === `basemap-${viewport.id}`
+});
+```
+
+Each view then draws the style for its own zoom and mode. An overview map that lies on another map needs `clear: true`, so that the other map does not show through it. The labels of one view do not hide the labels of the other view. An exception is a style with a `terrain`: deck.gl drapes layers on a terrain only for the first view of the deck.
+
+This form usually uses more memory and more time for each frame than one layer. `layerFilter` selects what a view draws, not the tiles that a layer loads. So each layer loads the tiles of all the views, makes sublayers for them, and keeps its own copy. For example, OpenFreeMap Liberty on a map at zoom 12 with a map at zoom 4 made 26 requests for tiles with two layers, and 18 with one. It used 141 MB of GPU memory, and 76 MB with one layer. The HTTP cache of the browser can answer the second request for a tile.
 
 ## Custom protocols
 
