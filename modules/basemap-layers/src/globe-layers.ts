@@ -209,6 +209,7 @@ import {DEFAULT_LAYER_FETCH, DEFAULT_MVT_FETCH} from './basemap-protocol';
 import {getBasemapTileFetch, type BasemapTransformRequest} from './basemap-request';
 import {type ZoomStepBudget, getZoomStepBudget} from './zoom-step-budget';
 import type {SpriteAtlas} from './sprite';
+import {getSymbolHeightRange} from './symbol-height';
 import type {LabelFontFamily} from './text-font';
 import type {
   BasemapLoadOptions,
@@ -1229,7 +1230,10 @@ export function getSourceZRange(
   const hasExtrusion = styleLayers.some(
     layer => layer.type === 'fill-extrusion' && isStyleLayerVisibleAtZoom(layer, zoom)
   );
-  return hasExtrusion ? EXTRUSION_HEIGHTS : null;
+  const symbolHeights = getSymbolHeightRange(styleLayers, zoom);
+  return hasExtrusion && !(symbolHeights && symbolHeights[1] > EXTRUSION_HEIGHTS[1])
+    ? EXTRUSION_HEIGHTS
+    : symbolHeights;
 }
 
 const transformedOptions = new WeakMap<BasemapTransformRequest, WeakMap<object, NonNullable<BasemapLoadOptions>>>();

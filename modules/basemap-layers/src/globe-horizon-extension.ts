@@ -3,12 +3,13 @@
 // Copyright (c) vis.gl contributors
 
 import {getSdfIconWGSLPatches, SdfIconExtension} from './sdf-icon-extension';
-import {LayerExtension, project} from '@deck.gl/core';
+import {LayerExtension} from '@deck.gl/core';
 import {IconLayer, _TextBackgroundLayer as TextBackgroundLayer} from '@deck.gl/layers';
 import type {DefaultProps, Layer, LayerDrawOptions} from '@deck.gl/core';
 import type {DataFilterExtensionProps} from '@deck.gl/extensions';
 import type {IconLayerProps} from '@deck.gl/layers';
 import type {ShaderModule} from '@luma.gl/shaders';
+import {globeHorizonModuleGLSL, globeHorizonModuleWGSL} from './globe-horizon-module';
 import {hasGlobeLineGlyphs} from './globe-line-glyph-extension';
 import {ICON_SAMPLING_PATCHES, iconSamplingModule, isDrawnPixelByPixel} from './icon-sampling';
 import {getStyleZoom} from './projected-viewport';
@@ -18,53 +19,49 @@ import type {SymbolPerspectiveExtensionProps} from './symbol-perspective-extensi
 import {getViewMotion} from './view-motion';
 
 /**
- * Hides every vertex of an instance whose anchor (`geometry.worldPosition`) lies beyond the
- * globe's horizon. Runs after the collision filter's `DECKGL_FILTER_GL_POSITION` injection
- * (`order: 1`), so its sort depth cannot move a hidden quad back into clip space.
+ * Hides every vertex of an instance whose anchor (`geometry.position`) the globe hides. Runs after
+ * the collision filter's `DECKGL_FILTER_GL_POSITION` injection (`order: 1`), so its sort depth
+ * cannot move a hidden quad back into clip space.
  *
- * In `GlobeView`'s common space the globe is centred at the origin with radius `GLOBE_RADIUS`. As
- * in MapLibre GL JS, the test uses the point of the surface under the anchor, with unit normal
- * `n`:
- * - with a perspective camera at `C`, the point is visible when `dot(n, C) >= GLOBE_RADIUS`, the
- *   camera's side of the plane through the points where lines from the camera touch the globe;
- * - with an orthographic camera, whose rays are parallel, it is visible when the normal does not
- *   point away from the viewer. The fourth row of an orthographic view-projection matrix is
- *   `(0, 0, 0, 1)`, and its third row is the direction in which depth grows.
+ * The globe hides an anchor when a line from the viewer goes through the globe before it reaches
+ * the anchor. For an anchor on the surface, this is the horizon. An anchor above the surface
+ * (`symbol-height-offset`) also shows past the horizon, and an anchor below the surface shows with
+ * the surface above it, as in MapLibre GL JS.
+ * - With a perspective camera, deck.gl's `project_globe_is_occluded` tests the line.
+ * - An orthographic camera has parallel lines, along the direction in which depth grows. The
+ *   fourth row of an orthographic view-projection matrix is `(0, 0, 0, 1)`, and its third row is
+ *   that direction. The globe hides an anchor behind its center and inside its outline.
  *
  * With `SymbolTranslateExtension`, which defines `SYMBOL_TRANSLATE`, the anchor is the translated one,
  * as in MapLibre GL JS. The position hook gets it from that extension.
+ *
+ * The module also removes the depth shift that deck.gl gives to billboards on a globe. The shift
+ * keeps the ground from hiding a part of a billboard, but labels draw without a depth test. For an
+ * anchor above the surface the shift can be longer than the distance to the camera: the near plane
+ * then clips the label.
  */
 const globeHorizonModule = createShaderInjectionPlugin({
   name: 'globeHorizon',
-  dependencies: [project],
+  dependencies: [globeHorizonModuleGLSL],
   inject: {
     'vs:#decl': /* glsl */ `
-bool tangramBillboardOccluded(vec3 commonPosition) {
+// The billboard layers of deck.gl call the native test, which is perspective-only.
+bool globeHorizon_isSymbolOccluded(vec3 anchor) {
 #ifdef SYMBOL_TRANSLATE
-  commonPosition = fillTranslate_getPosition(vec4(commonPosition, 1.0)).xyz;
+  anchor = fillTranslate_getPosition(vec4(anchor, 1.0)).xyz;
 #endif
-  vec3 wRow = vec3(project.viewProjectionMatrix[0][3],
-    project.viewProjectionMatrix[1][3], project.viewProjectionMatrix[2][3]);
-  return dot(wRow, wRow) > 0.0 && project_globe_is_occluded(commonPosition);
+  return globeHorizon_isOccluded(anchor);
 }
-// The native test is perspective-only; the hook below tests parallel rays instead.
-#define project_globe_is_occluded tangramBillboardOccluded
+#define project_globe_is_occluded globeHorizon_isSymbolOccluded
+#define project_globe_billboard_clipspace(clipPosition, commonPosition) clipPosition
 `,
     'vs:DECKGL_FILTER_GL_POSITION': {
       order: 1,
       injection: /* glsl */ `
-  if (project.projectionMode == PROJECTION_MODE_GLOBE) {
-    vec3 globeHorizon_normal = normalize(geometry.position.xyz);
-    mat4 globeHorizon_m = project.viewProjectionMatrix;
-    vec3 globeHorizon_wRow = vec3(globeHorizon_m[0][3], globeHorizon_m[1][3], globeHorizon_m[2][3]);
-    bool globeHorizon_hidden = dot(globeHorizon_wRow, globeHorizon_wRow) == 0.0
-      ? dot(globeHorizon_normal, vec3(globeHorizon_m[0][2], globeHorizon_m[1][2], globeHorizon_m[2][2])) > 0.0
-      : dot(globeHorizon_normal, project.cameraPosition) < GLOBE_RADIUS;
-    if (globeHorizon_hidden) {
-      // Every vertex of the quad lands beyond the far plane, so it is clipped. In the collision
-      // pass this keeps a hidden label out of the collision map.
-      position = vec4(0.0, 0.0, 2.0, 1.0);
-    }
+  if (globeHorizon_isOccluded(geometry.position.xyz)) {
+    // Every vertex of the quad lands beyond the far plane, so it is clipped. In the collision
+    // pass this keeps a hidden label out of the collision map.
+    position = vec4(0.0, 0.0, 2.0, 1.0);
   }
 `
     }
@@ -72,7 +69,7 @@ bool tangramBillboardOccluded(vec3 commonPosition) {
 });
 
 /**
- * Hides labels and icons whose anchor is on the far side of the globe in a `GlobeView`, in the
+ * Hides labels and icons whose anchor is behind the globe in a `GlobeView`, in the
  * screen pass and in the collision filter's pass. In other views the shader does nothing. WebGL
  * only: on WebGPU the extension adds no shader code.
  *
@@ -90,37 +87,40 @@ export class GlobeHorizonExtension extends LayerExtension {
   }
 }
 
-
 /**
- * deck.gl tests the anchor before the position hook. Replace that test so an orthographic
- * view keeps the full visible hemisphere. Perspective views keep the native test. As in
- * `globeHorizonModule`, the test uses the translated anchor of a symbol. No test is left for a layer
- * with a `GlobeLineGlyphExtension`, which tests each vertex.
+ * The WGSL shaders of a deck.gl billboard layer with the changes of `globeHorizonModule`. deck.gl
+ * tests the anchor before the position hook, so its test is replaced, and the depth shift removed. A
+ * layer with a `GlobeLineGlyphExtension` has no test, because the extension tests each vertex. It
+ * keeps the depth shift, which the extension reads.
  */
-export function withGlobeHorizonWGSL(source: string, layer: Layer): string {
+export function withGlobeHorizonWGSL<ShadersT extends {source: string; modules: ShaderModule[]}>(
+  shaders: ShadersT,
+  layer: Layer
+): ShadersT {
+  const {source, modules} = shaders;
   const test = 'project_globe_is_occluded(anchorCommon)';
-  if (!source.includes(test)) {
-    throw new Error('The WGSL billboard horizon test has changed');
+  const shift = /project_globe_billboard_clipspace\((\w+), anchorCommon\)/;
+  if (!source.includes(test) || !shift.test(source)) {
+    throw new Error('The WGSL billboard horizon test or depth shift has changed');
   }
   if (hasGlobeLineGlyphs(layer)) {
-    return source.replace(test, 'false');
+    return {...shaders, source: source.replace(test, 'false')};
   }
-  return source.replace(test, 'label_isOccluded(anchorCommon)') + /* wgsl */ `
+  return {
+    ...shaders,
+    source:
+      source.replace(test, 'label_isOccluded(anchorCommon)').replace(shift, '$1') +
+      /* wgsl */ `
 fn label_isOccluded(anchorCommon: vec3<f32>) -> bool {
 #ifdef SYMBOL_TRANSLATE
-  let anchor = fillTranslate_getPosition(vec4<f32>(anchorCommon, 1.0)).xyz;
+  return globeHorizon_isOccluded(fillTranslate_getPosition(vec4<f32>(anchorCommon, 1.0)).xyz);
 #else
-  let anchor = anchorCommon;
+  return globeHorizon_isOccluded(anchorCommon);
 #endif
-  let m = project.viewProjectionMatrix;
-  let w = vec3<f32>(m[0][3], m[1][3], m[2][3]);
-  if (project.projectionMode == PROJECTION_MODE_GLOBE && dot(w, w) == 0.0) {
-    let depth = vec3<f32>(m[0][2], m[1][2], m[2][2]);
-    return dot(anchor, depth) > 0.0;
-  }
-  return project_globe_is_occluded(anchor);
 }
-`;
+`,
+    modules: [...modules, globeHorizonModuleWGSL]
+  };
 }
 
 /** Applies `patches` to a shader source, throwing if one does not match: deck.gl changed it. */
@@ -186,14 +186,12 @@ export class LabelIconLayer<DataT = unknown, ExtraProps extends {} = {}> extends
         modules
       };
     }
-    let source = patchIconShader(
-      withGlobeHorizonWGSL(shaders.source, this),
-      ICON_SAMPLING_PATCHES.wgsl
-    );
+    const labelShaders = withGlobeHorizonWGSL({...shaders, modules}, this);
+    let source = patchIconShader(labelShaders.source, ICON_SAMPLING_PATCHES.wgsl);
     if (this.props.extensions.some(extension => extension instanceof SdfIconExtension)) {
       source = patchIconShader(source, getSdfIconWGSLPatches(this));
     }
-    return {...shaders, source: withSymbolPaint(this, source), modules};
+    return {...labelShaders, source: withSymbolPaint(this, source)};
   }
 
   draw(options: LayerDrawOptions): void {
@@ -223,8 +221,6 @@ export class LabelBackgroundLayer extends TextBackgroundLayer {
 
   getShaders() {
     const shaders = super.getShaders();
-    return this.context.device.type === 'webgpu'
-      ? {...shaders, source: withGlobeHorizonWGSL(shaders.source, this)}
-      : shaders;
+    return this.context.device.type === 'webgpu' ? withGlobeHorizonWGSL(shaders, this) : shaders;
   }
 }

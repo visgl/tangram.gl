@@ -28,6 +28,9 @@ All notable changes to the Tangram layers packages are documented here.
   features were too dark in the buffers of the tiles, and below new tiles.
 - Make `TangramLayer` maps with many labels faster while the view moves. The
   label layout reads and places only the labels near the screen.
+- Read `symbol-height-offset` and `symbol-height-anchor` in `BasemapLayer`, on
+  WebGL and WebGPU. The labels and icons of points can be at a height above the
+  ground or above sea level, as in MapLibre.
 - Hide all layers of a `BasemapLayer` when `visible` becomes `false`, and draw all
   of them when it becomes `true`. Before, some layers kept the `visible` of an
   earlier render: most of a hidden basemap stayed in the view, and a basemap that

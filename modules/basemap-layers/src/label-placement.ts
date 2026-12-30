@@ -45,8 +45,9 @@ export type PlacementShape = (
   | {circles: number[]; box?: undefined}
 ) & {
   /**
-   * Hidden whatever its collisions: the place where it is drawn is beyond a globe's horizon.
-   * `text-translate` and `icon-translate` can move the text and the icon of a symbol to places apart.
+   * Hidden whatever its collisions: the place where it is drawn is beyond a globe's horizon, or
+   * outside the depth range of the view. `text-translate` and `icon-translate` can move the text and
+   * the icon of a symbol to places apart.
    */
   occluded?: boolean;
 };

@@ -1571,11 +1571,11 @@ describe('MVTLabelLayer placement symbols', () => {
       const out: PlacementSymbol[] = [];
       layer.getPlacementSymbols(viewport, 0, out);
       const values = out[0].text!.circles!;
-      // The mean of the circles' centres, from the anchor at (200, 100).
+      // The mean of the circles' centres, from the anchor at the center of the view.
       let [x, y] = [0, 0];
       for (let k = 0; k < values.length; k += 3) {
-        x += values[k] - PLACEMENT_VIEWPORT_PADDING - 200;
-        y += values[k + 1] - PLACEMENT_VIEWPORT_PADDING - 100;
+        x += values[k] - PLACEMENT_VIEWPORT_PADDING - VIEWPORT.width / 2;
+        y += values[k + 1] - PLACEMENT_VIEWPORT_PADDING - VIEWPORT.height / 2;
       }
       return [x, y].map(value => value / (values.length / 3));
     };

@@ -296,6 +296,11 @@ from the same sprites and draws in the text of the label.
 
 `text-offset` (in ems of `text-size`) and `text-anchor` position labels relative to their point.
 
+`symbol-height-offset` puts the text and the icon of a point at a height in meters above the ground,
+or below it. They also collide there. With `symbol-height-anchor: absolute`, the height is from sea
+level and not from the surface of the style's `terrain`. By default, a `MapView` shows only a little
+below the ground: set its `minimumElevation` for symbols that are lower.
+
 Approximations:
 
 - Labels and icons are placed as in MapLibre: style layers from the top down, each symbol

@@ -543,11 +543,12 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
       if (!SDF_EDGES_WGSL.test(iconShaders.source)) {
         throw new Error(`${this.id}: MultiIconLayer WGSL distance field edges not found`);
       }
+      const labelShaders = withGlobeHorizonWGSL(iconShaders, this);
       return {
-        ...iconShaders,
-        modules: [...iconShaders.modules, labelEdgeUniforms],
+        ...labelShaders,
+        modules: [...labelShaders.modules, labelEdgeUniforms],
         // Location 12 is reserved for collision priorities.
-        source: withGlobeHorizonWGSL(withSymbolPaint(this, source, this.getColorModeCode()), this).replace(clip, `${clip}
+        source: withSymbolPaint(this, labelShaders.source, this.getColorModeCode()).replace(clip, `${clip}
   @location(13) instanceLineGlyphs: vec4<f32>,
   @location(14) instanceGlyphCenters: vec3<f32>,`)
           .replace(turn, `if (inp.instanceLineGlyphs.w > 0.5) {

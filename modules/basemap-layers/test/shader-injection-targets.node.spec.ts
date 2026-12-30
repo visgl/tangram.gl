@@ -132,7 +132,7 @@ function getMarker(code: string): string {
   return code
     .split('\n')
     .map(line => line.trim())
-    .find(line => line && !line.startsWith('//') && !line.startsWith('#')) as string;
+    .find(line => line && !/^(\/\/|#(?!define))/.test(line)) as string;
 }
 
 /**
