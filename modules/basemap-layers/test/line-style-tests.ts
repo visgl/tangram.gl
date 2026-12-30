@@ -425,8 +425,8 @@ export function defineLineStyleTests(options: BackendPaintTestOptions): void {
     });
 
     test.each<[...PaintCase, tolerance: number]>([
-      ['a gradient and a blur of each feature', {...GRADIENT, ...FEATURE_BLUR}, 3],
-      ['a pattern', PATTERN, 16]
+      ['a gradient and a blur of each feature', {...GRADIENT, ...FEATURE_BLUR}, 8],
+      ['a pattern', PATTERN, 32]
     ])('draw an offset of the application with %s', async (_name, paint, tolerance) => {
       // `getOffset` is in line widths, 12 pixels here. The path has no turns: PathStyleExtension
       // gives an offset line other joins. Its ends are outside of the picture: the two strokes have
@@ -436,7 +436,7 @@ export function defineLineStyleTests(options: BackendPaintTestOptions): void {
       const expected = await drawLines([line], {...paint, 'line-offset': 12});
       const image = await drawLines([line], paint, {}, {extensions, getOffset: 1});
       // The stroke of the application is not half a pixel wider: an edge without a blur can have
-      // less color.
+      // less color. The largest differences of the GPUs are 4 with the blur and 25 with the pattern.
       expect(countDifferences(image, expected.data, tolerance)).toBe(0);
     });
 
