@@ -9,6 +9,8 @@
  * red, on black, so that only the outline lights pixels. The shape lies inside one tile: a
  * GeoJSON feature is drawn by every tile it reaches, and their copies can differ by a pixel where
  * an edge passes halfway between two pixel centers. The scene has no network data.
+ *
+ * It also checks that an edge exactly between two pixels draws on the one that MapLibre GL JS draws.
  */
 
 import {expect, test} from 'vitest';
@@ -37,7 +39,8 @@ const TOP = -60.3;
 const RIGHT = 90.4;
 const BOTTOM = 40.6;
 
-const STYLE = {
+/** The style with one polygon. */
+const createStyle = (corners: [number, number][]) => ({
   version: 8,
   sources: {
     shapes: {
@@ -46,10 +49,7 @@ const STYLE = {
       data: {
         type: 'Feature',
         properties: {},
-        geometry: {
-          type: 'Polygon',
-          coordinates: [[at(LEFT, TOP), at(RIGHT, TOP), at(LEFT, BOTTOM), at(LEFT, TOP)]]
-        }
+        geometry: {type: 'Polygon', coordinates: [[...corners, corners[0]]]}
       }
     }
   },
@@ -62,7 +62,10 @@ const STYLE = {
       paint: {'fill-color': 'rgba(0, 0, 0, 0)', 'fill-outline-color': '#ff0000'}
     }
   ]
-};
+});
+
+/** The style of the triangle. */
+const STYLE = createStyle([at(LEFT, TOP), at(RIGHT, TOP), at(LEFT, BOTTOM)]);
 
 /** The device pixels across each edge, sampled away from the corners. */
 type EdgeCounts = {top: number[]; left: number[]; diagonal: number[]};
@@ -133,3 +136,23 @@ test.each([1, 2])(
   },
   120_000
 );
+
+test('an edge between two pixels draws on the same pixel as in MapLibre', async () => {
+  const style = createStyle([at(-30, -30), at(30, -30), at(30, 30), at(-30, 30)]);
+  const reference = await renderMapLibre(structuredClone(style), SCENE);
+  const candidate = await renderBasemapLayer(structuredClone(style), SCENE);
+  expect(candidate.problems).toEqual([]);
+  let litCount = 0;
+  const wrong: string[] = [];
+  for (let index = 0; index < reference.pixels.length; index += 4) {
+    const [expected, actual] = [reference.pixels[index], candidate.pixels[index]];
+    litCount += Number(expected > 40);
+    if (Math.abs(actual - expected) > 2) {
+      const [x, y] = [(index / 4) % VIEWPORT.width, Math.floor(index / 4 / VIEWPORT.width)];
+      wrong.push(`${x}, ${y}: ${actual}, expected ${expected}`);
+    }
+  }
+  // Four edges of 60 pixels.
+  expect(litCount).toBeGreaterThan(230);
+  expect(wrong).toEqual([]);
+}, 120_000);

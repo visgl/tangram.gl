@@ -21,6 +21,7 @@ import {
 } from '@deck.gl/extensions';
 import {SolidPolygonLayer} from '@deck.gl/layers';
 import {describe, expect, test} from 'vitest';
+import {FillOutlineLayer} from '../src/fill-outline-layer';
 import {getPatternAtlas} from '../src/fill-pattern';
 import {getBasemapLayers} from '../src/index';
 import type {SpriteAtlas} from '../src/sprite';
@@ -33,8 +34,8 @@ import {
 } from './backend-paint-tests';
 
 /**
- * The tests of `fill-pattern` and `fill-translate`, for one GPU backend. The browser suite of this
- * module runs them on WebGL, and the rendering suite on WebGL and WebGPU.
+ * The tests of `fill-pattern`, `fill-translate` and the outline of a fill, for one GPU backend. The
+ * browser suite of this module runs them on WebGL, and the rendering suite on WebGL and WebGPU.
  */
 
 export const CENTER = SIZE / 2;
@@ -244,7 +245,68 @@ function expectQuadrantEdges(image: ImageData, period: number) {
 
 const WORLD = [box(-170, -80, 170, 80)];
 
-/** Registers the `fill-pattern` and `fill-translate` tests for one GPU backend. */
+/** The start and the end of a line, in pixels from the lower left corner of the canvas. */
+type Segment = [number[], number[]];
+
+/**
+ * 256 short lines, each in its own cell of 8 pixels. The ends are at multiples of 1/8 pixel, so many of
+ * them are exactly on the edge of the diamond of a pixel.
+ */
+function createSegments(): Segment[] {
+  let seed = 7;
+  const getRandom = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  const getOffset = () => 1.5 + Math.floor(getRandom() * 40) / 8;
+  return Array.from({length: 256}, (_, index) => {
+    const x = (index % 16) * 8;
+    const y = Math.floor(index / 16) * 8;
+    return [
+      [x + getOffset(), y + getOffset()],
+      [x + getOffset(), y + getOffset()]
+    ];
+  });
+}
+
+/**
+ * The opacity of each pixel, from the lower left corner, for lines that no pixel shares. The pixels are
+ * those of the diamond exit rule (section 3.5.1 of the OpenGL ES 3.0 specification), and the opacity is
+ * that of MapLibre GL JS, with the distance from the line.
+ */
+function getAliasedLineOpacities(segments: Segment[]): number[] {
+  const opacities = new Array<number>(SIZE * SIZE).fill(0);
+  const getLength = (x: number, y: number) => Math.abs(x) + Math.abs(y);
+  // The specification moves the ends by -(e, e^2).
+  const E = 2 ** -20;
+  for (const [start, end] of segments) {
+    const cellX = Math.floor(start[0] / 8) * 8;
+    const cellY = Math.floor(start[1] / 8) * 8;
+    for (let y = cellY; y < cellY + 8; y++) {
+      for (let x = cellX; x < cellX + 8; x++) {
+        // The ends from the center of the pixel.
+        const ax = start[0] - x - 0.5 - E;
+        const ay = start[1] - y - 0.5 - E * E;
+        const bx = end[0] - x - 0.5 - E;
+        const by = end[1] - y - 0.5 - E * E;
+        const distances = [getLength(ax, ay)];
+        if (ax * bx < 0) {
+          distances.push(Math.abs(ay - (ax * (by - ay)) / (bx - ax)));
+        }
+        if (ay * by < 0) {
+          distances.push(Math.abs(ax - (ay * (bx - ax)) / (by - ay)));
+        }
+        if (getLength(bx, by) >= 0.5 && Math.min(...distances) < 0.5) {
+          const distance = Math.min(Math.abs(ax * by - ay * bx) / Math.hypot(bx - ax, by - ay), 1);
+          opacities[y * SIZE + x] = 1 - distance * distance * (3 - 2 * distance);
+        }
+      }
+    }
+  }
+  return opacities;
+}
+
+/** Registers the tests of `fill-pattern`, `fill-translate` and fill outlines for one GPU backend. */
 export function defineFillStyleTests(options: BackendPaintTestOptions): void {
   const {deviceType} = options;
   const draw = createBackendRenderer(options);
@@ -557,8 +619,7 @@ export function defineFillStyleTests(options: BackendPaintTestOptions): void {
         ] as const) {
           const alpha = opacity * coverage;
           const expected = color.map(channel => 255 + (channel - 255) * alpha);
-          // The outline is drawn 1/32 px to the right (see `FILL_OUTLINE_NUDGE`).
-          expectPatternColor(pixel(image, CENTER + x, CENTER + y), expected, 14);
+          expectPatternColor(pixel(image, CENTER + x, CENTER + y), expected);
         }
       }
     });
@@ -921,8 +982,7 @@ export function defineFillStyleTests(options: BackendPaintTestOptions): void {
         const expected = 255 * (1 - coverage);
         for (const y of [-11, 0, 9]) {
           const actual = pixel(image, CENTER + Math.floor(edge), CENTER + y);
-          // The outline is drawn 1/32 px to the right (see `FILL_OUTLINE_NUDGE`).
-          expectPatternColor(actual, [expected, expected, expected], 14);
+          expectPatternColor(actual, [expected, expected, expected]);
         }
       }
     });
@@ -1004,7 +1064,10 @@ export function defineFillStyleTests(options: BackendPaintTestOptions): void {
         ),
         {zoom: 5}
       );
-      expect(Math.abs(leftEdge(image) - (CENTER + 10))).toBeLessThanOrEqual(1);
+      // The west edge is between two pixels. As in MapLibre, the outline draws on the left one, with half
+      // of its opacity.
+      const columns = Array.from({length: SIZE}, (_, x) => x);
+      expect(columns.filter(x => pixel(image, x, CENTER)[0] < 200)).toEqual([CENTER + 9]);
     });
 
     test('a map anchor turns with the map, a viewport anchor stays on screen', async () => {
@@ -1074,6 +1137,48 @@ export function defineFillStyleTests(options: BackendPaintTestOptions): void {
       expectPatternColor(pixel(image, CENTER + 4, CENTER + 4), BLUE);
       expectPatternColor(pixel(image, CENTER + 12, CENTER + 4), RED);
       expectPatternColor(pixel(image, CENTER + 4, CENTER + 12), BLACK);
+    });
+  });
+
+  describe(`${deviceType}: outline of a fill`, () => {
+    /** Draws outlines, given in pixels from the lower left corner of the canvas. */
+    const drawOutlines = (paths: number[][][]) =>
+      draw([
+        new FillOutlineLayer({
+          id: 'outline',
+          data: paths,
+          // The y axis of the orthographic view points down from the center.
+          getPath: (path: number[][]) => path.map(([x, y]) => [x - CENTER, CENTER - y]) as any,
+          getColor: [0, 0, 0],
+          widthUnits: 'pixels'
+        })
+      ]);
+
+    test('draws the pixels of an aliased line, faded with their distance from it', async () => {
+      const segments = createSegments();
+      const image = await drawOutlines(segments);
+      const expected = getAliasedLineOpacities(segments);
+      // The canvas is white and the outline black. All other pixels stay white.
+      const wrong = expected.flatMap((opacity, index) => {
+        const x = index % SIZE;
+        const y = Math.floor(index / SIZE);
+        const [value] = pixel(image, x, SIZE - 1 - y);
+        return Math.abs(value - 255 * (1 - opacity)) > 2
+          ? [`${x}, ${y}: ${value}, expected ${Math.round(255 * (1 - opacity))}`]
+          : [];
+      });
+      expect(expected.filter(opacity => opacity > 0).length).toBeGreaterThan(500);
+      expect(wrong).toEqual([]);
+    });
+
+    test('draws a line without a hole at a very short segment', async () => {
+      // Between two steps of the grid of 1/256 pixel, at the edge of the diamond of pixel 10.
+      const x = 11 + 0.5 / 256;
+      const image = await drawOutlines([
+        [[9.5, 10.5], [x - 0.00003, 10.5], [x + 0.00003, 10.5], [13.5, 10.5]]
+      ]);
+      const values = [8, 9, 10, 11, 12, 13].map(column => pixel(image, column, SIZE - 11)[0]);
+      expect(values).toEqual([255, 0, 0, 0, 0, 255]);
     });
   });
 }

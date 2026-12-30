@@ -299,8 +299,8 @@ tile. In a flat view, the roofs draw.
 in MapLibre, and the pattern runs continuously along each line. Zoom-dependent patterns are
 evaluated at integer zooms, as the style specification says.
 
-`fill-outline-color` draws a 1 pixel outline around each polygon, multiplied by `fill-opacity`.
-As in MapLibre, no outline is drawn when `fill-antialias` is `false`.
+`fill-outline-color` draws an outline of 1 device pixel around each polygon, multiplied by
+`fill-opacity`. As in MapLibre, no outline is drawn when `fill-antialias` is `false`.
 
 Approximations:
 
@@ -321,6 +321,5 @@ Approximations:
   buildings; MapLibre draws it over them.
 - MapLibre cross-fades a zoom-dependent `line-dasharray` between integer zooms; here it switches
   at each integer zoom.
-- The outline is 1 CSS pixel wide; MapLibre's is one device pixel.
 
 [maplibre-style-spec-js]: https://github.com/maplibre/maplibre-style-spec

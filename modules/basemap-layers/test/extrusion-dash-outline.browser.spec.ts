@@ -197,9 +197,10 @@ describe('fill-outline-color in the browser', () => {
   /** Whether any pixel of the middle row near the square's right edge is blue. */
   function hasBlueEdge(image: ImageData): boolean {
     for (let x = SIZE / 2 + 26; x < SIZE / 2 + 34; x++) {
-      // The 1 pixel outline can straddle two pixels, each partly blended with the red fill.
-      const [r, , b] = pixel(image, x, SIZE / 2);
-      if (b - r > 64) {
+      // The edge is between two pixels. As in MapLibre, the outline draws on one of them, with half
+      // of its opacity: over the red fill or over the white page, which both have no more blue than green.
+      const [, g, b] = pixel(image, x, SIZE / 2);
+      if (b - g > 64) {
         return true;
       }
     }

@@ -12,13 +12,15 @@ import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
 // `gl.LINES` draws it on a canvas without multisampling. The OpenGL ES 3.0 specification, section
 // 3.5.1, defines its pixels by "diamond exit": a pixel is drawn when the segment leaves the
 // diamond |x - xc| + |y - yc| < 1/2 around the pixel's center (xc, yc), with the segment's ends
-// moved by (e, e^2) for a small e so that none lies on a diamond's edge. Two segments that meet at a
-// vertex draw no pixel twice, and a line draws one pixel in each row or column it crosses along the
-// screen axis it crosses most steeply (its major axis).
+// moved by -(e, e^2) for a very small e so that none lies on a diamond's edge. So a segment does not
+// draw the pixel that its end is in: the next segment does. And a line draws one pixel in each row or
+// column it crosses along the screen axis it crosses most steeply (its major axis). Before this, a GPU
+// moves the ends to a grid of 1/256 pixel (section 3.4.1 of the Direct3D 11.3 specification; Metal does
+// the same).
 //
 // A line primitive draws other pixels on a multisampled canvas, as deck.gl's is by default: a
 // rectangle one pixel across, which spreads over two rows of pixels (section 3.5.4). So each
-// segment is drawn as a strip of two triangles that covers the whole of every pixel the line can
+// segment is drawn as a strip of two triangles that covers the four samples of every pixel the line can
 // draw, about a pixel to each side of the segment along its minor axis and past its ends along its
 // major axis, and the fragment shader keeps the pixels whose diamond the segment exits.
 //
@@ -35,7 +37,12 @@ import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
 // of radius R with unit normal n faces it when dot(n, C) >= R.
 //
 // MapLibre GL JS's outline shader also fades each pixel with its distance d from the line, in
-// pixels, to an opacity of 1 - smoothstep(0, 1, d): so does this one.
+// pixels, to an opacity of 1 - smoothstep(0, 1, d): so does this one. MapLibre measures d from the
+// place on the line that the GPU interpolates for the pixel. In the specification, and in SwiftShader,
+// this is the nearest place, as here. An Apple GPU takes the place in the same column of pixels, or in the
+// same row where the line is steep: it draws MapLibre's outlines a little lighter. In a pitched view,
+// MapLibre's place also has the perspective of the ends, so that its outlines fade out between the ends of
+// a long edge. This layer does not.
 //
 // The strip of a segment on the ground of a map lies on the ground too: each pixel has the depth of the
 // ground at its center, as the pixels of the fill have. In a pitched view the ground is nearer to the
@@ -217,12 +224,14 @@ out vec4 vColor;
 // The vertex's position in device pixels, times its clip w, and its clip w: their ratio is
 // interpolated linearly in screen space.
 out vec3 vPixel;
-// The segment's start and end in device pixels.
+// The segment's start and end in device pixels, on the grid of the GPU.
 flat out vec4 vEnds;
 
 const float EPSILON = 0.001;
+// The steps in a pixel of the grid that the GPU moves the vertices of a line to.
+const float FILL_OUTLINE_GRID = 256.0;
 // The reach of the strip past the segment, in pixels, along each axis: a pixel the line draws has
-// its center within half a pixel of the segment, and its edges within another half.
+// its center within half a pixel of the segment, and its four samples within another half.
 const float FILL_OUTLINE_REACH = 1.05;
 
 /** A position in clip space, as the layer's extensions move it. Sets \`geometry.position\`. */
@@ -334,9 +343,9 @@ void main() {
 
   vec2 ownPixels = fillOutline_toPixels(own);
   vec2 otherPixels = fillOutline_toPixels(other);
-  vec2 startPixels = isEnd ? otherPixels : ownPixels;
-  vec2 endPixels = isEnd ? ownPixels : otherPixels;
-  vec2 delta = endPixels - startPixels;
+  vEnds = isEnd ? vec4(otherPixels, ownPixels) : vec4(ownPixels, otherPixels);
+  vEnds = floor(vEnds * FILL_OUTLINE_GRID + 0.5) / FILL_OUTLINE_GRID;
+  vec2 delta = vEnds.zw - vEnds.xy;
   bool isXMajor = abs(delta.x) >= abs(delta.y);
   float majorLength = isXMajor ? abs(delta.x) : abs(delta.y);
   // Counterclockwise: the side below a segment that runs in +x is -y, that of one in +y is +x.
@@ -370,7 +379,6 @@ void main() {
   // The position hook set the depth of the segment's end.
   picking_setPickingAttribute(gl_Position.z / gl_Position.w);
   vPixel = vec3((ownPixels + offsetPixels) * gl_Position.w, gl_Position.w);
-  vEnds = vec4(startPixels, endPixels);
 
   vColor = vec4(instanceColors.rgb, instanceColors.a * layer.opacity);
   DECKGL_FILTER_COLOR(vColor, geometry);
@@ -396,24 +404,30 @@ flat in vec4 vEnds;
 
 out vec4 fragColor;
 
-// The specification's e: large enough that e^2 is not lost to rounding a few thousand pixels
-// from the origin, small enough not to show.
-const vec2 FILL_OUTLINE_NUDGE = vec2(1.0 / 32.0, 1.0 / 1024.0);
+// The -(e, e^2) of the specification matters only where an end or the line is exactly on the edge of a
+// diamond: it selects the pixel on one side. A 32-bit position cannot hold so small a step. So this
+// larger one changes the distance from the pixel, to the same side. It is much smaller than a step of
+// the grid of the ends, and larger than the rounding of the distance.
+const float FILL_OUTLINE_NUDGE = 1.0 / 16384.0;
 
-float fillOutline_diamondDistance(vec2 offset) {
-  return abs(offset.x) + abs(offset.y);
+/** The diamond (L1) distance from the pixel center, at the origin, to an end of a segment. */
+float fillOutline_getEndDistance(vec2 end) {
+  return abs(end.x - FILL_OUTLINE_NUDGE) + abs(end.y);
 }
 
-/** The least diamond (L1) distance from the pixel center, at the origin, to the segment a to b. */
-float fillOutline_segmentDistance(vec2 a, vec2 b) {
+/** The least diamond distance from the pixel center, at the origin, to the segment a to b. */
+float fillOutline_getSegmentDistance(vec2 a, vec2 b) {
+  float distance = min(fillOutline_getEndDistance(a), fillOutline_getEndDistance(b));
+  // Between the ends, the distance is least at the pixel's place along the major axis.
   vec2 delta = b - a;
-  float distance = min(fillOutline_diamondDistance(a), fillOutline_diamondDistance(b));
-  // The distance is piecewise linear along the segment: least at an end or an axis crossing.
-  if (delta.x != 0.0) {
-    distance = min(distance, fillOutline_diamondDistance(a + delta * clamp(-a.x / delta.x, 0.0, 1.0)));
-  }
-  if (delta.y != 0.0) {
-    distance = min(distance, fillOutline_diamondDistance(a + delta * clamp(-a.y / delta.y, 0.0, 1.0)));
+  if (abs(delta.x) >= abs(delta.y)) {
+    if ((a.x > 0.0) != (b.x > 0.0)) {
+      // The step raises a line that goes up, and lowers any other line.
+      float nudge = delta.x * delta.y > 0.0 ? FILL_OUTLINE_NUDGE : -FILL_OUTLINE_NUDGE;
+      distance = min(distance, abs(a.y - a.x * delta.y / delta.x + nudge));
+    }
+  } else if ((a.y > 0.0) != (b.y > 0.0)) {
+    distance = min(distance, abs(a.x - a.y * delta.x / delta.y - FILL_OUTLINE_NUDGE));
   }
   return distance;
 }
@@ -429,9 +443,9 @@ void main(void) {
   // The pixel's center: the interpolated position can be that of a sample of the pixel, on a
   // multisampled canvas, anywhere within it.
   vec2 pixel = floor(vPixel.xy / vPixel.z) + 0.5;
-  vec2 start = vEnds.xy + FILL_OUTLINE_NUDGE - pixel;
-  vec2 end = vEnds.zw + FILL_OUTLINE_NUDGE - pixel;
-  if (fillOutline_segmentDistance(start, end) >= 0.5 || fillOutline_diamondDistance(end) < 0.5) {
+  vec2 start = vEnds.xy - pixel;
+  vec2 end = vEnds.zw - pixel;
+  if (fillOutline_getSegmentDistance(start, end) >= 0.5 || fillOutline_getEndDistance(end) < 0.5) {
     discard;
   }
   geometry.uv = vec2(0.0);
@@ -445,7 +459,8 @@ void main(void) {
 const outlineWGSL = (tiled: boolean) => /* wgsl */ `\
 const EPSILON: f32 = 0.001;
 const FILL_OUTLINE_REACH: f32 = 1.05;
-const FILL_OUTLINE_NUDGE = vec2<f32>(1.0 / 32.0, 1.0 / 1024.0);
+const FILL_OUTLINE_GRID: f32 = 256.0;
+const FILL_OUTLINE_NUDGE: f32 = 1.0 / 16384.0;
 
 struct Attributes {
   @builtin(vertex_index) vertexIndex: u32,
@@ -524,8 +539,8 @@ fn fillOutline_isFarSide(commonPosition: vec3<f32>) -> bool {
   return dot(normal, project.cameraPosition) < GLOBE_RADIUS;
 }
 
-fn fillOutline_diamondDistance(offset: vec2<f32>) -> f32 {
-  return abs(offset.x) + abs(offset.y);
+fn fillOutline_getEndDistance(end: vec2<f32>) -> f32 {
+  return abs(end.x - FILL_OUTLINE_NUDGE) + abs(end.y);
 }
 
 fn fillOutline_getFade(a: vec2<f32>, b: vec2<f32>) -> f32 {
@@ -533,14 +548,16 @@ fn fillOutline_getFade(a: vec2<f32>, b: vec2<f32>) -> f32 {
   return 1.0 - smoothstep(0.0, 1.0, distance);
 }
 
-fn fillOutline_segmentDistance(a: vec2<f32>, b: vec2<f32>) -> f32 {
+fn fillOutline_getSegmentDistance(a: vec2<f32>, b: vec2<f32>) -> f32 {
+  var distance = min(fillOutline_getEndDistance(a), fillOutline_getEndDistance(b));
   let delta = b - a;
-  var distance = min(fillOutline_diamondDistance(a), fillOutline_diamondDistance(b));
-  if (delta.x != 0.0) {
-    distance = min(distance, fillOutline_diamondDistance(a + delta * clamp(-a.x / delta.x, 0.0, 1.0)));
-  }
-  if (delta.y != 0.0) {
-    distance = min(distance, fillOutline_diamondDistance(a + delta * clamp(-a.y / delta.y, 0.0, 1.0)));
+  if (abs(delta.x) >= abs(delta.y)) {
+    if ((a.x > 0.0) != (b.x > 0.0)) {
+      let nudge = select(-FILL_OUTLINE_NUDGE, FILL_OUTLINE_NUDGE, delta.x * delta.y > 0.0);
+      distance = min(distance, abs(a.y - a.x * delta.y / delta.x + nudge));
+    }
+  } else if ((a.y > 0.0) != (b.y > 0.0)) {
+    distance = min(distance, abs(a.x - a.y * delta.x / delta.y - FILL_OUTLINE_NUDGE));
   }
   return distance;
 }
@@ -582,9 +599,9 @@ fn vertexMain(attributes: Attributes) -> Varyings {
 
   let ownPixels = fillOutline_toPixels(own);
   let otherPixels = fillOutline_toPixels(other);
-  let startPixels = select(ownPixels, otherPixels, isEnd);
-  let endPixels = select(otherPixels, ownPixels, isEnd);
-  let delta = endPixels - startPixels;
+  let ends = select(vec4<f32>(ownPixels, otherPixels), vec4<f32>(otherPixels, ownPixels), isEnd);
+  varyings.vEnds = floor(ends * FILL_OUTLINE_GRID + 0.5) / FILL_OUTLINE_GRID;
+  let delta = varyings.vEnds.zw - varyings.vEnds.xy;
   let isXMajor = abs(delta.x) >= abs(delta.y);
   let majorLength = select(abs(delta.y), abs(delta.x), isXMajor);
   let minorAxis = select(vec2<f32>(sign(delta.y), 0.0), vec2<f32>(0.0, -sign(delta.x)), isXMajor)
@@ -612,7 +629,6 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   varyings.position =
     own + vec4<f32>(offsetPixels / project.viewportSize * 2.0 * own.w, depthOffset, 0.0);
   varyings.vPixel = ownPixels + offsetPixels;
-  varyings.vEnds = vec4<f32>(startPixels, endPixels);
   varyings.vColor = vec4<f32>(attributes.instanceColors.rgb, attributes.instanceColors.a * layer.opacity);
   DECKGL_FILTER_PATH_COLOR_VERTEX(&varyings.vColor, vec2<f32>(0.0), 0.0);
   varyings.pickingColor = geometry.pickingColor;
@@ -630,9 +646,9 @@ fn vertexMain(attributes: Attributes) -> Varyings {
 @fragment
 fn fragmentMain(varyings: Varyings) -> @location(0) vec4<f32> {
   let pixel = floor(varyings.vPixel) + 0.5;
-  let start = varyings.vEnds.xy + FILL_OUTLINE_NUDGE - pixel;
-  let end = varyings.vEnds.zw + FILL_OUTLINE_NUDGE - pixel;
-  if (fillOutline_segmentDistance(start, end) >= 0.5 || fillOutline_diamondDistance(end) < 0.5) {
+  let start = varyings.vEnds.xy - pixel;
+  let end = varyings.vEnds.zw - pixel;
+  if (fillOutline_getSegmentDistance(start, end) >= 0.5 || fillOutline_getEndDistance(end) < 0.5) {
     discard;
   }
   fragmentGeometry.uv = vec2<f32>(0.0);

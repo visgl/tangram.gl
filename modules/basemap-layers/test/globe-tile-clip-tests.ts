@@ -270,7 +270,8 @@ export function defineGlobeTileClipTests(options: BackendPaintTestOptions): void
       ['a color', {'fill-color': '#ff0000'}],
       ['a pattern', {'fill-pattern': 'red'}]
     ])('the outline of a translucent fill with %s has one color', async (_title, paint) => {
-      // The north edge is 20 pixels from the equator: the outline draws the row of pixels north of it.
+      // The north edge is 20 pixels from the equator, between two rows of pixels. As in MapLibre, the
+      // outline draws the row south of it, which is in the fill.
       const north = (Math.atan(Math.sinh((2 * Math.PI * 20) / (512 * 2 ** 3))) * 180) / Math.PI;
       const layer = {type: 'fill', paint: {...paint, 'fill-opacity': 0.4}};
       const image = await draw('map', layer, box(-60, -40, 60, north), {
@@ -280,9 +281,9 @@ export function defineGlobeTileClipTests(options: BackendPaintTestOptions): void
           '.png': await createPng(8, () => [255, 0, 0])
         }
       });
-      const row = SIZE / 2 - 21;
-      // Half a pixel from the line, the outline has half of the opacity.
-      const color = [255, 204, 204];
+      const row = SIZE / 2 - 20;
+      // Half a pixel from the line, the outline has half of the opacity, over the fill.
+      const color = [255, 122, 122];
       const others = Array.from({length: SIZE}, (_, x) => ({x, color: pixel(image, x, row)})).filter(
         actual => actual.color.some((value, channel) => Math.abs(value - color[channel]) > 3)
       );

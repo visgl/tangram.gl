@@ -22,14 +22,15 @@ import {DEFAULT_SCENES, VIEWPORT} from './scenes';
 const SCENE = DEFAULT_SCENES.find(scene => scene.id === 'europe-liberty-z5.2')!;
 
 /**
- * The mean difference from MapLibre's pixels, in gray levels of 255: 0.73 for the park, 1.86 as
- * `gl.LINES` on the multisampled canvas, 0.99 as a stroke cut to the line's pixels without fading,
- * and 2.25 to 2.44 as a stroke.
+ * The mean difference from MapLibre's pixels, in gray levels of 255: 0.17 for the park on an Apple GPU
+ * and 0.65 on SwiftShader, 1.86 as `gl.LINES` on the multisampled canvas, 0.99 as a stroke cut to the
+ * line's pixels without fading, and 2.25 to 2.44 as a stroke.
  */
 const MAX_MEAN_DIFFERENCE = 1.2;
 /**
- * The difference from MapLibre's mean red of the outline's pixels: 2.3 for the park, 14 without
- * MapLibre's fade with the distance from the line, and 17 to 20 as a stroke.
+ * The difference from MapLibre's mean red of the outline's pixels: 2.7 for the park on an Apple GPU, which
+ * fades MapLibre's lines more (see `FillOutlineLayer`), 2.1 on SwiftShader, 14 without MapLibre's fade
+ * with the distance from the line, and 17 to 20 as a stroke.
  */
 const MAX_OUTLINE_RED_DIFFERENCE = 4;
 
