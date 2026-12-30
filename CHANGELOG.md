@@ -22,6 +22,9 @@ All notable changes to the Tangram layers packages are documented here.
   Before, TypeScript applications with these imports had type errors.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
+- Draw the heatmap points of a `BasemapLayer` that are on the west or north edge
+  of a tile without a buffer. Before, on a globe and in a projected view, some of
+  these points were not there.
 - Release the old rows of the shared line and outline draws of `BasemapLayer`.
   Before, the memory grew by some megabytes each time the map moved away from
   its tiles and back.
@@ -37,15 +40,50 @@ All notable changes to the Tangram layers packages are documented here.
   `glyphs`. Before, a `text-font` that depends on the data used the font of the
   first label for all labels of the layer. Sections of a `format` expression
   can also have a `text-font`.
+- Draw the characters of a glyph range that does not load with the fonts of the
+  browser, as MapLibre does. Most glyph servers have no files for emoji and
+  other characters above U+FFFF, for example. Before, these characters were not
+  drawn. Chinese, Japanese and Korean characters now use the fonts that
+  `text-font` names, and not only `sans-serif`.
+- Draw each grapheme cluster of a label as one shape, as MapLibre does: a letter
+  with its marks, a syllable of Khmer, Devanagari or Burmese, or an emoji
+  sequence. Before, `BasemapLayer` drew each code point alone, with the marks
+  next to the letters. A cluster counts as one character for line breaks, letter
+  spacing, collisions and labels along lines.
+- Break the lines of labels between the words of scripts without spaces, such as
+  Thai, Lao, Khmer and Burmese, as MapLibre does. Before, these labels stayed on
+  one line.
+- Keep the glyphs of a style's `glyphs` apart in the font atlas of a
+  `BasemapLayer` label. Before, a glyph that starts more than 3 pixels to the
+  left of its place, such as an accent, erased a part of the glyph before it. A
+  glyph that starts more than 3 pixels to the right lost its right edge.
+- Draw the labels of a `BasemapLayer` tile with more than 100,000 labels in one
+  style layer. Before, the label layer stopped with an error.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.
 - Draw every line of a `BasemapLayer` on WebGPU with a deck.gl `MaskExtension`,
   a `TerrainExtension` or shadows. Before, a dashed line with an offset or a gap
   used more vertex outputs than WebGPU permits, and the frame was empty.
+- Fix changes of a style that give a line, a fill or a circle other paint
+  properties, for example a `line-gradient`, a `fill-pattern` or a `circle-blur`.
+  Before, some of them raised an error or left the old values on the map.
+- Fix changes of a style that give a layer another `type` and the same `id`, for
+  example `color-relief` and then `hillshade`. Before, some of them raised an
+  error or drew a wrong map.
 - Draw no label at the point features of a `BasemapLayer` symbol layer with
   `symbol-placement: line` or `line-center`, as in MapLibre. Before, the
   Americana style showed the names of road junctions at low zooms.
+- Draw translucent layers on a style's `terrain` in `BasemapLayer` with the
+  colors that they have without it. Before, a flat surface under the terrain drew
+  them again.
+- Hide the skirts of the `terrain` tiles behind the flat ground where the
+  `raster-dem` source of `BasemapLayer` ends. Before, they covered it.
+- Hide a building behind a mountain of the `terrain` in `BasemapLayer`, also
+  when no layer is draped on the mountain.
+- Give the point on the `terrain` of `BasemapLayer` for each pick. Before, the
+  point was at sea level in a copy of a repeated world. It was on the far slope of
+  a mountain above the horizon. At high latitudes, it was some pixels away.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.
@@ -54,14 +92,32 @@ All notable changes to the Tangram layers packages are documented here.
 - Add the `stableLineLabels` prop to `BasemapLayer`. With `true`, labels along
   lines keep their places at the zooms past the last zoom of the source, and new
   labels appear between them. Before, each integer zoom moved them.
+- Decode the vector tiles of `BasemapLayer` in a worker of the package on a globe,
+  in a projected view and in applications with `onTileLoad` or `onViewportLoad`.
+  Before, the worker came from `unpkg.com`. An application without access to this
+  host drew no vector tiles there.
 - Draw an SDF image of a `fill-pattern` in the `fill-color` of `BasemapLayer`, as
   in MapLibre. Before, the fill showed the colors of the image.
 - Draw the outline of a `BasemapLayer` fill with its `fill-pattern` when the style
   has no `fill-outline-color`, as MapLibre does. Before, such a fill had no outline.
+- Start the images of a `fill-pattern` of `BasemapLayer` at the north edge of the
+  world, as MapLibre GL JS does. Before, they were up to one image height away.
+- Draw the images of a `background-pattern` of `BasemapLayer` on a globe at the same
+  places as MapLibre GL JS. Before, they were far away at high zooms.
 - Draw the outline of a translucent `BasemapLayer` fill in one color where it
   crosses the edge of a tile on a map. Before, two tiles drew the pixels there.
+- Read `clusterProperties` and `filter` of a `geojson` source of `BasemapLayer`,
+  an object `promoteId`, and the source layer `_geojsonTileLayer`, as in MapLibre.
+  Before, the two properties and the object were ignored: a source with a
+  `filter` can draw fewer features now. A layer with that source layer was empty.
+- Send the points of a large `geojson` source to the worker in smaller parts.
+  Before, the copy of 100,000 points stopped the main thread for about 0.4 s.
 - Draw the outline of a `BasemapLayer` fill over a deck.gl layer on the ground in a
   pitched view. Before, the ground hid a part of the outline.
+- Draw `line-pattern` and `line-gradient` of `BasemapLayer` on a globe as MapLibre
+  GL JS does. Before, the images of a line were up to 3 times too short.
+- Draw the patterns of `BasemapLayer` in a projected view in the size of the Web
+  Mercator map of the same scale. Before, they were too large away from the equator.
 - Start `@tangram.gl/tangram-renderer` and `@tangram.gl/tangram-layers` in
   webpack applications. Before, the page stopped with
   "`__filename is not defined`". The workers of `@tangram.gl/basemap-layers`
@@ -96,6 +152,10 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the edges of circles in `BasemapLayer` as MapLibre does: inside the radius
   and one device pixel wide. Before, circles were half a pixel larger. `circle-blur`
   also fades the edge between the fill and the stroke, and can be more than 1.
+- Draw the circles of `BasemapLayer` on a globe as MapLibre does. Before, the ground
+  hid a piece of some circles near the center of the view, and circles with
+  `circle-pitch-alignment: map` were flat. Circles after a visible extrusion or on a
+  terrain draw as before.
 - Report an `image` source that fails to load to the `onError` of `BasemapLayer`,
   and count it as loaded. Before, only the `onError` of the `Deck` received an
   error, without the source, and `isLoaded` stayed `false`. The image loads again

@@ -11,7 +11,7 @@ import {
   type Viewport
 } from '@deck.gl/core';
 import {SolidPolygonLayer} from '@deck.gl/layers';
-import {MAX_MERCATOR_LATITUDE, getStyleZoom} from './projected-viewport';
+import {MAX_MERCATOR_LATITUDE} from './projected-viewport';
 
 /** How many times the longer side of the screen the background reaches from the view center. */
 const BACKGROUND_REACH = 4;
@@ -115,12 +115,6 @@ export type ProjectedBackgroundLayerProps = {
    * place the pattern at high zoom.
    */
   geographic?: boolean;
-  /**
-   * `FillPatternExtension`'s pattern scale, in Web Mercator common units per image pixel. In a
-   * projected view the layer converts it to the view's common units, so that the pattern has the
-   * size it has on the Web Mercator map of the same scale.
-   */
-  getFillPatternScale?: number;
 };
 
 /**
@@ -138,12 +132,10 @@ export class ProjectedBackgroundLayer extends CompositeLayer<ProjectedBackground
   declare state: {
     square: BackgroundSquare | null;
     polygons: number[][][];
-    /** The view's common units per Web Mercator common unit, where the square was made. */
-    commonScale: number;
   };
 
   initializeState(): void {
-    this.state = {square: null, polygons: [], commonScale: 1};
+    this.state = {square: null, polygons: []};
   }
 
   /** Also when the view leaves the square the background fills. */
@@ -175,15 +167,11 @@ export class ProjectedBackgroundLayer extends CompositeLayer<ProjectedBackground
             ]
           ]
         : [];
-      // 1 in a Web Mercator view. It changes slowly across a view, so it is kept with the square.
-      const {viewport} = this.context;
-      const commonScale = 2 ** getStyleZoom(viewport) / viewport.scale;
-      this.setState({square, polygons, commonScale});
+      this.setState({square, polygons});
     }
   }
 
   renderLayers() {
-    const {getFillPatternScale} = this.props;
     const props = this.getSubLayerProps({
       id: 'fill',
       data: this.state.polygons,
@@ -193,10 +181,6 @@ export class ProjectedBackgroundLayer extends CompositeLayer<ProjectedBackground
       getFillColor: this.props.getFillColor,
       updateTriggers: {getFillColor: this.props.getFillColor}
     });
-    // After the extension's props, which pass the scale through unchanged.
-    if (getFillPatternScale !== undefined) {
-      props.getFillPatternScale = getFillPatternScale * this.state.commonScale;
-    }
     return new SolidPolygonLayer(props);
   }
 }

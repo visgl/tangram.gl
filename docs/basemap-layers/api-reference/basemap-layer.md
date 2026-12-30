@@ -47,6 +47,7 @@ import {BasemapLayer} from '@tangram.gl/basemap-layers';
 
 - accepts a style URL or parsed style object
 - resolves TileJSON-backed sources, and fetches the data of GeoJSON sources given by URL
+- decodes vector tiles in web workers of this package (on the main thread where none can start)
 - cuts GeoJSON sources into vector tiles on the client, in a web worker
 - in a map view and a projected view, triangulates the `fill` polygons of vector tiles in web workers, and in a projected view the `fill-extrusion` polygons too (on the main thread where none can start)
 - generates sublayers for the `background`, `fill`, `line`, `symbol`, `circle`, `fill-extrusion`, `raster` and `hillshade` style layers
@@ -139,7 +140,7 @@ Type: `BasemapFeatureState | null`
 
 The state of features, which `["feature-state", key]` reads in paint properties. It is the state that
 MapLibre GL JS's `map.setFeatureState()` sets, as data: by source id, then, for a `vector` source, by
-source layer, then by feature id. A feature of a `vector` source with a `promoteId` has the id of that
+source layer, then by feature id. A feature of a source with a `promoteId` has the id of that
 property. Defaults to `null`: every state is empty.
 
 ```ts
@@ -232,6 +233,14 @@ Options for the requests of the layer. The object holds two kinds of options:
 - loaders.gl options, such as `mvt` and `core`. They go to the tile loaders.
 
 A style URL loads with `MapStyleLoader`, with these options as its `mapStyle` options. The tiles of vector and raster sources load with `loadOptions` and with the `fetch` prop of the layer. With `rejectRasterTile`, raster tiles load with the `fetch` and `fetchOptions` of `loadOptions` (see below).
+
+Vector tiles decode in web workers that are a part of this package. The layer does not load a worker from another host. Where no worker can start, the tiles decode on the main thread. Two loaders.gl options change this:
+
+- `core: {worker: false}` decodes the tiles on the main thread on a globe, in a projected view and in an application with `onTileLoad` or `onViewportLoad`. In other map views, the worker also filters the features for the style layers, and this option has no effect.
+- `mvt: {workerUrl}` decodes the tiles in the worker with this URL, for example a copy of `@loaders.gl/tiles/dist/mvt-worker.js` on the server of the application.
+
+The other worker options of loaders.gl, such as `core: {maxConcurrency}`, have an effect on vector tiles only with `mvt: {workerUrl}`.
+
 ### `transformRequest`
 
 Type: `((url: string, resourceType: BasemapResourceType) => BasemapTransformedRequest | null | undefined) | null`
@@ -369,7 +378,7 @@ A `BasemapLoadError` is an `Error` with these fields, which match those of the `
 - `tile`: the `{x, y, z}` index of the tile, for a `tile`
 - `cause`: the error the load failed with. For a `raster-dem` tile, this can be a `DemPixelReadError` when the browser changes canvas reads and `VideoFrame` is missing or also changes the pixels. Import `DemPixelReadError` from `@tangram.gl/basemap-layers` to identify this case.
 
-The layer draws what it can without the failed resource: a source that fails has no layers, a tile that fails is not drawn, and the icons of a sprite that fails are skipped.
+The layer draws what it can without the failed resource: a source that fails has no layers, a tile that fails is not drawn, the icons of a sprite that fails are skipped, and the browser's fonts draw the characters of a glyph range that fails.
 
 ```ts
 import {BasemapLayer, BasemapLoadError} from '@tangram.gl/basemap-layers';
@@ -712,13 +721,14 @@ In a projected view:
 - Labels at points stay upright on the screen. Labels along lines turn to the line as the view draws it.
 - Styles are evaluated, and tiles are selected, at the zoom of the Web Mercator map that has the same scale at the view center (see `getMercatorZoom`). The zoom of the view itself counts pixels per unit of the coordinate reference system. At latitude 60, the two differ by one zoom level.
 - A `background` layer fills the screen, also outside the bounds of the projection.
+- The images of a `background-pattern`, of a `fill-pattern` and of a `fill-extrusion-pattern` on a roof repeat from the origin of the projection. Their size, also on a wall, follows the latitude of the view center in steps of 9%, not continuously, so that they stay in their place while the view moves. The images of a `line-pattern` repeat from the start of the line, and their size follows the latitude continuously.
 
 Limits:
 
 - math.gl moves positions outside the area of use of a projection to its edge. A view of EPSG:32632 thus draws UTM zone 32N only, and the background around it.
 - Text along lines is straight. It does not follow the line glyph by glyph, as it does in a `MapView`.
 - A view can zoom out past the area that its projection draws well. Where the projection stretches a tile to more than four times the scale at the view center, or the tile lies on a seam of the projection, the tile is divided into smaller tiles, up to four times. The parts that are still stretched are not drawn.
-- `fill-extrusion` layers and pitched views are not covered by render tests.
+- Few render tests cover `fill-extrusion` layers and pitched views.
 - Web Mercator tiles end at 85.051129 degrees north and south. A projected view, such as a polar stereographic one, can show latitudes past that limit, and so can a globe (`mode: 'globe'`). Raster, hillshade and vector tiles have no data past the limit. `geojson` sources are cut at the limit in these views: points past it are not drawn, and lines and polygons end where they cross it. geojson-vt, and MapLibre GL JS, move positions past the limit onto it, so a point at -89.5 degrees would otherwise draw on the -85.05 degree parallel, 135 km away on the Moon. The layer logs one warning per source that has features past the limit. A `MapView` does not show latitudes past the limit, and draws such features as MapLibre GL JS does. To draw data near the poles in full, a tile path that is not Web Mercator is necessary. That work is tracked in [#287](https://github.com/visgl/tangram.gl/issues/287).
 
 ## Custom protocols

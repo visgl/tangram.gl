@@ -360,25 +360,21 @@ export type BasemapHeatmapLayerProps<DataT = HeatmapPoint> = {
 type DensityTarget = {framebuffer: Framebuffer; texture: Texture};
 
 /**
- * The square of a kernel, from -1 to 1. On a globe, where its corners lie on the sphere, it is
- * divided into three by three parts, as MapLibre GL JS divides it (`CircleBucket.addFeature`): the
- * middle of a large kernel would be below the sphere otherwise.
+ * The square of a kernel or a circle, from -1 to 1. On a globe, where its corners lie on the sphere,
+ * it is divided into three by three parts, as MapLibre GL JS divides it (`CircleBucket.addFeature`):
+ * the middle of a large square would be below the sphere otherwise.
  */
-function createKernelGeometry(isGlobe: boolean): Geometry {
-  const steps = isGlobe ? [-1, -3 / 7, 3 / 7, 1] : [-1, 1];
-  const positions = steps.flatMap(y => steps.flatMap(x => [x, y, 0]));
-  const indices: number[] = [];
-  for (let row = 0; row < steps.length - 1; row++) {
-    for (let column = 0; column < steps.length - 1; column++) {
-      const start = row * steps.length + column;
-      const above = start + steps.length;
-      indices.push(start, start + 1, above, above, start + 1, above + 1);
-    }
+export function createSquareGeometry(isOnGlobe: boolean): Geometry {
+  const steps = isOnGlobe ? [-1, -3 / 7, 3 / 7, 1] : [-1, 1];
+  const positions: number[][] = [];
+  for (let column = 0; column < steps.length - 1; column++) {
+    const strip = steps.flatMap(y => [[steps[column], y, 0], [steps[column + 1], y, 0]]);
+    // Triangles without an area connect the strip of the previous column to this one.
+    positions.push(...positions.slice(-1), ...(column > 0 ? [strip[0]] : []), ...strip);
   }
   return new Geometry({
-    topology: 'triangle-list',
-    attributes: {positions: {size: 3, value: new Float32Array(positions)}},
-    indices: {size: 1, value: new Uint16Array(indices)}
+    topology: 'triangle-strip',
+    attributes: {positions: {size: 3, value: new Float32Array(positions.flat())}}
   });
 }
 
@@ -403,7 +399,7 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
 
   declare state: {
     model?: Model;
-    /** Whether the kernels of `model` are divided for a globe (see `createKernelGeometry`). */
+    /** Whether the kernels of `model` are divided for a globe (see `createSquareGeometry`). */
     hasGlobeKernels?: boolean;
     compositeModel?: Model;
     colorRampTexture?: Texture;
@@ -476,7 +472,7 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
       ...this.getShaders(),
       id: this.props.id,
       bufferLayout: this.getAttributeManager()!.getBufferLayouts(),
-      geometry: createKernelGeometry(this.state.hasGlobeKernels),
+      geometry: createSquareGeometry(this.state.hasGlobeKernels),
       isInstanced: true
     });
   }
@@ -560,7 +556,7 @@ export class BasemapHeatmapLayer<DataT = HeatmapPoint> extends Layer<
     const isGlobe = isGlobeViewport(viewport);
     if (isGlobe !== this.state.hasGlobeKernels) {
       this.state.hasGlobeKernels = isGlobe;
-      model.setGeometry(createKernelGeometry(isGlobe));
+      model.setGeometry(createSquareGeometry(isGlobe));
     }
     const pixelRatio = shaderModuleProps?.project?.devicePixelRatio ?? 1;
     const width = Math.max(1, Math.floor((viewport.width * pixelRatio) / DENSITY_TEXTURE_SCALE));
@@ -641,6 +637,12 @@ type TileIndex = {x: number; y: number; z: number};
 const tilePointCache = new WeakMap<any[], Map<string, HeatmapPoint[]>>();
 
 /**
+ * How far before an edge of a tile a point in longitude/latitude is on the edge, in widths of the
+ * world. The conversion from the coordinates of the tile has rounding errors of up to about 1e-15.
+ */
+const TILE_EDGE_TOLERANCE = 1e-14;
+
+/**
  * The points of a tile's features (each point of a multipoint, and each vertex of a line or polygon)
  * that lie in the tile, with their longitude/latitude. A tile's features include a buffer around it,
  * which its neighbors also hold; MapLibre GL JS leaves out the points outside a tile, so that each
@@ -670,8 +672,8 @@ export function getHeatmapPoints(
       let position: [number, number];
       if (lngLat) {
         const [worldX, worldY] = lngLatToMercatorWorld([coordinates[0], coordinates[1]]);
-        x = (worldX / MERCATOR_WORLD_SIZE) * scale - index.x;
-        y = (1 - worldY / MERCATOR_WORLD_SIZE) * scale - index.y;
+        x = (worldX / MERCATOR_WORLD_SIZE + TILE_EDGE_TOLERANCE) * scale - index.x;
+        y = (1 - worldY / MERCATOR_WORLD_SIZE + TILE_EDGE_TOLERANCE) * scale - index.y;
         position = [coordinates[0], coordinates[1]];
       } else {
         [x, y] = coordinates;

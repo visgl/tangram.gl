@@ -24,7 +24,8 @@ import {
   getPatternZoomHistory
 } from './pattern-crossfade';
 import {createOutlineCoordinatesPlugin} from './fill-outline-layer';
-import {getStyleZoom} from './projected-viewport';
+import {getGlobePatternUniforms, globePatternCoordinatesPlugin} from './globe-pattern-coordinates';
+import {getPatternUnitScale, getStyleZoom} from './projected-viewport';
 import {SDF_ICON_EDGE} from './sdf-icon-extension';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
@@ -389,6 +390,36 @@ function omitBackgroundColor(plugin: ShaderPlugin): ShaderPlugin {
   };
 }
 
+/**
+ * Draws the pattern in a projected view in the size that it has on the Web Mercator map of the same
+ * scale. The layers of the basemap give the size in common units of that map. The common units of a
+ * projected view have another size.
+ */
+function scaleInProjectedViews(plugin: ShaderPlugin): ShaderPlugin {
+  const {module} = plugin;
+  const getUniforms = module?.getUniforms as ((props?: any, uniforms?: any) => any) | undefined;
+  if (!module || !getUniforms) {
+    return plugin;
+  }
+  return {
+    ...plugin,
+    module: {
+      ...module,
+      getUniforms: (props?: any, previousUniforms?: any) => {
+        const scale = props?.project ? getPatternUnitScale(props.project.viewport) : 1;
+        if (scale === 1) {
+          return getUniforms(props, previousUniforms);
+        }
+        // The size that the origin is reduced by changes in the same way.
+        const frame = props.fillPatternCommonFrame as [number, number] | null;
+        const fillPatternCommonFrame = frame && frame.map(size => size * scale);
+        const uniforms = getUniforms({...props, fillPatternCommonFrame}, previousUniforms);
+        return {...uniforms, patternUnitScale: uniforms.patternUnitScale * scale};
+      }
+    }
+  };
+}
+
 const imagePatternPlugins = new WeakMap<ShaderPlugin, ShaderPlugin>();
 
 /**
@@ -399,24 +430,28 @@ const imagePatternPlugins = new WeakMap<ShaderPlugin, ShaderPlugin>();
 function getImagePatternPlugin(plugin: ShaderPlugin): ShaderPlugin {
   let result = imagePatternPlugins.get(plugin);
   if (!result) {
-    result = omitInterStageVariables(omitBackgroundColor(fixFlatPosition(plugin)), name =>
-      UNUSED_PATTERN_VARIABLES.has(name)
+    result = omitInterStageVariables(
+      omitBackgroundColor(scaleInProjectedViews(fixFlatPosition(plugin))),
+      name => UNUSED_PATTERN_VARIABLES.has(name)
     );
     imagePatternPlugins.set(plugin, result);
   }
   return result;
 }
 
-/** The coordinates of the images, which follow the line on the outline of a fill. */
+/** The coordinates of the images. */
 const PATTERN_COORDINATES = ['fill_uv', 'fillFade_uv'];
-const outlinePatternPlugins = new WeakMap<ShaderPlugin, ShaderPlugin>();
+const pluginsWithoutCoordinates = new WeakMap<ShaderPlugin, ShaderPlugin>();
 
-/** A plugin of a pattern for the outline of a fill (see `createOutlineCoordinatesPlugin`). */
-function getOutlinePatternPlugin(plugin: ShaderPlugin): ShaderPlugin {
-  let result = outlinePatternPlugins.get(plugin);
+/**
+ * A plugin of a pattern that does not send the coordinates to the fragment shader: another plugin does
+ * (see `createOutlineCoordinatesPlugin` and `globePatternCoordinatesPlugin`).
+ */
+function omitCoordinates(plugin: ShaderPlugin): ShaderPlugin {
+  let result = pluginsWithoutCoordinates.get(plugin);
   if (!result) {
     result = omitInterStageVariables(plugin, name => PATTERN_COORDINATES.includes(name));
-    outlinePatternPlugins.set(plugin, result);
+    pluginsWithoutCoordinates.set(plugin, result);
   }
   return result;
 }
@@ -470,6 +505,10 @@ in vec4 fillPatternFadeOutFrames;
 in vec4 fillPatternFadeTransforms;
 out vec2 fillFade_uv;
 out vec4 fillFade_bounds;
+
+/** The size of the "to" image as a share of the "from" image, and the row offset of the "from" image. */
+vec2 fillFade_sizeRatio = vec2(0.0);
+float fillFade_rowOffset = 0.0;
 `,
     fs: /* glsl */ `\
 ${FILL_FADE_UNIFORMS}
@@ -505,8 +544,10 @@ float fillFade_getCoverage(float field) {
     vec2 fillFade_toFrame = fill.patternUnitScale * fillPatternScales * fillPatternFrames.zw;
     vec2 fillFade_fromFrame = fill.patternUnitScale * fillPatternScales * fillFade_transform.x *
       fillFade.fromScale * fillFade_frame.zw;
+    fillFade_sizeRatio = fillFade_toFrame / fillFade_fromFrame;
+    fillFade_rowOffset = fillFade_transform.y;
     // The "to" image's coordinates, in repeats of the "from" image.
-    fillFade_uv = (fill_uv - fillPatternOffsets) * (fillFade_toFrame / fillFade_fromFrame);
+    fillFade_uv = (fill_uv - fillPatternOffsets) * fillFade_sizeRatio;
     if (project.projectionMode != PROJECTION_MODE_GLOBE) {
       // On a map, FillStyleExtension drops multiples of the "to" image's size from the origin:
       // restore the part of them that is not a multiple of the "from" image's size.
@@ -515,7 +556,7 @@ float fillFade_getCoverage(float field) {
       fillFade_shift.y *= fill.flipY ? 1.0 : -1.0;
       fillFade_uv += fillFade_shift;
     }
-    fillFade_uv.y += fillFade_transform.y;
+    fillFade_uv.y += fillFade_rowOffset;
     fillFade_bounds = fillFade_frame / vec4(fill.patternTextureSize, fill.patternTextureSize);
   }
 `
@@ -600,6 +641,10 @@ struct FillFadeUniforms {
 };
 @group(0) @binding(auto) var<uniform> fillFade: FillFadeUniforms;
 
+// The size of the "to" image as a share of the "from" image, and the row offset of the "from" image.
+var<private> fillFade_sizeRatio: vec2<f32>;
+var<private> fillFade_rowOffset: f32;
+
 fn fillFade_getCoverage(field: f32) -> f32 {
   let halfWidth = max(fwidth(field) * 0.5, ${SDF_MIN_HALF_WIDTH});
   return smoothstep(${SDF_EDGE} - halfWidth, ${SDF_EDGE} + halfWidth, field);
@@ -624,14 +669,16 @@ if (fillFade.enabled != 0 && fill.patternEnabled != 0 && fillFade.t < 1.0) {
   let scale = fill.patternUnitScale * fillPatternScales;
   let toSize = scale * fillPatternFrames.zw;
   let fromSize = scale * transform.x * fillFade.fromScale * previous.zw;
-  fillFade_uv = (fill_uv - fillPatternOffsets) * (toSize / fromSize);
+  fillFade_sizeRatio = toSize / fromSize;
+  fillFade_rowOffset = transform.y;
+  fillFade_uv = (fill_uv - fillPatternOffsets) * fillFade_sizeRatio;
   if (project.projectionMode != PROJECTION_MODE_GLOBE &&
       project.projectionMode != PROJECTION_MODE_GLOBE_METER_OFFSETS) {
     // Restore the part of the origin that is not a multiple of the previous frame.
     let dropped = toSize * floor(fill.uvCoordinateOrigin / toSize);
     fillFade_uv += fract(dropped / fromSize) * vec2<f32>(1.0, select(-1.0, 1.0, fill.flipY != 0));
   }
-  fillFade_uv.y += transform.y;
+  fillFade_uv.y += fillFade_rowOffset;
   fillFade_bounds = previous / vec4<f32>(fill.patternTextureSize, fill.patternTextureSize);
 }
 `,
@@ -734,13 +781,38 @@ export type FillPatternExtensionOptions = {
    * as in MapLibre GL JS for a fill without `fill-outline-color`.
    */
   outline?: boolean;
+  /**
+   * Whether to place the pattern on a globe by the point of the sphere at each pixel, not at each
+   * vertex (default `false`): for polygons whose flat parts are far below the sphere. It needs the
+   * cross-fade.
+   */
+  perPixel?: boolean;
 };
+
+/** The largest result of `getFrameMultiple`. */
+const MAX_FRAME_MULTIPLE = 1024;
+
+/**
+ * How many common frames of `FillStyleExtension` have a whole number of each image in them. One frame has
+ * that for the images with the pixel ratio of the drawn one. The other images have another size, and the
+ * image that a fade starts from has half or two times its size. `null`: no number of frames has it.
+ */
+function getFrameMultiple(pixelRatios: number[]): number | null {
+  const repeats = pixelRatios.flatMap(drawn => pixelRatios.map(ratio => ratio / drawn / 2));
+  for (let multiple = 1; multiple <= MAX_FRAME_MULTIPLE; multiple++) {
+    if (repeats.every(count => Math.abs(count * multiple - Math.round(count * multiple)) < 1e-6)) {
+      return multiple;
+    }
+  }
+  return null;
+}
 
 /**
  * `FillStyleExtension` with image patterns, on WebGL and WebGPU. On a globe, the pattern is placed
  * by the vertex's Web Mercator position: by `globePatternModule` on WebGL, and by deck.gl's own
- * WGSL on WebGPU. The pattern cross-fades between integer zooms with the "from" images
- * of `getFillPatternFadeIn` and `getFillPatternFadeOut`, as in MapLibre GL JS (see
+ * WGSL on WebGPU. With `perPixel`, `globePatternCoordinatesPlugin` places it by the position of each
+ * pixel. The pattern cross-fades between integer zooms with the "from" images of
+ * `getFillPatternFadeIn` and `getFillPatternFadeOut`, as in MapLibre GL JS (see
  * `pattern-crossfade.ts`).
  */
 export class FillPatternExtension extends FillStyleExtension {
@@ -759,13 +831,16 @@ export class FillPatternExtension extends FillStyleExtension {
   readonly crossfade: boolean;
   /** Whether the outline of a fill draws the pattern too. */
   readonly outline: boolean;
+  /** Whether each pixel places the pattern on a globe. */
+  readonly perPixel: boolean;
 
-  constructor({crossfade = true, outline = false}: FillPatternExtensionOptions = {}) {
+  constructor({crossfade = true, outline = false, perPixel = false}: FillPatternExtensionOptions = {}) {
     super({pattern: true});
     this.crossfade = crossfade;
     this.outline = outline;
+    this.perPixel = perPixel && crossfade;
     // Compared by `equals`, so that layers whose shaders differ have extensions that differ.
-    Object.assign(this.opts, {crossfade, outline});
+    Object.assign(this.opts, {crossfade, outline, perPixel});
   }
 
   /** `FillStyleExtension` leaves a layer of paths, which draws outlines, without the pattern. */
@@ -801,13 +876,16 @@ export class FillPatternExtension extends FillStyleExtension {
           ...patternPlugins,
           ...(crossfade ? [fillFadeWGSL] : [])
         ];
+    if (extension.perPixel) {
+      return {...shaders, plugins: [...plugins.map(omitCoordinates), globePatternCoordinatesPlugin]};
+    }
     if (!extension.isPatternedOutline(this)) {
       return {...shaders, plugins};
     }
     return {
       ...shaders,
       plugins: [
-        ...plugins.map(getOutlinePatternPlugin),
+        ...plugins.map(omitCoordinates),
         outlineCoordinatesPlugin,
         ...(crossfade ? [outlineFadeCoordinatesPlugin] : [])
       ]
@@ -867,17 +945,29 @@ export class FillPatternExtension extends FillStyleExtension {
 
   /**
    * The size that the origin is reduced by. The cross-fade's "from" images are twice or half the
-   * "to" image's size, so with it the size is doubled: a multiple of both.
+   * "to" image's size, so with it the size is doubled: a multiple of both. deck.gl gives the size for
+   * images with the pixel ratio of the "to" image. An image with another ratio has another size.
    */
   getCommonFrame(props: any): [number, number] | null {
     const frame = super.getCommonFrame(props);
-    return frame && this.crossfade ? [frame[0] * 2, frame[1] * 2] : frame;
+    if (!frame || !this.crossfade) {
+      return frame;
+    }
+    const images: {pixelRatio?: number}[] = Object.values(props.fillPatternMapping);
+    const multiple = getFrameMultiple([...new Set(images.map(({pixelRatio = 1}) => pixelRatio))]);
+    return multiple === null ? null : [frame[0] * multiple, frame[1] * multiple];
   }
 
   draw(this: Layer<FillPatternFadeProps>, params: any, extension: this): void {
     super.draw.call(this as any, params, extension);
     if (!extension.hasCrossfade(this)) {
       return;
+    }
+    if (extension.perPixel) {
+      // The view of the pass: the cover of a terrain has a flat one.
+      const viewport = params.shaderModuleProps?.project?.viewport ?? this.context.viewport;
+      const frame = this.state.commonFrame as [number, number] | null;
+      this.setShaderModuleProps({globePattern: getGlobePatternUniforms(viewport, frame)});
     }
     const {viewport} = this.context;
     const zoom = getStyleZoom(viewport);

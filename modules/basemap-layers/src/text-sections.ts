@@ -9,10 +9,11 @@
 
 // The sections of a `["format", ...]` value of `text-field`. The line heights and the vertical
 // alignment follow `shapeLines` and `align` of MapLibre GL JS 6.13, src/symbol/shaping.ts.
+import {toGraphemes} from './graphemes';
 import type {ParagraphLayout} from './label-text-layer';
 import {transformText} from './text-layout';
 
-/** The style of the characters of a label, one entry per code point of its text. */
+/** The style of the characters of a label, one entry per grapheme of its text (`toGraphemes`). */
 export type TextSections = {
   /** `font-scale`: the size of each character, in shares of the text size. */
   scales: number[];
@@ -49,33 +50,14 @@ const SHAPING_OFFSET = 17 / 24;
 /** The advance of a character without a glyph, as `TextLayer` lays it out. */
 const MISSING_CHARACTER_WIDTH = 32;
 
-/** Characters past the Latin letters, which may join the characters next to them. */
-const JOINING_CHARACTER = /[^\u0000-\u02ff]/;
-
-let graphemeSegmenter: Intl.Segmenter | null | undefined;
-
-/** The index of the first code point of the grapheme cluster of each code point of `characters`. */
-function getClusterStarts(characters: string[]): number[] {
-  const starts = characters.map((_, index) => index);
-  if (!characters.some(character => JOINING_CHARACTER.test(character))) {
-    return starts;
-  }
-  if (graphemeSegmenter === undefined) {
-    graphemeSegmenter = Intl.Segmenter
-      ? new Intl.Segmenter(undefined, {granularity: 'grapheme'})
-      : null;
-  }
-  if (!graphemeSegmenter) {
-    return starts;
-  }
+/** The index of the first code point of each grapheme of `text`. */
+function getGraphemeStarts(text: string): number[] {
   let index = 0;
-  for (const {segment} of graphemeSegmenter.segment(characters.join(''))) {
+  return toGraphemes(text).map(grapheme => {
     const start = index;
-    for (const _ of segment) {
-      starts[index++] = start;
-    }
-  }
-  return starts;
+    index += Array.from(grapheme).length;
+    return start;
+  });
 }
 
 /** Whether a `text-field` value may give formatted text: it has a `format` expression. */
@@ -127,16 +109,16 @@ export function getFormattedText(
       sections.alignments.push(ALIGNMENTS.get(verticalAlign || 'bottom') ?? 1);
     }
   }
-  // As in MapLibre, a cluster, such as a letter and its accent, has the style of its first
+  // As in MapLibre, a grapheme, such as a letter and its accent, has the style of its first
   // character. The lines are trimmed when they are laid out: an empty first line takes room.
   const text = characters.join('');
   return {
     text: text.trim() ? text : '',
-    sections: reorderTextSections(sections, getClusterStarts(characters))
+    sections: reorderTextSections(sections, getGraphemeStarts(text))
   };
 }
 
-/** The sections of a laid out label, whose characters come from `sources` (-1: a line break). */
+/** The sections of a laid out label, whose graphemes come from `sources` (-1: a line break). */
 export function reorderTextSections(sections: TextSections, sources: number[]): TextSections {
   return {
     scales: sources.map(source => sections.scales[source] ?? 1),

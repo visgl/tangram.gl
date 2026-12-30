@@ -4,8 +4,9 @@
 
 import type {ShaderPlugin} from '@luma.gl/shaders';
 import {LayerExtension} from '@deck.gl/core';
-import type {Layer} from '@deck.gl/core';
-import {createSegmentAttributeUpdate} from './line-metrics';
+import type {Layer, UpdateParameters} from '@deck.gl/core';
+import {createSegmentAttributeUpdate, getAccessorValue, updateSharedConstants} from './line-metrics';
+import {getCommonUnitScale} from './projected-viewport';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
 const SHADER_MODULE_NAME = 'linePattern';
@@ -116,8 +117,9 @@ type PatternFrame = {x: number; y: number; width: number; height: number};
  *
  * `linePatternAtlas` holds the images, each with a 1 pixel border copied from its opposite edge
  * (see `getPatternAtlas`), at `linePatternMapping`'s rectangles; `getLinePattern` names a path's
- * image. `linePatternPixelsPerUnit` is 2 to the integer zoom: pixels per common unit at that
- * zoom.
+ * image. `linePatternPixelsPerUnit` is 2 to the integer zoom: pixels per common unit of a Web
+ * Mercator map at that zoom. In a projected view, the extension converts it to the common units of
+ * the view, in which it measures the distances.
  */
 export class LinePatternExtension extends LayerExtension {
   static extensionName = 'LinePatternExtension';
@@ -141,7 +143,8 @@ export class LinePatternExtension extends LayerExtension {
       instanceLinePatternFrames: {
         size: 4,
         accessor: 'getLinePattern',
-        transform: (name: string) => {
+        // deck.gl calls this with the current layer, which an arrow function would not read.
+        transform(this: Layer<any>, name: string) {
           const frame = (this.props.linePatternMapping as Record<string, PatternFrame>)?.[name];
           return frame ? [frame.x, frame.y, frame.width, frame.height] : [0, 0, 0, 0];
         }
@@ -150,19 +153,22 @@ export class LinePatternExtension extends LayerExtension {
       instanceLinePatternDistances: {
         size: 3,
         accessor: ['getPath', 'getLinePatternWidth'],
-        update: createSegmentAttributeUpdate(({start, end}, object, objectInfo) => {
-          const width = (this.props as any).getLinePatternWidth;
-          return [start, end, typeof width === 'function' ? width(object, objectInfo) : width];
-        }),
+        update: createSegmentAttributeUpdate(({start, end}, row) => [
+          start, end, getAccessorValue(row.props.getLinePatternWidth, row)
+        ]),
         noAlloc: false
       }
     });
   }
 
-  updateState(this: Layer<any>, {props, oldProps}: any, extension: this) {
-    if (extension.isEnabled(this) && props.linePatternMapping !== oldProps.linePatternMapping) {
+  updateState(this: Layer<any>, params: UpdateParameters<Layer<any>>, extension: this) {
+    if (!extension.isEnabled(this)) {
+      return;
+    }
+    if (params.props.linePatternMapping !== params.oldProps.linePatternMapping) {
       this.getAttributeManager()?.invalidate('getLinePattern');
     }
+    updateSharedConstants(this, params, ['getLinePatternWidth']);
   }
 
   draw(this: Layer<any>, params: unknown, extension: this) {
@@ -173,7 +179,8 @@ export class LinePatternExtension extends LayerExtension {
     const linePattern: LinePatternModuleProps = {
       linePattern_texture: texture,
       textureSize: [texture.width, texture.height],
-      pixelsPerUnit: Number(this.props.linePatternPixelsPerUnit) || 1
+      pixelsPerUnit:
+        (Number(this.props.linePatternPixelsPerUnit) || 1) / getCommonUnitScale(this.context.viewport)
     };
     this.setShaderModuleProps({[SHADER_MODULE_NAME]: linePattern});
   }

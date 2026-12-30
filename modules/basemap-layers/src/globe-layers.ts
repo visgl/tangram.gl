@@ -6,7 +6,6 @@ import {shouldSkipShadowCaster} from './shadow-props';
 import type {GlyphStore} from './glyph-store';
 import {_getURLFromTemplate as getURLFromTemplate, _Tile2DLayer as Tile2DLayer} from '@deck.gl/geo-layers';
 import {Tileset2D, type Tile2D, type TileLoadProps} from '@loaders.gl/tiles/tileset-2d';
-import {MVTLoader} from '@loaders.gl/tiles/mvt';
 import {isGlobeViewport} from './is-globe-viewport';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {getGlobeCellSize, getSourceFeature, getTileFeaturesInLngLat, hasTileBuffer} from './projected-tile-data';
@@ -24,7 +23,7 @@ import {
 import {getPathPositionData} from './path-positions';
 import {getFillProjection} from './fill-projection';
 import {getTileTaskPool, triangulateTileFills} from './fill-worker';
-import {isTileBytes, loadTileWithTask} from './tile-task-loader';
+import {isTileBytes, loadTileWithTask, VectorTileLoader} from './tile-task-loader';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getTerrainFilterContext} from './terrain-culling';
@@ -43,7 +42,7 @@ import {
   log
 } from '@deck.gl/core';
 import {ClipExtension} from '@deck.gl/extensions';
-import {GeoJsonLayer, PathLayer, PolygonLayer, SolidPolygonLayer} from '@deck.gl/layers';
+import {GeoJsonLayer, PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import {Matrix4} from '@math.gl/core/matrix';
 import {ProjectedBackgroundLayer} from './projected-background-layer';
 import {ProjectedBitmapLayer} from './projected-bitmap-layer';
@@ -79,12 +78,12 @@ import {
 } from './geojson-source';
 import {
   type FillPatternGroup,
-  getFadeTransform,
   getFeaturesWithoutPattern,
   getFillPatternGroups,
   getPatternRuns,
   getLinePatternProps,
   getFillPatternProps,
+  getFillPatternUpdateTriggers,
   setPatternFeatureSource
 } from './fill-pattern';
 import {
@@ -122,6 +121,7 @@ import {
 import {ColorReliefTileLayer, createColorRamp, isColorRampVisible} from './color-relief-layer';
 import type {LabelPlacement} from './label-placement';
 import {MVTLabelLayer, type LabelTile} from './mvt-label-layer';
+import {hasTerrainExtension} from './terrain-layer';
 import {isSameList} from './util';
 import {
   type RasterColorAdjustments,
@@ -154,10 +154,7 @@ import {
   type FillExtrusionLight,
   FillExtrusionLightingExtension
 } from './fill-extrusion-lighting-extension';
-import {
-  FillExtrusionPatternExtension,
-  getPatternRowOffset
-} from './fill-extrusion-pattern-extension';
+import {FillExtrusionPatternExtension} from './fill-extrusion-pattern-extension';
 import {
   MAX_ZOOM_PAINT_PARTS,
   ZOOM_PAINT_FILL_COLOR_ROW,
@@ -482,6 +479,20 @@ const GLOBE_BACKGROUND_DATA = getGlobeBackgroundPatches(-90, 90);
 const GLOBE_FALLBACK_COLOR: [number, number, number, number] = [10, 24, 46, 255];
 const BACKGROUND_NORTH_POLE_DATA = getGlobeBackgroundPatches(85, 90);
 
+/** Whether a layer is a background with an opaque color in the whole view. */
+export function isOpaqueBackground(layer: Layer): boolean {
+  const {data, getFillColor, opacity, visible, extensions} = layer.props as Layer['props'] & {getFillColor?: unknown};
+  return (
+    ([BACKGROUND_DATA, GLOBE_BACKGROUND_DATA] as unknown[]).includes(data) &&
+    Array.isArray(getFillColor) &&
+    getFillColor[3] >= 255 &&
+    opacity === 1 &&
+    visible &&
+    // The images of a pattern can be translucent.
+    !extensions?.length
+  );
+}
+
 const SUPPORTED_TYPES = new Set([
   'background',
   'circle',
@@ -548,6 +559,8 @@ const ZOOM_PAINT_OUTLINED_FILL_SUBLAYER_PROPS = {...FILL_OUTLINE_SUBLAYER_PROPS,
 
 /** `fill-pattern` and `fill-translate`, shared by every fill that sets them. */
 const FILL_PATTERN_EXTENSION = new FillPatternExtension();
+/** `background-pattern` on a globe: the background has large flat patches, far below the sphere. */
+const GLOBE_BACKGROUND_PATTERN_EXTENSION = new FillPatternExtension({perPixel: true});
 /** The `fill-pattern` of a fill without `fill-outline-color`, whose outline draws the pattern too. */
 const OUTLINED_FILL_PATTERN_EXTENSION = new FillPatternExtension({outline: true});
 /**
@@ -977,52 +990,6 @@ function getConfig(
   return {...DEFAULT_CONFIG, ...globe?.config, poleColor};
 }
 
-/**
- * The vertical offset, in repeats, that places a background pattern's rows as MapLibre GL JS
- * places them: from the top of the world, in pixels at the integer zoom. deck.gl places the rows
- * from the bottom of the world, which is a fraction of a repeat away unless the image height
- * divides the world height.
- */
-function getBackgroundPatternOffset(pattern: FillPatternGroup, zoom: number): [number, number] {
-  const name = pattern.getFillPattern as string;
-  const pixelRatio = pattern.getPixelRatio as number;
-  return [0, getBackgroundRowOffset(pattern, name, pixelRatio, zoom)];
-}
-
-/**
- * The vertical offset, in its own repeats, of a background image drawn at `scale` times its size
- * at the integer zoom (see `getBackgroundPatternOffset`).
- */
-function getBackgroundRowOffset(
-  pattern: FillPatternGroup,
-  name: string,
-  pixelRatio: number,
-  zoom: number,
-  scale = 1
-): number {
-  const repeats =
-    (512 * 2 ** Math.floor(zoom) * pixelRatio) / (pattern.atlas.mapping[name].height * scale);
-  return repeats - Math.floor(repeats);
-}
-
-/**
- * `FillPatternExtension`'s `getFillPatternFadeTransform` for a background: the cross-fade's
- * "from" images are placed from the top of the world as the "to" image is, at twice (zooming in)
- * or half (zooming out) their size.
- */
-function getBackgroundPatternFadeTransform(
-  pattern: FillPatternGroup,
-  zoom: number
-): [number, number, number, number] {
-  const pixelRatio = pattern.getPixelRatio as number;
-  const {zoomIn, zoomOut, scales} = pattern.getFillPatternFade;
-  const [scaleIn, scaleOut] = scales as [number, number];
-  return getFadeTransform(scales, [
-    getBackgroundRowOffset(pattern, zoomIn as string, pixelRatio / scaleIn, zoom, 2),
-    getBackgroundRowOffset(pattern, zoomOut as string, pixelRatio / scaleOut, zoom, 0.5)
-  ]) as [number, number, number, number];
-}
-
 function createBackgroundLayer({
   idPrefix,
   layer,
@@ -1069,36 +1036,23 @@ function createBackgroundLayer({
     ? [getStyleSubLayerId(idPrefix, layer.id), ...suffix].join('-')
     : `${idPrefix}-${layer.id}`;
   const parameters = getBackgroundParameters(mode);
+  // Placed in common space, so the pattern stays anchored to the map, and sized at the integer zoom,
+  // as in MapLibre GL JS (see `getFillPatternProps`).
+  const patternProps = pattern && {
+    extensions: [mode === 'globe' ? GLOBE_BACKGROUND_PATTERN_EXTENSION : FILL_PATTERN_EXTENSION],
+    ...getFillPatternProps(pattern, zoom)
+  };
 
-  if (pattern) {
-    // Placed in common space, so the pattern stays anchored to the map, and sized at the integer
-    // zoom, as in MapLibre GL JS (see `getFillPatternProps`).
-    const {getFillPatternScale, ...fillPatternProps} = getFillPatternProps(pattern, zoom);
-    const patternProps = {
-      extensions: [FILL_PATTERN_EXTENSION],
-      ...fillPatternProps,
-      // `background-pattern` does not depend on feature data: its image, and so its scale, is one.
-      getFillPatternScale: getFillPatternScale as number,
-      getFillPatternOffset: getBackgroundPatternOffset(pattern, zoom),
-      getFillPatternFadeTransform: getBackgroundPatternFadeTransform(pattern, zoom),
-      getFillColor: getFillColor as Color,
-      parameters
-    };
-    if (mode === 'globe') {
-      // A composite layer, so that on WebGPU, where the extension draws no pattern, the extension
-      // makes its fill transparent rather than white.
-      return new PolygonLayer({
-        id,
-        data,
-        getPolygon: d => d,
-        stroked: false,
-        filled: true,
-        ...patternProps
-      });
-    }
+  if (patternProps && mode !== 'globe') {
     // A square around the view rather than the whole world, whose far vertices would leave too
     // little precision to place the pattern at high zoom.
-    return new ProjectedBackgroundLayer({id, geographic: !projected, ...patternProps});
+    return new ProjectedBackgroundLayer({
+      id,
+      geographic: !projected,
+      ...patternProps,
+      getFillColor: getFillColor as Color,
+      parameters
+    });
   }
 
   // A local ground polygon avoids clipping world-scale triangles against the view.
@@ -1116,6 +1070,7 @@ function createBackgroundLayer({
     getPolygon: d => d,
     stroked: false,
     filled: true,
+    ...patternProps,
     getFillColor,
     parameters
   });
@@ -2639,7 +2594,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
   static defaultProps = {
     ...GeoJsonLayer.defaultProps,
     ...Tile2DLayer.defaultProps,
-    loaders: [MVTLoader],
+    loaders: [VectorTileLoader],
     fetch: DEFAULT_MVT_FETCH,
     uniqueIdProperty: '',
     highlightedFeatureId: null,
@@ -2739,6 +2694,19 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   }
 
   /**
+   * Gives the outline of a fill another id than a line. A style edit can change the type of a style
+   * layer, and deck.gl gives a layer the state of the layer that had its id, also of another class.
+   */
+  protected getSubLayerProps(sublayerProps?: any): any {
+    const props = super.getSubLayerProps(sublayerProps);
+    if (props.type === FillOutlineLayer) {
+      // `GeoJsonLayer` finds the `featureType` of a pick from the start of the id.
+      props.id = `${props.id}-outline`;
+    }
+    return props;
+  }
+
+  /**
    * `TileLayer` clones each tile sublayer to add the tile's own props. A sublayer kept from the
    * tile's previous sublayers has them already, and stays the same instance.
    */
@@ -2797,7 +2765,9 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     const state = this.state as {
       binary?: boolean;
       layerProps?: any;
+      isFill?: boolean;
       fillRows?: any[];
+      outlineRows?: any[];
       fillProjection?: string | null;
       pathRows?: {lines?: any[]; polygonsOutline?: any[]};
       pathProjection?: string | null;
@@ -2809,17 +2779,18 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     const dataChanged = Boolean(params.changeFlags.dataChanged);
     if (dataChanged) {
       layerProps.polygons.getPolygon = getFillPolygon;
-      const outline = layerProps.polygonsOutline;
-      if (this.props.isFill && outline?.data) {
-        const data = getFillOutlineRows(outline.data, layerProps.polygons.data);
-        if (data !== outline.data) {
-          outline.data = data;
-          // The rows of a partial update no longer match the filtered rows: update all of them.
-          delete outline._dataDiff;
-        }
-      }
       state.fillRows = layerProps.polygons.data;
-      state.pathRows = {lines: layerProps.lines?.data, polygonsOutline: outline?.data};
+      state.outlineRows = layerProps.polygonsOutline?.data;
+      state.pathRows = {lines: layerProps.lines?.data};
+    }
+    // A style edit can change a fill into a line of the same features.
+    const {isFill} = this.props;
+    const outlineChanged = dataChanged || isFill !== state.isFill;
+    if (outlineChanged) {
+      const {fillRows, outlineRows, pathRows} = state;
+      state.isFill = isFill;
+      pathRows!.polygonsOutline =
+        isFill && outlineRows ? getFillOutlineRows(outlineRows, fillRows!) : outlineRows;
     }
     // A projected view of another projection draws the same rows from other positions.
     const projection = this.getWorkerTrianglesProjection();
@@ -2828,7 +2799,7 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
       this.updateFillTriangles(layerProps.polygons, state.fillRows, projection);
     }
     const pathProjection = this.getWorkerPathsProjection();
-    if (dataChanged || pathProjection !== state.pathProjection) {
+    if (outlineChanged || pathProjection !== state.pathProjection) {
       state.pathProjection = pathProjection;
       for (const key of ['lines', 'polygonsOutline'] as const) {
         if (layerProps[key]) {
@@ -3274,11 +3245,15 @@ function createStyledVectorSubLayer({
   }
 
   if (styleLayer.type === 'circle') {
+    const isGlobe = mode === 'globe';
+    const isOnTerrain = [props.extensions, styleProps?.extensions].some(hasTerrainExtension);
     return createCircleSubLayer({
       baseProps: {...getSubLayerBaseProps(props), [STYLE_LAYER_IDS]: [styleLayer.id]},
-      id: getStyleSubLayerId(props.id, styleLayer.id),
+      // A fill or a line has the plain id, and a style edit can change it into a circle.
+      id: `${getStyleSubLayerId(props.id, styleLayer.id)}-circle`,
       styleLayer,
-      globeBounds: mode === 'globe' ? props.tile?.bbox : undefined,
+      isGlobe,
+      globeBounds: isGlobe ? props.tile?.bbox : undefined,
       wrapped,
       features,
       tileFeatures: props.data,
@@ -3289,12 +3264,11 @@ function createStyledVectorSubLayer({
         styleLayer.paint?.['circle-translate'] === undefined
           ? null
           : getTranslateProps(styleLayer, zoom, 'circle'),
-      // Always depth-tested against the globe, without writing depth: a circle's quad, blur and
-      // antialiased edge included, would otherwise cut holes in the circles drawn after it. So on
-      // a globe, circles keep the deck.gl depth bias, which draws them over the background.
-      // Back-face culling hides the circles that lie on the globe past its horizon. Billboards face
-      // the viewer, so ScatterplotLayer's shader hides those.
-      parameters: getTileParameters(mode, depthTested || mode === 'globe')
+      // On a globe, the ground does not hide a circle: it rises in front of one that faces the viewer.
+      // Back-face culling hides the circles that lie on the globe past its horizon, and the shader of
+      // ScatterplotLayer those that face the viewer. A terrain hides the circles behind it.
+      depthTested: depthTested || (isGlobe && isOnTerrain),
+      getParameters: isDepthTested => getTileParameters(mode, isDepthTested)
     });
   }
 
@@ -5317,7 +5291,7 @@ function createGeometrySubLayer({
     updateTriggers: {
       getFillColor: isFill ? fillColor.updateTrigger : undefined,
       // The group's accessors change with its features, which are new data in that case.
-      getFillPatternScale: pattern ? Math.floor(zoom) : undefined,
+      ...(pattern ? getFillPatternUpdateTriggers(zoom) : {}),
       getLineColor: lineColor.updateTrigger,
       getLineWidth: lineWidth.updateTrigger,
       ...(hasComposite
@@ -5652,9 +5626,7 @@ function createExtrusionSubLayer(
         styleLayer.paint?.['fill-extrusion-height'],
         styleLayer.paint?.['fill-extrusion-base']
       ],
-      ...(pattern
-        ? {getFillPatternScale: Math.floor(zoom), getFillPatternOffset: Math.floor(zoom)}
-        : {})
+      ...(pattern ? getFillPatternUpdateTriggers(zoom) : {})
     },
     getPointRadius: 0,
     pointRadiusMinPixels: 0,
@@ -5672,12 +5644,7 @@ function createExtrusionSubLayer(
       ...(pattern ? [FILL_EXTRUSION_PATTERN_EXTENSION] : []),
       ...(translates ? [FILL_TRANSLATE_EXTENSION] : [])
     ],
-    ...(pattern
-      ? {
-          ...getFillPatternProps(pattern, zoom),
-          getFillPatternOffset: getPatternRowOffset(pattern, zoom)
-        }
-      : {}),
+    ...(pattern ? getFillPatternProps(pattern, zoom) : {}),
     ...(translates ? getTranslateProps(styleLayer, zoom, 'fill-extrusion') : {}),
     ...(styleLighting
       ? {
@@ -6222,7 +6189,10 @@ function getStyleLayers({
   const extrusionIndex =
     mode === 'globe'
       ? styleLayers.findIndex(
-          layer => layer.type === 'fill-extrusion' && isStyleLayerVisibleAtZoom(layer, zoom)
+          layer =>
+            layer.type === 'fill-extrusion' &&
+            isStyleLayerVisibleAtZoom(layer, zoom) &&
+            styleLayerProps?.get(layer)?.visible !== false
         )
       : -1;
   const depthTestedFrom =

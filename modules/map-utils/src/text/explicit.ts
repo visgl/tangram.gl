@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {processBidirectionalText} from './bidi';
+import {processBidirectionalText, type TextSplitter} from './bidi';
 import type {LogicalLabelText, VisualLabelText} from './types';
 
 export {applyArabicShaping} from './arabic-shaping';
@@ -15,7 +15,8 @@ export type {VisualLine} from './bidi';
  */
 export function orderVisualText(
   label: LogicalLabelText,
-  lineBreaks: number[]
+  lineBreaks: number[],
+  splitText?: TextSplitter
 ): VisualLabelText {
-  return {order: 'visual', lines: processBidirectionalText(label.text, lineBreaks)};
+  return {order: 'visual', lines: processBidirectionalText(label.text, lineBreaks, splitText)};
 }

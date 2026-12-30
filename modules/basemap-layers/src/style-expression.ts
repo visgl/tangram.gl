@@ -13,6 +13,7 @@ import {
   NumberArray,
   Padding,
   VariableAnchorOffsetCollection,
+  createExpression,
   expression,
   featureFilter,
   latest as Reference
@@ -195,11 +196,20 @@ export type StyleEvaluationFeature = {
 /** The geometry type names that `["geometry-type"]` and `$type` give for each type code. */
 const GEOMETRY_TYPE_NAMES = ['Unknown', 'Point', 'LineString', 'Polygon'];
 
+/**
+ * The id that `["id"]` gives. A text that is a whole number is that number, as in MapLibre GL JS:
+ * many programs write the ids of a GeoJSON file as text. Any other text stays as it is, where
+ * MapLibre reads the digits at its start, or gives no id.
+ */
+function getEvaluationId(id: unknown): unknown {
+  return typeof id === 'string' && String(parseInt(id, 10)) === id ? Number(id) : id;
+}
+
 /** Makes the feature that the style-spec expressions read (see `StyleEvaluationFeature`). */
 export function toStyleEvaluationFeature(feature: StyleFeature): StyleEvaluationFeature {
   return {
     type: getStyleGeometryType(feature),
-    id: feature.id,
+    id: getEvaluationId(feature.id),
     properties: feature.properties || {}
   };
 }
@@ -263,7 +273,7 @@ export function getStylePropertyDefault(propertyName: string): unknown {
  * Converts an evaluated value to plain data: colors as `[r, g, b, a]`, paddings and number arrays
  * as arrays of numbers, color arrays as arrays of `[r, g, b, a]`.
  */
-function toPlainValue(value: any): unknown {
+export function toPlainValue(value: any): unknown {
   if (value instanceof Padding || value instanceof NumberArray) {
     return value.values;
   }
@@ -555,6 +565,39 @@ function getCompiledFilter(
     compiledFilterCache.set(filter as object, entry);
   }
   return entry;
+}
+
+/**
+ * Compiles an expression of a GeoJSON source: its `filter`, whose `type` is `boolean`, or an
+ * expression of its `clusterProperties`. As in MapLibre GL JS, it reads the GeoJSON feature as it
+ * is in the data of the source, before the tiles are cut: `["geometry-type"]` is `"Feature"`,
+ * `["zoom"]` is 0, and a filter in the legacy syntax is not valid. The value is `null` where the
+ * expression fails, and it can be an object of the style specification, such as a `Color` (see
+ * `toPlainValue`). Throws if the expression is not valid; `path` names it in the error.
+ */
+export function compileSourceExpression(
+  value: unknown,
+  path: string,
+  type?: 'boolean'
+): (feature: unknown, accumulated?: unknown) => unknown {
+  const specification = type && {
+    type,
+    'property-type': 'data-driven',
+    overridable: false,
+    transition: false
+  };
+  const compiled = createExpression(value, specification as any);
+  if (compiled.result === 'error') {
+    throw new Error(
+      `Invalid ${path}: ${compiled.value.map(({key, message}) => `${key} ${message}`.trim()).join(', ')}`
+    );
+  }
+  // One object for all evaluations: a source can have hundreds of thousands of features.
+  const globals: {zoom: number; accumulated: unknown} = {zoom: 0, accumulated: null};
+  return (feature, accumulated = null) => {
+    globals.accumulated = accumulated;
+    return compiled.value.evaluate(globals as any, feature as any);
+  };
 }
 
 /** A literal that a filter can compare a property with by identity. */

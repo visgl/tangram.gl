@@ -190,6 +190,66 @@ describe('pattern cross-fade images', () => {
     expect(group.names).toEqual(['blue', 'green', 'red']);
   });
 
+  describe('the rows start at the top of the world, as in MapLibre GL JS', () => {
+    const SPRITE_OF_HEIGHTS: SpriteAtlas = {
+      ...SPRITE,
+      mapping: {
+        low: {...entry(), height: 15},
+        high: {...entry(), height: 21},
+        sharp: {...entry(2), height: 34}
+      }
+    };
+    /** The images of the features with an `a` of 1. The other features have `low` at each zoom. */
+    const PATTERN = ['step', ['zoom'], 'low', 5, 'high', 6, 'sharp'];
+    const PATTERN_BY_FEATURE = PATTERN.map((image, index) =>
+      image === 'high' || image === 'sharp' ? ['match', ['get', 'a'], 1, image, 'low'] : PATTERN[index]
+    );
+    /** The repeats of an image between the top and the bottom of the world, without the whole ones. */
+    const getRemainder = (rows: number, height: number) => (rows / height) % 1;
+
+    test.each(['fill-pattern', 'background-pattern', 'fill-extrusion-pattern'] as const)('%s', property => {
+      // The world is 16,384 pixels high at zoom 5.
+      const world = 512 * 2 ** 5;
+      const paint = {[property]: property === 'background-pattern' ? PATTERN : PATTERN_BY_FEATURE};
+      const features = [{properties: {a: 1}}, {properties: {a: 2}}];
+      const getProps = (zoom: number) =>
+        getFillPatternProps(
+          getFillPatternGroups(features, {paint}, zoom, [SPRITE_OF_HEIGHTS], property)[0],
+          zoom
+        );
+      const read = (value: any, feature: any) => (typeof value === 'function' ? value(feature) : value);
+      for (const zoom of [5, 5.75]) {
+        const {getFillPatternOffset, getFillPatternFadeTransform} = getProps(zoom);
+        const [x, y] = read(getFillPatternOffset, features[0]);
+        expect(x).toBe(0);
+        expect(y).toBeCloseTo(getRemainder(world, 21), 10);
+        const [zoomIn, zoomOut, inOffset, outOffset] = read(getFillPatternFadeTransform, features[0]);
+        expect([zoomIn, zoomOut]).toEqual([1, 0.5]);
+        // Drawn at twice its size, and a sprite of 2 pixels per CSS pixel at half its size
+        expect(inOffset).toBeCloseTo(getRemainder(world, 15 * 2), 10);
+        expect(outOffset).toBeCloseTo(getRemainder(world * 2, 34 * 0.5), 10);
+      }
+      // The offsets of the next integer zoom, and of the other feature
+      const next = getProps(6);
+      expect(read(next.getFillPatternOffset, features[0])[1]).toBeCloseTo(getRemainder(world * 2 * 2, 34), 10);
+      if (property !== 'background-pattern') {
+        expect(read(next.getFillPatternOffset, features[1])[1]).toBeCloseTo(getRemainder(world * 2, 15), 10);
+      }
+    });
+
+    test('one image for all features gives constant offsets', () => {
+      const [group] = getFillPatternGroups([{}, {}], layer('high'), 5, [SPRITE_OF_HEIGHTS]);
+      const {getFillPatternOffset, getFillPatternFadeTransform} = getFillPatternProps(group, 5);
+      expect(getFillPatternOffset).toEqual([0, expect.closeTo(getRemainder(512 * 32, 21), 10)]);
+      expect(getFillPatternFadeTransform).toEqual([
+        1,
+        1,
+        expect.closeTo(getRemainder(512 * 32, 42), 10),
+        expect.closeTo(getRemainder(512 * 32, 10.5), 10)
+      ]);
+    });
+  });
+
   test('a "from" image missing, or in another sprite, falls back to the "to" image', () => {
     const pattern = ['step', ['zoom'], 'elsewhere', 5, 'blue', 6, 'nowhere'];
     const [group] = getFillPatternGroups([{}], layer(pattern), 5.4, [SPRITE, OTHER_SPRITE]);

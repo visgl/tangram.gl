@@ -10,6 +10,7 @@ import {GeoJsonLayer} from '@deck.gl/layers';
 import {ClipExtension} from '@deck.gl/extensions';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 import {isSameProps} from '../src/globe-layers';
+import {MAX_FILL_RINGS, getFillRings} from '../src/fill-rings';
 import {MapPathBatches, getPathDraw, getPathOwner} from '../src/map-path-batches';
 
 const paint = {};
@@ -344,6 +345,23 @@ test('Implicit outlines share the fill rings, preserve holes and keep the origin
   expect(getPathOwner(second, 2)?.object).toBe(b.props.data[0]);
   expect(getPathOwner(first, 0)?.object).toBe(a.props.data[0]);
   expect(getPathOwner(first, 3)?.object).toBe(b.props.data[1]);
+});
+
+test('An implicit outline has the rings that the fill draws', () => {
+  const [first] = implicitTile(1).props.data;
+  if (first.geometry.type !== 'Polygon') throw new Error('Expected polygon');
+  const [ring, hole] = first.geometry.coordinates;
+  const rings = [ring, ...Array.from({length: MAX_FILL_RINGS}, () => [...hole])];
+  const data: Feature[] = [
+    {type: 'Feature', properties: {}, geometry: {type: 'Polygon', coordinates: rings}},
+    {type: 'Feature', properties: {}, geometry: {type: 'MultiPolygon', coordinates: [[ring], rings]}}
+  ];
+  const batches = new MapPathBatches();
+  batches.collect([implicitTile(1).clone({data})], () => true, isSameProps);
+  const [batch] = batches.current.values();
+  const kept = getFillRings(rings);
+  expect(kept).toHaveLength(MAX_FILL_RINGS);
+  expect(batch.rows.map(row => row.geometry.coordinates)).toEqual([kept, [ring, ...kept]]);
 });
 
 test('A visible intervening draw splits the outline batch. An explicit outline stays with its fill', () => {

@@ -20,7 +20,9 @@ import {
   MAX_ADDED_VERTICES
 } from '../src/projected-tile-data';
 import {
+  getCommonUnitScale,
   getMercatorZoom,
+  getPatternUnitScale,
   getProjectedPlaneAngle,
   getStyleZoom,
   isGeographicViewport,
@@ -120,6 +122,35 @@ describe('projected viewport helpers', () => {
     expect(getStyleZoom(new WebMercatorViewport({longitude: 9, latitude: 60, zoom: 12, width: 8, height: 8}))).toBe(12);
     expect(getStyleZoom(undefined)).toBe(0);
     expect(getStyleZoom({})).toBe(0);
+  });
+
+  test('a length in a projected view has fewer common units than on the map of the same scale', () => {
+    for (const latitude of [1, 30, 48, 60, 75]) {
+      const viewport = createViewport(utm, [9, latitude], 12);
+      const scale = getCommonUnitScale(viewport);
+      // The scale of UTM is 0.9996 on its central meridian.
+      const expected = Math.cos((latitude * Math.PI) / 180);
+      expect(Math.abs(scale / expected - 1), `latitude ${latitude}`).toBeLessThan(0.01);
+      // The zoom of the view does not change it.
+      expect(getCommonUnitScale(createViewport(utm, [9, latitude], 5))).toBeCloseTo(scale, 6);
+    }
+    const map = new WebMercatorViewport({longitude: 9, latitude: 48, zoom: 10, width: 800, height: 600});
+    const globe = new GlobeViewport({longitude: 9, latitude: 48, zoom: 2, width: 800, height: 600});
+    expect([map, globe, null].map(getCommonUnitScale)).toEqual([1, 1, 1]);
+    expect([map, globe, null].map(getPatternUnitScale)).toEqual([1, 1, 1]);
+  });
+
+  test('the size of a pattern in a projected view changes in steps of the latitude', () => {
+    const scales = new Set<number>();
+    for (let latitude = 40; latitude <= 56; latitude += 0.05) {
+      const viewport = createViewport(utm, [9, latitude], 12);
+      const scale = getPatternUnitScale(viewport);
+      scales.add(scale);
+      // Half a step, 2^(1/16)
+      expect(Math.abs(Math.log2(scale / getCommonUnitScale(viewport)))).toBeLessThanOrEqual(1 / 16 + 1e-9);
+    }
+    expect(scales.size).toBeGreaterThan(2);
+    expect(scales.size).toBeLessThan(6);
   });
 
   test('the map-plane measurement calls projectPosition on its viewport', () => {

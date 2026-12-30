@@ -5,6 +5,7 @@
 import {AttributeManager, type Attribute, type Layer, type UpdateParameters} from '@deck.gl/core';
 import {PathLayer} from '@deck.gl/layers';
 import {getPathSubdivisionStep, shouldSkipDrapedGeometry} from './draped-geometry';
+import {recordOwnAttributes, updateExtensionState} from './extension-state';
 import {Model} from '@luma.gl/engine';
 import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
 
@@ -959,6 +960,7 @@ export class FillOutlineLayer extends PathLayer<any> {
         update: this.calculateOutlineEndPositions
       }
     });
+    recordOwnAttributes(this);
     // Lays the strips out again whenever `PathLayer` tesselates its paths again: only the
     // changed objects for a partial update of its data.
     const {pathTesselator} = this.state;
@@ -973,6 +975,7 @@ export class FillOutlineLayer extends PathLayer<any> {
   }
 
   updateState(params: UpdateParameters<this>) {
+    updateExtensionState(this);
     super.updateState(params);
     const changed = this.state.outlineChanged;
     if (changed) {

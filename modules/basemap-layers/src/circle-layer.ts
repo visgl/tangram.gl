@@ -9,12 +9,15 @@
 import {LayerExtension, project} from '@deck.gl/core';
 import type {Accessor, DefaultProps, Layer, UpdateParameters, Viewport} from '@deck.gl/core';
 import {ScatterplotLayer, type ScatterplotLayerProps} from '@deck.gl/layers';
+import type {Model} from '@luma.gl/engine';
 import type {ShaderPlugin} from '@luma.gl/shaders';
+import {recordOwnAttributes, updateExtensionState} from './extension-state';
 import {
   FillTranslateExtension,
   type FillTranslateExtensionProps,
   fillTranslateModuleWGSL
 } from './fill-style-extensions';
+import {createSquareGeometry} from './heatmap-layer';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {sortFeaturesByKey} from './sort-key';
 import type {FeatureStateLookup} from './feature-state';
@@ -391,25 +394,71 @@ const circleBlurPluginWGSL: ShaderPlugin = {
   ]
 };
 
+/** The place of the circles of a style layer on a globe. */
+type CircleGlobeProps = {
+  /** Whether the square of each circle follows the sphere of a globe. */
+  followsGlobe?: boolean;
+};
+
+/**
+ * Moves the corners of a square from the plane that touches the globe at the center of the circle to
+ * the sphere, as `globeRotateVector` of MapLibre GL JS does: a corner is as far from the center on the
+ * sphere as it was on the plane. The order puts it after the extensions that change the size. A globe
+ * view draws a map at a high zoom, where the square stays flat.
+ *
+ * MapLibre GL JS also cuts the square at the horizon. Here, a ninth of the square that crosses the
+ * horizon is drawn as a whole. It is flat and inside the sphere, so it stays inside the edge of the globe.
+ */
+const circleGlobePlugin: ShaderPlugin = {
+  name: 'circleGlobe',
+  injections: [
+    {
+      stage: 'vertex',
+      target: 'DECKGL_FILTER_SIZE',
+      order: 100,
+      glsl: /* glsl */ `
+  if (project.projectionMode == PROJECTION_MODE_GLOBE && !scatterplot.billboard) {
+    vec2 circleGlobe_slope = tan(clamp(size.xy / GLOBE_RADIUS, -1.5, 1.5));
+    size = GLOBE_RADIUS * normalize(vec3(circleGlobe_slope, 1.0)) + vec3(0.0, 0.0, size.z - GLOBE_RADIUS);
+  }
+`,
+      wgsl: /* wgsl */ `
+  if (project.projectionMode == PROJECTION_MODE_GLOBE && scatterplot.billboard == 0) {
+    let slope = tan(clamp((*size).xy / GLOBE_RADIUS, vec2<f32>(-1.5), vec2<f32>(1.5)));
+    *size = GLOBE_RADIUS * normalize(vec3<f32>(slope, 1.0))
+      + vec3<f32>(0.0, 0.0, (*size).z - GLOBE_RADIUS);
+  }
+`
+    }
+  ]
+};
+
+/** The props that `ZoomPaintScatterplotLayer` adds to those of deck.gl's layer. */
+type CircleProps = CircleZoomPaintProps & CircleBlurProps & CircleGlobeProps;
+
 /** Draws circles with the edges of MapLibre GL JS, and with continuous paint when the style needs it. */
-class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleZoomPaintProps & CircleBlurProps> {
+class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleProps> {
   static layerName = 'ZoomPaintScatterplotLayer';
-  static defaultProps: DefaultProps<ScatterplotLayerProps & CircleZoomPaintProps & CircleBlurProps> = {
+  static defaultProps: DefaultProps<ScatterplotLayerProps & CircleProps> = {
     ...ScatterplotLayer.defaultProps,
     circleZoomPaint: {type: 'function', value: null, optional: true, ignore: false},
     getNextCircleSize: {type: 'accessor', value: [0, 0]},
     getNextCircleFillColor: {type: 'accessor', value: [0, 0, 0, 0]},
     getNextCircleLineColor: {type: 'accessor', value: [0, 0, 0, 0]},
     hasBlur: false,
-    getBlur: {type: 'accessor', value: 0}
+    getBlur: {type: 'accessor', value: 0},
+    followsGlobe: false
   };
 
-  /** Adds the edge, blur and paint plugins alongside all of the inherited extension shaders. */
+  /** Adds the edge, blur, globe and paint plugins alongside all of the inherited extension shaders. */
   getShaders() {
     const shaders = super.getShaders();
     const {circleZoomPaint} = this.props;
-    // A layer that draws the columns of an application has no attribute for the blur.
-    const hasBlur = this.props.hasBlur && !this.state?.columns;
+    // A layer that draws the columns of an application has no attribute for the blur, and draws the
+    // flat square of ScatterplotLayer.
+    const hasColumns = Boolean(this.state?.columns);
+    const hasBlur = this.props.hasBlur && !hasColumns;
+    const followsGlobe = this.props.followsGlobe && !hasColumns;
     const webgpu = this.context.device.type === 'webgpu';
     if (webgpu && circleZoomPaint) {
       shaders.source = applyCircleZoomPaint(shaders.source);
@@ -418,13 +467,29 @@ class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleZoomPaintPro
       ...(shaders.plugins || []),
       webgpu ? circleEdgePluginWGSL : circleEdgePlugin,
       ...(hasBlur ? [webgpu ? circleBlurPluginWGSL : circleBlurPlugin] : []),
+      ...(followsGlobe ? [circleGlobePlugin] : []),
       ...(circleZoomPaint ? [webgpu ? circleZoomPaintPluginWGSL : circleZoomPaintPlugin] : [])
     ];
     return shaders;
   }
 
+  /** Divides the square of a circle that follows the sphere of a globe. */
+  protected _getModel() {
+    const model = super._getModel();
+    if (this.props.followsGlobe && !this.state.columns) {
+      (model as Model).setGeometry(createSquareGeometry(true));
+    }
+    return model;
+  }
+
+  initializeState(): void {
+    super.initializeState();
+    recordOwnAttributes(this);
+  }
+
   /** Updates the attribute layout before a style edit switches the model's shader. */
   updateState(params: UpdateParameters<this>): void {
+    updateExtensionState(this);
     const manager = this.getAttributeManager();
     if (!manager) {
       super.updateState(params);
@@ -432,8 +497,8 @@ class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleZoomPaintPro
       if (this.getAttributeManager()) this.updateState(params);
       return;
     }
-    const {circleZoomPaint, hasBlur} = params.props;
-    let layoutChanged = false;
+    const {circleZoomPaint, hasBlur, followsGlobe} = params.props;
+    let modelChanged = followsGlobe !== params.oldProps.followsGlobe;
     for (const [attributes, enabled] of [
       [CIRCLE_ZOOM_ATTRIBUTES, Boolean(circleZoomPaint)],
       [CIRCLE_BLUR_ATTRIBUTES, Boolean(hasBlur)]
@@ -445,10 +510,10 @@ class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleZoomPaintPro
         } else {
           manager.remove(names);
         }
-        layoutChanged = true;
+        modelChanged = true;
       }
     }
-    if (layoutChanged) {
+    if (modelChanged) {
       params = {...params, changeFlags: {...params.changeFlags, extensionsChanged: true}};
     }
     super.updateState(params);
@@ -868,13 +933,15 @@ export function createCircleSubLayer({
   styleLayer,
   features,
   tileFeatures = features,
+  isGlobe = false,
   globeBounds,
   wrapped = false,
   zoom,
   featureState,
   styleProps,
   translate = null,
-  parameters
+  depthTested,
+  getParameters
 }: {
   baseProps: any;
   id: string;
@@ -882,16 +949,20 @@ export function createCircleSubLayer({
   features: any[];
   /** The content of the tile that `features` are from (see `getVerticesInTile`). */
   tileFeatures?: object;
+  isGlobe?: boolean;
   globeBounds?: GlobeTileBounds;
   wrapped?: boolean;
   zoom: number;
   /** The feature states the style layer's paint reads, if it reads any. */
   featureState?: FeatureStateLookup;
-  /** Extra sublayer props that may supply their own paint accessors or columns. */
+  /** Extra sublayer props, which replace those of the style: paint accessors, columns or parameters. */
   styleProps?: Record<string, unknown>;
   /** `circle-translate` and its anchor, when the layer sets them, as `FillTranslateExtension` takes them. */
   translate?: FillTranslateExtensionProps | null;
-  parameters: any;
+  /** Whether an object that was drawn before the layer, such as a building, can hide the circles. */
+  depthTested: boolean;
+  /** Returns the deck.gl parameters of a layer that such an object can hide, or not. */
+  getParameters: (depthTested: boolean) => {depthCompare?: string};
 }) {
   const expanded = getPointFeatures(features, tileFeatures);
   const points = globeBounds ? getGlobePoints(expanded, globeBounds, wrapped) : expanded;
@@ -924,9 +995,13 @@ export function createCircleSubLayer({
   );
   const alignment = getStyleAccessor(styleLayer, ['circle-pitch-alignment'], zoom, ([v]) => v);
   const pitchScale = getStyleAccessor(styleLayer, ['circle-pitch-scale'], zoom, ([v]) => v);
-  const billboard = alignment.value !== 'map';
-  // On a globe, back-face culling hides the circles on the map that lie past the horizon.
-
+  const billboard = (styleProps?.billboard as boolean | undefined) ?? alignment.value !== 'map';
+  const isOnGlobe = isGlobe && !billboard;
+  // Back-face culling hides the circles past the horizon. But near a pole, a translation can turn such a
+  // circle to the viewer, so the depth test must hide it.
+  const isMoved = Boolean(translate?.fillTranslate?.some(offset => offset !== 0));
+  const parameters = getParameters(depthTested || (isOnGlobe && isMoved));
+  const {depthCompare} = (styleProps?.parameters as typeof parameters | undefined) ?? parameters;
   const hasBlur = styleLayer.paint?.['circle-blur'] !== undefined;
 
   return new ZoomPaintScatterplotLayer({
@@ -957,6 +1032,9 @@ export function createCircleSubLayer({
     ...(hasBlur ? {getBlur: blur.value} : {}),
     ...translate,
     billboard,
+    // The middle of a circle that follows the sphere is a little below the ground, which hides it in a
+    // depth test. So a circle with this test stays flat, in front of the ground.
+    followsGlobe: isOnGlobe && depthCompare === 'always',
     stroked: styleLayer.paint?.['circle-stroke-width'] !== undefined &&
       (lineWidth.value !== 0 || Boolean(zoomPaint?.widthChangesWithZoom)),
     updateTriggers: {

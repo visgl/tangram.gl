@@ -571,7 +571,7 @@ describe('globe draw order', () => {
     }
   });
 
-  test('circles on a globe are depth-tested, and keep the deck.gl bias to draw over the background', () => {
+  test('circles on a globe draw over the ground, as the flat layers do', () => {
     const getCircleParameters = (mode: 'map' | 'globe') => {
       const layers: any[] = getBasemapLayers({
         idPrefix: 'test',
@@ -594,8 +594,7 @@ describe('globe draw order', () => {
       return circles.props.parameters;
     };
     expect(getCircleParameters('map')).toMatchObject({depthCompare: 'less-equal', depthBias: -100});
-    expect(getCircleParameters('globe')).toMatchObject({depthCompare: 'less-equal'});
-    expect(getCircleParameters('globe')).not.toHaveProperty('depthBias');
+    expect(getCircleParameters('globe')).toMatchObject({depthCompare: 'always', depthBias: 0});
   });
 });
 

@@ -5,6 +5,7 @@
 import {log} from '@deck.gl/core';
 import type {GeoJSONVT, GeoJSONVTOptions} from '@maplibre/geojson-vt';
 import {TaskRunner, type InitializedTask} from '@math.gl/tasks';
+import {compileGeoJsonExpressions, type GeoJsonExpressions} from './geojson-expressions';
 import {createTileIndex, cutTile, decodeTile, GEOJSON_TILE_EXTENT} from './geojson-tiler';
 import type {GeoJsonWorkerRequest} from './geojson-worker';
 import {GeoJsonTask} from './geojson-task';
@@ -19,6 +20,9 @@ const GEOJSON_DEFAULT_MAXZOOM = 18;
 
 /** The highest zoom geojson-vt tiles at. */
 const GEOJSON_VT_MAX_ZOOM = 24;
+
+/** The highest zoom geojson-vt makes clusters at. */
+const GEOJSON_VT_MAX_CLUSTER_ZOOM = 30;
 
 /** Tile units per pixel of a GeoJSON tile. */
 const TILE_UNITS_PER_PIXEL = GEOJSON_TILE_EXTENT / GEOJSON_TILE_SIZE;
@@ -47,8 +51,9 @@ function getNumber(value: unknown, fallback: number): number {
 /**
  * geojson-vt options for a GeoJSON source, as MapLibre GL JS 6 sets them: `buffer` and
  * `tolerance` are given in pixels of a 512 pixel tile, and the source's `maxzoom` is the deepest
- * zoom tiled. Clustering is supported without `clusterProperties`. `lineMetrics` adds each tiled
- * line's part of its whole line to its properties, as in MapLibre.
+ * zoom tiled. `lineMetrics` adds each tiled line's part of its whole line to its properties, as in
+ * MapLibre. The functions for `clusterProperties` are not in these options, which go to the worker
+ * (see `compileGeoJsonExpressions`).
  */
 export function getGeoJsonVtOptions(source: BasemapSource): GeoJSONVTOptions {
   const maxZoom = getGeoJsonMaxZoom(source);
@@ -60,26 +65,61 @@ export function getGeoJsonVtOptions(source: BasemapSource): GeoJSONVTOptions {
     buffer: getNumber(source.buffer, 128) * TILE_UNITS_PER_PIXEL,
     tolerance: getNumber(source.tolerance, 0.375) * TILE_UNITS_PER_PIXEL,
     generateId,
-    // geojson-vt rejects `promoteId` together with `generateId`, which then wins, as in MapLibre.
+    // geojson-vt rejects `promoteId` together with `generateId`, and MapLibre then draws nothing
+    // of the source. Here the features have the generated ids, and `promoteId` names only the ids of
+    // their states (see `getFeatureStateId`), as for a `promoteId` by source layer.
     promoteId: generateId ? undefined : promoteId,
     // Each tiled line records its part of the whole line, which `line-gradient` draws by.
     lineMetrics: Boolean(source.lineMetrics)
   };
   if (source.cluster) {
-    const clusterMaxZoom = getNumber(source.clusterMaxZoom, maxZoom - 1);
+    // As in MapLibre GL JS, a `clusterMaxZoom` or a `clusterRadius` of 0 is one that is not set.
+    const clusterMaxZoom = getNumber(source.clusterMaxZoom, 0);
     options.cluster = true;
     options.clusterOptions = {
-      // The cluster index holds a level per zoom: bounded by the source's tiled zooms, which
-      // MapLibre GL JS only warns about, so that a style value cannot make it build millions.
-      maxZoom: Math.max(0, Math.min(Math.round(clusterMaxZoom), maxZoom)),
+      // The cluster index holds a level per zoom: bounded, so that a style value cannot make it
+      // build millions.
+      maxZoom: clusterMaxZoom
+        ? Math.max(0, Math.min(Math.round(clusterMaxZoom), GEOJSON_VT_MAX_CLUSTER_ZOOM))
+        : maxZoom - 1,
       minPoints: Math.max(2, getNumber(source.clusterMinPoints, 2)),
       extent: GEOJSON_TILE_EXTENT,
-      radius: getNumber(source.clusterRadius, 50) * TILE_UNITS_PER_PIXEL,
+      radius: (getNumber(source.clusterRadius, 0) || 50) * TILE_UNITS_PER_PIXEL,
       log: false,
       generateId
     };
   }
   return options;
+}
+
+/** The compiled expressions of each source. */
+const compiledExpressions = new WeakMap<BasemapSource, GeoJsonExpressions>();
+
+/** The compiled expressions of a source. Throws if one of them is not valid. */
+function getGeoJsonExpressions(source: BasemapSource): GeoJsonExpressions {
+  let expressions = compiledExpressions.get(source);
+  if (!expressions) {
+    expressions = compileGeoJsonExpressions(source);
+    compiledExpressions.set(source, expressions);
+  }
+  return expressions;
+}
+
+/** Whether data is a GeoJSON FeatureCollection. */
+function isFeatureCollection(data: unknown): data is {type: string; features: unknown[]} {
+  const {type, features} = (data || {}) as {type?: string; features?: unknown};
+  return type === 'FeatureCollection' && Array.isArray(features);
+}
+
+/**
+ * Whether the worker can index a source. It has no expression engine, which would make it more than
+ * three times as large. The main thread evaluates the `filter` and the `map` expressions of
+ * `clusterProperties` while it sends the features, and the worker reduces the values with operators
+ * only (see `CLUSTER_REDUCERS`). Throws if an expression of the source is not valid.
+ */
+function canIndexInWorker(source: BasemapSource): boolean {
+  const {clusterProperties} = getGeoJsonExpressions(source);
+  return !clusterProperties || (clusterProperties.operators !== null && isFeatureCollection(source.data));
 }
 
 /**
@@ -88,6 +128,12 @@ export function getGeoJsonVtOptions(source: BasemapSource): GeoJSONVTOptions {
  * free to draw between them.
  */
 const POSITIONS_PER_BATCH = 100_000;
+
+/**
+ * The positions that a feature with fewer ones counts as. The copy of a point with some properties
+ * and the expressions of the source take the time of about this many positions.
+ */
+const MIN_POSITIONS_PER_FEATURE = 10;
 
 /** How a GeoJSON source's tiles are cut, for the view they are drawn in. */
 export type GeoJsonTileOptions = {
@@ -177,33 +223,56 @@ class GeoJsonWorker {
 
   /**
    * Sends a source's data and options. A FeatureCollection's features go in batches, yielding to
-   * the main thread between them; the worker builds the index when the last one arrives.
+   * the main thread between them; the worker builds the index when the last one arrives. The
+   * features that the source's `filter` rejects are not sent.
    */
   private async sendSource(id: number, source: BasemapSource, clip: boolean): Promise<void> {
-    const options = getGeoJsonVtOptions(source);
-    const data = source.data as {type?: string; features?: unknown};
+    const {data} = source;
+    const {filter, clusterProperties} = getGeoJsonExpressions(source);
     const index = async (message: {data?: unknown}) => {
       const result = await this.post({
         type: 'index',
         source: id,
-        options,
+        options: getGeoJsonVtOptions(source),
         clipToMercatorRange: clip,
+        clusterOperators: clusterProperties?.operators ?? undefined,
         ...message
       });
       warnOutside(source, result && 'outside' in result ? result.outside : 0);
     };
-    if (data.type !== 'FeatureCollection' || !Array.isArray(data.features)) {
+    if (!isFeatureCollection(data)) {
       await index({data});
       return;
     }
     let batch: unknown[] = [];
+    let clusterValues: Record<string, unknown>[] = [];
     let positions = 0;
+    const sendBatch = () =>
+      this.post({
+        type: 'features',
+        source: id,
+        features: batch,
+        ...(clusterProperties && {clusterValues})
+      });
     for (const feature of data.features) {
-      batch.push(feature);
-      positions += countPositions((feature as {geometry?: unknown})?.geometry);
+      if (filter && !filter(feature)) {
+        // The evaluation takes about the time of one position.
+        positions++;
+      } else {
+        const {geometry, properties} = (feature || {}) as {
+          geometry?: unknown;
+          properties?: Record<string, unknown> | null;
+        };
+        batch.push(feature);
+        if (clusterProperties) {
+          clusterValues.push(clusterProperties.map(properties));
+        }
+        positions += Math.max(MIN_POSITIONS_PER_FEATURE, countPositions(geometry));
+      }
       if (positions >= POSITIONS_PER_BATCH) {
-        await this.post({type: 'features', source: id, features: batch});
+        await sendBatch();
         batch = [];
+        clusterValues = [];
         positions = 0;
         await yieldToMainThread();
         if (this.failed) {
@@ -211,7 +280,7 @@ class GeoJsonWorker {
         }
       }
     }
-    await this.post({type: 'features', source: id, features: batch});
+    await sendBatch();
     await index({});
   }
 
@@ -312,7 +381,18 @@ function getMainThreadTileFeatures(
   const indexes = tileIndexes[Number(clip)];
   let tileIndex = indexes.get(source);
   if (!tileIndex) {
-    const created = createTileIndex(source.data, getGeoJsonVtOptions(source), clip);
+    const {filter, clusterProperties} = getGeoJsonExpressions(source);
+    const options = getGeoJsonVtOptions(source);
+    if (clusterProperties) {
+      const {map, reduce} = clusterProperties;
+      options.clusterOptions = {...options.clusterOptions, map, reduce};
+    }
+    // As in MapLibre GL JS, the filter is for the features of a FeatureCollection only.
+    const data =
+      filter && isFeatureCollection(source.data)
+        ? {...source.data, features: source.data.features.filter(filter)}
+        : source.data;
+    const created = createTileIndex(data, options, clip);
     tileIndex = created.index;
     indexes.set(source, tileIndex);
     warnOutside(source, created.outside);
@@ -324,15 +404,16 @@ function getMainThreadTileFeatures(
  * The features of one tile of a GeoJSON source, cut by geojson-vt as MapLibre GL JS cuts them, in
  * the normalized tile-local coordinates of decoded vector tiles: the existing vector tile path
  * then draws them as it draws vector tiles. The source is indexed, and its tiles cut, in a worker
- * where one can start, and on the main thread otherwise. Rejects if the source's data is not
- * valid GeoJSON.
+ * where one can start and can index the source (see `canIndexInWorker`), and on the main thread
+ * otherwise. Rejects if the source's data is not valid GeoJSON, or an expression of the source is
+ * not valid.
  */
 export async function getGeoJsonTileFeatures(
   source: BasemapSource,
   index: {x: number; y: number; z: number},
   {clipToMercatorRange = false}: GeoJsonTileOptions = {}
 ): Promise<Record<string, unknown>[]> {
-  const worker = getGeoJsonWorker();
+  const worker = canIndexInWorker(source) ? getGeoJsonWorker() : null;
   return worker
     ? worker.getTileFeatures(source, index, clipToMercatorRange)
     : getMainThreadTileFeatures(source, index, clipToMercatorRange);

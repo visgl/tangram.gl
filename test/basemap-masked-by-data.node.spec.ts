@@ -45,6 +45,23 @@ describe('getStyleLayerIds', () => {
     expect(getStyleLayerIds(layer)).toEqual(['natural_earth']);
   });
 
+  test('reads the id of a style layer that has changed its type', () => {
+    const layer = createLayer('basemap', 'basemap:1:basemap-relief', 'basemap:1:basemap-relief-2-1-1');
+    expect(getStyleLayerIds(layer)).toEqual(['relief']);
+    expect(getStyleLayerIds(createLayer('basemap', 'basemap:terrain'))).toEqual([]);
+  });
+
+  test('does not read an id from the id of the basemap', () => {
+    const id = 'the "base" map';
+    expect(getStyleLayerIds(createLayer(id, `${id}-background`))).toEqual(['background']);
+    expect(getStyleLayerIds(createLayer(id, `${id}:12:${id}-relief`))).toEqual(['relief']);
+    const tiles = `${id}-openmaptiles`;
+    expect(getStyleLayerIds(createLayer(id, tiles, `${tiles}-"water"-fill`))).toEqual(['water']);
+    expect(getStyleLayerIds(createLayer('base"map', 'base"map-openmaptiles-"water"-fill'))).toEqual([
+      'water'
+    ]);
+  });
+
   test('returns no ids for a layer that a basemap does not render', () => {
     expect(getStyleLayerIds(createLayer('basemap'))).toEqual([]);
     expect(getStyleLayerIds(createLayer('track', 'mask-polygons'))).toEqual([]);

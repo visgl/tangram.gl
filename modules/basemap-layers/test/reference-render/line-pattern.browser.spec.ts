@@ -14,6 +14,7 @@
 import {describe, expect, test} from 'vitest';
 import {writeComparison} from './comparison-output';
 import {loadReferenceStyle} from './fixtures';
+import {createGlobeRenderer} from './globe-renderer';
 import {renderBasemapLayer, renderMapLibre} from './renderers';
 import type {ReferenceScene} from './scenes';
 
@@ -53,10 +54,14 @@ const DATA = {
   }))
 };
 
+const renderGlobe = createGlobeRenderer();
+
 type PatternCase = {
   id: string;
   paint: Record<string, unknown>;
   zoom?: number;
+  /** Draws on a globe, not on a map. */
+  isGlobe?: boolean;
 };
 
 /**
@@ -68,6 +73,9 @@ const CASES: PatternCase[] = [
   {id: 'arrow, narrow', paint: {'line-pattern': 'arrow', 'line-width': 7}},
   {id: 'highway shield', paint: {'line-pattern': 'us-highway_3', 'line-width': 17}},
   {id: 'half opacity', paint: {'line-pattern': 'road_4', 'line-width': 14, 'line-opacity': 0.5}},
+  // The repeats have the length that they have on the Web Mercator map of the tiles.
+  {id: 'road shield on a globe', paint: {'line-pattern': 'road_4', 'line-width': 14}, isGlobe: true},
+  {id: 'highway shield on a globe', paint: {'line-pattern': 'us-highway_3', 'line-width': 17}, isGlobe: true},
   {
     // Between integer zooms, the repeats are measured in the line-width of the integer zoom: 8
     // pixels, on a line 14 wide. (At z3.5, where this layer evaluates its width as MapLibre does.)
@@ -149,14 +157,19 @@ function compareDrawnPixels(reference: Uint8ClampedArray, candidate: Uint8Clampe
 }
 
 describe('line-pattern', () => {
-  test.each(CASES)('$id', async ({id, paint, zoom}) => {
+  test.each(CASES)('$id', async ({id, paint, zoom, isGlobe}) => {
     const scene = zoom ? {...SCENE, zoom} : SCENE;
-    const style = await getStyle(paint);
+    const [longitude, latitude] = scene.center;
+    const draw = async (drawnStyle: any) =>
+      isGlobe
+        ? {pixels: await renderGlobe(drawnStyle, {longitude, latitude, zoom: scene.zoom}), problems: []}
+        : renderBasemapLayer(drawnStyle, scene);
+    const style = {...(await getStyle(paint)), ...(isGlobe && {projection: {type: 'globe'}})};
     const reference = await renderMapLibre(structuredClone(style), scene);
-    const candidate = await renderBasemapLayer(structuredClone(style), scene);
+    const candidate = await draw(structuredClone(style));
     const plainStyle = structuredClone(style);
     delete plainStyle.layers[1].paint['line-pattern'];
-    const plain = await renderBasemapLayer(plainStyle, scene);
+    const plain = await draw(plainStyle);
     expect(reference.problems).toEqual([]);
     expect(candidate.problems).toEqual([]);
 

@@ -41,7 +41,7 @@ import {
   type UpdateParameters,
   type Viewport
 } from '@deck.gl/core';
-import {derefLayers, diff, type StyleSpecification} from '@maplibre/maplibre-gl-style-spec';
+import {diff, type StyleSpecification} from '@maplibre/maplibre-gl-style-spec';
 import {getBasemapTileFetch, type BasemapTransformRequest} from './basemap-request';
 import {
   createDemTileset,
@@ -58,6 +58,7 @@ import {
   getTilePyramidProps,
   getVectorTileLoader,
   isDrawnStyleLayer,
+  isOpaqueBackground,
   isVectorTileSource,
   reportTileError,
   VECTOR_TILE_ZOOM_OFFSET,
@@ -81,7 +82,11 @@ import {getTileLoadOptions} from './pmtiles-source';
 import {getStyleZoomKey} from './style-accessor';
 import {PaintTransitions} from './style-transition';
 import {getStyleProjection} from './style-view';
-import {getResolvedBasemapStyleBaseUrl, isResolvedBasemapStyle} from './style-resolver';
+import {
+  getResolvedBasemapStyleBaseUrl,
+  isResolvedBasemapStyle,
+  resolveStyleLayers
+} from './style-resolver';
 import type {
   BasemapLoadOptions,
   BasemapStyle,
@@ -192,7 +197,8 @@ export type BasemapLayerProps = {
    *   glyph requests (see `resolveBasemapStyle`). With `rejectRasterTile`, they also apply to
    *   raster tiles.
    * - loaders.gl namespaces such as `mvt` and `core` go to the tile loaders, with the deck.gl
-   *   `fetch` prop.
+   *   `fetch` prop. Vector tiles decode in a worker of this package, or in the worker of
+   *   `mvt.workerUrl`.
    * - A style URL loads with `MapStyleLoader`, with these options as its `mapStyle` options.
    */
   loadOptions?: BasemapLayerLoadOptions | null;
@@ -509,6 +515,9 @@ type BasemapLayerState = {
   } | null;
   /** The layers of `insertLayers` in the current sublayers, picked as top-level layers. */
   insertedLayers: Set<Layer>;
+  /** The id of the sublayers of each class that have had each id (see `getSeparateLayer`). */
+  separateIds: Map<string, Map<unknown, string>>;
+  separateIdCount: number;
   /** The style and unknown `beforeId`s that errors were last raised for, to raise them once. */
   insertionError: {style: ResolvedBasemapStyle; beforeIds: string} | null;
   /** The causes of the errors given to `reportError`, which reports each once. */
@@ -632,6 +641,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       styleWithSourceData: null,
       styleLayerProps: null,
       insertedLayers: new Set(),
+      separateIds: new Map(),
+      separateIdCount: 0,
       insertionError: null,
       reportedErrors: new WeakSet(),
       paintTransitions: new PaintTransitions(),
@@ -1623,16 +1634,14 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       )
     });
     this.setInsertedLayers(insertLayers);
-    const terrainLayer = this.getTerrainLayer(resolvedStyle);
+    const terrainLayer = this.getTerrainLayer(resolvedStyle, layers);
     const {extensions} = this.props;
-    if (extensions.length === 0 && !terrainLayer) {
-      return this.addTileCallbacks(layers);
-    }
     // The inserted layers are the app's: they do not take the extensions of the basemap, and stay
     // the same objects, which picking finds (see `getPickingInfo`).
     const basemapLayers = layers.map(layer => {
       if (this.state.insertedLayers.has(layer)) return layer;
-      const extended = extensions.length ? this.addExtensions(layer) : layer;
+      const separate = this.getSeparateLayer(layer);
+      const extended = extensions.length ? this.addExtensions(separate) : separate;
       return terrainLayer ? addTerrainExtension(extended) : extended;
     });
     if (terrainLayer) {
@@ -1644,10 +1653,30 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
   }
 
   /**
-   * The surface of the style's `terrain`, or null when the style has none. A projected view draws
-   * the basemap flat: deck.gl's terrain draws on Web Mercator and globe views only.
+   * Gives a sublayer another id if its id was the one of a layer of another class, for example
+   * before a style edit that changes the type of a style layer. deck.gl gives a layer the state of
+   * the layer that had its id, and does not compare their classes.
    */
-  private getTerrainLayer(style: ResolvedBasemapStyle): Layer | null {
+  private getSeparateLayer(layer: Layer): Layer {
+    const {separateIds} = this.state;
+    const ids = separateIds.get(layer.id) ?? new Map<unknown, string>();
+    separateIds.set(layer.id, ids);
+    let id = ids.get(layer.constructor);
+    if (id === undefined) {
+      // No style layer can have this id: their ids start with `${id}-`. Each number is used once,
+      // as a sublayer of another one has the id `<id of that one>-<name>`.
+      id = ids.size > 0 ? `${this.props.id}:${++this.state.separateIdCount}:${layer.id}` : layer.id;
+      ids.set(layer.constructor, id);
+    }
+    return id === layer.id ? layer : layer.clone({id});
+  }
+
+  /**
+   * The surface of the style's `terrain`, or null when the style has none. A projected view draws
+   * the basemap flat: deck.gl's terrain draws on Web Mercator and globe views only. `layers` are the
+   * layers of the style, which the surface shows.
+   */
+  private getTerrainLayer(style: ResolvedBasemapStyle, layers: Layer[]): Layer | null {
     const terrain = isProjectedViewport(this.context.viewport) ? null : getStyleTerrain(style);
     const tileset = terrain && this.state.tilesets.get(terrain.source);
     if (!terrain || !tileset) {
@@ -1662,6 +1691,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       tileSize: source.tileSize || 512,
       exaggeration,
       sourceBounds: getSourceTileBounds(source),
+      // An extension of the app, such as `MaskExtension`, can cut the basemap.
+      translucent: this.props.extensions.length > 0 || !layers.some(isOpaqueBackground),
       onTileError: (error: unknown, tile?: DemTileHeader) => {
         reportTileError(error => this.reportError(error), error, tile, {
           source,
@@ -1834,7 +1865,7 @@ function getUpdatedStyle(
   const resolved = ResolvedBasemapStyleSchema.safeParse({
     ...parsed.data,
     sources: {},
-    layers: derefLayers([...(parsed.data.layers || [])] as Parameters<typeof derefLayers>[0])
+    layers: resolveStyleLayers(parsed.data.layers, current.sources)
   });
   if (!resolved.success) {
     return null;

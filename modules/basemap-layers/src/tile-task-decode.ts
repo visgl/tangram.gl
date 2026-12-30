@@ -114,6 +114,10 @@ class FieldReader {
       high |= (shift === 31 ? byte & 0x01 : byte & 0x7f) << shift;
       shift += 7;
     }
+    // Each varint with a byte after the end of the tile gets here: `undefined` is not below 0x80.
+    if (this.pos > bytes.length) {
+      throw new TaskTileReadError('A varint ends after the tile');
+    }
     return signed ? high * 0x100000000 + (low >>> 0) : (high >>> 0) * 0x100000000 + (low >>> 0);
   }
 

@@ -7,6 +7,7 @@
 // Copyright (c) vis.gl contributors
 
 import {afterEach, describe, expect, test, vi} from 'vitest';
+import {decodeFontText} from '../src/font-characters';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
 import {
   FALLBACK_CHARACTER_WIDTH,
@@ -99,6 +100,44 @@ describe('wrapText', () => {
     expect(wrapText('天地\u200b玄黄', 2, character => (character === '\u200b' ? 0 : 1))).toBe(
       '天地\u200b\n玄黄'
     );
+  });
+
+  // The results below are those of MapLibre GL JS 6.13 (`determineLineBreaks`).
+  test('weighs a break next to a parenthesis as MapLibre', () => {
+    expect(wrapText('Bus(Hbf1-)B', 9, measure)).toBe('Bus\n(Hbf1-\n)B');
+  });
+
+  test('breaks between the words of a script without spaces', () => {
+    const measureHalf = () => 0.7;
+    expect(wrapText('กรุงเทพมหานคร อมรรัตนโกสินทร์', 5, measureHalf)).toBe(
+      'กรุงเทพมหานคร\nอมร\nรัตนโกสินทร์'
+    );
+    expect(wrapText('ព្រះបរមរាជវាំងរាជធានីភ្នំពេញ', 5, measureHalf)).toBe(
+      'ព្រះបរមរាជវាំង\nរាជធានី\nភ្នំពេញ'
+    );
+    // On one line, its words are not looked up.
+    const segment = vi.spyOn(Intl.Segmenter.prototype, 'segment');
+    expect(wrapText('กทมกทม', 10, measureHalf)).toBe('กทมกทม');
+    expect(segment).not.toHaveBeenCalled();
+    expect(wrapText('กทมกทม', 1, measureHalf)).toContain('\n');
+    expect(segment).toHaveBeenCalled();
+    segment.mockRestore();
+  });
+
+  test('measures a grapheme cluster as one character, and does not break it', () => {
+    const measured: string[] = [];
+    const wrapped = wrapText('นี้ दिल्ली', 1, grapheme => {
+      measured.push(grapheme);
+      return 1;
+    });
+    expect(measured).toEqual(['นี้', ' ', 'दि', 'ल्ली']);
+    expect(wrapped).toBe('นี้\nदिल्ली');
+  });
+
+  test('trims every kind of whitespace, but not one that has a mark', () => {
+    expect(wrapText('\u3000alpha\n beta\u00a0', 100, measure)).toBe('alpha\nbeta');
+    expect(wrapText('alpha\n \u0301', 100, measure)).toBe('alpha\n \u0301');
+    expect(wrapText('alpha\r\nbeta\rgamma', 100, measure)).toBe('alpha\nbeta\ngamma');
   });
 });
 
@@ -235,23 +274,34 @@ describe('resource bounds on untrusted labels', () => {
   });
 
   test('returns a 100k-character label unwrapped without measuring it', () => {
-    for (const text of ['ab '.repeat(HUGE_LENGTH / 3), '天'.repeat(HUGE_LENGTH)]) {
+    const segment = vi.spyOn(Intl.Segmenter.prototype, 'segment');
+    for (const text of [
+      'ab '.repeat(HUGE_LENGTH / 3),
+      '天'.repeat(HUGE_LENGTH),
+      'a\u200d'.repeat(HUGE_LENGTH / 2),
+      // The bidirectional algorithm looks back from each digit to the letter.
+      `א${'1'.repeat(HUGE_LENGTH)}`
+    ]) {
       const counted = vi.fn(measure);
       const start = performance.now();
       expect(wrapText(text, 10, counted)).toBe(text);
       expect(performance.now() - start).toBeLessThan(1000);
       expect(counted).not.toHaveBeenCalled();
     }
+    expect(segment).not.toHaveBeenCalled();
   });
 
-  test('getLabel on a 100k-character label finishes quickly', () => {
-    const layer = labelLayer({'text-field': ['get', 'name'], 'text-transform': 'uppercase'});
-    const name = 'ab '.repeat(HUGE_LENGTH / 3);
-    const start = performance.now();
-    const label = layer.getLabel(feature({name}));
-    expect(performance.now() - start).toBeLessThan(1000);
-    expect(label).toBe(name.trim().toUpperCase());
-  });
+  test.each(['ab ', 'a\u200d', 'e\u0301 '])(
+    'getLabel on a 100k-character label of %j finishes quickly',
+    part => {
+      const layer = labelLayer({'text-field': ['get', 'name'], 'text-transform': 'uppercase'});
+      const name = part.repeat(HUGE_LENGTH / part.length);
+      const start = performance.now();
+      const label = layer.getLabel(feature({name}));
+      expect(performance.now() - start).toBeLessThan(1000);
+      expect(decodeFontText(null, label!)).toBe(name.trim().toUpperCase());
+    }
+  );
 
   test('bounds the per-font character width cache', () => {
     const measureText = vi.fn(() => ({width: 32}));

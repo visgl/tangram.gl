@@ -519,6 +519,38 @@ describe('fill extensions on WebGL and WebGPU', () => {
     expect(wgsl).not.toContain('project_common_position_to_flat_continuous(geometry.position,');
   });
 
+  test.each([[[1]], [[1, 2]], [[1, 1.25]], [[1, 1.5, 2]], [[2, 3]]])(
+    'the common frame has a whole number of each image, with the pixel ratios %j',
+    pixelRatios => {
+      const pattern = new FillPatternExtension();
+      const size = 20;
+      const fillPatternMapping = {
+        ...pixelRatios.map(pixelRatio => ({x: 0, y: 0, width: size, height: size, pixelRatio}))
+      };
+      const wrong: string[] = [];
+      for (const drawn of pixelRatios) {
+        const [width] = pattern.getCommonFrame({fillPatternMapping, getFillPatternScale: 1 / drawn})!;
+        for (const pixelRatio of pixelRatios) {
+          // The image that a fade starts from has half or two times its size.
+          for (const scale of [0.5, 1, 2]) {
+            const repeats = width / ((size / pixelRatio) * scale);
+            if (Math.abs(repeats - Math.round(repeats)) > 1e-6) {
+              wrong.push(`${drawn}: ${repeats} of ${pixelRatio} at ${scale}`);
+            }
+          }
+        }
+      }
+      expect(wrong).toEqual([]);
+    }
+  );
+
+  test('images whose sizes have no common multiple have no common frame', () => {
+    const image = {x: 0, y: 0, width: 20, height: 20};
+    const fillPatternMapping = {a: {...image, pixelRatio: 1}, b: {...image, pixelRatio: Math.PI}};
+    const pattern = new FillPatternExtension();
+    expect(pattern.getCommonFrame({fillPatternMapping, getFillPatternScale: 1})).toBeNull();
+  });
+
   test('fill-translate adds GLSL on WebGL and WGSL on WebGPU', () => {
     const translate = new FillTranslateExtension();
     const [webgl] = translate.getShaders.call(layer('webgl')).plugins as any[];

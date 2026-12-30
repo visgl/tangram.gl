@@ -19,6 +19,7 @@ import type {
 import {Buffer} from '@luma.gl/core';
 import {buildBrowserFontAtlas, MAX_CANVAS_WIDTH} from '@luma.gl/engine/text/fonts';
 import type {Texture} from '@luma.gl/core';
+import {isFontCharacter} from './font-characters';
 import {LabelBackgroundLayer, withGlobeHorizonWGSL} from './globe-horizon-extension';
 import {getLabelFontRenderer} from './label-font-renderer';
 import {SharedTextureSet} from './shared-texture';
@@ -980,6 +981,14 @@ export class LabelTextLayer<DataT = any, ExtraPropsT extends {} = {}> extends Te
         },
         createRenderer: () => manager._getFontRenderer(settings)
       });
+      // The renderer of the glyph ranges, and that of CSS fonts for a cluster, tell where the bitmap
+      // of a cell lies as `layoutOffsetX`. `TextLayer` reads only `anchorX`: it draws the middle of the
+      // cell there, right of the pen.
+      for (const [character, frame] of Object.entries(atlas.mapping)) {
+        if (renderer?.hasCharacter || isFontCharacter(character)) {
+          frame.anchorX = frame.width / 2 + (frame.layoutOffsetX ?? 0);
+        }
+      }
       const source = pages[0] as HTMLCanvasElement | OffscreenCanvas;
       const data = document.createElement('canvas');
       data.width = source.width;

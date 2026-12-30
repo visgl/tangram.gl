@@ -4,6 +4,7 @@
 
 import type {FilterContext, Viewport} from '@deck.gl/core';
 import {isGlobeViewport} from './is-globe-viewport';
+import {wrapLongitude} from './projected-tile-selection';
 
 /** A screen rectangle in pixels, as deck.gl's `cullRect`. */
 type CullRect = {x: number; y: number; width: number; height: number};
@@ -25,11 +26,36 @@ export function getTerrainFilterContext<ContextT extends FilterContext>(context:
 }
 
 /**
+ * The scale of a height at a latitude, relative to that at the center of the view. Web Mercator scales
+ * heights with the latitude, as it scales the ground, and so do the GPU and `viewport.project`.
+ * `viewport.unproject` takes a `targetZ` at the scale of the view's center.
+ */
+export function getHeightScale(viewport: Viewport, latitude: number): number {
+  if (isGlobeViewport(viewport)) {
+    return 1;
+  }
+  const {latitude: centerLatitude = 0} = viewport as Viewport & {latitude?: number};
+  const [center, point] = [centerLatitude, latitude].map(degrees => Math.cos((degrees * Math.PI) / 180));
+  return center / point;
+}
+
+/**
  * Whether a terrain tile can show in `cullRect`: the rectangle, unprojected at the lowest and the
  * highest elevation of the tile's mesh, overlaps the tile. This is deck.gl's culling of a tile
- * layer with `zRange`, with the elevations of each tile.
+ * layer with `zRange`, with the elevations of each tile. A repeated map draws the tile in a viewport for
+ * each copy of the world.
  */
 export function isTerrainTileInCullRect(
+  viewport: Viewport,
+  cullRect: CullRect,
+  boundingBox: [number[], number[]]
+): boolean {
+  return (viewport.subViewports || [viewport]).some(copy =>
+    isTerrainTileInWorldCopy(copy, cullRect, boundingBox)
+  );
+}
+
+function isTerrainTileInWorldCopy(
   viewport: Viewport,
   cullRect: CullRect,
   [[west, south, minZ], [east, north, maxZ]]: [number[], number[]]
@@ -42,25 +68,33 @@ export function isTerrainTileInCullRect(
     [x, y + cullRect.height],
     [x + cullRect.width, y + cullRect.height]
   ];
-  let minLng = Infinity;
-  let minLat = Infinity;
-  let maxLng = -Infinity;
-  let maxLat = -Infinity;
+  const points: number[][] = [];
   const isBehindCamera = getBehindCameraTest(viewport);
-  for (const targetZ of [minZ, maxZ]) {
+  const heights = [south, north].flatMap(latitude =>
+    [minZ, maxZ].map(elevation => elevation * getHeightScale(viewport, latitude))
+  );
+  for (const targetZ of [Math.min(...heights), Math.max(...heights)]) {
     for (const corner of corners) {
       const [lng, lat] = viewport.unproject(corner, {targetZ});
       if (!Number.isFinite(lng) || !Number.isFinite(lat) || isBehindCamera(lng, lat, targetZ)) {
         // A pixel above the horizon: its ray meets the elevation behind the camera. The tile is kept.
         return true;
       }
-      minLng = Math.min(minLng, lng);
-      minLat = Math.min(minLat, lat);
-      maxLng = Math.max(maxLng, lng);
-      maxLat = Math.max(maxLat, lat);
+      points.push([lng, lat]);
     }
   }
-  return west < maxLng && east > minLng && south < maxLat && north > minLat;
+  // On a globe, the points can be on both sides of longitude 180. They get longitudes near that of the first
+  // point, and the tile can be there in the next or the last turn.
+  const isGlobe = isGlobeViewport(viewport);
+  const [firstLng] = points[0];
+  const lngs = points.map(([lng]) => (isGlobe ? firstLng + wrapLongitude(lng - firstLng) : lng));
+  const lats = points.map(([, lat]) => lat);
+  const turns = isGlobe ? [-360, 0, 360] : [0];
+  return (
+    south < Math.max(...lats) &&
+    north > Math.min(...lats) &&
+    turns.some(turn => west + turn < Math.max(...lngs) && east + turn > Math.min(...lngs))
+  );
 }
 
 /**
@@ -72,9 +106,10 @@ function getBehindCameraTest(viewport: Viewport): (lng: number, lat: number, z: 
     return () => false;
   }
   const [cameraX, cameraY] = viewport.cameraPosition;
-  const [centerX, centerY] = viewport.center;
+  // The axis of the camera that points backward. The `center` of a viewport is not in its copy of the world.
+  const [backwardX, backwardY] = viewport.viewMatrixInverse.slice(8);
   return (lng, lat, z) => {
     const [x, y] = viewport.projectPosition([lng, lat, z]);
-    return (x - cameraX) * (centerX - cameraX) + (y - cameraY) * (centerY - cameraY) < 0;
+    return (x - cameraX) * backwardX + (y - cameraY) * backwardY > 0;
   };
 }

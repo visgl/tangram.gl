@@ -15,6 +15,10 @@ export const GLYPH_BORDER = 3;
 /** The size, in pixels, at which glyph ranges are drawn: one em. */
 export const GLYPH_EM = 24;
 
+/** How far the distance field of a glyph reaches, in pixels, and the share of it inside the glyph. */
+export const GLYPH_RADIUS = 8;
+export const GLYPH_CUTOFF = 0.25;
+
 /** Code points per glyph range: a range file holds `256 * n` to `256 * n + 255`. */
 export const GLYPH_RANGE_SIZE = 256;
 

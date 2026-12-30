@@ -618,6 +618,28 @@ describe('shader injection targets in the installed deck.gl', () => {
     }
   });
 
+  test('FillPatternExtension: the position of a globe at each pixel', () => {
+    const extension = new FillPatternExtension({perPixel: true});
+    const props = {getPolygon: (d: any) => d.polygon, extensions: [extension]};
+    for (const {vs, fs} of getModelShaders(SolidPolygonLayer, props, extension)) {
+      // Each shader has its own coordinates: the vertex shader sends what the pixels need.
+      for (const shader of [vs, fs]) {
+        for (const name of ['fill_uv', 'fillFade_uv']) {
+          expect(shader).toMatch(new RegExp(`^\\s*vec2 ${name}(?: = [^;]+)?;$`, 'm'));
+          expect(shader).not.toMatch(new RegExp(`^\\s*(?:in|out) vec2 ${name};$`, 'm'));
+        }
+      }
+      const vertexBody = getHookBody(vs, 'DECKGL_FILTER_GL_POSITION');
+      const sent = vertexBody.indexOf('globePattern_to =');
+      expect(sent).toBeGreaterThan(vertexBody.lastIndexOf('fillFade_rowOffset;'));
+      const {start, end} = getMainBody(fs)!;
+      const fragmentBody = fs.slice(start, end);
+      const placed = fragmentBody.indexOf('fill_uv = globePattern_to');
+      expect(placed).toBeGreaterThanOrEqual(0);
+      expect(placed).toBeLessThan(fragmentBody.indexOf('fract(fill_uv)'));
+    }
+  });
+
   test('FillPatternExtension: its place among the extensions of an application', () => {
     const pattern = new FillPatternExtension({outline: true});
     const mask = new MaskExtension();
@@ -849,7 +871,8 @@ describe('shader injection targets in the installed deck.gl', () => {
       },
       features: [{geometry: {type: 'Point', coordinates: [0, 0]}, properties: {radius: 4}}],
       zoom: 15,
-      parameters: {}
+      depthTested: false,
+      getParameters: () => ({})
     })!;
     const [{vs, fs}] = getModelShaders(circle.constructor, {...circle.props, id: 'circle-shaders'});
     const declaration = vs.indexOf('in float instanceRadius;');
@@ -880,7 +903,8 @@ describe('shader injection targets in the installed deck.gl', () => {
       styleLayer: {id: 'circle', type: 'circle', paint: {'circle-stroke-width': 2}},
       features: [{geometry: {type: 'Point', coordinates: [0, 0]}, properties: {}}],
       zoom: 15,
-      parameters: {}
+      depthTested: false,
+      getParameters: () => ({})
     })!;
     const [{vs, fs}] = getModelShaders(circle.constructor, {...circle.props, id: 'circle-edges'});
     const hook = getHookBody(fs, 'DECKGL_FILTER_COLOR');
