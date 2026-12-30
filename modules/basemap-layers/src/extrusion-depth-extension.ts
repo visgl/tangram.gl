@@ -12,6 +12,12 @@ export type ExtrusionDepthExtensionProps = {
   isExtrusionTranslucent?: boolean;
 };
 
+/**
+ * The depth bias of the flat layers of a map: the deck.gl depth bias step between two layers
+ * (`LAYER_DEPTH_BIAS_STEP` in deck.gl).
+ */
+export const MAP_FLAT_DEPTH_BIAS = -100;
+
 type RenderPass = LayerDrawOptions['renderPass'];
 
 /** GPU parameters that move the depth of a draw. */
@@ -95,7 +101,10 @@ function getDepthBias(options: LayerDrawOptions, steps: number): DepthBias {
 }
 
 /** Overrides GPU parameters of the draw that `options` is for. */
-function setPipelineParameters(options: LayerDrawOptions, parameters: Record<string, unknown>): void {
+export function setPipelineParameters(
+  options: LayerDrawOptions,
+  parameters: Record<string, unknown>
+): void {
   options.modelDrawOptions = {
     ...options.modelDrawOptions,
     pipelineParameters: {...options.modelDrawOptions?.pipelineParameters, ...parameters}

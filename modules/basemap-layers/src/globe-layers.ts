@@ -118,7 +118,11 @@ import {
   type FillTranslateExtensionProps
 } from './fill-style-extensions';
 import {DrapedPathLayer, DrapedPolygonLayer} from './draped-geometry';
-import {ExtrusionDepthExtension, groupExtrusions} from './extrusion-depth-extension';
+import {
+  ExtrusionDepthExtension,
+  groupExtrusions,
+  MAP_FLAT_DEPTH_BIAS
+} from './extrusion-depth-extension';
 import {FillOutlineLayer} from './fill-outline-layer';
 import {GlobeTileClipExtension, type GlobeTileClipExtensionProps} from './globe-tile-clip-extension';
 import {getFillRowsToPoles} from './globe-poles';
@@ -460,8 +464,6 @@ function getBackgroundParameters(mode: BasemapMode) {
  */
 type DepthTest = 'shared' | 'ordered' | 'none';
 
-/** The deck.gl depth bias step between two layers (`LAYER_DEPTH_BIAS_STEP` in deck.gl). */
-const MAP_FLAT_DEPTH_BIAS = -100;
 /**
  * On a map, all extrusions share one depth bias (see `getTileParameters`). `ExtrusionDepthExtension`
  * moves those after a translucent extrusion by some units, a small part of the step.
@@ -1113,7 +1115,8 @@ function createBackgroundLayer({
   projected,
   firstPerson,
   spriteAtlases,
-  depthTest
+  depthTest,
+  isGround
 }: {
   idPrefix: string;
   layer: BasemapStyleLayer;
@@ -1123,6 +1126,8 @@ function createBackgroundLayer({
   firstPerson?: boolean;
   spriteAtlases?: SpriteAtlas[] | null;
   depthTest: DepthTest;
+  /** Whether the background is below all extrusions and deck.gl layers of the basemap. */
+  isGround: boolean;
 }) {
   const paint = getPaint(layer, zoom);
   const opacity = paint['background-opacity'] ?? 1;
@@ -1169,6 +1174,7 @@ function createBackgroundLayer({
       geographic: !projected,
       ...patternProps,
       getFillColor: getFillColor as Color,
+      isGround,
       parameters
     });
   }
@@ -1189,6 +1195,7 @@ function createBackgroundLayer({
     filled: true,
     ...patternProps,
     getFillColor,
+    isGround,
     parameters
   });
 }
@@ -6965,10 +6972,22 @@ function getStyleLayers({
   const groundIndex = styleLayers.findIndex(
     layer => layer.type === 'background' && isStyleLayerVisibleAtZoom(layer, zoom)
   );
+  const isAfterExtrusion = (layer: BasemapStyleLayer) =>
+    extrusionIndex >= 0 && styleLayerIndex.get(layer)! > extrusionIndex;
+  // The ground of a map is below all extrusions and inserted layers. Extrusions outside of their zoom
+  // range count too: a waiting tile can still show them. An application can give a layer a depth test.
+  const groundEnd = styleLayers.findIndex(
+    layer =>
+      layer.type === 'fill-extrusion' ||
+      Object.keys(styleLayerProps?.get(layer)?.parameters ?? {}).some(name => name.startsWith('depth'))
+  );
+  const isGround = (layer: BasemapStyleLayer) => {
+    const index = styleLayerIndex.get(layer)!;
+    return mode === 'map' && index < insertionIndex && (groundEnd < 0 || index < groundEnd);
+  };
   const getDepthTest = (layer: BasemapStyleLayer): DepthTest => {
     const index = styleLayerIndex.get(layer)!;
-    const isAfterExtrusion = extrusionIndex >= 0 && index > extrusionIndex;
-    if (isAfterExtrusion && layer.type !== 'fill-extrusion' && index !== groundIndex) {
+    if (isAfterExtrusion(layer) && layer.type !== 'fill-extrusion' && index !== groundIndex) {
       return 'none';
     }
     return index >= insertionIndex ? 'ordered' : 'shared';
@@ -6988,7 +7007,8 @@ function getStyleLayers({
         projected,
         firstPerson,
         spriteAtlases,
-        depthTest: getDepthTest(layer)
+        depthTest: getDepthTest(layer),
+        isGround: isGround(layer)
       });
     }
     if (run.type === 'raster' && isImageSource(run.source)) {

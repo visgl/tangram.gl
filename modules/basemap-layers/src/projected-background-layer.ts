@@ -142,6 +142,8 @@ export type ProjectedBackgroundLayerProps = {
    * place the pattern at high zoom.
    */
   geographic?: boolean;
+  /** Whether the background is the ground of a map (see `DrapedPolygonLayer`). */
+  isGround?: boolean;
 };
 
 /**
@@ -153,7 +155,8 @@ export class ProjectedBackgroundLayer extends CompositeLayer<ProjectedBackground
   static layerName = 'ProjectedBackgroundLayer';
   static defaultProps: DefaultProps<ProjectedBackgroundLayerProps> = {
     getFillColor: {type: 'color', value: [0, 0, 0, 255]},
-    geographic: false
+    geographic: false,
+    isGround: false
   };
 
   declare state: {
@@ -212,6 +215,7 @@ export class ProjectedBackgroundLayer extends CompositeLayer<ProjectedBackground
       coordinateSystem: this.props.geographic ? 'lnglat' : 'cartesian',
       getPolygon: (polygon: number[][]) => polygon,
       getFillColor: this.props.getFillColor,
+      isGround: this.props.isGround,
       updateTriggers: {getFillColor: this.props.getFillColor}
     });
     return new DrapedPolygonLayer(props);

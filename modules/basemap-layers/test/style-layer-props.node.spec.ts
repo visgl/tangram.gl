@@ -242,3 +242,37 @@ describe('BasemapLayer getStyleLayerProps', () => {
     expect(basemap({}).getStyleLayerPropsMap(STYLE)).toBeNull();
   });
 });
+
+describe('the ground of a map', () => {
+  const background = (id: string) => ({id, type: 'background', paint: {'background-color': '#ffffff'}});
+  const buildings = {id: 'buildings', type: 'fill-extrusion', source: 'tiles', 'source-layer': 'buildings'};
+
+  /** The ids of the backgrounds that are the ground of the map. */
+  function getGroundIds(layers: object[], extraProps: Record<string, any> = {}, mode: 'map' | 'globe' = 'map') {
+    const styleDefinition = {...STYLE, layers} as any;
+    return getBasemapLayers({
+      idPrefix: 'test',
+      mode,
+      zoom: 10,
+      styleDefinition,
+      styleLayerProps: getStyleLayerPropsMap(styleDefinition, layer => extraProps[layer.id!])
+    })
+      .filter((layer: any) => layer.props.isGround)
+      .map((layer: any) => layer.id);
+  }
+
+  test('is each background below all extrusions', () => {
+    const layers = [background('a'), background('b'), buildings, background('c')];
+    expect(getGroundIds(layers)).toEqual(['test-a', 'test-b']);
+    // A waiting tile can still show buildings that end at an earlier zoom.
+    const hidden = {...buildings, maxzoom: 9};
+    expect(getGroundIds([background('a'), hidden, background('b')])).toEqual(['test-a']);
+    expect(getGroundIds(layers, {}, 'globe')).toEqual([]);
+  });
+
+  test('is below each layer with a depth test of the application', () => {
+    const layers = [background('a'), background('b'), background('c')];
+    expect(getGroundIds(layers, {b: {parameters: {depthWriteEnabled: true}}})).toEqual(['test-a']);
+    expect(getGroundIds(layers, {b: {parameters: {blend: false}}})).toEqual(['test-a', 'test-b', 'test-c']);
+  });
+});

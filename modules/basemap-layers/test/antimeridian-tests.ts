@@ -465,6 +465,41 @@ export function defineAntimeridianTests(options: BackendPaintTestOptions): void 
       }
     });
 
+    test('draws an extrusion in front of the ground of the next copy', async () => {
+      /** Draws a tall box to the west of `longitude`, with `longitude` in the middle of the view. */
+      const drawBox = (longitude: number) => {
+        const corners = [
+          [-4, -2],
+          [-1, -2],
+          [-1, 2],
+          [-4, 2]
+        ].map(([x, y]) => [longitude + x, y]);
+        const paint = {'fill-extrusion-color': '#ff0000', 'fill-extrusion-height': 400_000};
+        const style = {
+          version: 8,
+          sources: {box: {type: 'geojson', data: createPolygon(corners)}},
+          layers: [
+            {id: 'background', type: 'background', paint: {'background-color': '#0000ff'}},
+            {id: 'box', source: 'box', type: 'fill-extrusion', paint}
+          ]
+        };
+        return render(
+          [new BasemapLayer({id: 'basemap', mode: 'map', style: style as any})],
+          {
+            view: new MapView({id: 'map', repeat: true}),
+            // From the west: the top of the box is in front of the ground to the east.
+            viewState: {longitude, latitude: 0, zoom: 4, pitch: 60, bearing: 90}
+          }
+        );
+      };
+      const countRed = (image: ImageData) =>
+        Array.from({length: SIZE * SIZE}, (_, i) => image.data[i * 4]).filter(red => red > 100).length;
+      const expected = countRed(await drawBox(0));
+      expect(expected).toBeGreaterThan(500);
+      const actual = countRed(await drawBox(180));
+      expect(Math.abs(actual - expected)).toBeLessThan(0.02 * expected);
+    });
+
     test('draws no line through an extrusion on a pitched map', async () => {
       // The rows show if two copies draw the same roof: their depths have different rounding errors.
       const shapes = Array.from({length: 5}, () => ({parts: UNCUT, layer: EXTRUSION}));

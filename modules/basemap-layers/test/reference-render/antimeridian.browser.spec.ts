@@ -155,3 +155,45 @@ test.each(CASES)(
   },
   120_000
 );
+
+test('draws buildings in front of the ground of the next copy', async () => {
+  const box = [
+    [174, 1],
+    [178.5, 1],
+    [178.5, 5],
+    [174, 5],
+    [174, 1]
+  ];
+  const style: any = {
+    version: 8,
+    sources: {
+      box: {
+        type: 'geojson',
+        data: {type: 'Feature', properties: {}, geometry: {type: 'Polygon', coordinates: [box]}}
+      }
+    },
+    layers: [
+      {id: 'background', type: 'background', paint: {'background-color': '#000000'}},
+      {
+        id: 'box',
+        type: 'fill-extrusion',
+        source: 'box',
+        paint: {'fill-extrusion-color': RED, 'fill-extrusion-height': 400_000}
+      }
+    ]
+  };
+  const scene: ReferenceScene = {id: 'buildings', style: 'ofm-positron', center: [180, 0], zoom: 5};
+  // From the west: the top of the building is in front of the ground to the east.
+  const view = {pitch: 60, bearing: 90};
+  const reference = await renderMapLibre(structuredClone(style), scene, view);
+  const candidate = await renderBasemapLayer(style, scene, {}, {...view, repeat: true});
+  expect(reference.problems).toEqual([]);
+  expect(candidate.problems).toEqual([]);
+  const differences = countDifferences(reference.pixels, candidate.pixels);
+  if (OUTPUT) {
+    await writeComparison('antimeridian-buildings', [reference.pixels, candidate.pixels], {
+      differences
+    });
+  }
+  expect(differences).toBe(0);
+}, 120_000);
