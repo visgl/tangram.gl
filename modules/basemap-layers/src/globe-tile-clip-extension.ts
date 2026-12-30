@@ -9,6 +9,7 @@ import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
 import {Matrix4} from '@math.gl/core/matrix';
 import {isGlobeViewport} from './is-globe-viewport';
 import {MERCATOR_WORLD_SIZE} from './projected-viewport';
+import {MAX_TILE_COVERS, type TileCovers, type WorldBox} from './tile-covers';
 
 // The features of a vector tile go on past its edges, in a buffer that covers part of the next tile.
 // On a map, `ClipExtension` cuts them at the edges, with coordinates that the GPU interpolates in each
@@ -21,6 +22,9 @@ import {MERCATOR_WORLD_SIZE} from './projected-viewport';
 // the pixel only: each pixel belongs to exactly one tile, also between tiles of different zoom levels.
 // The buffer of a tile covers the pixels that its own triangles, below the sphere, would leave empty.
 // Features that end at the edges of their tile, without a buffer, are not cut (`hasGlobeTileBuffer`).
+//
+// The same test finds the pixels that the globe draws with a tile of a higher zoom level (see
+// `TileCovers`): they have the numbers of that tile's edges, so each pixel still belongs to one tile.
 
 const UNIFORMS = {
   // The point of the near plane at the center of the screen, and its steps to the right and top edges
@@ -58,6 +62,24 @@ layout(std140) uniform globeTileClipUniforms {
   float isWorld;
 } globeTileClip;
 
+bool globeTileClip_isInEdges(vec3 point, vec4 edges, vec4 limits) {
+  if (limits.w == 0.0) {
+    return all(greaterThanEqual(point.xy, edges.xy)) && all(lessThan(point.xy, edges.zw));
+  }
+  return dot(point.xy, edges.xy) >= 0.0 && dot(point.xy, edges.zw) < limits.z &&
+    point.z >= limits.x && point.z < limits.y;
+}
+
+/** Whether a point is in the tile, and the globe draws no tile of a higher zoom level there. */
+bool globeTileClip_isShown(vec3 point) {
+  for (int i = 0; i < int(globeTileCovers.count); i++) {
+    if (globeTileClip_isInEdges(point, globeTileCovers.edges[i], globeTileCovers.limits[i])) {
+      return false;
+    }
+  }
+  return globeTileClip_isInEdges(point, globeTileClip.edges, globeTileClip.limits);
+}
+
 /** Whether the pixel at a clip space position (x, y and w) shows a point in the tile. */
 bool globeTileClip_isInTile(vec3 position, float longitude) {
   // The center of the pixel, without the rounding errors of the position: the same in each tile.
@@ -66,13 +88,12 @@ bool globeTileClip_isInTile(vec3 position, float longitude) {
   vec2 pixel = floor(position.xy / position.z * size + center) + 0.5;
   vec2 screen = (pixel - center) / size;
   vec3 origin = globeTileClip.origin + globeTileClip.originX * screen.x + globeTileClip.originY * screen.y;
-  vec4 edges = globeTileClip.edges;
   float radius = globeTileClip.limits.w;
   if (radius == 0.0) {
     // A flat pass, such as the cover of a terrain. Take the copy of the world nearest to the tile.
-    float middle = 0.5 * (edges.x + edges.z);
+    float middle = 0.5 * (globeTileClip.edges.x + globeTileClip.edges.z);
     origin.x -= ${MERCATOR_WORLD_SIZE}.0 * floor((origin.x - middle) / ${MERCATOR_WORLD_SIZE}.0 + 0.5);
-    return all(greaterThanEqual(origin.xy, edges.xy)) && all(lessThan(origin.xy, edges.zw));
+    return globeTileClip_isShown(origin);
   }
   vec3 ray = globeTileClip.ray + globeTileClip.rayX * screen.x + globeTileClip.rayY * screen.y;
   float a = dot(ray, ray);
@@ -95,8 +116,7 @@ bool globeTileClip_isInTile(vec3 position, float longitude) {
     (abs(longitude) > 270.0 || (abs(longitude) > 90.0 && (longitude > 0.0) != (point.x > 0.0)))) {
     return false;
   }
-  return dot(point.xy, edges.xy) >= 0.0 && dot(point.xy, edges.zw) < globeTileClip.limits.z &&
-    point.z >= globeTileClip.limits.x && point.z < globeTileClip.limits.y;
+  return globeTileClip_isShown(point);
 }
 `;
 
@@ -117,19 +137,35 @@ struct GlobeTileClipUniforms {
 
 @group(0) @binding(auto) var<uniform> globeTileClip: GlobeTileClipUniforms;
 
-// The same test as in the GLSL shader.
+// The same tests as in the GLSL shader.
+fn globeTileClip_isInEdges(point: vec3<f32>, edges: vec4<f32>, limits: vec4<f32>) -> bool {
+  if (limits.w == 0.0) {
+    return all(point.xy >= edges.xy) && all(point.xy < edges.zw);
+  }
+  return dot(point.xy, edges.xy) >= 0.0 && dot(point.xy, edges.zw) < limits.z &&
+    point.z >= limits.x && point.z < limits.y;
+}
+
+fn globeTileClip_isShown(point: vec3<f32>) -> bool {
+  for (var i = 0; i < i32(globeTileCovers.count); i++) {
+    if (globeTileClip_isInEdges(point, globeTileCovers.edges[i], globeTileCovers.limits[i])) {
+      return false;
+    }
+  }
+  return globeTileClip_isInEdges(point, globeTileClip.edges, globeTileClip.limits);
+}
+
 fn globeTileClip_isInTile(position: vec3<f32>, longitude: f32) -> bool {
   let center = globeTileClip.viewport.xy;
   let size = globeTileClip.viewport.zw;
   let pixel = floor(position.xy / position.z * size + center) + 0.5;
   let screen = (pixel - center) / size;
   var origin = globeTileClip.origin + globeTileClip.originX * screen.x + globeTileClip.originY * screen.y;
-  let edges = globeTileClip.edges;
   let radius = globeTileClip.limits.w;
   if (radius == 0.0) {
-    let middle = 0.5 * (edges.x + edges.z);
+    let middle = 0.5 * (globeTileClip.edges.x + globeTileClip.edges.z);
     origin.x -= ${MERCATOR_WORLD_SIZE}.0 * floor((origin.x - middle) / ${MERCATOR_WORLD_SIZE}.0 + 0.5);
-    return all(origin.xy >= edges.xy) && all(origin.xy < edges.zw);
+    return globeTileClip_isShown(origin);
   }
   let ray = globeTileClip.ray + globeTileClip.rayX * screen.x + globeTileClip.rayY * screen.y;
   let a = dot(ray, ray);
@@ -146,13 +182,41 @@ fn globeTileClip_isInTile(position: vec3<f32>, longitude: f32) -> bool {
     (abs(longitude) > 270.0 || (abs(longitude) > 90.0 && (longitude > 0.0) != (point.x > 0.0)))) {
     return false;
   }
-  return dot(point.xy, edges.xy) >= 0.0 && dot(point.xy, edges.zw) < globeTileClip.limits.z &&
-    point.z >= globeTileClip.limits.x && point.z < globeTileClip.limits.y;
+  return globeTileClip_isShown(point);
 }
 `;
 
+// The covers are in a block of their own. Without covers it does not change, so only the small block of
+// the view is written at each frame.
+const globeTileCoversModule: ShaderModule = {
+  name: 'globeTileCovers',
+  fs: /* glsl */ `\
+layout(std140) uniform globeTileCoversUniforms {
+  vec4 edges[${MAX_TILE_COVERS}];
+  vec4 limits[${MAX_TILE_COVERS}];
+  float count;
+} globeTileCovers;
+`,
+  source: /* wgsl */ `\
+struct GlobeTileCoversUniforms {
+  edges: array<vec4<f32>, ${MAX_TILE_COVERS}>,
+  limits: array<vec4<f32>, ${MAX_TILE_COVERS}>,
+  count: f32,
+};
+
+@group(0) @binding(auto) var<uniform> globeTileCovers: GlobeTileCoversUniforms;
+`,
+  uniformTypes: {
+    // Each has the values of `edges` and `limits` of a tile (see `UNIFORMS`)
+    edges: ['vec4<f32>', MAX_TILE_COVERS],
+    limits: ['vec4<f32>', MAX_TILE_COVERS],
+    count: 'f32'
+  }
+};
+
 const globeTileClipModule: ShaderModule = {
   name: 'globeTileClip',
+  dependencies: [globeTileCoversModule],
   fs: FRAGMENT_GLSL,
   source: WGSL,
   uniformTypes: UNIFORMS
@@ -274,37 +338,52 @@ function getLatitudeSine(share: number): number {
   return Math.tanh(Math.PI * (1 - 2 * share));
 }
 
-/** The edges of a tile on a sphere with this radius. The first and the last row go on to the poles. */
-function getGlobeEdges([x, y, z]: GlobeTile, radius: number): TileEdges {
+/** The part of the world that a tile has. */
+function getTileBox([x, y, z]: GlobeTile): WorldBox {
   const count = 2 ** z;
+  return {west: x / count, north: y / count, east: (x + 1) / count, south: (y + 1) / count};
+}
+
+/** The edges of tiles on a sphere with this radius. The first and the last row go on to the poles. */
+function getGlobeEdges({west, north, east, south}: WorldBox, radius: number): TileEdges {
   // A meridian and the opposite one divide the sphere in two halves. The tile of level 0 has no edge
   // of this kind, and the two columns of level 1 have one in common, the meridian of longitude 0.
-  const west: [number, number] = count > 2 || (count === 2 && x % 2 !== 0) ? getEast(x / count) : [0, 0];
-  const hasEast = count > 2 || (count === 2 && x % 2 === 0);
-  const east: [number, number] = hasEast ? getEast((x + 1) / count) : [0, 0];
+  const width = east - west;
+  const hasWest = width < 0.5 || (width === 0.5 && west % 1 !== 0);
+  const hasEast = width < 0.5 || (width === 0.5 && west % 1 === 0);
+  const noEdge: [number, number] = [0, 0];
   return {
-    edges: [...west, ...east],
+    edges: [...(hasWest ? getEast(west) : noEdge), ...(hasEast ? getEast(east) : noEdge)],
     limits: [
-      y >= count - 1 ? -2 * radius : radius * getLatitudeSine((y + 1) / count),
-      y <= 0 ? 2 * radius : radius * getLatitudeSine(y / count),
+      south >= 1 ? -2 * radius : radius * getLatitudeSine(south),
+      north <= 0 ? 2 * radius : radius * getLatitudeSine(north),
       hasEast ? 0 : 1,
       radius
     ]
   };
 }
 
-/** The edges of a tile on a flat Web Mercator map. */
-function getFlatEdges([x, y, z]: GlobeTile): TileEdges {
-  const size = MERCATOR_WORLD_SIZE / 2 ** z;
+/** The edges of tiles on a flat Web Mercator map. */
+function getFlatEdges({west, north, east, south}: WorldBox): TileEdges {
   return {
     edges: [
-      x * size,
-      MERCATOR_WORLD_SIZE - (y + 1) * size,
-      (x + 1) * size,
-      MERCATOR_WORLD_SIZE - y * size
+      west * MERCATOR_WORLD_SIZE,
+      MERCATOR_WORLD_SIZE - south * MERCATOR_WORLD_SIZE,
+      east * MERCATOR_WORLD_SIZE,
+      MERCATOR_WORLD_SIZE - north * MERCATOR_WORLD_SIZE
     ],
     limits: [0, 0, 0, 0]
   };
+}
+
+/** The edges of tiles in a view: on a globe, or on the flat map of a pass that has no globe. */
+function getTileEdges(box: WorldBox, viewport: Viewport): TileEdges {
+  const radius = getGlobeRadius(viewport);
+  return radius ? getGlobeEdges(box, radius) : getFlatEdges(box);
+}
+
+function getGlobeRadius(viewport: Viewport): number {
+  return isGlobeViewport(viewport) ? Math.hypot(...viewport.projectPosition([0, 0, 0])) : 0;
 }
 
 /**
@@ -363,14 +442,13 @@ export function getGlobeTileClipUniforms({
   const cutTile = isCut ? tile : WORLD_TILE;
   const rays = getScreenRays(viewport);
   const [startDepth, depthStep] = rays.depths;
-  const radius = isGlobeViewport(viewport) ? Math.hypot(...viewport.projectPosition([0, 0, 0])) : 0;
   return {
     ...rays,
-    ...(radius ? getGlobeEdges(cutTile, radius) : getFlatEdges(cutTile)),
+    ...getTileEdges(getTileBox(cutTile), viewport),
     viewport: getViewportPixels(viewport, pixelRatio, isWebGPU),
     depths: isStroke
       ? UNLIMITED_DEPTHS
-      : [startDepth + depthStep * radius * getLimbReach(tile, cellSize), depthStep],
+      : [startDepth + depthStep * getGlobeRadius(viewport) * getLimbReach(tile, cellSize), depthStep],
     isWorld: isCut && tile[2] === 0 ? 1 : 0
   };
 }
@@ -386,6 +464,8 @@ export type GlobeTileClipExtensionProps = {
    * at the edges, and are not cut: their triangles, a little below the sphere, would leave gaps.
    */
   hasGlobeTileBuffer?: boolean;
+  /** The tiles that a view draws over the tile. */
+  tileCovers?: TileCovers | null;
 };
 
 type DrawOptions = {
@@ -403,7 +483,8 @@ export class GlobeTileClipExtension extends LayerExtension {
   static defaultProps: DefaultProps<GlobeTileClipExtensionProps> = {
     globeTile: {type: 'array', value: [0, 0, 0], compare: true},
     globeCellSize: 0,
-    hasGlobeTileBuffer: true
+    hasGlobeTileBuffer: true,
+    tileCovers: {type: 'object', value: null, optional: true, compare: false}
   };
 
   getShaders() {
@@ -412,10 +493,20 @@ export class GlobeTileClipExtension extends LayerExtension {
 
   draw(this: Layer<Required<GlobeTileClipExtensionProps>>, {shaderModuleProps}: DrawOptions): void {
     const {device, viewport} = this.context;
-    const {globeTile, globeCellSize, hasGlobeTileBuffer} = this.props;
+    const {globeTile, globeCellSize, hasGlobeTileBuffer, tileCovers} = this.props;
     // The view of the pass: the cover of a terrain has a flat one.
     const {viewport: passViewport = viewport, devicePixelRatio} = shaderModuleProps?.project ?? {};
+    const covers = tileCovers
+      ?.getCovers(viewport.id, 1 / 2 ** globeTile[2])
+      .map(cover => getTileEdges(cover, passViewport));
     this.setShaderModuleProps({
+      globeTileCovers: covers?.length
+        ? {
+            count: covers.length,
+            edges: covers.map(({edges}) => edges),
+            limits: covers.map(({limits}) => limits)
+          }
+        : {count: 0},
       globeTileClip: getGlobeTileClipUniforms({
         tile: globeTile,
         isCut: hasGlobeTileBuffer,

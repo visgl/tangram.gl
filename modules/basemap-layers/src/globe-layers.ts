@@ -42,7 +42,6 @@ import {
   type Viewport,
   log
 } from '@deck.gl/core';
-import {ClipExtension} from '@deck.gl/extensions';
 import {GeoJsonLayer, PathLayer, PolygonLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import {Matrix4} from '@math.gl/core/matrix';
 import {ProjectedBackgroundLayer} from './projected-background-layer';
@@ -95,6 +94,8 @@ import {
 import {DrapedPathLayer, DrapedPolygonLayer} from './draped-geometry';
 import {FillOutlineLayer} from './fill-outline-layer';
 import {GlobeTileClipExtension} from './globe-tile-clip-extension';
+import {TileClipExtension} from './tile-clip-extension';
+import {TileCovers} from './tile-covers';
 import {LineBlurExtension, getBlurredLineWidth} from './line-blur-extension';
 import {LineDashExtension, getDashPattern, getDashPatternRow} from './line-dash-extension';
 import {
@@ -508,7 +509,8 @@ const OFFSET_EXTENSION = new GapCapOffsetExtension({offset: true});
 const DASH_OFFSET_EXTENSION = new GapCapOffsetExtension({dash: true, dashMode: 'path', offset: true});
 const LINE_DASH_EXTENSION = new LineDashExtension();
 const LINE_SHAPE_EXTENSION = new LineShapeExtension();
-/** Cuts a tile at its edges on a globe, shared for the same reason. */
+/** They cut a tile at its edges, on a map and on a globe. Shared for the same reason. */
+const TILE_CLIP_EXTENSION = new TileClipExtension();
 const GLOBE_TILE_CLIP_EXTENSION = new GlobeTileClipExtension();
 /** `line-blur`, shared for the same reason: by layer, and per feature. */
 const LINE_BLUR_EXTENSION = new LineBlurExtension();
@@ -1675,6 +1677,8 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     staleTiles?: Set<string>;
     /** The tile object each id stood for at the last render (see `forgetRemovedTiles`). */
     keptTiles?: Map<string, VectorTile>;
+    /** Where each view draws a tile over its ancestor. All sublayers share this object. */
+    tileCovers?: TileCovers;
     /** The paint textures of the fill and line sublayers (see `ZoomPaintExtension`). */
     zoomPaintContext?: ZoomPaintContext;
     /**
@@ -2035,7 +2039,8 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
         shadowEnabled: p.shadowEnabled,
         zoomPaint: p.zoomPaint ?? undefined,
         zoomPaintBucket: p.zoomPaintBucket ?? undefined,
-        zoomPaintGeneration: p.zoomPaintGeneration ?? undefined
+        zoomPaintGeneration: p.zoomPaintGeneration ?? undefined,
+        tileCovers: this.getTileCovers()
       }));
     }
     return [...next.values()];
@@ -2389,9 +2394,20 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
           );
     return {
       clipBounds: CLIP_BOUNDS,
+      tileCovers: this.getTileCovers(),
       highlightedObjectIndex,
       highlightColor: state.highlightColor || this.props.highlightColor
     };
+  }
+
+  private getTileCovers(): TileCovers {
+    const {state} = this;
+    return (state.tileCovers ??= new TileCovers(viewId => {
+      const views = state.tilesetViews;
+      // The views of some passes, such as those of shadows, have ids of their own.
+      const view = views?.get(viewId) ?? (views?.size === 1 ? [...views.values()][0] : null);
+      return view?.visibleTiles;
+    }));
   }
 
   /** Keep per-consumer highlight state rather than changing shared tile content. */
@@ -2549,7 +2565,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
             hasGlobeTileBuffer:
               styleSource?.type === 'geojson' ? getGeoJsonVtOptions(styleSource).buffer! > 0 : undefined
           }
-        : {extensions: [...(props.extensions || []), new ClipExtension()]})
+        : {extensions: [...(props.extensions || []), TILE_CLIP_EXTENSION]})
     });
   }
 
@@ -3266,8 +3282,16 @@ function createStyledVectorSubLayer({
   }
 
   if (styleLayer.type === 'circle') {
+    const baseProps = getSubLayerBaseProps(props);
     return createCircleSubLayer({
-      baseProps: {...getSubLayerBaseProps(props), [STYLE_LAYER_IDS]: [styleLayer.id]},
+      baseProps: {
+        ...baseProps,
+        [STYLE_LAYER_IDS]: [styleLayer.id],
+        ...(props.globeTile && {
+          globeTile: props.globeTile,
+          extensions: [...(baseProps.extensions || []), TILE_CLIP_EXTENSION]
+        })
+      },
       id: getStyleSubLayerId(props.id, styleLayer.id),
       styleLayer,
       globeBounds: mode === 'globe' ? props.tile?.bbox : undefined,
@@ -5168,7 +5192,7 @@ function createGeometrySubLayer({
   // selects style part zero, so other paint layouts keep their stroke shader.
   const shareOutline = drawsOutline && props.mapFills && !props[WEBGPU_DEVICE] && styles.length === 1 &&
     !hasFillStyle && !hasComposite && baseProps.extensions?.length === 1 &&
-    baseProps.extensions[0] instanceof ClipExtension;
+    baseProps.extensions[0] === TILE_CLIP_EXTENSION;
   // `line-translate` takes the extension of `fill-translate`, which moves any vertex.
   const translatesLine = !isFill && hasLineTranslate;
   // Offset joins keep PathLayer's cut. The default miter limit is reachable, so sharp turns

@@ -206,8 +206,12 @@ const RASTER_COLOR = [200, 80, 40];
 export type RenderView = {
   view?: View;
   viewState?: Record<string, unknown>;
+  /** The view states to load and draw first, one after another. Their tiles stay in the tilesets. */
+  previousViewStates?: Record<string, unknown>[];
   /** The device pixels per CSS pixel: 1 by default. */
   pixelRatio?: number;
+  /** Whether a layer is ready for the last frame. By default, it is when it is loaded. */
+  isLayerReady?: (layer: Layer) => boolean;
   /** Replaces the layers of the last frame in the same Deck, with its view and view state. */
   update?: boolean;
   /** Reads the Deck of the stable frame, for example to pick. */
@@ -291,8 +295,11 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
 
   const wait = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
 
-  /** Waits until the layers of `current` are loaded and drawn, and returns the frame. */
-  async function getStableFrame(current: Deck<any>): Promise<ImageData> {
+  /** Waits until the layers of `current` are ready and drawn, and returns the frame. */
+  async function getStableFrame(
+    current: Deck<any>,
+    isLayerReady: (layer: Layer) => boolean = layer => layer.isLoaded
+  ): Promise<ImageData> {
     const start = performance.now();
     const isSettled = () => {
       const drawn = ((current as any).layerManager?.getLayers() ?? []) as Layer[];
@@ -306,7 +313,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       return (
         frames > 0 &&
         drawn.length > 0 &&
-        drawn.every(layer => layer.isLoaded) &&
+        drawn.every(isLayerReady) &&
         // WebGL links a pipeline when it is first drawn, and does not report it as pending.
         (deviceType === 'webgl' || pipelines.every(pipeline => !pipeline?.isPending))
       );
@@ -353,7 +360,9 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
     {
       view = new OrthographicView({id: 'flat'}),
       viewState = {target: [0, 0, 0], zoom: 0},
+      previousViewStates = [],
       pixelRatio = 1,
+      isLayerReady,
       update = false,
       inspect
     }: RenderView = {}
@@ -361,7 +370,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
     if (update && deck) {
       frames = 0;
       deck.setProps({layers: layers as any});
-      const updated = await getStableFrame(deck);
+      const updated = await getStableFrame(deck, isLayerReady);
       await inspect?.(deck);
       return updated;
     }
@@ -380,7 +389,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       deviceProps: {type: deviceType, adapters, webgl: {preserveDrawingBuffer: true}} as any,
       onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       views: view,
-      initialViewState: viewState as any,
+      initialViewState: (previousViewStates[0] ?? viewState) as any,
       layers: layers as any,
       onError: error => {
         errors.push(String(error?.message ?? error));
@@ -394,7 +403,12 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
         }
       }
     });
-    const image = await getStableFrame(deck);
+    for (const nextViewState of [...previousViewStates, viewState].slice(1)) {
+      await getStableFrame(deck);
+      frames = 0;
+      deck.setProps({initialViewState: nextViewState as any});
+    }
+    const image = await getStableFrame(deck, isLayerReady);
     await inspect?.(deck);
     return image;
   };
