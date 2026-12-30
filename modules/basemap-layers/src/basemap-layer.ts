@@ -28,6 +28,10 @@ import {
   type BasemapGlobalState,
   type GlobalStateCache
 } from './global-state';
+import {
+  DEFAULT_FILL_EXTRUSION_LIGHT,
+  type FillExtrusionLight
+} from './fill-extrusion-lighting-extension';
 import {bindStyleGlobalState} from './style-expression';
 import {
   CompositeLayer,
@@ -46,8 +50,10 @@ import {diff, type StyleSpecification} from '@maplibre/maplibre-gl-style-spec';
 import {getBasemapTileFetch, type BasemapTransformRequest} from './basemap-request';
 import {
   createDemTileset,
+  EXTRUSION_LIGHT,
   StyledMVTLayer,
   getBasemapLayers,
+  getFillExtrusionLight,
   getFillSourceLayers,
   getPathSourceLayers,
   getInsertionError,
@@ -61,6 +67,7 @@ import {
   getVectorTileLoader,
   isDrawnStyleLayer,
   isOpaqueBackground,
+  isSameProps,
   isVectorTileSource,
   reportTileError,
   VECTOR_TILE_ZOOM_OFFSET,
@@ -539,6 +546,8 @@ type BasemapLayerState = {
   tileTransformRequest: BasemapTransformRequest | null;
   /** The transitions of the style since it loaded (see `StyleTransitions`). */
   styleTransitions: StyleTransitions;
+  /** The `light` of the last frame. Its values change in place (see `updateExtrusionLight`). */
+  extrusionLight: FillExtrusionLight;
   /** The config `getStyleConfig` last returned, kept while its inputs do not change. */
   styleConfig: {
     labels: unknown;
@@ -659,6 +668,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       insertionError: null,
       reportedErrors: new WeakSet(),
       styleTransitions: new StyleTransitions(),
+      extrusionLight: {...DEFAULT_FILL_EXTRUSION_LIGHT},
       styleConfig: null
     };
   }
@@ -1665,6 +1675,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       featureState: this.props.featureState,
       pickable: this.props.pickable,
       extrusionLighting: this.props.extrusionLighting,
+      [EXTRUSION_LIGHT]: this.updateExtrusionLight(resolvedStyle, zoom),
       mode: this.getDrawMode(viewport),
       globe: styleConfig,
       poleColor: styleConfig.poleColor,
@@ -1803,6 +1814,27 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
         (layer): layer is Layer => Boolean(layer)
       )
     );
+  }
+
+  /**
+   * Evaluates the `light` of `style` for this frame. All extrusions have the same object, and take its
+   * values at each draw. So a transition of the light makes no tile sublayers again.
+   */
+  private updateExtrusionLight(style: ResolvedBasemapStyle, zoom: number): FillExtrusionLight {
+    const {extrusionLight} = this.state;
+    const light = getFillExtrusionLight(style, zoom);
+    if (!isSameProps(light, extrusionLight)) {
+      Object.assign(extrusionLight, light);
+      this.setNeedsRedraw();
+      // A texture of a terrain is drawn again only for a layer in it that needs it.
+      for (const layer of this.context.layerManager.getLayers()) {
+        const {fillExtrusionLight} = layer.props as {fillExtrusionLight?: unknown};
+        if (fillExtrusionLight === extrusionLight && layer.state?.terrainDrawMode === 'drape') {
+          layer.setNeedsRedraw();
+        }
+      }
+    }
+    return extrusionLight;
   }
 
   /**

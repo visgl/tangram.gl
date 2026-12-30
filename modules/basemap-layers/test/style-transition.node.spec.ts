@@ -558,6 +558,54 @@ describe('BasemapLayer transitions', () => {
     expect(drawnSky()['sky-color']).toEqual([0, 0, 255, 1]);
   });
 
+  test('keeps the tile sublayers while only the light changes, and gives them its values', async () => {
+    manager = new LayerManager(new NullDevice({}), {
+      viewport: new WebMercatorViewport({width: 64, height: 64, zoom: 14, pitch: 60})
+    });
+    const {timeline} = manager.context;
+    timeline.setTime(5000);
+    const box = [[-0.01, -0.01], [0.01, -0.01], [0.01, 0.01], [-0.01, 0.01], [-0.01, -0.01]];
+    const basemap = (intensity: number) =>
+      new BasemapLayer({
+        id: 'basemap',
+        style: {
+          version: 8,
+          sources: {tiles: {type: 'geojson', data: {type: 'Polygon', coordinates: [box]}}},
+          light: {intensity},
+          layers: [{id: 'buildings', type: 'fill-extrusion', source: 'tiles', paint: {'fill-extrusion-height': 10}}]
+        }
+      } as any);
+    const extrusions = () =>
+      manager!.getLayers().filter(layer => (layer.props as any).fillExtrusionLight) as any[];
+    manager.setLayers([basemap(0)]);
+    await vi.waitFor(() => {
+      manager!.updateLayers();
+      expect(extrusions().length).toBeGreaterThan(0);
+    });
+
+    manager.setLayers([basemap(1)]);
+    manager.updateLayers();
+    const first = extrusions();
+    const tileLayer = getBasemap().getSubLayers().find(sublayer => sublayer.id === 'basemap-tiles')!;
+    const renderSubLayers = vi.spyOn(Object.getPrototypeOf(tileLayer), 'renderSubLayers');
+    // As a layer in the textures of a terrain.
+    const drapedLayer = first.find(layer => !layer.isComposite);
+    drapedLayer.state.terrainDrawMode = 'drape';
+    manager.needsRedraw({clearRedrawFlags: true});
+    for (const [time, intensity] of [[5150, 0.5], [5300, 1]]) {
+      timeline.setTime(time);
+      manager.updateLayers();
+      expect(extrusions()).toHaveLength(first.length);
+      extrusions().forEach((layer, index) => expect(layer).toBe(first[index]));
+      expect(first[0].props.fillExtrusionLight.intensity).toBeCloseTo(intensity);
+      expect(drapedLayer.getNeedsRedraw()).toBeTruthy();
+      expect(manager.needsRedraw({clearRedrawFlags: true})).toBeTruthy();
+    }
+    expect(renderSubLayers).not.toHaveBeenCalled();
+    renderSubLayers.mockRestore();
+    expect(manager.needsUpdate()).toBe(false);
+  });
+
   test('changes the values that read the global state over the transition', async () => {
     manager = new LayerManager(new NullDevice({}), {
       viewport: new WebMercatorViewport({width: 64, height: 64, zoom: 2, pitch: 60})
@@ -910,8 +958,10 @@ describe('transitions of light and sky', () => {
 
     const bright = rootStyleOf({layers, light: {intensity: 1}, sky: blue.sky});
     transitions.apply(bright, 10, 2000);
-    const light = transitions.apply(bright, 10, 2100);
-    expect(transitions.apply(bright, 10, 2200)).not.toBe(light);
+    const drawn = transitions.apply(bright, 10, 2100);
+    expect(evaluateStyleLight(drawn.light, 10).intensity).toBeGreaterThan(0);
+    expect(transitions.apply(bright, 10, 2300)).toBe(drawn);
+    expect(drawn.light).toBe(bright.light);
   });
 
   test('evaluate the light at the zoom step at which the layers draw it', () => {

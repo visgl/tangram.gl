@@ -238,6 +238,9 @@ type BasemapLayerConfig = {
  */
 export type ExtrusionLighting = 'style' | 'deck';
 
+/** The option of `getBasemapLayers` with the light that a `BasemapLayer` shares with its extrusions. */
+export const EXTRUSION_LIGHT = Symbol('extrusionLight');
+
 type BasemapLayerGroup = {
   idPrefix?: string;
   mode?: BasemapMode;
@@ -276,6 +279,11 @@ type BasemapLayerGroup = {
   pickable?: LayerProps['pickable'];
   /** Which lights shade the extrusions (see `BasemapLayerProps.extrusionLighting`). */
   extrusionLighting?: ExtrusionLighting;
+  /**
+   * The evaluated `light` of the style, from `BasemapLayer`. The extrusions keep this object and read
+   * it at each draw, so its values can change without new sublayers. It is the same at each call.
+   */
+  [EXTRUSION_LIGHT]?: FillExtrusionLight;
   /** Externally owned source caches; BasemapLayer supplies and finalizes these. */
   tilesets?: Map<BasemapSource, Tileset2D<any, Viewport>>;
   /**
@@ -3964,7 +3972,8 @@ function createVectorLayerGroup({
   onError,
   featureState,
   pickable,
-  extrusionLighting
+  extrusionLighting,
+  extrusionLight
 }: {
   idPrefix: string;
   id: string;
@@ -4002,6 +4011,7 @@ function createVectorLayerGroup({
   pickable?: LayerProps['pickable'];
   /** Which lights shade the extrusions; tile sublayers read it in `getSubLayerBaseProps`. */
   extrusionLighting?: ExtrusionLighting;
+  extrusionLight?: FillExtrusionLight;
 }) {
   // MapLibre splits only the overzoomed tiles of `vector` sources, not those of `geojson` ones.
   const stableLineLabels = Boolean(stableLineLabelsProp) || source.type === 'geojson';
@@ -4325,7 +4335,7 @@ function createVectorLayerGroup({
           glyphs,
           labelPlacement,
           stableLineLabels,
-          light: getFillExtrusionLight(styleDefinition, zoom),
+          light: extrusionLight ?? getFillExtrusionLight(styleDefinition, zoom),
           featureState: featureStates[styleLayerIndex],
           wrapped: source.type === 'geojson',
           lineMetrics: source.type === 'geojson' && Boolean(source.lineMetrics),
@@ -4370,6 +4380,7 @@ export function getBasemapLayers({
   featureState,
   pickable,
   extrusionLighting,
+  [EXTRUSION_LIGHT]: extrusionLight,
   tilesets,
   projected,
   firstPerson,
@@ -4423,6 +4434,7 @@ export function getBasemapLayers({
         featureState,
         pickable,
         extrusionLighting,
+        extrusionLight,
         tilesets,
         projected,
         firstPerson,
@@ -6287,7 +6299,7 @@ const fillExtrusionLightCache = new WeakMap<
  * Returns a style's `light` at the stepped zoom, the same object while it is unchanged, so tile
  * sublayers are kept. A style without `light` takes the style spec's default.
  */
-function getFillExtrusionLight(
+export function getFillExtrusionLight(
   styleDefinition: ResolvedBasemapStyle | undefined,
   zoom: number
 ): FillExtrusionLight {
@@ -6746,6 +6758,7 @@ function getStyleLayers({
   featureState,
   pickable,
   extrusionLighting,
+  extrusionLight,
   tilesets,
   projected,
   firstPerson,
@@ -6756,6 +6769,7 @@ function getStyleLayers({
   featureState?: BasemapFeatureState | null;
   pickable?: LayerProps['pickable'];
   extrusionLighting?: ExtrusionLighting;
+  extrusionLight?: FillExtrusionLight;
   projected?: boolean;
   firstPerson?: boolean;
   projectedMaxStretch?: number;
@@ -6969,7 +6983,8 @@ function getStyleLayers({
       onError,
       featureState,
       pickable,
-      extrusionLighting
+      extrusionLighting,
+      extrusionLight
     });
   };
 
