@@ -329,6 +329,11 @@ evaluated at integer zooms, as the style specification says.
 `fill-outline-color` draws an outline of 1 device pixel around each polygon, multiplied by
 `fill-opacity`. As in MapLibre, no outline is drawn when `fill-antialias` is `false`.
 
+`fill-opacity` and `line-opacity` fade each feature, so features that overlap add up.
+`fill-layer-opacity` and `line-layer-opacity` fade the layer as one image, as in MapLibre: the layer
+draws into a texture as large as the view, which then draws on the map with the opacity. Each such
+layer adds this pass to the frame, except where its opacity is 0 or 1.
+
 Approximations:
 
 - On WebGL, dash patterns have up to 32 dashes and share an atlas of 4,096 distinct patterns

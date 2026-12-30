@@ -137,6 +137,9 @@ All notable changes to the Tangram layers packages are documented here.
   webpack applications. Before, the page stopped with
   "`__filename is not defined`". The workers of `@tangram.gl/basemap-layers`
   failed for the same reason, and the main thread did their work.
+- Read `fill-layer-opacity` and `line-layer-opacity` in `BasemapLayer`, on WebGL
+  and WebGPU. The layer fades as one image, as in MapLibre: it is not darker
+  where two opaque features overlap.
 - Draw translucent buildings of `BasemapLayer` as MapLibre does, on WebGL and
   WebGPU. With a `fill-extrusion-opacity` below 1, only the closest surface
   draws. Before, the walls and buildings behind a building showed through it,
