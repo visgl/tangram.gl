@@ -33,6 +33,8 @@ import {getZoomStepBudget} from './zoom-step-budget';
 type CoverView = {
   /** The zoom of the style. */
   zoom: number;
+  /** The bearing in degrees. */
+  bearing: number;
 };
 
 /**
@@ -190,6 +192,24 @@ export function getDrawView(layer: Layer, options: DrawOptions): DrawView {
 /** The zoom that a cover shows, for a layer that draws into it, or undefined in all other passes. */
 export function getCoverZoom(layer: Layer, options: DrawOptions): number | undefined {
   return getCoverView(layer, options)?.zoom;
+}
+
+/**
+ * The bearing of the view in degrees, for the `draw` of a layer with paint that is anchored to the
+ * viewport. In a cover of a terrain, which has the north at its top, it is that of the view that the
+ * cover shows. The layer draws its covers again when this bearing changes.
+ */
+export function getDrawBearing(layer: Layer, options: DrawOptions): number {
+  const view = getCoverView(layer, options);
+  const picture = getCoverPicture(layer, options);
+  if (view && picture) {
+    picture.bearing = view.bearing;
+  }
+  return view ? view.bearing : getBearing(layer.context.viewport);
+}
+
+function getBearing(viewport: Viewport): number {
+  return (viewport as {bearing?: number}).bearing ?? 0;
 }
 
 /** The zoom of the style in a pass, for a `filterSubLayer`. See `getDrawView`. */
@@ -422,7 +442,8 @@ const COVER_REST_DELAY = 200;
 /**
  * Draws the covers of a deck again when their view changes. While the map zooms, the covers grow with
  * it, and change at each style zoom step, where the paint of the draped layers changes too. They get
- * the exact zoom when the map stops, as in MapLibre GL JS.
+ * the exact zoom when the map stops, as in MapLibre GL JS. While the map turns, the covers turn with
+ * it: the light of a hillshade gets its direction on the screen when the map stops.
  *
  * Each frame draws some of these covers, and the others keep their old picture until their turn. A new
  * cover, or one whose layers changed, does not wait: deck.gl draws it.
@@ -453,10 +474,10 @@ export class TerrainCoverUpdater {
     coverUpdaters.get(layerManager)!.add(this);
     clearTimeout(this.restTimer);
     this.restView = undefined;
-    const view = {zoom: getStyleZoom(viewport)};
+    const view = {zoom: getStyleZoom(viewport), bearing: getBearing(viewport)};
     if (!coverView || getZoomBucket(coverView.zoom) !== getZoomBucket(view.zoom)) {
       coverViews.set(layerManager, view);
-    } else if (coverView.zoom !== view.zoom) {
+    } else if (coverView.zoom !== view.zoom || coverView.bearing !== view.bearing) {
       this.restView = view;
       // The next view of a map that moves comes after this frame, which can take longer than the delay.
       getZoomStepBudget(this.layer.context).onFrameEnd(this.startRestTimer);
@@ -537,6 +558,10 @@ export class TerrainCoverUpdater {
   };
 }
 
-function isOldPicture({zoom, isOld}: CoverPicture, view: CoverView): boolean {
-  return Boolean(isOld) || (zoom !== undefined && zoom !== view.zoom);
+function isOldPicture({zoom, bearing, isOld}: CoverPicture, view: CoverView): boolean {
+  return (
+    Boolean(isOld) ||
+    (zoom !== undefined && zoom !== view.zoom) ||
+    (bearing !== undefined && bearing !== view.bearing)
+  );
 }
