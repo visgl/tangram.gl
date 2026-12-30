@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, type Layer, MapView} from '@deck.gl/core';
+import {Deck, type Layer, MapView, _GlobeView as GlobeView} from '@deck.gl/core';
 import type {Device} from '@luma.gl/core';
 import {webgpuAdapter} from '@luma.gl/core/webgpu';
 import {webgl2Adapter} from '@luma.gl/core/webgl';
@@ -41,10 +41,15 @@ function withProps(layers: unknown, props: Record<string, unknown>): Layer[] {
 }
 
 /** The layers of a style of one `background` layer with `background-pattern`. */
-function backgroundLayers(pattern: unknown, zoom: number, spriteAtlases: SpriteAtlas[]) {
+function backgroundLayers(
+  pattern: unknown,
+  zoom: number,
+  spriteAtlases: SpriteAtlas[],
+  mode: 'map' | 'globe'
+) {
   return getBasemapLayers({
     idPrefix: 'test',
-    mode: 'map',
+    mode,
     zoom,
     spriteAtlases,
     styleDefinition: {
@@ -70,8 +75,8 @@ afterEach(release);
 const wait = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
 
 /**
- * Draws a `fill-pattern` (by default red, blue and green in steps) at each zoom of `zooms` in turn, in one deck, and returns the
- * pixels of the last frame. The fade clock stands still at `now`, so the last view draws the
+ * Draws a `fill-pattern` (by default red, blue and green in steps) or a `background-pattern` at each
+ * zoom of `zooms` in turn, in one deck, and returns the pixels of the last frame. The fade clock stands still at `now`, so the last view draws the
  * cross-fade as it is just after the view crossed an integer zoom.
  */
 async function renderZooms(
@@ -79,8 +84,17 @@ async function renderZooms(
   now: number,
   pattern: unknown = STEPPED_PATTERN,
   sprite?: SpriteAtlas,
-  type: 'fill' | 'background' = 'fill',
-  paint: Record<string, unknown> = {}
+  {
+    type = 'fill',
+    paint = {},
+    mode = 'map',
+    longitude = 0
+  }: {
+    type?: 'fill' | 'background';
+    paint?: Record<string, unknown>;
+    mode?: 'map' | 'globe';
+    longitude?: number;
+  } = {}
 ): Promise<ImageData> {
   release();
   const spriteAtlases = [sprite ?? (await createSolidSprite())];
@@ -88,7 +102,7 @@ async function renderZooms(
     withProps(
       type === 'fill'
         ? fillTile({...paint, 'fill-pattern': pattern}, WORLD, {zoom, spriteAtlases})
-        : backgroundLayers(pattern, zoom, spriteAtlases),
+        : backgroundLayers(pattern, zoom, spriteAtlases, mode),
       {fillPatternFadeClock: () => now}
     );
   canvas = document.createElement('canvas');
@@ -100,7 +114,7 @@ async function renderZooms(
   const context = copy.getContext('2d')!;
   // Each frame replaces the one before, also where it is transparent.
   context.globalCompositeOperation = 'copy';
-  const viewStateAt = (zoom: number) => ({longitude: 0, latitude: 0, zoom, bearing: 0, pitch: 0});
+  const viewStateAt = (zoom: number) => ({longitude, latitude: 0, zoom, bearing: 0, pitch: 0});
   const current = new Deck({
     canvas,
     width: SIZE,
@@ -108,7 +122,7 @@ async function renderZooms(
     useDevicePixels: false,
     deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter], webgl: {preserveDrawingBuffer: true}},
     onDeviceInitialized: (device: Device) => expect(device.type).toBe(deviceType),
-    views: new MapView({id: 'crossfade'}),
+    views: new (mode === 'map' ? MapView : GlobeView)({id: 'crossfade'}),
     viewState: viewStateAt(zooms[0]),
     layers: layersAt(zooms[0]),
     onAfterRender: () => {
@@ -173,18 +187,52 @@ describe( `${deviceType}: pattern cross-fade`, () => {
     expectColorNear(pixel(image, CENTER, CENTER), [0, 102, 153]);
   });
 
-  test('zooming in, the "from" image is drawn at twice its size, anchored to the world', async () => {
-    // 16 px quadrants at zoom 5, scaled by 2 ** 0.4 at zoom 5.4: the "to" image repeats every
-    // 21.1 px, the "from" image every 42.2 px, both from the world's center.
-    const sprite = await createQuadrantSprite(8);
-    const image = await renderZooms([4.9, 5.4], 1000, 'quadrants', sprite);
-    // Red in both.
-    expectColorNear(pixel(image, CENTER + 3, CENTER + 3), [255, 0, 0]);
-    // Blue in the "to" image, red in the "from" image: 0.4 blue + 0.6 red.
-    expectColorNear(pixel(image, CENTER + 13, CENTER + 3), [153, 0, 102]);
-    // Red in the "to" image, blue in the "from" image.
-    expectColorNear(pixel(image, CENTER + 25, CENTER + 3), [102, 0, 153]);
-  });
+  test.each([
+    {type: 'fill', mode: 'map'},
+    {type: 'background', mode: 'map'},
+    {type: 'background', mode: 'globe'}
+  ] as const)(
+    'zooming in, the "from" image of a $type on a $mode is drawn at twice its size, anchored to the world',
+    async ({type, mode}) => {
+      // 16 px quadrants at zoom 5, scaled by 2 ** 0.4 at zoom 5.4: the "to" image repeats every
+      // 21.1 px, the "from" image every 42.2 px, both from the world's center.
+      const sprite = await createQuadrantSprite(8);
+      const image = await renderZooms([4.9, 5.4], 1000, 'quadrants', sprite, {type, mode});
+      // Red in both.
+      expectColorNear(pixel(image, CENTER + 3, CENTER + 3), [255, 0, 0]);
+      // Blue in the "to" image, red in the "from" image: 0.4 blue + 0.6 red.
+      expectColorNear(pixel(image, CENTER + 13, CENTER + 3), [153, 0, 102]);
+      // Red in the "to" image, blue in the "from" image.
+      expectColorNear(pixel(image, CENTER + 25, CENTER + 3), [102, 0, 153]);
+    }
+  );
+
+  test.each([
+    // deck.gl measures the image of a fill from the center of the view from zoom 12.
+    {type: 'fill', mode: 'map', zoom: 13},
+    {type: 'background', mode: 'globe', zoom: 5}
+  ] as const)(
+    'the "from" image of a $type on a $mode keeps its place when its pixel ratio is another one',
+    async ({type, mode, zoom}) => {
+      // The "from" image repeats every 42.2 px, and the "to" image every 10.6 px.
+      const {image, mapping} = await createQuadrantSprite(8);
+      const sprite: SpriteAtlas = {
+        id: 'default',
+        image,
+        mapping: {coarse: mapping.quadrants, fine: {...mapping.quadrants, pixelRatio: 2}}
+      };
+      // Coarse again at the next zoom: MapLibre GL JS's tile atlas holds it (see
+      // `getFillPatternGroups`).
+      const pattern = ['step', ['zoom'], 'coarse', zoom, 'fine', zoom + 1, 'coarse'];
+      // The center of the view is at three quarters of a repeat of the "from" image, and between two
+      // repeats of the "to" image.
+      const longitude = (0.75 * 360) / 2 ** (zoom + 4);
+      const zooms = [zoom - 0.1, zoom + 0.4];
+      const pixels = await renderZooms(zooms, 1000, pattern, sprite, {type, mode, longitude});
+      // Red in the "to" image, blue in the "from" image.
+      expectColorNear(pixel(pixels, CENTER + 2, CENTER + 2), [102, 0, 153]);
+    }
+  );
 
   test('SDF images cross-fade the coverage of their shapes', async () => {
     const image = new ImageData(16, 8);
@@ -201,7 +249,7 @@ describe( `${deviceType}: pattern cross-fade`, () => {
     const pattern = ['step', ['zoom'], 'full', 5, 'empty', 6, 'full'];
     const paint = {'fill-color': 'rgb(255, 0, 0)'};
     const getAlpha = async (zooms: number[]) => {
-      const pixels = await renderZooms(zooms, 1000, pattern, sprite, 'fill', paint);
+      const pixels = await renderZooms(zooms, 1000, pattern, sprite, {paint});
       return pixels.data[(CENTER * SIZE + CENTER) * 4 + 3];
     };
     expect(await getAlpha([4.9])).toBe(255);
@@ -212,9 +260,10 @@ describe( `${deviceType}: pattern cross-fade`, () => {
   });
 
   test('background-pattern cross-fades the same way', async () => {
-    const zoomIn = await renderZooms([4.9, 5.4], 1000, STEPPED_PATTERN, undefined, 'background');
+    const options = {type: 'background'} as const;
+    const zoomIn = await renderZooms([4.9, 5.4], 1000, STEPPED_PATTERN, undefined, options);
     expectColorNear(pixel(zoomIn, CENTER, CENTER), [153, 0, 102]);
-    const zoomOut = await renderZooms([6.2, 5.4], 1000, STEPPED_PATTERN, undefined, 'background');
+    const zoomOut = await renderZooms([6.2, 5.4], 1000, STEPPED_PATTERN, undefined, options);
     expectColorNear(pixel(zoomOut, CENTER, CENTER), [0, 102, 153]);
   });
 

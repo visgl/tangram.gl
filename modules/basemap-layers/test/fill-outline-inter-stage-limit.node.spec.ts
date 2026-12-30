@@ -10,6 +10,7 @@ import {
   MaskExtension,
   _TerrainExtension as TerrainExtension
 } from '@deck.gl/extensions';
+import {SolidPolygonLayer} from '@deck.gl/layers';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {resolveShaderPlugins} from '@luma.gl/shaders';
 import {expect, test} from 'vitest';
@@ -28,11 +29,15 @@ const WGSL_PLATFORM = {
   features: new Set()
 };
 
-/** Assembles the WGSL of a `FillOutlineLayer` with these extensions and returns its vertex outputs. */
-function getVertexOutputs(extensions: LayerExtension[], defaultShaderPlugins: unknown[]) {
-  const layer: any = Object.create(FillOutlineLayer.prototype);
+/** Assembles the WGSL of a layer with these extensions and returns its vertex outputs. */
+function getVertexOutputs(
+  Layer: typeof FillOutlineLayer | typeof SolidPolygonLayer,
+  extensions: LayerExtension[],
+  defaultShaderPlugins: unknown[]
+) {
+  const layer: any = Object.create(Layer.prototype);
   layer.props = {antialiasing: true, clipByInstance: undefined, extensions};
-  layer.state = {pathTesselator: {}};
+  layer.state = Layer === FillOutlineLayer ? {pathTesselator: {}} : {polygonTesselator: {}};
   layer.context = {
     device: {type: 'webgpu'},
     viewport: {projectionMode: 0},
@@ -40,7 +45,7 @@ function getVertexOutputs(extensions: LayerExtension[], defaultShaderPlugins: un
     defaultShaderPlugins
   };
   layer.getAttributeManager = () => ({attributes: {}});
-  const shaders = layer.getShaders();
+  const shaders = layer.getShaders('top');
   const plugins = resolveShaderPlugins(shaders.plugins, 'wgsl');
   const {source} = (getShaderAssembler('wgsl') as any).assembleWGSLShader({
     platformInfo: WGSL_PLATFORM,
@@ -94,7 +99,7 @@ test.each([
       new FillPatternExtension({outline: true}),
       new FillTranslateExtension()
     ];
-    const outputs = getVertexOutputs(extensions, DEFAULT_PLUGINS);
+    const outputs = getVertexOutputs(FillOutlineLayer, extensions, DEFAULT_PLUGINS);
     const names = outputs.map(output => output.name);
     expect(names).toEqual(
       expect.arrayContaining(['fill_uvOnLine', 'fillFade_uvOnLine', 'deckShadowMap_position'])
@@ -104,3 +109,20 @@ test.each([
     expect(Math.max(...locations)).toBeLessThan(MAX_INTER_STAGE_LOCATIONS);
   }
 );
+
+test('the background of a globe draws its pattern within the limit, with a terrain, shadows, a mask and a filter', () => {
+  const extensions = [
+    new MaskExtension(),
+    new DataFilterExtension({filterSize: 1}),
+    new FillPatternExtension({perPixel: true})
+  ];
+  const outputs = getVertexOutputs(SolidPolygonLayer, extensions, DEFAULT_PLUGINS);
+  const names = outputs.map(output => output.name);
+  expect(names).toEqual(
+    expect.arrayContaining(['globePattern_position', 'globePattern_to', 'globePattern_from'])
+  );
+  expect(names).not.toContain('fill_uv');
+  expect(names).not.toContain('fillFade_uv');
+  const locations = outputs.map(output => output.location);
+  expect(Math.max(...locations)).toBeLessThan(MAX_INTER_STAGE_LOCATIONS);
+});

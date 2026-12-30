@@ -86,6 +86,8 @@ All notable changes to the Tangram layers packages are documented here.
   has no `fill-outline-color`, as MapLibre does. Before, such a fill had no outline.
 - Start the images of a `fill-pattern` of `BasemapLayer` at the north edge of the
   world, as MapLibre GL JS does. Before, they were up to one image height away.
+- Draw the images of a `background-pattern` of `BasemapLayer` on a globe at the same
+  places as MapLibre GL JS. Before, they were far away at high zooms.
 - Draw the outline of a translucent `BasemapLayer` fill in one color where it
   crosses the edge of a tile on a map. Before, two tiles drew the pixels there.
 - Read `clusterProperties` and `filter` of a `geojson` source of `BasemapLayer`,

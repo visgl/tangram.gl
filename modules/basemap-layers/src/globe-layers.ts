@@ -42,7 +42,7 @@ import {
   log
 } from '@deck.gl/core';
 import {ClipExtension} from '@deck.gl/extensions';
-import {GeoJsonLayer, PathLayer, PolygonLayer, SolidPolygonLayer} from '@deck.gl/layers';
+import {GeoJsonLayer, PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import {Matrix4} from '@math.gl/core/matrix';
 import {ProjectedBackgroundLayer} from './projected-background-layer';
 import {ProjectedBitmapLayer} from './projected-bitmap-layer';
@@ -541,6 +541,8 @@ const ZOOM_PAINT_OUTLINED_FILL_SUBLAYER_PROPS = {...FILL_OUTLINE_SUBLAYER_PROPS,
 
 /** `fill-pattern` and `fill-translate`, shared by every fill that sets them. */
 const FILL_PATTERN_EXTENSION = new FillPatternExtension();
+/** `background-pattern` on a globe: the background has large flat patches, far below the sphere. */
+const GLOBE_BACKGROUND_PATTERN_EXTENSION = new FillPatternExtension({perPixel: true});
 /** The `fill-pattern` of a fill without `fill-outline-color`, whose outline draws the pattern too. */
 const OUTLINED_FILL_PATTERN_EXTENSION = new FillPatternExtension({outline: true});
 /**
@@ -1023,31 +1025,23 @@ function createBackgroundLayer({
     ? [getStyleSubLayerId(idPrefix, layer.id), ...suffix].join('-')
     : `${idPrefix}-${layer.id}`;
   const parameters = getBackgroundParameters(mode);
+  // Placed in common space, so the pattern stays anchored to the map, and sized at the integer zoom,
+  // as in MapLibre GL JS (see `getFillPatternProps`).
+  const patternProps = pattern && {
+    extensions: [mode === 'globe' ? GLOBE_BACKGROUND_PATTERN_EXTENSION : FILL_PATTERN_EXTENSION],
+    ...getFillPatternProps(pattern, zoom)
+  };
 
-  if (pattern) {
-    // Placed in common space, so the pattern stays anchored to the map, and sized at the integer
-    // zoom, as in MapLibre GL JS (see `getFillPatternProps`).
-    const patternProps = {
-      extensions: [FILL_PATTERN_EXTENSION],
-      ...getFillPatternProps(pattern, zoom),
-      getFillColor: getFillColor as Color,
-      parameters
-    };
-    if (mode === 'globe') {
-      // A composite layer, so that on WebGPU, where the extension draws no pattern, the extension
-      // makes its fill transparent rather than white.
-      return new PolygonLayer({
-        id,
-        data,
-        getPolygon: d => d,
-        stroked: false,
-        filled: true,
-        ...patternProps
-      });
-    }
+  if (patternProps && mode !== 'globe') {
     // A square around the view rather than the whole world, whose far vertices would leave too
     // little precision to place the pattern at high zoom.
-    return new ProjectedBackgroundLayer({id, geographic: !projected, ...patternProps});
+    return new ProjectedBackgroundLayer({
+      id,
+      geographic: !projected,
+      ...patternProps,
+      getFillColor: getFillColor as Color,
+      parameters
+    });
   }
 
   // A local ground polygon avoids clipping world-scale triangles against the view.
@@ -1065,6 +1059,7 @@ function createBackgroundLayer({
     getPolygon: d => d,
     stroked: false,
     filled: true,
+    ...patternProps,
     getFillColor,
     parameters
   });

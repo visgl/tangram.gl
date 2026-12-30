@@ -3,10 +3,11 @@
 // Copyright (c) vis.gl contributors
 
 /**
- * `background-pattern` on a globe and in a projected view (deck.gl's `_CustomProjectionView`),
- * which MapLibre GL JS has no reference render of: the pattern repeats across the view at the
- * size it has on the Web Mercator map of the same scale. (On a map, see
- * `reference-render/background-pattern.browser.spec.ts`.)
+ * `background-pattern` on a globe and in a projected view (deck.gl's `_CustomProjectionView`), which
+ * MapLibre GL JS does not have: the pattern repeats across the view at the size it has on the Web
+ * Mercator map of the same scale. (Against MapLibre GL JS, on a map and on a globe, see
+ * `reference-render/pattern-placement.browser.spec.ts`. For each pixel of a globe, see
+ * `globe-pattern-tests.ts`.)
  */
 
 import {
