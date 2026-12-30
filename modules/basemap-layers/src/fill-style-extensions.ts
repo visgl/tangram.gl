@@ -38,6 +38,9 @@ function isGLSLDevice(layer: Layer): boolean {
  * JS applies it in tile units: x east and y south on a map, along the local east and south on a
  * globe. Only the clip-space position moves: a pattern is placed by the vertex's own position, so
  * it moves with the fill, as in MapLibre GL JS.
+ *
+ * `isBillboard` is 1 for a symbol that faces the viewer. Only `SymbolTranslateExtension` uses it. It
+ * is in this block because WebGPU allows only 12 uniform buffers in a shader stage.
  */
 export const fillTranslateModule = createShaderInjectionPlugin({
   name: 'fillTranslate',
@@ -45,6 +48,7 @@ export const fillTranslateModule = createShaderInjectionPlugin({
   vs: /* glsl */ `\
 layout(std140) uniform fillTranslateUniforms {
   vec2 offset;
+  float isBillboard;
 } fillTranslate;
 
 vec4 fillTranslate_getPosition(vec4 position) {
@@ -62,7 +66,7 @@ vec4 fillTranslate_getPosition(vec4 position) {
   return position;
 }
 `,
-  uniformTypes: {offset: 'vec2<f32>'},
+  uniformTypes: {offset: 'vec2<f32>', isBillboard: 'f32'},
   inject: {
     'vs:DECKGL_FILTER_GL_POSITION': {
       order: -1,
@@ -82,6 +86,7 @@ export const fillTranslateModuleWGSL: ShaderModule = {
   source: /* wgsl */ `\
 struct FillTranslateUniforms {
   offset: vec2<f32>,
+  isBillboard: f32,
 };
 
 @group(0) @binding(auto) var<uniform> fillTranslate: FillTranslateUniforms;
@@ -100,7 +105,7 @@ fn fillTranslate_getPosition(position: vec4<f32>) -> vec4<f32> {
   return vec4<f32>(position.xy + pixels / project.scale, position.zw);
 }
 `,
-  uniformTypes: {offset: 'vec2<f32>'}
+  uniformTypes: {offset: 'vec2<f32>', isBillboard: 'f32'}
 };
 
 /** The WGSL of `fillTranslateModule`. */
@@ -188,17 +193,11 @@ export class FillTranslateExtension extends LayerExtension {
 const symbolTranslateGlobeModule = createShaderInjectionPlugin({
   name: 'symbolTranslateGlobe',
   dependencies: [project],
-  vs: /* glsl */ `\
-layout(std140) uniform symbolTranslateGlobeUniforms {
-  float billboard;
-} symbolTranslateGlobe;
-`,
-  uniformTypes: {billboard: 'f32'},
   inject: {
     'vs:DECKGL_FILTER_GL_POSITION': {
       order: -1,
       injection: /* glsl */ `
-  if (fillTranslate.offset != vec2(0.0) && symbolTranslateGlobe.billboard > 0.5) {
+  if (fillTranslate.offset != vec2(0.0) && fillTranslate.isBillboard > 0.5) {
     vec4 symbolTranslate_moved = fillTranslate_getPosition(geometry.position);
     if (project_globe_is_occluded(symbolTranslate_moved.xyz)) {
       position = vec4(0.0, 0.0, 2.0, 1.0);
@@ -214,13 +213,7 @@ layout(std140) uniform symbolTranslateGlobeUniforms {
 /** The WGSL position hook receives the full glyph or icon vertex, including its quad offset. */
 const symbolTranslatePluginWGSL: ShaderPlugin = {
   name: 'symbolTranslateGlobe',
-  module: {
-    name: 'symbolTranslateGlobe',
-    dependencies: [fillTranslateModuleWGSL],
-    source: /* wgsl */ `struct SymbolTranslateGlobeUniforms {billboard: f32};
-@group(0) @binding(auto) var<uniform> symbolTranslateGlobe: SymbolTranslateGlobeUniforms;`,
-    uniformTypes: {billboard: 'f32'}
-  },
+  module: fillTranslateModuleWGSL,
   injections: [{
     stage: 'vertex',
     target: 'DECKGL_FILTER_GL_POSITION',
@@ -231,12 +224,12 @@ const symbolTranslatePluginWGSL: ShaderPlugin = {
     let moved = fillTranslate_getPosition(anchor);
     var oldClip = project_common_position_to_clipspace(anchor);
     var newClip = project_common_position_to_clipspace(moved);
-    if (symbolTranslateGlobe.billboard > 0.5) {
+    if (fillTranslate.isBillboard > 0.5) {
       oldClip = project_globe_billboard_clipspace(oldClip, anchor.xyz);
       newClip = project_globe_billboard_clipspace(newClip, moved.xyz);
     }
     // Keep the offset of each corner and preserve the hidden vertices of clipped glyphs.
-    if (symbolTranslateGlobe.billboard > 0.5 &&
+    if (fillTranslate.isBillboard > 0.5 &&
         (project_globe_is_occluded(anchor.xyz) || project_globe_is_occluded(moved.xyz))) {
       *position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
     } else {
@@ -265,7 +258,7 @@ export class SymbolTranslateExtension extends FillTranslateExtension {
   draw(this: Layer<FillTranslateExtensionProps & {billboard?: boolean}>) {
     FillTranslateExtension.prototype.draw.call(this);
     this.setShaderModuleProps({
-      symbolTranslateGlobe: {billboard: this.props.billboard === false ? 0 : 1}
+      fillTranslate: {isBillboard: this.props.billboard === false ? 0 : 1}
     });
   }
 }

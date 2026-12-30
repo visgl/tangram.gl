@@ -2,11 +2,28 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {FirstPersonViewport, WebMercatorViewport, _GlobeViewport as GlobeViewport} from '@deck.gl/core';
-import {describe, expect, test} from 'vitest';
+import {
+  FirstPersonViewport,
+  Layer,
+  LayerManager,
+  WebMercatorViewport,
+  _GlobeViewport as GlobeViewport
+} from '@deck.gl/core';
+import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
+import type {ShaderLayout} from '@luma.gl/core';
+import {NullDevice} from '@luma.gl/core/test-utils';
+import type {ShaderPlugin} from '@luma.gl/shaders';
+import {describe, expect, test, vi} from 'vitest';
+import {LabelCharactersLayer} from '../src/label-text-layer';
+import {MVTLabelLayer} from '../src/mvt-label-layer';
 import {getAlignedProjection} from '../src/symbol-alignment-extension';
 
 const FLAT = {rotation: 'map', pitch: 'map'} as const;
+
+/** The uniform buffers that each WebGPU device supports in a stage, `maxUniformBuffersPerShaderStage`. */
+const MAX_UNIFORM_BUFFERS = 12;
+/** The bits of the vertex and the fragment stage in the `visibility` of a WebGPU binding. */
+const SHADER_STAGES = [0x1, 0x2];
 
 describe('getAlignedProjection', () => {
   test('a flat symbol: each point is projected, not extrapolated from one pixel', () => {
@@ -79,4 +96,49 @@ describe('getAlignedProjection', () => {
       }
     }
   });
+});
+
+test('a flat text that moves on a globe with a terrain has at most the uniform buffers of a WebGPU stage', () => {
+  const device = new NullDevice({_cachePipelines: false});
+  Object.defineProperty(device, 'type', {value: 'webgpu'});
+  Object.defineProperty(device, 'info', {value: {...device.info, type: 'webgpu', shadingLanguage: 'wgsl'}});
+  // The device cannot run the program that fills the shared buffers.
+  const updateAttributes = vi.spyOn(Layer.prototype as any, 'updateAttributes').mockImplementation(() => {});
+  const viewport = new GlobeViewport({width: 100, height: 100, longitude: 0, latitude: 0, zoom: 5});
+  const labels: any = new MVTLabelLayer({
+    id: 'labels',
+    config: {labels: true},
+    zoom: 5,
+    styleLayer: {
+      layout: {'text-field': 'abc', 'text-rotation-alignment': 'map'},
+      paint: {'text-translate': [3, 4]}
+    }
+  } as any);
+  labels.state = {labelData: [{position: [0, 0]}]};
+  labels.context = {viewport, device};
+  labels.internalState = {subLayers: []};
+  const {extensions} = labels.renderLayers().at(-1).props;
+  const glyphs: any = new LabelCharactersLayer({id: 'glyphs', data: [], extensions});
+  const manager = new LayerManager(device, {viewport});
+  try {
+    manager.setProps({
+      onError: (error: Error) => {
+        throw error;
+      }
+    });
+    // The effect of a terrain adds this plugin to each layer of the deck.
+    const {plugins} = (new TerrainExtension().getShaders as () => {plugins: ShaderPlugin[]})();
+    manager.addDefaultShaderPlugin(plugins[0]);
+    manager.setLayers([glyphs]);
+    const {bindings}: ShaderLayout = glyphs.getModels()[0].props.shaderLayout;
+    const buffers = bindings.filter(({type}) => type === 'uniform');
+    for (const stage of SHADER_STAGES) {
+      const names = buffers.filter(({visibility = stage}) => visibility & stage).map(({name}) => name);
+      expect(names).toEqual(expect.arrayContaining(['terrain', 'symbolAlignment', 'symbolPerspective']));
+      expect(names.length, `stage ${stage}: ${names}`).toBeLessThanOrEqual(MAX_UNIFORM_BUFFERS);
+    }
+  } finally {
+    manager.finalize();
+    updateAttributes.mockRestore();
+  }
 });
