@@ -7,9 +7,10 @@ import {getBasemapFetch, getBasemapLayerFetch as getProtocolLayerFetch, type Bas
 
 /**
  * The kind of resource a request is for, with the names of MapLibre GL JS's `ResourceType`:
- * `'Style'` for the style document, `'Source'` for a TileJSON and for the `data` URL of a GeoJSON
- * source, `'Tile'` for a vector, raster or raster-dem tile, `'Glyphs'` for a glyph range,
- * `'SpriteJSON'` and `'SpriteImage'` for the sprite index and image.
+ * `'Style'` for the style document, `'Source'` for a TileJSON, for the `data` URL of a GeoJSON
+ * source and for the `urls` of a video, `'Tile'` for a vector, raster or raster-dem tile, `'Glyphs'`
+ * for a glyph range, `'SpriteJSON'` and `'SpriteImage'` for the sprite index and image, `'Image'` for
+ * the image of an image source.
  */
 export type BasemapResourceType =
   | 'Unknown'

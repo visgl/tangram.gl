@@ -210,6 +210,8 @@ All notable changes to the Tangram layers packages are documented here.
   zoom expressions in `line-cap`, `line-join`, `line-miter-limit` and the sort
   keys. Before, they changed in steps of 0.25 zoom. In a view below zoom 0,
   filters and layout use zoom 0.
+- Draw the `video` sources of a style in `BasemapLayer`, as MapLibre GL JS draws
+  them.
 - Keep the characters of the absolute `url` of an `image` source. Before, `%25`
   became `%`, which can be the URL of another file.
 - Draw the background of `BasemapLayer` when a projected view changes to a map or

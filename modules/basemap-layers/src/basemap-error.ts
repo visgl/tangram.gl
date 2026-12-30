@@ -3,13 +3,13 @@
 // Copyright (c) vis.gl contributors
 
 /** The resource of a style that failed to load (see {@link BasemapLoadError}). */
-export type BasemapLoadErrorKind = 'style' | 'source' | 'tile' | 'sprite' | 'glyphs' | 'image';
+export type BasemapLoadErrorKind = 'style' | 'source' | 'tile' | 'sprite' | 'glyphs' | 'image' | 'video';
 
 /** What a {@link BasemapLoadError} tells about the resource that failed. */
 export type BasemapLoadErrorDetails = {
-  /** The style source of a `source`, `tile` or `image` failure. */
+  /** The style source of a `source`, `tile`, `image` or `video` failure. */
   sourceId?: string;
-  /** The URL that failed, when it is known. */
+  /** The URL that failed, when it is known. The first of the `urls` for a `video` failure. */
   url?: string;
   /** The HTTP status of the response, when the server answered. */
   status?: number;

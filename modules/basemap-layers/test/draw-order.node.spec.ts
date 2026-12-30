@@ -525,7 +525,7 @@ describe('globe draw order', () => {
     });
     const getProps = (id: string) => layers.find(layer => layer.id === `test-${id}`).props;
     for (const {parameters} of [
-      getProps('photo'),
+      getProps('"photo"'),
       getProps('hills').hillshadeSubLayerProps,
       getProps('heights').colorReliefSubLayerProps
     ]) {
