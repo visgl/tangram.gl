@@ -55,7 +55,7 @@ const FEATURES = [
   }
 ];
 
-/** A line with a gap, split into two per-feature line shape groups. */
+/** A line split into two per-feature line shape groups. */
 const ROAD = {
   id: 'road',
   type: 'line',
@@ -63,7 +63,7 @@ const ROAD = {
   layout: {'line-cap': ['match', ['get', 'kind'], 'a', 'round', 'butt']},
   paint: {'line-gap-width': 4}
 };
-/** A line with a gap and one line shape. */
+/** A line with one line shape, which draws alone: a line with a gap does not share a sublayer. */
 const RAIL = {id: 'rail', type: 'line', source: 'tiles', paint: {'line-gap-width': 4}};
 const LABEL = {id: 'place', type: 'symbol', source: 'tiles', layout: {'text-field': '{name}'}};
 const CIRCLE = {id: 'poi', type: 'circle', source: 'tiles'};
@@ -76,14 +76,13 @@ const EXTRUSION = {
 const BASE_LAYERS = [ROAD, RAIL, LABEL, CIRCLE, EXTRUSION];
 
 /**
- * Style layers named after the base layers plus each suffix that a generated layer appends: the
- * second side of a gap, line shape groups, and deck.gl's composite sublayers.
+ * Style layers named after the base layers plus each suffix that a generated layer appends: line
+ * shape groups, and deck.gl's composite sublayers.
  */
 const SUFFIXES = [
-  'gap',
   'true-false-1',
   'false-false-1',
-  'true-false-1-gap',
+  'true-false-1-linestrings',
   'linestrings',
   'polygons-fill',
   'points-circle',
@@ -155,19 +154,13 @@ function getExtendedIds(tile: any[][]): string[] {
 describe('tile sublayer ids', () => {
   test('the base layers generate the suffixes that the other style layers are named after', () => {
     const [road, rail] = renderTile(BASE_LAYERS);
-    // Two line shape groups, each with its gap side; the round caps also have their rings.
-    expect(road).toHaveLength(5);
-    // One line shape and its gap side.
-    expect(rail).toHaveLength(2);
     const roadId = road[0].id.replace(/-true-false-1$/, '');
     expect(road.map(layer => layer.id)).toEqual([
       `${roadId}-true-false-1`,
-      `${roadId}-true-false-1-gap`,
-      `${roadId}-true-false-1-gap-cap`,
-      `${roadId}-false-false-1`,
-      `${roadId}-false-false-1-gap`
+      `${roadId}-false-false-1`
     ]);
-    expect(rail[1].id).toBe(`${rail[0].id}-gap`);
+    // A line with one line shape has no suffix, also with a gap.
+    expect(rail.map(layer => layer.id)).toEqual([roadId.replace('"road"', '"rail"')]);
   });
 
   test('are unique across the style layers of a tile', () => {
@@ -182,7 +175,9 @@ describe('tile sublayer ids', () => {
   });
 
   test('style layer ids are kept apart whatever characters they contain', () => {
-    const styleLayerIds = ['a', 'a"', 'a"-gap', 'a\\', 'a\\"', 'a\\"-gap', '"a"', 'a b', ''];
+    const styleLayerIds = [
+      'a', 'a"', 'a"-true-false-1', 'a\\', 'a\\"', 'a\\"-true-false-1', '"a"', 'a b', ''
+    ];
     const tile = renderTile(styleLayerIds.map(id => ({...RAIL, id})));
     expect(tile).toHaveLength(styleLayerIds.length);
     const ids = tile.flat().map(layer => layer.id);

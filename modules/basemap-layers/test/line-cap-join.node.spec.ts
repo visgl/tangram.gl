@@ -14,6 +14,7 @@ import {FillOutlineLayer} from '../src/fill-outline-layer';
 import {getLineShape} from '../src/globe-layers';
 import {getBasemapLayers} from '../src/index.ts';
 import {LineDashExtension} from '../src/line-dash-extension';
+import {LineOffsetExtension} from '../src/line-offset-extension';
 import {LineShapeExtension} from '../src/line-shape-extension';
 
 const SOURCES = {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}};
@@ -98,6 +99,7 @@ test('round dash shaders intersect the resolved cap with the stroke fade', () =>
     ({stage, target}: {stage: string; target: string}) => stage === 'fragment' && target === '#main-end'
   ).glsl;
   expect(fragment).toContain('strokeCoverage = lineBlur_fade;');
+  expect(fragment).toContain('strokeCoverage = lineOffset_fade;');
   expect(fragment).toContain('min(strokeCoverage, lineDash_coverage)');
 });
 
@@ -141,7 +143,7 @@ describe('line-cap and line-join', () => {
     expect(unlimited.props.extensions).not.toContainEqual(new LineShapeExtension());
   });
 
-  test('square gap caps and joins use the per-feature gap and unblurred width on both sides', () => {
+  test('draws the caps, the joins and the gap of a line with one stroke and one offset attribute', () => {
     const features = [lineFeature({gap: 10}), lineFeature({gap: 0})];
     const layers = sublayersFor(
       {
@@ -157,24 +159,24 @@ describe('line-cap and line-join', () => {
       },
       features
     );
-    expect(layers).toHaveLength(2);
-    // Half the gap and the width, toward each line from the gap's center.
-    expect(layers.map(layer => features.map(layer.props.getGapEdge))).toEqual([
-      [7, 0],
-      [-7, 0]
+    expect(layers).toHaveLength(1);
+    const [line] = layers;
+    const {props} = line;
+    expect(props.extensions).toEqual([
+      expect.any(LineOffsetExtension), expect.any(LineDashExtension), expect.any(LineShapeExtension)
     ]);
     const device = new NullDevice({_cachePipelines: false});
     Object.defineProperty(device, 'type', {value: 'webgl'});
     try {
       testLayer({
-        Layer: layers[0].constructor,
+        Layer: line.constructor,
         device,
         draw: false,
         onError: error => { throw error; },
         testCases: [{
           title: 'assembles the dashed square gap line',
           props: {
-            ...layers[0].props,
+            ...props,
             data: features,
             coordinateOrigin: [0, 0, 0],
             coordinateSystem: 'default',
@@ -182,23 +184,26 @@ describe('line-cap and line-join', () => {
             visible: true
           },
           onAfterUpdate: ({subLayer}) => {
-            const offset = subLayer?.getAttributeManager()?.getAttributes().instanceOffsets;
-            expect(offset?.size).toBe(3);
-            expect(offset?.value?.[0]).toBeCloseTo(7 / 6);
-            expect(offset?.value?.[1]).toBe(7);
+            const attributes = subLayer?.getAttributeManager()?.getAttributes() ?? {};
+            const [first, second] = (subLayer as any).state.startIndices;
+            const getValues = (name: string, segment: number) => {
+              const {size, value} = attributes[name];
+              return Array.from(value?.slice(segment * size, (segment + 1) * size) ?? []);
+            };
+            // The stroke is the gap and the two lines at its sides.
+            expect(getValues('instanceStrokeWidths', first)).toEqual([14]);
+            expect(getValues('instanceStrokeWidths', second)).toEqual([2]);
+            expect(getValues('instanceOffsets', first)).toEqual([3 / 14, 10 / 14, 4].map(Math.fround));
+            expect(getValues('instanceOffsets', second)).toEqual([3 / 2, 0, 4]);
             const [model] = subLayer?.getModels() ?? [];
-            expect(model.vs).toContain('in vec3 instanceOffsetAndCap;');
-            expect(model.vs).toContain('#define instanceOffsets instanceOffsetAndCap.x');
-            expect(model.vs).toContain(
-              'capLength = project_pixel_size(abs(instanceOffsetAndCap.y));'
-            );
+            expect(model.vs).toContain('in vec3 instanceOffsetGapBlur;');
+            expect(model.vs).toContain('#define instanceOffsets instanceOffsetGapBlur.x');
             expect(model.vs).not.toContain('in float instanceOffsets;');
-            // The offset line's own joins and caps, after the square caps are moved.
-            expect(model.vs).toContain('vec2 lineOffset_getCorner(vec2 dirA, vec2 dirB)');
-            expect(model.vs.indexOf('lineOffset_q = vec4(qStart, qEnd);')).toBeGreaterThan(
-              model.vs.indexOf('vec3 shift = vec3(normalize(segment) * capDirection * capLength')
+            // From the coordinates that PathStyleExtension maps to the line.
+            expect(model.vs.indexOf('lineOffset_beyond = vec2(-vPathPosition.y')).toBeGreaterThan(
+              model.vs.indexOf('vPathPosition.x = (vPathPosition.x + offsetDir) * offsetWidth')
             );
-            expect(model.fs).toContain('if (lineOffset_coverage <= 0.0) {');
+            expect(model.fs).toContain('if (lineOffset_fade <= 0.0) {');
           }
         }]
       });

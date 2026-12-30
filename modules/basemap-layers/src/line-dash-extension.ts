@@ -130,6 +130,15 @@ flat in float lineDash_offset;
   float lineDash_coverage = 1.0;
   bool lineDash_discard = false;
   bool lineDash_valid = lineDash_row >= 0.0 && lineDash_period > 0.0;
+  // The position across the stroke, and how many of its half widths a round cap is wide for each
+  // half width that it is long. The caps of a line with a gap are as long as those of its two lines.
+#ifdef LINE_OFFSET_ENABLED
+  float lineDash_across = lineOffset_across;
+  float lineDash_capScale = lineOffset_gapAndBlur.x > 0.0 ? 2.0 / (1.0 - lineOffset_gapAndBlur.x) : 1.0;
+#else
+  float lineDash_across = vPathPosition.x;
+  float lineDash_capScale = 1.0;
+#endif
   // Use the vertex phase on the geometry outside the segment's endpoints, including caps.
   float lineDash_along = clamp(vDashSegment.x, 0.0, vDashSegment.y) + lineDash_offset;
   float lineDash_filterWidth = max(fwidth(lineDash_along), 1e-4);
@@ -153,7 +162,7 @@ flat in float lineDash_offset;
     float covered = (highCycle - lowCycle) * header.z * scale;
     bool inDash = false;
     lineDash_nearest = lineDash_period;
-    float capSpan = 2.0 * sqrt(max(1.0 - vPathPosition.x * vPathPosition.x, 0.0));
+    float capSpan = 2.0 * sqrt(max(1.0 - lineDash_across * lineDash_across, 0.0)) / lineDash_capScale;
     float previousEnd = 0.0;
     float capLength = 0.0;
     for (int i = 0; i < ${MAX_DASH_INTERVALS}; i++) {
@@ -189,7 +198,7 @@ flat in float lineDash_offset;
   }
 
   // Evaluate the derivative before PathLayer or a neighboring fragment can discard.
-  float lineDash_distance = length(vec2(lineDash_nearest, vPathPosition.x));
+  float lineDash_distance = length(vec2(lineDash_nearest * lineDash_capScale, lineDash_across));
   float lineDash_edgePixels = (1.0 - lineDash_distance) / max(fwidth(lineDash_distance), 1e-6);
   if (lineDash_valid && lineDash_round) {
     if (bool(picking.isActive)) {
@@ -212,7 +221,9 @@ flat in float lineDash_offset;
       // The resolved cap and stroke bound the same silhouette. Replace the stroke's coverage
       // with their intersection while preserving the line's opacity and color.
       float strokeCoverage = smoothedge(0.0, edgePixels);
-#ifdef LINE_BLUR_ENABLED
+#if defined(LINE_OFFSET_ENABLED)
+      strokeCoverage = lineOffset_fade;
+#elif defined(LINE_BLUR_ENABLED)
       strokeCoverage = lineBlur_fade;
 #endif
       if (strokeCoverage > 0.0) {

@@ -222,14 +222,12 @@ describe('line-pattern', () => {
   });
 
   test('keeps a per-feature blur, with and without an offset', () => {
-    for (const paint of [{}, {'line-offset': 2}]) {
-      const [layer] = renderLines({
-        'line-pattern': 'arrow',
-        'line-blur': ['get', 'blur'],
-        ...paint
-      });
-      expect(hasExtension(layer, LinePatternExtension)).toBe(true);
-      expect(evaluate(layer.props.getBlur, line({blur: 3}))).toBe(3);
-    }
+    const paint = {'line-pattern': 'arrow', 'line-width': 1, 'line-blur': ['get', 'blur']};
+    const [plain] = renderLines(paint);
+    expect(hasExtension(plain, LinePatternExtension)).toBe(true);
+    expect(evaluate(plain.props.getBlur, line({blur: 3}))).toBe(3);
+    const [offset] = renderLines({...paint, 'line-offset': 2});
+    expect(hasExtension(offset, LinePatternExtension)).toBe(true);
+    expect(evaluate(offset.props.getOffset, line({blur: 3}))).toEqual([2, 0, 3]);
   });
 });

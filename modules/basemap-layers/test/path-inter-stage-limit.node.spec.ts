@@ -19,9 +19,10 @@ import {GlobeTileClipExtension} from '../src/globe-tile-clip-extension';
 import {LineBlurExtension} from '../src/line-blur-extension';
 import {LineDashExtension} from '../src/line-dash-extension';
 import {LineGradientExtension} from '../src/line-gradient-extension';
+import {LineOffsetExtension} from '../src/line-offset-extension';
 import {LinePathStyleExtension} from '../src/line-path-style-extension';
 import {LinePatternExtension} from '../src/line-pattern-extension';
-import {GapCapOffsetExtension, LineShapeExtension} from '../src/line-shape-extension';
+import {LineShapeExtension} from '../src/line-shape-extension';
 import {pathRangeClip} from '../src/path-range-clip';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 
@@ -95,10 +96,10 @@ function getVertexInputs(source: string): ShaderVariable[] {
 }
 
 const DASH = new LinePathStyleExtension({dash: true, dashMode: 'path'});
-const OFFSET = new GapCapOffsetExtension({offset: true});
-const DASH_OFFSET = new GapCapOffsetExtension({dash: true, dashMode: 'path', offset: true});
+const OFFSET = new LineOffsetExtension({offset: true});
+const DASH_OFFSET = new LineOffsetExtension({dash: true, dashMode: 'path', offset: true});
 const GRADIENT_DASH = new LinePathStyleExtension({dash: true, dashMode: 'path', lineProgress: true});
-const GRADIENT_DASH_OFFSET = new GapCapOffsetExtension({
+const GRADIENT_DASH_OFFSET = new LineOffsetExtension({
   dash: true, dashMode: 'path', offset: true, lineProgress: true
 });
 const LINE_DASH = new LineDashExtension();
@@ -131,6 +132,7 @@ const ZOOM_PAINTS: Record<string, [LayerExtension[], Record<string, unknown>]> =
   composite: [[new ZoomPaintExtension({composite: true})], {}],
   packed: [[new ZoomPaintExtension({composite: true, packedPath: true})], {}]
 };
+/** The fade of a line without an offset. The offset carries the blur of the other lines. */
 const BLURS: Record<string, LayerExtension> = {
   blur: new LineBlurExtension(),
   'feature-blur': new LineBlurExtension({perFeature: true})
@@ -165,6 +167,7 @@ function getCases(styles = LINE_STYLES, blurs = BLURS, zoomPaints = ZOOM_PAINTS)
     const gradient = (style as unknown[]).includes('gradient');
     const pattern = (style as unknown[]).includes('pattern');
     const dashed = styleName.includes('dash');
+    const offset = styleName.includes('offset');
     for (const [clipName, clip] of Object.entries(CLIPS)) {
       for (const [paintName, [zoomPaint, props]] of Object.entries(zoomPaints)) {
         if (paintName === 'packed' && !dashed) continue;
@@ -172,15 +175,16 @@ function getCases(styles = LINE_STYLES, blurs = BLURS, zoomPaints = ZOOM_PAINTS)
         const batch = clipName === 'range-clip';
         if ((paintName === 'tile') !== batch || (batch && !['plain', 'dash'].includes(styleName))) continue;
         for (const [blurName, blur] of Object.entries(blurs)) {
-          if (batch && blurName !== 'blur') continue;
+          if ((batch || offset) && blurName !== 'blur') continue;
           for (const shape of [false, true]) {
             cases.push({
-              name: [styleName, clipName, paintName, blurName, shape ? 'shape' : ''].filter(Boolean).join(' '),
+              name: [styleName, clipName, paintName, offset ? '' : blurName, shape ? 'shape' : '']
+                .filter(Boolean).join(' '),
               extensions: [
                 ...clip,
                 ...geometry,
                 ...zoomPaint,
-                blur,
+                ...(offset ? [] : [blur]),
                 ...(shape ? [new LineShapeExtension()] : []),
                 ...(gradient ? [new LineGradientExtension()] : []),
                 ...(pattern ? [new LinePatternExtension()] : [])

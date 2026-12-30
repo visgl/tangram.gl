@@ -95,7 +95,7 @@ import {
 import {DrapedPathLayer, DrapedPolygonLayer} from './draped-geometry';
 import {FillOutlineLayer} from './fill-outline-layer';
 import {GlobeTileClipExtension} from './globe-tile-clip-extension';
-import {LineBlurExtension, getBlurredLineWidth} from './line-blur-extension';
+import {LineBlurExtension} from './line-blur-extension';
 import {addCornerVertices, getPathPixelSize} from './line-corners';
 import {LineDashExtension, getDashPattern, getDashPatternRow} from './line-dash-extension';
 import {
@@ -104,13 +104,10 @@ import {
   getLineClip,
   getLineGradientRamp
 } from './line-gradient-extension';
+import {LineOffsetExtension} from './line-offset-extension';
 import {LinePathStyleExtension} from './line-path-style-extension';
 import {LinePatternExtension} from './line-pattern-extension';
-import {
-  GapCapOffsetExtension,
-  LineShapeExtension,
-  MAX_LINE_SHAPE_MITER_RATIO
-} from './line-shape-extension';
+import {LineShapeExtension, MAX_LINE_SHAPE_MITER_RATIO} from './line-shape-extension';
 import {
   HillshadeTileLayer,
   createSharedDemTileset,
@@ -505,13 +502,13 @@ const DASH_EXTENSION = new LinePathStyleExtension({dash: true, dashMode: 'path'}
 /** The dash array of a solid line in a dashed sublayer: no gaps. */
 const SOLID_DASH_ARRAY: StyleAccessor<[number, number]> = {value: [0, 0]};
 /** `line-offset` and `line-gap-width`, alone and with dashes; shared for the same reason. */
-const OFFSET_EXTENSION = new GapCapOffsetExtension({offset: true});
-const DASH_OFFSET_EXTENSION = new GapCapOffsetExtension({dash: true, dashMode: 'path', offset: true});
+const OFFSET_EXTENSION = new LineOffsetExtension({offset: true});
+const DASH_OFFSET_EXTENSION = new LineOffsetExtension({dash: true, dashMode: 'path', offset: true});
 /** The same dashes, which also carry the progress of a `line-gradient`. */
 const GRADIENT_DASH_EXTENSION = new LinePathStyleExtension({
   dash: true, dashMode: 'path', lineProgress: true
 });
-const GRADIENT_DASH_OFFSET_EXTENSION = new GapCapOffsetExtension({
+const GRADIENT_DASH_OFFSET_EXTENSION = new LineOffsetExtension({
   dash: true, dashMode: 'path', offset: true, lineProgress: true
 });
 const LINE_DASH_EXTENSION = new LineDashExtension();
@@ -688,9 +685,9 @@ const AUTO_HIGHLIGHT = 'styleAutoHighlight';
 
 /**
  * The id of a style layer's sublayer in a tile. Style layer ids are arbitrary strings, and
- * generated layers append `-<suffix>` to it: deck.gl's own composite sublayers, the second side of
- * a `line-gap-width` and the per-feature line shape groups. Quoting the style layer id as a JSON
- * string ends it at an unescaped quote, so no suffix can turn one style layer's id into another's.
+ * generated layers append `-<suffix>` to it: deck.gl's own composite sublayers and the per-feature
+ * line shape groups. Quoting the style layer id as a JSON string ends it at an unescaped quote, so
+ * no suffix can turn one style layer's id into another's.
  * Consecutive style layers drawn in one sublayer are named by the JSON array of their ids, which
  * starts with `[` where a single id starts with `"`.
  */
@@ -4095,79 +4092,74 @@ export function getDashArray(dasharray: unknown): [number, number] {
   if (gap <= 0 || !Number.isFinite(Math.fround(2 * (dash + gap)))) {
     return [0, 0];
   }
-  const row = getDashPatternRow(pattern);
+  let row = getDashPatternRow(pattern);
+  if (row < 0) {
+    // `LineDashExtension` also draws the simple pattern: the round caps of deck.gl are as wide as the
+    // whole stroke of a line with a gap.
+    row = getDashPatternRow([dash, gap]);
+  }
   const registered = getDashPattern(row);
   return registered ? [registered.period, -(row + 1)] : [dash * 2, gap * 2];
 }
 
-/** The least distance, in pixels, of a gap's line from the gap's center: see getLineOffset. */
-export const MIN_GAP_LINE_CENTER = 0.01;
+/**
+ * The width of the stroke that draws a line, in pixels: its `line-width`, or the width of the gap and
+ * of the two lines at its sides. A line without width draws no gap.
+ */
+export function getStrokeWidth(width: number, gapWidth: number): number {
+  return width > 0 && gapWidth > 0 ? gapWidth + 2 * width : width;
+}
 
 /**
- * Converts `line-offset` and `line-gap-width` into deck.gl's `getOffset`, which is in line widths.
- * A gap draws two lines of `width` with their centers `gapWidth / 2 + width / 2` either side of
- * the offset line: `side` is 1 or -1 for them. Without a gap, `side` is ignored. Positive is to
- * the right of the line's direction in both. Dividing by `width` assumes deck.gl draws the line
- * `width` pixels wide, that is, no `lineWidthMinPixels`/`lineWidthMaxPixels` clamp applies.
- *
- * deck.gl offsets by widening the stroke and masking it across the line, not by offsetting the
- * path. On WebGL, `GapCapOffsetExtension` cuts the joins and caps of the wide stroke to the offset
- * line's own, and a gap's round caps are drawn by a sublayer of their own.
+ * Converts `line-offset`, `line-gap-width` and `line-blur` into the `getOffset` of
+ * `LineOffsetExtension`: the offset and the gap in widths of the stroke (see `getStrokeWidth`), and
+ * the blur in pixels. A positive offset is to the right of the line's direction. Dividing by the
+ * width assumes that deck.gl draws the stroke with it, that is, no
+ * `lineWidthMinPixels`/`lineWidthMaxPixels` clamp applies.
  */
 export function getLineOffset(
   offset: number,
   gapWidth: number,
   width: number,
-  side: number,
   blur = 0
-): number {
-  if (!(width > 0)) {
-    return 0;
-  }
-  // A blurred gap's lines are drawn `blur` wider and `blur / 2` closer: see getBlurredLineWidth.
-  const drawnWidth = getBlurredLineWidth(width, gapWidth, blur);
-  let center = gapWidth > 0 ? gapWidth / 2 + width - drawnWidth / 2 : 0;
-  // A line of a gap is never centered on the gap's center, where it would be as wide as
-  // `line-blur` is `line-width` plus `line-gap-width`: LineBlurExtension clips only lines off
-  // the center, since a line without a gap is centered on it.
-  if (gapWidth > 0 && Math.abs(center) < MIN_GAP_LINE_CENTER) {
-    center = MIN_GAP_LINE_CENTER;
-  }
-  return (offset + side * center) / drawnWidth;
+): [number, number, number] {
+  const strokeWidth = getStrokeWidth(width, gapWidth);
+  return strokeWidth > 0
+    ? [offset / strokeWidth, Math.max(0, gapWidth) / strokeWidth, blur]
+    : [0, 0, blur];
 }
 
 /**
- * Scales a blurred gap's dash lengths by `width / drawnWidth` so it keeps the pixel lengths
- * MapLibre gives it in `line-width`s. The negative atlas row marker stays fixed.
- * `shape` is the `[offset, gap, width, blur]` accessor of `getLineOffset`.
+ * Scales the dash lengths of a line with a gap, which the style gives in `line-width`s, to widths of
+ * the stroke that draws it (see `getStrokeWidth`). The negative atlas row marker stays fixed.
+ * `lineOffset` is the accessor of `getLineOffset`.
  */
-export function getBlurredDashArray(
+export function getGapDashArray(
   dashArray: StyleAccessor<[number, number]>,
-  shape: StyleAccessor<[number, number, number, number]>
+  lineOffset: StyleAccessor<[number, number, number]>
 ): {value: [number, number] | ((feature: any) => [number, number]); updateTrigger?: unknown[]} {
   const scale = (
-    [dash, gap]: [number, number],
-    [, gapWidth, width, blur]: [number, number, number, number]
+    [dash, space]: [number, number],
+    [, gap]: [number, number, number]
   ): [number, number] => {
-    const drawnWidth = getBlurredLineWidth(width, gapWidth, blur);
-    const ratio = drawnWidth > 0 ? width / drawnWidth : 1;
-    return [dash * ratio, gap < 0 ? gap : gap * ratio];
+    const ratio = gap > 0 ? (1 - gap) / 2 : 1;
+    return [dash * ratio, space < 0 ? space : space * ratio];
   };
   const dashValue = dashArray.value;
-  const shapeValue = shape.value;
-  if (typeof dashValue !== 'function' && typeof shapeValue !== 'function') {
-    return {value: scale(dashValue, shapeValue)};
+  const offsetValue = lineOffset.value;
+  if (typeof dashValue !== 'function' && typeof offsetValue !== 'function') {
+    return {value: scale(dashValue, offsetValue)};
   }
   return {
     value: (feature: any) =>
       scale(
         typeof dashValue === 'function' ? dashValue(feature) : dashValue,
-        typeof shapeValue === 'function' ? shapeValue(feature) : shapeValue
+        typeof offsetValue === 'function' ? offsetValue(feature) : offsetValue
       ),
     // The parts that are constants change by value; the others have their triggers.
     updateTrigger: [
       ...(typeof dashValue === 'function' ? [dashArray.updateTrigger] : dashValue),
-      ...(typeof shapeValue === 'function' ? [shape.updateTrigger] : shapeValue)
+      ...(typeof offsetValue === 'function' ? [lineOffset.updateTrigger] : offsetValue)
     ]
   };
 }
@@ -4434,15 +4426,13 @@ type GeometryStyle = {
   featureState?: FeatureStateLookup;
   fillColor: StyleAccessor<number[]>;
   lineColor: StyleAccessor<number[]>;
+  /** The width of a line's stroke, with its `line-gap-width` (see `getStrokeWidth`). */
   lineWidth: StyleAccessor<number>;
   dashArray: StyleAccessor<[number, number]> | null;
-  lineOffset: StyleAccessor<[number, number, number, number]> | null;
-  gapWidth: StyleAccessor<number> | null;
+  /** The offset, the gap and the blur of a line that has an offset or a gap: see `getLineOffset`. */
+  lineOffset: StyleAccessor<[number, number, number]> | null;
+  /** The blur of a line. One with a `lineOffset` has it there too. */
   lineBlur: StyleAccessor<number> | null;
-  /** The `line-offset` at a blurred gap's center, which each side of the gap is drawn from. */
-  gapOffset: StyleAccessor<number> | null;
-  /** Whether the line is blurred and has a gap, so it draws wider (see `getBlurredLineWidth`). */
-  isBlurredGap: boolean;
   /** Whether the fill sets `fill-pattern` or `fill-translate`, which take their own extensions. */
   hasFillStyle: boolean;
   /** Whether the line sets `line-translate`, which takes its own extension. */
@@ -4646,7 +4636,7 @@ function getGeometryStyle({
   // Dashes, offsets, a gradient, a pattern and a per-feature blur each take vertex attributes, of
   // which WebGL2 guarantees room for three besides PathLayer's own (see
   // `createSegmentAttributeUpdate`): dashes take two, the others one. Dashes carry the progress of a
-  // gradient, and offsets the blur of each feature, so that every combination fits (see
+  // gradient, and offsets the gap and the blur of each feature, so that every combination fits (see
   // `LinePathStyleExtension`). A pattern draws without dashes, as in MapLibre.
   const hasDashArray =
     isLine && styleLayer.paint?.['line-dasharray'] !== undefined && !linePattern;
@@ -4660,23 +4650,16 @@ function getGeometryStyle({
           featureState
         )
       : null;
-  const hasBlur = lineBlur !== null;
-  // A blurred gap's lines are drawn wider: see getBlurredLineWidth.
-  const isBlurredGap = hasBlur && styleLayer.paint?.['line-gap-width'] !== undefined;
-  const lineWidth = isBlurredGap
-    ? getStyleAccessor(
-        styleLayer,
-        ['line-width', 'line-gap-width', 'line-blur'],
-        zoom,
-        ([width, gap, blur]) =>
-          getBlurredLineWidth(
-            Math.max(0, Number(width ?? 1)),
-            Number(gap ?? 0),
-            Math.max(0, Number(blur) || 0)
-          ),
-        featureState
-      )
-    : paint.lineWidth;
+  const lineWidth =
+    isLine && styleLayer.paint?.['line-gap-width'] !== undefined
+      ? getStyleAccessor(
+          styleLayer,
+          ['line-width', 'line-gap-width'],
+          zoom,
+          ([width, gap]) => getStrokeWidth(Math.max(0, Number(width ?? 1)), Number(gap ?? 0)),
+          featureState
+        )
+      : paint.lineWidth;
   // The style spec evaluates zoom in `line-dasharray` at integer zooms only.
   const dashArray: StyleAccessor<[number, number]> | null = hasDashArray
     ? getStyleAccessor(
@@ -4688,36 +4671,17 @@ function getGeometryStyle({
       )
     : null;
   const lineOffset = hasOffset
-    ? getStyleAccessor<[number, number, number, number]>(
+    ? getStyleAccessor(
         styleLayer,
         ['line-offset', 'line-gap-width', 'line-width', 'line-blur'],
         zoom,
-        ([offset, gap, width, blur]) => [
-          Number(offset ?? 0),
-          Math.max(0, Number(gap ?? 0)),
-          Math.max(0, Number(width ?? 1)),
-          hasBlur ? Math.max(0, Number(blur) || 0) : 0
-        ],
-        featureState
-      )
-    : null;
-  // Where a wide blur makes a gap's two lines overlap, each draws only its side of the gap's
-  // center. That takes the center's `line-offset` for the whole layer.
-  const gapOffset = isBlurredGap
-    ? getStyleAccessor(
-        styleLayer,
-        ['line-offset'],
-        zoom,
-        ([offset]) => Number(offset ?? 0),
-        featureState
-      )
-    : null;
-  const gapWidth = hasOffset
-    ? getStyleAccessor(
-        styleLayer,
-        ['line-gap-width'],
-        zoom,
-        ([gap]) => Number(gap ?? 0),
+        ([offset, gap, width, blur]) =>
+          getLineOffset(
+            Number(offset ?? 0),
+            Number(gap ?? 0),
+            Math.max(0, Number(width ?? 1)),
+            Math.max(0, Number(blur) || 0)
+          ),
         featureState
       )
     : null;
@@ -4746,10 +4710,7 @@ function getGeometryStyle({
     lineWidth,
     dashArray,
     lineOffset,
-    gapWidth,
     lineBlur,
-    gapOffset,
-    isBlurredGap,
     hasFillStyle,
     hasLineTranslate,
     lineShape,
@@ -5064,8 +5025,7 @@ function isCutAtTileEdges(props: any, styleLayer: BasemapStyleLayer): boolean {
 
 /**
  * The sublayer for one fill or line style layer, or for consecutive style layers that share a
- * batch key (see `getBatchKey`), drawn one after another. A line with a gap adds a second
- * sublayer for the other side of the gap.
+ * batch key (see `getBatchKey`), drawn one after another.
  */
 function createGeometrySubLayer({
   props,
@@ -5114,11 +5074,8 @@ function createGeometrySubLayer({
     isFill,
     lineShape,
     lineOffset,
-    gapWidth,
     depthTested,
     lineBlur,
-    gapOffset,
-    isBlurredGap,
     hasFillStyle,
     hasLineTranslate,
     pattern,
@@ -5209,41 +5166,16 @@ function createGeometrySubLayer({
     : undefined;
 
   const offsetValue = lineOffset?.value;
-  const drawsGap = gapWidth && (typeof gapWidth.value === 'function' || gapWidth.value > 0);
-  const getOffsetValues = (feature: any) =>
-    typeof offsetValue === 'function' ? offsetValue(feature) : offsetValue!;
-  const getOffset = (side: number) => (feature: any) => {
-    const [offset, gap, width, blur] = getOffsetValues(feature);
-    return getLineOffset(offset, gap, width, side, blur);
-  };
-  // How far the outer edge of a gap's line is from the gap's center: the reach of a square cap,
-  // and of the gap's joins (see GapCapOffsetExtension).
-  const getGapEdge = (side: number) => (feature: any) => {
-    const [, gap, width] = getOffsetValues(feature);
-    return gap > 0 && width > 0 ? side * (gap / 2 + width) : 0;
-  };
-  const offsetTrigger =
-    typeof offsetValue === 'function' ? lineOffset?.updateTrigger : offsetValue;
-  // MapLibre draws a gap as one stroke with a hole, whose round caps join the gap's two lines in a
-  // half ring. The two lines end flat, and a third sublayer draws the rings (except between dashes).
-  const drawsCapRing = Boolean(
-    drawsGap && lineShape?.lineCapRounded && !dashArray && !isFill
-  );
-  const getBlurGap = (side: number) =>
-    gapOffset && typeof gapOffset.value !== 'function'
-      ? {blurGapSide: side, blurGapOffset: gapOffset.value}
-      : {};
-  // deck.gl measures dashes in drawn widths and MapLibre in `line-width`s, so a blurred gap's
-  // wider lines take dashes shortened by as much.
   const lineDashArray =
-    dashArray && isBlurredGap && lineOffset
-      ? getBlurredDashArray(dashArray as StyleAccessor<[number, number]>, lineOffset)
+    dashArray && lineOffset
+      ? getGapDashArray(dashArray as StyleAccessor<[number, number]>, lineOffset)
       : dashArray;
   // MapLibre fades a line's edges, over its blur and a device pixel, from half a device pixel past
   // the line: a line narrower than a pixel still draws, fainter. `LineBlurExtension` draws that
-  // fade, without a blur too; deck.gl draws lines without antialiasing aliased, and drops most of
-  // a line narrower than a pixel. A fill's outline is MapLibre's aliased 1 device pixel line, drawn
-  // as a line primitive by `FillOutlineLayer`.
+  // fade, without a blur too, and `LineOffsetExtension` that of a line with an offset or a gap;
+  // deck.gl draws lines without antialiasing aliased, and drops most of a line narrower than a
+  // pixel. A fill's outline is MapLibre's aliased 1 device pixel line, drawn as a line primitive by
+  // `FillOutlineLayer`.
   const fadesLines = drawsLines && !isFill;
   const drawsOutline = drawsLines && isFill;
   const subLayerTypes = zoomPaint && isFill && props[WEBGPU_DEVICE]
@@ -5256,8 +5188,8 @@ function createGeometrySubLayer({
     baseProps.extensions[0] instanceof ClipExtension;
   // `line-translate` takes the extension of `fill-translate`, which moves any vertex.
   const translatesLine = !isFill && hasLineTranslate;
-  // Offset joins keep PathLayer's cut. The default miter limit is reachable, so sharp turns
-  // still need the shape shader to change that cut to a flip bevel.
+  // LineOffsetExtension draws the joins of an offset line. The default miter limit is reachable, so
+  // sharp turns of other lines still need the shape shader to change the join to a flip bevel.
   const needsLineShape =
     fadesLines && lineShape &&
     (lineShape.lineCapSquare ||
@@ -5272,7 +5204,7 @@ function createGeometrySubLayer({
           ...(!dashArray && lineOffset ? [OFFSET_EXTENSION] : []),
           // Before the fade, which widens the stroke once its width is final.
           ...(zoomPaint ? [zoomPaintExtension] : []),
-          ...(fadesLines
+          ...(fadesLines && !lineOffset
             ? [
                 typeof lineBlur?.value === 'function'
                   ? LINE_BLUR_PER_FEATURE_EXTENSION
@@ -5351,8 +5283,7 @@ function createGeometrySubLayer({
         }
       : {}),
     lineAntialiasing: fadesLines,
-    ...(fadesLines ? {getBlur: lineBlur ? lineBlur.value : 0} : {}),
-    ...getBlurGap(1),
+    ...(fadesLines && !lineOffset ? {getBlur: lineBlur ? lineBlur.value : 0} : {}),
     ...fillStyleProps,
     ...(lineGradient
       ? {
@@ -5376,8 +5307,9 @@ function createGeometrySubLayer({
         }
       : {}),
     ...(translatesLine ? getTranslateProps(first.styleLayer, zoom, 'line') : {}),
-    ...(offsetValue ? {getOffset: getOffset(1)} : {}),
-    ...(drawsGap ? {getGapEdge: getGapEdge(1)} : {}),
+    ...(offsetValue
+      ? {getOffset: typeof offsetValue === 'function' ? offsetValue : () => offsetValue}
+      : {}),
     ...(lineDashArray
       ? {
           getDashArray: lineDashArray.value as any,
@@ -5411,9 +5343,8 @@ function createGeometrySubLayer({
           }
         : {}),
       getDashArray: lineDashArray?.updateTrigger,
-      getOffset: offsetTrigger,
-      getGapEdge: drawsGap ? offsetTrigger : undefined,
-      getBlur: lineBlur?.updateTrigger,
+      getOffset: typeof offsetValue === 'function' ? lineOffset?.updateTrigger : offsetValue,
+      getBlur: lineOffset ? undefined : lineBlur?.updateTrigger,
       getLinePattern: linePattern ? Math.floor(zoom) : undefined,
       getLinePatternWidth: linePatternWidth?.updateTrigger,
       getLineReach: lineReach?.updateTrigger
@@ -5423,7 +5354,6 @@ function createGeometrySubLayer({
     lineCapRounded: false,
     lineJointRounded: false,
     ...lineShape,
-    ...(drawsCapRing ? {lineCapRounded: false} : {}),
     getPointRadius: 0,
     pointRadiusMinPixels: 0,
     parameters: getTileParameters(mode, depthTested)
@@ -5433,73 +5363,7 @@ function createGeometrySubLayer({
     props.mapFills.push(layer);
     return drawsLines ? layer : null;
   }
-  if (!drawsGap) {
-    return layer;
-  }
-
-  // A gap draws a second line on the other side, from the same data so that tile data, picked
-  // objects and indices stay those of the features. Features without a gap draw only once.
-  const getGap = gapWidth.value;
-  const getWidth = styles[0].lineWidth.value;
-  // A gap's lines of no width draw no ring: MapLibre's stroke then ends inside its own hole.
-  const getRingWidth = (feature: any) => {
-    const [, gap, width] = getOffsetValues(feature);
-    return gap > 0 && width > 0 ? gap + 2 * width : width;
-  };
-  const capRing = drawsCapRing
-    ? [
-        getTileGeoJsonLayer(props, {
-          ...layerProps,
-          id: `${layerProps.id}-gap-cap`,
-          lineCapRounded: true,
-          offsetCapRing: true,
-          // Centered on the gap, as wide as the gap and its two lines, with the gap as its hole.
-          getLineWidth: getRingWidth,
-          getOffset: (feature: any) => {
-            const ringWidth = getRingWidth(feature);
-            return ringWidth > 0 ? getOffsetValues(feature)[0] / ringWidth : 0;
-          },
-          getGapEdge: (feature: any) => Math.max(0, getOffsetValues(feature)[1]) / 2,
-          blurGapSide: 0,
-          blurGapOffset: 0,
-          updateTriggers: {
-            ...layerProps.updateTriggers,
-            getLineWidth: offsetTrigger,
-            getOffset: offsetTrigger,
-            getGapEdge: offsetTrigger
-          }
-        })
-      ]
-    : [];
-  return [
-    layer,
-    getTileGeoJsonLayer(props, {
-      ...layerProps,
-      id: `${layerProps.id}-gap`,
-      getOffset: getOffset(-1),
-      getGapEdge: getGapEdge(-1),
-      ...getBlurGap(-1),
-      ...(typeof getGap === 'function'
-        ? {
-            getLineWidth: (feature: any) =>
-              getGap(feature) > 0
-                ? typeof getWidth === 'function'
-                  ? getWidth(feature)
-                  : getWidth
-                : 0,
-            updateTriggers: {
-              ...layerProps.updateTriggers,
-              // A width that is not per feature is a value with no trigger of its own.
-              getLineWidth: [
-                typeof getWidth === 'function' ? lineWidth.updateTrigger : getWidth,
-                gapWidth.updateTrigger
-              ]
-            }
-          }
-        : {})
-    }),
-    ...capRing
-  ];
+  return layer;
 }
 
 /**

@@ -105,16 +105,14 @@ describe('line-translate', () => {
     expect(layers.map(layer => translates(layer))).toEqual([false, true, false]);
   });
 
-  test('a gap draws both of its lines translated', () => {
+  test('a line with a gap draws translated', () => {
     const layers = render(
       [{id: 'road', type: 'line', paint: {'line-gap-width': 4, 'line-translate': [2, 0]}}],
       [LINE]
     );
-    expect(layers).toHaveLength(2);
-    for (const layer of layers) {
-      expect(translates(layer)).toBe(true);
-      expect(layer.props.fillTranslate).toEqual([2, 0]);
-    }
+    expect(layers).toHaveLength(1);
+    expect(translates(layers[0])).toBe(true);
+    expect(layers[0].props.fillTranslate).toEqual([2, 0]);
   });
 });
 

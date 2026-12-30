@@ -91,7 +91,7 @@ async function compareLines(style: any): Promise<{colors: number; outline: numbe
       alone += Number(darker < 64 && lighter > 160);
     }
   }
-  expect(drawn).toBeGreaterThan(2000);
+  expect(drawn).toBeGreaterThan(1500);
   return {colors: different / drawn, outline: alone / drawn};
 }
 
@@ -102,9 +102,9 @@ const MAX_COLORS = 0.005;
 const MAX_OUTLINE = 0.001;
 
 /** Expect both renderers to draw the line of a style in the same place and in the same colors. */
-async function expectSameLine(style: any, name: string): Promise<void> {
+async function expectSameLine(style: any, name: string, maxColors = MAX_COLORS): Promise<void> {
   const {colors, outline} = await compareLines(style);
-  expect.soft(colors, `${name}: colors`).toBeLessThan(MAX_COLORS);
+  expect.soft(colors, `${name}: colors`).toBeLessThan(maxColors);
   expect.soft(outline, `${name}: outline`).toBeLessThan(MAX_OUTLINE);
 }
 
@@ -134,14 +134,37 @@ test.each(['miter', 'round', 'bevel'])('line-gradient at a %s join of a line wit
   }
 }, 120_000);
 
-test('line-gradient at the miter of a line with a gap', async () => {
-  for (const turn of [30, 60]) {
-    const style = await getStyle(turn, 'miter', {
-      'line-width': 12,
-      'line-gap-width': 12,
-      'line-gradient': ['step', ['line-progress'], '#ff0000', 0.51, '#0000ff']
-    });
-    await expectSameLine(style, `${turn} degrees`);
+/**
+ * Lines with a gap: the two lines about as wide as the gap, and thin lines around a wide gap. Where
+ * the inner corner of a join is more than 15 pixels along the line from its vertex, MapLibre's
+ * triangles overlap, and its lines have spikes there.
+ */
+const GAPS = [
+  {'line-width': 6, 'line-gap-width': 8},
+  {'line-width': 4, 'line-gap-width': 20}
+];
+
+test.each(['miter', 'round', 'bevel'])('line-gradient at a %s join of a line with a gap', async join => {
+  for (const gap of GAPS) {
+    for (const turn of TURNS) {
+      const style = await getStyle(turn, join, {
+        ...gap,
+        'line-gradient': ['step', ['line-progress'], '#ff0000', 0.51, '#0000ff']
+      });
+      // The pixels along the join are a larger share of a line with a gap.
+      await expectSameLine(style, `gap ${gap['line-gap-width']}, ${turn} degrees`, 0.007);
+    }
+  }
+}, 120_000);
+
+test.each(['miter', 'round', 'bevel'])('a %s join of a line with a gap and an offset', async join => {
+  for (const offset of [9, -9]) {
+    for (const turn of [30, 60]) {
+      const style = await getStyle(turn, join, {
+        ...GAPS[1], 'line-offset': offset, 'line-color': '#ff0000'
+      });
+      await expectSameLine(style, `offset ${offset}, ${turn} degrees`);
+    }
   }
 }, 120_000);
 
@@ -149,5 +172,14 @@ test.each(['miter', 'round'])('line-pattern at a %s join', async join => {
   for (const turn of TURNS) {
     const style = await getStyle(turn, join, {'line-width': 14, 'line-pattern': 'road_4'});
     await expectSameLine(style, `${turn} degrees`);
+  }
+}, 120_000);
+
+test.each(['miter', 'round'])('line-pattern at a %s join of a line with a gap', async join => {
+  for (const turn of TURNS) {
+    const style = await getStyle(turn, join, {...GAPS[0], 'line-pattern': 'road_4'});
+    // MapLibre stretches the image across the gap and both lines. With the image across each of the
+    // lines, half of the pixels have another color.
+    await expectSameLine(style, `${turn} degrees`, 0.02);
   }
 }, 120_000);

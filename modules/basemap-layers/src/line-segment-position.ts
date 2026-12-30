@@ -6,11 +6,11 @@ import type {ShaderPlugin} from '@luma.gl/shaders';
 import {projectPointsWGSL} from './line-style-wgsl';
 
 /** `1 + cos(turn)` of the sharpest turn: more than 0, as a line that turns back divides by it. */
-const MIN_TURN_COSINE = 0.000002;
+export const MIN_TURN_COSINE = 0.000002;
 /** The default `line-round-limit`: MapLibre draws a round join of a shorter miter as that miter. */
-const ROUND_LIMIT = 1.05;
+export const ROUND_LIMIT = 1.05;
 /** The longest miter that MapLibre draws as a bevel, in half widths: past it, a "flip bevel". */
-const BEVEL_LIMIT = 2;
+export const BEVEL_LIMIT = 2;
 /** The least length of an edge of a segment, in half widths: the joins of a short one overlap. */
 const MIN_EDGE_LENGTH = 0.001;
 /**
@@ -91,12 +91,6 @@ const GLSL_MAIN = /* glsl */ `
       vec2 after = (((endVertex ? nextPosition : otherPosition) - end) * rotation).xy;
       bool isRound = path.jointType > 0.5;
       float miterLimit = isRound ? ${ROUND_LIMIT} : path.miterLimit + 1.0;
-#ifdef LINE_SHAPE_GAP_CAP
-      // The joins of the two lines of a gap are around the center of the gap.
-      if (instanceOffsetAndCap.y != 0.0) {
-        miterLimit = 1e6;
-      }
-#endif
       bool startCap = instanceTypes == 1.0 || instanceTypes == 3.0;
       bool endCap = instanceTypes == 2.0 || instanceTypes == 3.0;
       startJoin = lineSegment_getJoin(before, segment, startCap, isRound, miterLimit, edges);
@@ -125,7 +119,7 @@ float lineSegment_getValue(vec3 position, vec2 ends) {
 
 const WGSL = /* wgsl */ `
 fn lineSegment_getJoin(
-  before: vec2<f32>, after: vec2<f32>, isCap: bool, isGap: bool, edges: vec2<f32>
+  before: vec2<f32>, after: vec2<f32>, isCap: bool, edges: vec2<f32>
 ) -> vec2<f32> {
   if (isCap || length(before) == 0.0 || length(after) == 0.0) {
     return vec2<f32>(0.0);
@@ -137,8 +131,7 @@ fn lineSegment_getJoin(
   let slope = sine / cosine;
   let miter = sqrt(2.0 / cosine);
   let isRound = path.jointType > 0.5;
-  // The joins of the two lines of a gap are around the center of the gap.
-  if (isGap || miter <= select(path.miterLimit + 1.0, ${ROUND_LIMIT}, isRound)) {
+  if (miter <= select(path.miterLimit + 1.0, ${ROUND_LIMIT}, isRound)) {
     return vec2<f32>(0.0, -slope);
   }
   if (miter <= ${BEVEL_LIMIT}.0) {
@@ -156,13 +149,9 @@ fn lineSegment_getJoin(
 fn lineSegment_getPosition(p: Attributes, position: vec2<f32>, pathLength: f32) -> vec3<f32> {
   // The right and the left edge of the line in this stroke.
   var edges = vec2<f32>(-1.0, 1.0);
-  var isGap = false;
 #ifdef PATH_STYLE_OFFSET
   let side = sign(instanceOffsets);
   edges = (edges + side) / (abs(instanceOffsets * 2.0) + 1.0) - side;
-#ifdef LINE_SHAPE_GAP_CAP
-  isGap = instanceOffsetAndCap.y != 0.0;
-#endif
 #endif
   var startJoin = vec2<f32>(0.0);
   var endJoin = vec2<f32>(0.0);
@@ -177,10 +166,10 @@ fn lineSegment_getPosition(p: Attributes, position: vec2<f32>, pathLength: f32) 
     let segment = ((points[1] - points[0]) * local).xy;
     let after = ((points[3] - points[1]) * local).xy;
     startJoin = lineSegment_getJoin(
-      before, segment, p.instanceTypes == 1.0 || p.instanceTypes == 3.0, isGap, edges
+      before, segment, p.instanceTypes == 1.0 || p.instanceTypes == 3.0, edges
     );
     endJoin = lineSegment_getJoin(
-      segment, after, p.instanceTypes == 2.0 || p.instanceTypes == 3.0, isGap, edges
+      segment, after, p.instanceTypes == 2.0 || p.instanceTypes == 3.0, edges
     );
   }
   let lengths = max(
@@ -214,8 +203,8 @@ ${projectPointsWGSL('lineSegment_projectPoints')}
  * join have it from the line between the inner corner and the segment's outer corner. After a turn
  * so sharp that MapLibre flips the bevel, it is on the edge of that bevel, and a round join has it
  * past the end of the segment. The joins of an offset line are around its own corner, which is on
- * the line of the miter. The lines of a gap, and an offset line after so sharp a turn, have the
- * value on that line, whatever their join. A cap has the value of the end of the line.
+ * the line of the miter. After so sharp a turn, an offset line has the value on that line, whatever
+ * its join. A cap has the value of the end of the line.
  *
  * MapLibre draws a segment between these two lines as two triangles. The one at the segment's right
  * edge has both ends of that edge, and the start of the left edge: the value changes from the line

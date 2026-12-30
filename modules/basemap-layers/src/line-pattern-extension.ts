@@ -98,8 +98,12 @@ struct LinePatternUniforms {
     // At a repeat boundary, interpolation can put the same pixel just below or above
     // the integer. Use the first border texel on both backends within 1e-5 repeats.
     let phase = fract(lineSegment_getValue(linePattern_position.xyz, linePattern_ends));
-    let position = vec2<f32>(select(phase, 0.0, phase > 0.99999),
-      clamp(0.5 * linePattern_position.w + 0.5, 0.0, 1.0));
+#ifdef LINE_OFFSET_ENABLED
+    let across = lineOffset_across;
+#else
+    let across = linePattern_position.w;
+#endif
+    let position = vec2<f32>(select(phase, 0.0, phase > 0.99999), clamp(0.5 * across + 0.5, 0.0, 1.0));
     let texel = 1.0 / linePattern.textureSize;
     let uv = mix(linePattern_frame.xy * texel - texel,
       (linePattern_frame.xy + linePattern_frame.zw) * texel + texel, position);
@@ -149,11 +153,12 @@ function getPatternValues({start, end}: SegmentDistances, row: PathRow): number[
 
 /**
  * Adds `line-pattern` to the `PathLayer`s of a layer, as MapLibre GL JS draws it: the image is
- * stretched across the line's width and repeated along it, at its own aspect ratio. Its height is
- * the line's `line-width` at the integer zoom (`getLinePatternWidth`), and its length is measured
- * from the start of each line in the tile, in pixels at the integer zoom: between integer zooms
- * the pattern scales with the map. Each fragment takes the image's color times the stroke's own
- * color, which should be white with the line's opacity.
+ * stretched across the line's width, or across the gap and the two lines of a `line-gap-width`, and
+ * repeated along it, at its own aspect ratio. Its height is the line's `line-width` at the integer
+ * zoom (`getLinePatternWidth`), and its length is measured from the start of each line in the tile,
+ * in pixels at the integer zoom: between integer zooms the pattern scales with the map. Each fragment
+ * takes the image's color times the stroke's own color, which should be white with the line's
+ * opacity.
  *
  * `linePatternAtlas` holds the images, each with a 1 pixel border copied from its opposite edge
  * (see `getPatternAtlas`), at `linePatternMapping`'s rectangles, within the first 4096 pixels of its
@@ -241,9 +246,12 @@ export class LinePatternExtension extends LayerExtension {
     }
     // Use the same border texel at a repeat boundary as the WGSL shader.
     float phase = fract(lineSegment_getValue(linePattern_position.xyz, linePattern_ends));
-    vec2 position = vec2(
-      phase > 0.99999 ? 0.0 : phase, clamp(0.5 * linePattern_position.w + 0.5, 0.0, 1.0)
-    );
+#ifdef LINE_OFFSET_ENABLED
+    float across = lineOffset_across;
+#else
+    float across = linePattern_position.w;
+#endif
+    vec2 position = vec2(phase > 0.99999 ? 0.0 : phase, clamp(0.5 * across + 0.5, 0.0, 1.0));
     vec2 texel = 1.0 / linePattern.textureSize;
     vec2 linePattern_uv = mix(
       linePattern_frame.xy * texel - texel,

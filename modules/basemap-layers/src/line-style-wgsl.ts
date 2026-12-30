@@ -15,9 +15,9 @@ export function hasPathOffset(layer: Layer): boolean {
   );
 }
 
-/** Use a different function name for each extension. Both can be active on one path. */
-function getJointCutWGSL(name: string): string {
-  return /* wgsl */ `fn ${name}(a: vec2<f32>, b: vec2<f32>, delta: vec2<f32>, cap: bool) -> f32 {
+/** How far a fragment is past the cut of a bevel or a flip bevel (see `JOINT_CUT`). */
+const JOINT_CUT_WGSL = /* wgsl */ `
+fn lineShape_cut(a: vec2<f32>, b: vec2<f32>, delta: vec2<f32>, cap: bool) -> f32 {
   if (cap || path.jointType > 0.5 || length(a) == 0.0 || length(b) == 0.0) {
     return -1.0;
   }
@@ -30,8 +30,8 @@ function getJointCutWGSL(name: string): string {
     return -1.0;
   }
   return dot(delta, normalize(outward)) - select(sine, 0.0, miter > 2.0);
-}`;
 }
+`;
 
 /**
  * Projects the first `count` of these points: segment start, segment end, and the points before and
@@ -59,8 +59,8 @@ export function projectPointsWGSL(name: string): string {
 }
 
 /**
- * Keep the cap extension out of the length that sets the dash phase. An offset path keeps its
- * cut in `lineOffsetWGSL`, so the cut of this plugin needs no inter-stage location there.
+ * Keep the cap extension out of the length that sets the dash phase. `LineOffsetExtension` draws the
+ * joins of an offset path, so the cut of this plugin needs no inter-stage location there.
  */
 export function getLineShapeWGSL(offset: boolean): ShaderPlugin {
   return {
@@ -71,7 +71,7 @@ export function getLineShapeWGSL(offset: boolean): ShaderPlugin {
 struct LineShapeUniforms { squareCap: f32 };
 @group(0) @binding(auto) var<uniform> lineShape: LineShapeUniforms;
 
-${getJointCutWGSL('lineShape_cut')}
+${JOINT_CUT_WGSL}
 ${projectPointsWGSL('lineShape_projectPoints')}
 `,
       uniformTypes: {squareCap: 'f32'}
@@ -106,9 +106,6 @@ ${projectPointsWGSL('lineShape_projectPoints')}
       var reach = width;
 #ifdef PATH_STYLE_OFFSET
       reach /= abs(instanceOffsets * 2.0) + 1.0;
-#ifdef LINE_SHAPE_GAP_CAP
-      if (instanceOffsetAndCap.y != 0.0) { reach = project_pixel_size_float(abs(instanceOffsetAndCap.y)); }
-#endif
 #endif
       let extension = local * vec3<f32>(normalize(segment) * select(-reach, reach, atEnd), 0.0);
       *position += project.viewProjectionMatrix * vec4<f32>(extension, 0.0);
@@ -131,47 +128,30 @@ ${projectPointsWGSL('lineShape_projectPoints')}
 
 /**
  * PathLayer already extends its WebGPU geometry by half a device pixel for antialiasing.
- * A layer-wide blur without an offset is a uniform, which needs no inter-stage variable. A packed
- * offset carries the blur of its path (see `GapCapOffsetExtension`).
+ * A layer-wide blur is a uniform, which needs no inter-stage variable.
  */
-export function getLineBlurWGSL(perFeature: boolean, offset: boolean, packedOffset: boolean): ShaderPlugin {
-  const varying = perFeature || offset;
-  const pathBlur = packedOffset ? 'instanceOffsetAndCap.z' : 'instanceLineBlur';
+export function getLineBlurWGSL(perFeature: boolean): ShaderPlugin {
   return {
     name: 'lineBlur',
     module: {
       name: 'lineBlur',
       source: /* wgsl */ `
-struct LineBlurUniforms { blur: f32, gapOffset: f32, gapSide: f32 };
+struct LineBlurUniforms { blur: f32 };
 @group(0) @binding(auto) var<uniform> lineBlur: LineBlurUniforms;
 `,
-      uniformTypes: {blur: 'f32', gapOffset: 'f32', gapSide: 'f32'}
+      uniformTypes: {blur: 'f32'}
     },
-    vertexInputs: perFeature && !packedOffset ? {instanceLineBlur: 'f32'} : {},
-    interStageVariables: {
-      ...(varying && {lineBlur_blur: {type: 'f32'}}),
-      // The center of the gap across the stroke, or 0 for a line without a gap.
-      ...(offset && {lineBlur_gapCenter: {type: 'f32'}})
-    },
+    vertexInputs: perFeature ? {instanceLineBlur: 'f32'} : {},
+    interStageVariables: perFeature ? {lineBlur_blur: {type: 'f32'}} : {},
     injections: {
-      'wgsl:vs:DECKGL_PATH_STYLE_COORDINATES': /* wgsl */ `
-lineBlur_blur = ${perFeature ? pathBlur : 'lineBlur.blur'} * project.devicePixelRatio;
-#ifdef PATH_STYLE_OFFSET
-{
-  lineBlur_gapCenter = 0.0;
-  let radius = halfWidth * project.scale / (abs(instanceOffsets * 2.0) + 1.0);
-  if (radius > 0.0) {
-    let center = 2.0 * instanceOffsets - lineBlur.gapOffset / radius;
-    lineBlur_gapCenter = select(0.0, center, abs(center) * radius > 0.001);
-  }
-}
-#endif
-`,
-      // Both stages share one module scope. Without a location, the vertex value is unused.
+      ...(perFeature && {
+        'wgsl:vs:DECKGL_PATH_STYLE_COORDINATES':
+          'lineBlur_blur = instanceLineBlur * project.devicePixelRatio;'
+      }),
       'wgsl:fs:#decl': 'var<private> lineBlur_edge: f32;' +
-        (varying ? '' : ' var<private> lineBlur_blur: f32;'),
+        (perFeature ? '' : ' var<private> lineBlur_blur: f32;'),
       // Evaluate derivatives before PathLayer discards fragments outside the stroke.
-      'wgsl:fs:#main-start': (varying ? '' : /* wgsl */ `
+      'wgsl:fs:#main-start': (perFeature ? '' : /* wgsl */ `
 lineBlur_blur = lineBlur.blur * project.devicePixelRatio;
 `) + /* wgsl */ `
 #ifdef ANTIALIASING
@@ -190,9 +170,6 @@ lineBlur_blur = lineBlur.blur * project.devicePixelRatio;
       'wgsl:fs:DECKGL_PATH_STYLE_COLOR': /* wgsl */ `
 #ifdef ANTIALIASING
 {
-#ifdef PATH_STYLE_OFFSET
-  if (lineBlur_gapCenter != 0.0 && lineBlur.gapSide * (pathPosition.x - lineBlur_gapCenter) > 0.0) { discard; }
-#endif
   if (pathCoverage > 0.0 && picking.isActive <= 0.5) {
     let fade = clamp((lineBlur_edge + 0.5) / (lineBlur_blur + 1.0), 0.0, 1.0);
     (*color).a *= fade / pathCoverage;
@@ -224,19 +201,31 @@ export const createLineDashWGSL = (rowLength: number): ShaderPlugin => ({
   }
 #endif
 `,
-    'wgsl:fs:#decl': 'var<private> lineDash_coverage: f32;',
+    // The coverage of the dashes, the part of a period that they cover, and the weight of that part:
+    // it replaces the coverage where a period is smaller than a pixel.
+    'wgsl:fs:#decl':
+      'var<private> lineDash_coverage: f32; var<private> lineDash_duty: f32;' +
+      ' var<private> lineDash_dutyWeight: f32;',
     'wgsl:fs:#main-start': /* wgsl */ `
 #ifdef DASH_MODE_PATH
 {
   lineDash_coverage = 1.0;
+  lineDash_duty = 1.0;
+  lineDash_dutyWeight = 0.0;
   let row = i32(-pathStyle_dashArray.y - 1.0);
   let period = pathStyle_dashArray.x;
   let along = clamp(varyings.vDashSegment.x, 0.0, varyings.vDashSegment.y) + pathStyle_dashOffset;
   let filterWidth = max(fwidth(along), 0.0001);
+#ifdef LINE_OFFSET_ENABLED
+  let x = lineOffset_across;
+  let gap = lineOffset_gapAndBlur.x;
+  let capScale = select(1.0, 2.0 / (1.0 - gap), gap > 0.0);
+#else
   let x = varyings.vPathPosition.x;
+  let capScale = 1.0;
+#endif
   let rounded = path.capType > 0.5;
   var nearest = period;
-  var duty = 1.0;
   if (row >= 0 && period > 0.0) {
     let header = lineDash_patterns[row * ${rowLength}];
     let scale = period / header.y;
@@ -247,7 +236,7 @@ export const createLineDashWGSL = (rowLength: number): ShaderPlugin => ({
     var covered = (floor(high / period) - floor(low / period)) * header.z * scale;
     let edges = vec2<f32>(pathStyle_mod(low, period), pathStyle_mod(high, period));
     var inDash = false;
-    let span = 2.0 * sqrt(max(1.0 - x * x, 0.0));
+    let span = 2.0 * sqrt(max(1.0 - x * x, 0.0)) / capScale;
     var previous = 0.0;
     var caps = 0.0;
     for (var index = 0; index < i32(header.x); index++) {
@@ -265,12 +254,12 @@ export const createLineDashWGSL = (rowLength: number): ShaderPlugin => ({
       }
     }
     if (rounded) {
-      duty = clamp((header.z * scale + caps + min(max(period - previous, 0.0), span)) / period, 0.0, 1.0);
+      lineDash_duty = clamp((header.z * scale + caps + min(max(period - previous, 0.0), span)) / period, 0.0, 1.0);
     } else {
       lineDash_coverage = select(clamp(covered / filterWidth, 0.0, 1.0), select(0.0, 1.0, inDash), picking.isActive > 0.5);
     }
   }
-  let radius = length(vec2<f32>(nearest, x));
+  let radius = length(vec2<f32>(nearest * capScale, x));
   // The GLSL dash cap reaches the padded stroke edge. WebGPU pads the vertices
   // without changing the coordinates, so add that half pixel to the radius here.
   var reach = 1.0;
@@ -280,135 +269,29 @@ export const createLineDashWGSL = (rowLength: number): ShaderPlugin => ({
   let edge = (reach - radius) / max(fwidth(radius), 1e-6);
   if (row >= 0 && period > 0.0 && rounded) {
     let fade = select(1.0, smoothedge(0.0, edge), nearest > 0.0);
-    lineDash_coverage = select(mix(fade, duty, smoothstep(period, 2.0 * period, filterWidth)),
-      select(0.0, 1.0, radius <= 1.0), picking.isActive > 0.5);
+    let isPicking = picking.isActive > 0.5;
+    lineDash_coverage = select(fade, select(0.0, 1.0, radius <= 1.0), isPicking);
+    lineDash_dutyWeight = select(smoothstep(period, 2.0 * period, filterWidth), 0.0, isPicking);
   }
 }
 #endif
 `,
     'wgsl:fs:DECKGL_PATH_STYLE_COLOR': /* wgsl */ `
 #ifdef DASH_MODE_PATH
-  if (lineDash_coverage <= 0.0) { discard; }
-  if (path.capType > 0.5 && pathCoverage > 0.0) {
-    (*color).a *= min(lineDash_coverage / pathCoverage, 1.0);
-  } else {
-    (*color).a *= lineDash_coverage;
+{
+  var stroke = pathCoverage;
+#ifdef LINE_OFFSET_ENABLED
+  stroke = lineOffset_fade;
+#endif
+  var coverage = lineDash_coverage;
+  if (path.capType > 0.5 && stroke > 0.0) {
+    // The cap and the stroke have one silhouette. The duty is a part of the stroke.
+    coverage = mix(min(coverage / stroke, 1.0), lineDash_duty, lineDash_dutyWeight);
   }
+  if (coverage <= 0.0) { discard; }
+  (*color).a *= coverage;
+}
 #endif
 `
   }
 });
-
-/** Test the actual offset joins instead of the wider path that encloses the stroke. */
-export const lineOffsetWGSL: ShaderPlugin = {
-  name: 'lineOffset',
-  module: {
-    name: 'lineOffset',
-    source: /* wgsl */ `
-struct LineOffsetUniforms { capRing: f32 };
-@group(0) @binding(auto) var<uniform> lineOffset: LineOffsetUniforms;
-
-${getJointCutWGSL('lineOffset_cut')}
-${projectPointsWGSL('lineOffset_projectPoints')}
-fn lineOffset_corner(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-  let scale = 1.0 + dot(a, b);
-  let axis = select(a, (a + b) / max(scale, 0.000002), scale > 0.000002);
-  return vec2<f32>(axis.y, -axis.x);
-}
-`,
-    uniformTypes: {capRing: 'f32'}
-  },
-  interStageVariables: {
-    lineOffset_delta: {type: 'vec4<f32>'},
-    lineOffset_limits: {type: 'vec4<f32>'},
-    // The outer radius of the round join or cap at each end, or the inner one of a cap ring.
-    lineOffset_radii: {type: 'vec2<f32>'}
-  },
-  injections: {
-    'wgsl:vs:#decl': 'var<private> lineOffset_input: Attributes;',
-    'wgsl:vs:#main-start': 'lineOffset_input = attributes;',
-    'wgsl:vs:DECKGL_PATH_STYLE_COORDINATES': /* wgsl */ `
-{
-  let p = lineOffset_input;
-  let center = 2.0 * instanceOffsets;
-  let width = halfWidth / (abs(center) + 1.0);
-  if (path.billboard == 0 && width > 0.0) {
-    let points = lineOffset_projectPoints(p, 4u);
-    let start = points[0];
-    let end = points[1];
-    let left = points[2];
-    let right = points[3];
-    let rotation = project_needs_rotation(select(start, end, p.positions.x > 0.0));
-    var local = mat3x3<f32>(1,0,0,0,1,0,0,0,1);
-    if (rotation.needsRotation) { local = rotation.transform; }
-    let before = ((start - left) * local).xy;
-    let after = ((right - end) * local).xy;
-    let segment = ((end - start) * local).xy;
-    let dir = normalize(segment);
-    let first = p.instanceTypes == 1.0 || p.instanceTypes == 3.0 || length(before) == 0.0;
-    let last = p.instanceTypes == 2.0 || p.instanceTypes == 3.0 || length(after) == 0.0;
-    let a = select(normalize(before), dir, first);
-    let b = select(normalize(after), dir, last);
-    let ring = lineOffset.capRing > 0.5;
-    let edge = project_pixel_size_float(instanceOffsetAndCap.y) / width;
-    let gap = select(-sign(edge) * (abs(edge) - 1.0), 0.0, ring);
-    let outer = abs(gap) + 1.0;
-    // A cap is around the end of its own line, a join around the center of the gap.
-    lineOffset_radii = select(
-      select(vec2<f32>(outer), vec2<f32>(1.0), vec2<bool>(first, last)), vec2<f32>(abs(edge)), ring
-    );
-    let q0 = ((geometry.position.xyz-start)*local).xy / width - (center + select(gap,0.0,first))*lineOffset_corner(a,dir);
-    let q1 = ((geometry.position.xyz-end)*local).xy / width - (center + select(gap,0.0,last))*lineOffset_corner(dir,b);
-    lineOffset_delta = vec4<f32>(q0, q1);
-    let round0 = select(path.jointType, path.capType, first) > 0.5 && (!ring || first);
-    let round1 = select(path.jointType, path.capType, last) > 0.5 && (!ring || last);
-    lineOffset_limits = vec4<f32>(
-      select(-1.0, dot(q0, -dir), round0), select(-1.0, dot(q1, dir), round1),
-      lineOffset_cut(a, dir, q0 / outer, first), lineOffset_cut(dir, b, q1 / outer, last)
-    );
-    // PathLayer uses y outside the segment to clip the unshifted join. Dashes have a separate coordinate.
-    if (!first) { (*pathPosition).y = max((*pathPosition).y, 0.0); }
-    if (!last) { (*pathPosition).y = min((*pathPosition).y, *pathLength); }
-  }
-}
-`,
-    'wgsl:fs:#decl': 'var<private> lineOffset_coverage: f32;',
-    'wgsl:fs:#main-start': /* wgsl */ `
-{
-  let r = vec2<f32>(length(lineOffset_delta.xy), length(lineOffset_delta.zw));
-  // Differentiate the vector before measuring its radius, including at the center.
-  let normal = lineOffset_delta / max(r.xxyy, vec4<f32>(1e-6));
-  let dx = dpdx(lineOffset_delta);
-  let dy = dpdy(lineOffset_delta);
-  let gradient = max(vec2<f32>(
-    length(vec2<f32>(dot(dx.xy, normal.xy), dot(dy.xy, normal.xy))),
-    length(vec2<f32>(dot(dx.zw, normal.zw), dot(dy.zw, normal.zw)))
-  ), vec2<f32>(1e-6));
-  // The line is two half widths wide. The ring of a cap has the outer radius of the line, 1.
-  let isRing = lineOffset.capRing > 0.5;
-  let outer = select(lineOffset_radii, vec2<f32>(1.0), isRing);
-  let inner = select(max(lineOffset_radii - 2.0, vec2<f32>(0.0)), lineOffset_radii, isRing);
-  let beyond = lineOffset_limits.xy > vec2<f32>(0.0);
-  let bevel = lineOffset_limits.zw;
-  let chord = clamp(vec2<f32>(0.5) - bevel / max(fwidth(bevel), vec2<f32>(1e-6)), vec2<f32>(0.0), vec2<f32>(1.0));
-  // Without a hole there is no inner edge, and the center is inside.
-  let distance = select(outer - r, min(outer - r, r - inner), inner > vec2<f32>(0.0));
-  let fade = clamp(distance / gradient + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
-  let coverage = select(chord, fade, beyond);
-  lineOffset_coverage = min(coverage.x, coverage.y);
-  if (isRing) {
-    let radius = select(r.y, r.x, beyond.x);
-    let slope = select(gradient.y, gradient.x, beyond.x);
-    let blur = lineBlur_blur;
-    let hole = clamp(((radius - inner.x) / slope + blur + 0.5) / (blur + 1.0), 0.0, 1.0);
-    let outside = clamp(((outer.x - radius) / slope + 0.5) / (blur + 1.0), 0.0, 1.0);
-    lineOffset_coverage = select(0.0, min(hole / max(outside, 1e-6), 1.0), any(beyond));
-  }
-}
-`,
-    'wgsl:fs:DECKGL_PATH_STYLE_COLOR': /* wgsl */ `
-if (lineOffset_coverage <= 0.0) { discard; }
-if (picking.isActive <= 0.5) { (*color).a *= lineOffset_coverage; }
-`
-  }
-};

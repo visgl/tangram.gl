@@ -43,7 +43,7 @@ import {GlobeHorizonExtension} from '../src/globe-horizon-extension';
 import {GlobeTileClipExtension} from '../src/globe-tile-clip-extension';
 import {LabelCharactersLayer} from '../src/label-text-layer';
 import {LineBlurExtension} from '../src/line-blur-extension';
-import {GapCapOffsetExtension} from '../src/line-shape-extension';
+import {LineOffsetExtension} from '../src/line-offset-extension';
 import {RasterColorExtension} from '../src/raster-color-extension';
 import {SdfIconExtension} from '../src/sdf-icon-extension';
 import {TextHaloBlurExtension} from '../src/text-halo-blur-extension';
@@ -455,7 +455,7 @@ describe('shader injection targets in the installed deck.gl', () => {
   for (const perFeature of [false, true]) {
     test(`LineBlurExtension (perFeature: ${perFeature}): PathLayer with antialiasing`, () => {
       const extension = new LineBlurExtension({perFeature});
-      const offset = new GapCapOffsetExtension({offset: true});
+      const offset = new PathStyleExtension({offset: true});
       const props = {antialiasing: true, getPath: (d: any) => d.path};
       // The extension tells path layers apart by PathLayer's state; on any other layer it
       // injects nothing, which fails here.
@@ -470,8 +470,8 @@ describe('shader injection targets in the installed deck.gl', () => {
         injections: shaders.injections,
         shaders: shaders[0]
       });
-      // The faded edge is drawn only under these defines, set by PathLayer's `antialiasing` and
-      // the offsets, which carry the blur of each feature.
+      // The faded edge is drawn only under the first define, set by PathLayer's `antialiasing`. The
+      // second one keeps the width of the lines that an application offsets.
       for (const define of ['ANTIALIASING', 'PATH_STYLE_OFFSET']) {
         expect(
           new RegExp(`#define\\s+${define}\\b`).test(shaders[0].fs),
@@ -483,7 +483,7 @@ describe('shader injection targets in the installed deck.gl', () => {
         extensions: [offset]
       });
       expectNames('LineBlurExtension', 'PathLayer', base, {
-        vs: ['widthPixels', 'instanceOffsets', 'project.devicePixelRatio'],
+        vs: ['project.devicePixelRatio'],
         fs: [
           'vPathPosition',
           'vCornerOffset',
@@ -497,6 +497,51 @@ describe('shader injection targets in the installed deck.gl', () => {
       });
     });
   }
+
+  test('LineOffsetExtension: PathLayer with antialiasing', () => {
+    const extension = new LineOffsetExtension({offset: true});
+    const props = {antialiasing: true, getPath: (d: any) => d.path};
+    const shaders = getModelShaders(PathLayer, {...props, extensions: [extension]}, extension);
+    expectInjectionsApplied({
+      extensionName: 'LineOffsetExtension',
+      layerName: 'PathLayer',
+      // Not those of PathStyleExtension.
+      injections: shaders.injections.filter(({code}) => code.includes('lineOffset_')),
+      shaders: shaders[0]
+    });
+    const [base] = getModelShaders(PathLayer, {
+      ...props,
+      extensions: [new PathStyleExtension({offset: true})]
+    });
+    expectNames('LineOffsetExtension', 'PathLayer', base, {
+      vs: [
+        'prevPosition',
+        'currPosition',
+        'nextPosition',
+        'instanceTypes',
+        'instanceOffsets',
+        'instanceLeftPositions',
+        'instanceRightPositions',
+        'path.capType',
+        'path.jointType',
+        'miterLimit',
+        'path.billboard',
+        'vPathPosition',
+        'vPathLength',
+        'vJointType',
+        'vMiterLength',
+        'project.devicePixelRatio'
+      ],
+      fs: [
+        'vPathPosition', 'jointType', 'edgePixels', 'smoothedge', 'picking.isActive', 'fragColor'
+      ]
+    });
+    // PathStyleExtension maps the coordinates to the line first.
+    const {vs} = shaders[0];
+    const mapped = vs.indexOf('vPathPosition.y *= offsetWidth;');
+    expect(mapped).toBeGreaterThanOrEqual(0);
+    expect(vs.indexOf('lineOffset_beyond = vec2(-vPathPosition.y')).toBeGreaterThan(mapped);
+  });
 
   test('applies zoom-dependent line width before adding the antialiasing padding', () => {
     const [shaders] = getModelShaders(PathLayer, {

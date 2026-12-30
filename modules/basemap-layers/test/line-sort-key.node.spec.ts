@@ -75,7 +75,7 @@ describe('line-sort-key', () => {
     expect(render(layers, features, 12.25)[0].props.data).toEqual(features);
   });
 
-  test('sorts dashed, offset and gap lines, and both sides of a gap', () => {
+  test('sorts dashed, offset, blurred and gap lines', () => {
     const features = [road({key: 2}), road({key: 1})];
     const sorted = [features[1], features[0]];
     for (const paint of [
@@ -85,10 +85,7 @@ describe('line-sort-key', () => {
       {'line-gap-width': 3}
     ]) {
       const layers = render([line('roads', paint, SORT_KEY)], features);
-      expect(layers.length).toBeGreaterThan(0);
-      for (const layer of layers) {
-        expect(layer.props.data).toEqual(sorted);
-      }
+      expect(layers.map(layer => layer.props.data)).toEqual([sorted]);
     }
   });
 

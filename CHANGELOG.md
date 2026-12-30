@@ -46,6 +46,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw more line properties of `BasemapLayer` together. Lines with dashes or a
   pattern keep the `line-blur` of each feature with an offset or a gap, and lines
   with a gradient keep their dashes with an offset or a gap.
+- Draw a line of `BasemapLayer` with `line-gap-width` as one stroke with a hole,
+  as MapLibre does. Before, the outer line had a break at `round` and `bevel`
+  joins, and each of the two lines had its own `line-pattern` image.
 - Fix changes of a style that give a line, a fill or a circle other paint
   properties, for example a `line-gradient`, a `fill-pattern` or a `circle-blur`.
   Before, some of them raised an error or left the old values on the map.

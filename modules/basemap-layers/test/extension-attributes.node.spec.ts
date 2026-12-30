@@ -7,7 +7,6 @@
 // adds the attributes of an extension only to a new layer, and keeps those of a removed one.
 import {type Layer, LayerExtension, log, WebMercatorViewport} from '@deck.gl/core';
 import {DataFilterExtension, MaskExtension} from '@deck.gl/extensions';
-import {GeoJsonLayer} from '@deck.gl/layers';
 import {testLayer} from '@deck.gl/test-utils/vitest';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {describe, expect, test, vi} from 'vitest';
@@ -15,9 +14,9 @@ import {DrapedPathLayer} from '../src/draped-geometry';
 import {LineBlurExtension} from '../src/line-blur-extension';
 import {LineDashExtension} from '../src/line-dash-extension';
 import {LineGradientExtension} from '../src/line-gradient-extension';
+import {LineOffsetExtension} from '../src/line-offset-extension';
 import {LinePathStyleExtension} from '../src/line-path-style-extension';
 import {LinePatternExtension} from '../src/line-pattern-extension';
-import {GapCapOffsetExtension} from '../src/line-shape-extension';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 
 const device = new NullDevice({});
@@ -31,8 +30,8 @@ const DATA = [
 type Variant = {extensions: LayerExtension[]; props?: Record<string, unknown>};
 
 const DASHES = {getDashArray: [3, 1]};
-/** The offset, the outer edge of the line of a gap, and the blur. */
-const OFFSET = {getOffset: () => [0.5, 2, 3]};
+/** The offset, half the gap, and the blur. */
+const OFFSET = {getOffset: [0.5, 0.25, 2]};
 const PATTERN_IMAGE = {x: 1, y: 2, width: 16, height: 8};
 const PATTERN = {
   linePatternMapping: {stripes: PATTERN_IMAGE},
@@ -66,10 +65,10 @@ const VARIANTS: Record<string, Variant> = {
     ],
     props: DASHES
   },
-  'an offset': {extensions: [new GapCapOffsetExtension({offset: true})], props: OFFSET},
+  'an offset': {extensions: [new LineOffsetExtension({offset: true})], props: OFFSET},
   'an offset with dashes': {
     extensions: [
-      new GapCapOffsetExtension({dash: true, dashMode: 'path', offset: true}),
+      new LineOffsetExtension({dash: true, dashMode: 'path', offset: true}),
       new LineDashExtension()
     ],
     props: {...DASHES, ...OFFSET}
@@ -143,7 +142,8 @@ describe('the attributes of the extensions of a path layer', () => {
     ['dashes and a gradient', 'getDashArray', [5, 2]],
     ['dashes and a gradient', 'getLineClip', [0.25, 0.5]],
     ['a gradient', 'getLineClip', [0.25, 0.5]],
-    ['a pattern', 'getLinePatternWidth', 9]
+    ['a pattern', 'getLinePatternWidth', 9],
+    ['an offset', 'getOffset', [0.5, 0.25, 3]]
   ])('of %s follow another constant %s', (name, prop, value) => {
     const {extensions, props} = VARIANTS[name];
     // deck.gl compares only the triggers that the new props have.
@@ -224,7 +224,7 @@ describe('the attribute of a pattern', () => {
 describe('the vertex attributes of a path layer', () => {
   const FILTER = new DataFilterExtension({filterSize: 1});
   const PATTERN_WITH_OFFSET = {
-    extensions: [new GapCapOffsetExtension({offset: true}), new LinePatternExtension()],
+    extensions: [new LineOffsetExtension({offset: true}), new LinePatternExtension()],
     props: {...PATTERN, ...OFFSET}
   };
   const DASHES_WITH_OFFSET = VARIANTS['an offset with dashes'];
@@ -280,54 +280,5 @@ describe('the vertex attributes of a path layer', () => {
     expect(getWarnings(PATTERN_WITH_OFFSET, new PairExtension())).toEqual([
       expect.stringContaining('The lines of "line" need 17 vertex attributes')
     ]);
-  });
-});
-
-describe('the values that share the offset of a path', () => {
-  const features = [
-    {type: 'Feature', properties: {}, geometry: {type: 'LineString', coordinates: [[0, 0], [0.1, 0]]}}
-  ];
-  const extensions = [
-    new GapCapOffsetExtension({offset: true}),
-    new LineBlurExtension({perFeature: true})
-  ];
-
-  /** The offset attribute of the lines after each of these edits. */
-  function getOffsets(...edits: Record<string, unknown>[]): number[] {
-    let result: number[] = [];
-    testLayer({
-      Layer: GeoJsonLayer as any,
-      device,
-      viewport,
-      draw: false,
-      onError: error => {
-        throw error;
-      },
-      testCases: edits.map(props => ({
-        props: {
-          id: 'lines', data: features, extensions,
-          getOffset: 1, getGapEdge: 0, getBlur: 2, ...props
-        },
-        onAfterUpdate: ({subLayers}: {subLayers: any[]}) => {
-          const [line] = subLayers.filter(layer => layer.id.endsWith('linestrings'));
-          const {value} = line.getAttributeManager().getAttributes().instanceOffsets;
-          result = Array.from(value.subarray(0, 3));
-        }
-      })) as any
-    });
-    return result;
-  }
-
-  test.each<[string, number[]]>([
-    ['getOffset', [3, 0, 2]],
-    ['getGapEdge', [1, 3, 2]],
-    ['getBlur', [1, 0, 3]]
-  ])('follow another constant %s', (prop, expected) => {
-    expect(getOffsets({})).toEqual([1, 0, 2]);
-    expect(getOffsets({}, {[prop]: 3})).toEqual(expected);
-    // deck.gl compares only the triggers that the new props have.
-    const perFeature = {[prop]: () => 3, updateTriggers: {[prop]: 'per feature'}};
-    expect(getOffsets({}, perFeature)).toEqual(expected);
-    expect(getOffsets(perFeature, {updateTriggers: {[prop]: undefined}})).toEqual([1, 0, 2]);
   });
 });
