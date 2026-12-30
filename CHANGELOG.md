@@ -236,6 +236,12 @@ All notable changes to the Tangram layers packages are documented here.
   of the dashes are now as soft as in MapLibre. Dashed lines without a
   `line-gradient` also draw with an extension of the application that adds one
   vertex attribute, such as `DataFilterExtension({filterSize: 1})`.
+- Cross-fade the images of `line-pattern` and `fill-extrusion-pattern` of
+  `BasemapLayer` between integer zooms, as MapLibre does. Before, an image changed
+  at once at an integer zoom.
+- Keep the zoom of a `BasemapLayer` in a `_CustomProjectionView` while the view
+  moves at an integer zoom, for example in `EPSG:3857`. Before, a rounding error
+  changed it to the zoom below and back again and again.
 - Fix changes of a style that give a line, a fill or a circle other paint
   properties, for example a `line-gradient`, a `fill-pattern` or a `circle-blur`.
   Before, some of them raised an error or left the old values on the map.

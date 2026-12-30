@@ -71,12 +71,12 @@ function assembleShader(
   layer.props = {antialiasing: true, clipByInstance: undefined, extensions, ...props};
   layer.state = {pathTesselator: {}};
   layer.context = {
-    device: {type: 'webgpu'},
+    device: {type: 'webgpu', limits: {maxVertexAttributes: MAX_VERTEX_ATTRIBUTES}},
     viewport: {projectionMode: 0},
     defaultShaderModules,
     defaultShaderPlugins
   };
-  layer.getAttributeManager = () => ({attributes: {}});
+  layer.getAttributeManager = () => ({attributes: {}, getAttributes: () => ({})});
   const shaders = layer.getShaders();
   const plugins = resolveShaderPlugins(shaders.plugins, 'wgsl');
   const modules = [...shaders.modules, ...plugins.modules];
@@ -142,6 +142,8 @@ function getUniformBuffers(source: string, modules: ShaderModule[]) {
 
 const OFFSET = new LineOffsetExtension({offset: true});
 const DASH = new LineDashExtension();
+/** Each feature fades from an image of its own. */
+const FADING_PATTERN = new LinePatternExtension({perFeatureFade: true});
 
 /** The line paint combinations that `getBasemapLayers` can give one PathLayer. */
 const LINE_STYLES: Record<string, LayerExtension[]> = {
@@ -154,7 +156,9 @@ const LINE_STYLES: Record<string, LayerExtension[]> = {
   'gradient+offset': [OFFSET, 'gradient'] as any,
   'gradient+dash+offset': [OFFSET, DASH, 'gradient'] as any,
   pattern: ['pattern'] as any,
-  'pattern+offset': [OFFSET, 'pattern'] as any
+  'pattern+offset': [OFFSET, 'pattern'] as any,
+  'fading-pattern': ['fading-pattern'] as any,
+  'fading-pattern+offset': [OFFSET, 'fading-pattern'] as any
 };
 /** Tile clipping: none, one tile on a map or a globe, or the shared rows of a MapView batch. */
 const CLIPS: Record<string, LayerExtension[]> = {
@@ -272,7 +276,8 @@ function getCases(
   for (const [styleName, style] of Object.entries(styles)) {
     const geometry = style.filter(extension => typeof extension !== 'string');
     const gradient = (style as unknown[]).includes('gradient');
-    const pattern = (style as unknown[]).includes('pattern');
+    const fading = (style as unknown[]).includes('fading-pattern');
+    const pattern = fading || (style as unknown[]).includes('pattern');
     const dashed = styleName.includes('dash');
     const offset = styleName.includes('offset');
     for (const [clipName, clip] of Object.entries(clips)) {
@@ -301,11 +306,11 @@ function getCases(
                 ...(shape ? [new LineShapeExtension()] : []),
                 ...(roundLimit ? [new LineRoundLimitExtension()] : []),
                 ...(gradient ? [new LineGradientExtension()] : []),
-                ...(pattern ? [new LinePatternExtension()] : [])
+                ...(pattern ? [fading ? FADING_PATTERN : new LinePatternExtension()] : [])
               ],
               props,
               attributes: [
-                dashed, offset || featureBlur, gradient || pattern,
+                dashed, offset || featureBlur, gradient || pattern, fading,
                 ['base', 'tile', 'composite'].includes(paintName)
               ].filter(Boolean).length
             });
@@ -410,6 +415,17 @@ describe('basemap path WGSL locations', () => {
     }
     expect(lines.length).toBeGreaterThan(0);
     expect(failures).toEqual([]);
+  });
+
+  test('a line with a pattern leaves a vertex attribute for the filter of an application', () => {
+    const {pattern, 'pattern+offset': offsetPattern, 'fading-pattern': fading} = LINE_STYLES;
+    const {none} = ZOOM_PAINTS;
+    const cases = [
+      ...getCases({pattern, 'pattern+offset': offsetPattern}, BLURS, {none}),
+      ...getCases({'fading-pattern': fading}, {blur: BLURS.blur}, {none})
+    ];
+    for (const line of cases) line.extensions.push(FILTER);
+    expect(getOverflows(cases, getVertexInputs, MAX_VERTEX_ATTRIBUTES)).toEqual([]);
   });
 
   test.each<[string, LayerExtension]>([

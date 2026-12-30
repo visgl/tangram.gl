@@ -7,7 +7,7 @@ import type {Layer, UpdateParameters, Viewport} from '@deck.gl/core';
 import {PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import type {Model} from '@luma.gl/engine';
 import type {ShaderPlugin} from '@luma.gl/shaders';
-import {recordOwnAttributes, updateExtensionState} from './extension-state';
+import {getInputNames, recordOwnAttributes, updateExtensionState} from './extension-state';
 import {hideCutRoofs, hideCutWalls, type TileBox} from './extrusion-tile-edges';
 import type {GlobeTileClipExtensionProps} from './globe-tile-clip-extension';
 import {packInterStageVariables} from './pack-inter-stage-variables';
@@ -113,11 +113,8 @@ const pathStagesPlugin: ShaderPlugin = {
 function checkVertexAttributes(layer: Layer, {source, vs}: Model): void {
   const limit = layer.context.device.limits.maxVertexAttributes;
   // The geometry of the model has one attribute, the corners of a segment.
-  const names = ['positions'];
-  for (const {id, settings, doublePrecision} of Object.values(layer.getAttributeManager()!.getAttributes())) {
-    const inputs = [id, ...Object.keys(settings.shaderAttributes ?? {})];
-    names.push(...inputs, ...(doublePrecision ? inputs.map(name => `${name}64Low`) : []));
-  }
+  const attributes = Object.values(layer.getAttributeManager()!.getAttributes());
+  const names = ['positions', ...getInputNames(attributes)];
   if (names.length <= limit) {
     return;
   }

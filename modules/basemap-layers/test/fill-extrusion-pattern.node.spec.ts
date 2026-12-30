@@ -3,7 +3,8 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {describe, expect, test} from 'vitest';
+import {log} from '@deck.gl/core';
+import {describe, expect, test, vi} from 'vitest';
 import {ExtrusionDepthExtension, shouldDrawDepthFirst} from '../src/extrusion-depth-extension';
 import {FillExtrusionLightingExtension} from '../src/fill-extrusion-lighting-extension';
 import {
@@ -124,6 +125,45 @@ describe('fill-extrusion-pattern', () => {
       zoom: 15.6
     });
     expect(layer.props.getFillPatternScale).toBe(2 ** -15 / 2);
+  });
+
+  test('packs the image and the images that it fades from in two attributes', () => {
+    const image = (x: number, pixelRatio = 1) => ({...entry(pixelRatio), x, height: 24});
+    const feature = building({below: 'a', own: 'b', above: 'c'});
+    const getPacked = (pattern: unknown, positionOfC = 32) => {
+      const mapping = {a: image(0), b: image(16, 2), c: image(positionOfC)};
+      const [layer] = renderExtrusions({'fill-extrusion-pattern': pattern}, [feature], {
+        zoom: 15.6,
+        spriteAtlases: [{...DEFAULT_SPRITE, mapping}]
+      });
+      const {props} = layer;
+      expect(props.fillPatternZoom).toBe(15);
+      return [
+        props.getPackedFillPattern, props.getPackedFillPatternFades, props.getFillPatternFadeTransform
+      ].map(value => (typeof value === 'function' ? value(props.data[0]) : value));
+    };
+    const size = 15 + 4096 * 23;
+    // The scale of `b`, and its rows from the top of the world to the bottom: 2 ** 25 / 24 repeats.
+    const oneThird = expect.closeTo(1 / 3, 6);
+    const twoThirds = expect.closeTo(2 / 3, 6);
+    const own = [16, size, 2 ** -15 / 2, oneThird];
+    // The sizes of the other images for the scale of `b`, and their rows.
+    expect(getPacked('b')).toEqual([own, [16, size, 16, size], [1, 1, twoThirds, twoThirds]]);
+    const perFeature = [
+      'step', ['zoom'], ['get', 'below'], 15, ['get', 'own'], 16, ['get', 'above']
+    ];
+    expect(getPacked(perFeature)).toEqual([own, [0, size, 32, size], [2, 2, oneThird, oneThird]]);
+    // Two numbers cannot hold the place of an image that is past 4,096 pixels: `b` replaces it.
+    const warn = vi.spyOn(log, 'warn').mockReturnValue(() => {});
+    expect(getPacked(perFeature, 4096)).toEqual([
+      own, [0, size, 16, size], [2, 1, oneThird, twoThirds]
+    ]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('The fill-extrusion-pattern "c"'));
+    warn.mockRestore();
+    // MapLibre GL JS has no image of the zoom below for a pattern that depends only on the zoom.
+    expect(getPacked(['step', ['zoom'], 'a', 15, 'b', 16, 'c'])).toEqual([
+      own, [16, size, 32, size], [1, 2, twoThirds, oneThird]
+    ]);
   });
 
   test('a missing image, or sprites still loading, draw nothing', () => {

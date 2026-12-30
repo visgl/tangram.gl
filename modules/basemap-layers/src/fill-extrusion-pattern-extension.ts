@@ -182,9 +182,10 @@ const FRAGMENT_INJECTIONS_GLSL: ShaderInjection[] = [
 
 /**
  * Places the pattern of a wall along the wall and up it, as MapLibre GL JS does: x is the distance
- * along the ring from its start and y the height above the ground. A roof keeps the pattern of
- * `FillPatternExtension`, which this follows (`order: 2`, after the globe placement). `distances` is
- * the attribute with the distances along the ring.
+ * along the ring from its start and y the height above the ground. The image that the pattern fades from
+ * has the same start. A roof keeps the pattern of `FillPatternExtension`, which this follows (`order: 4`,
+ * after the globe placement and the cross-fade). `distances` is the attribute with the distances along
+ * the ring.
  */
 const createPatternGLSL = (distances: string): ShaderPlugin => ({
   name: 'fillExtrusionPattern',
@@ -220,13 +221,15 @@ float fillExtrusionPattern_height;
     {
       stage: 'vertex',
       target: 'DECKGL_FILTER_GL_POSITION',
-      order: 2,
+      order: 4,
       glsl: /* glsl */ `
   if (fill.patternEnabled && fillExtrusionPattern_isWall) {
     fillExtrusionPattern_distance =
       mix(${distances}.x, ${distances}.y, fillExtrusionPattern_along);
     vec2 fillExtrusionPattern_frame = fill.patternUnitScale * fillPatternScales * fillPatternFrames.zw;
-    fill_uv = ${WALL_UV} / fillExtrusionPattern_frame + fillPatternOffsets;
+    vec2 fillExtrusionPattern_uv = ${WALL_UV} / fillExtrusionPattern_frame;
+    fill_uv = fillExtrusionPattern_uv + fillPatternOffsets;
+    fillFade_uv = fillExtrusionPattern_uv * fillFade_sizeRatio + vec2(0.0, fillFade_rowOffset);
   }
 `
     },
@@ -277,7 +280,9 @@ var<private> fillExtrusionPattern_height: f32;
     let fillExtrusionPattern_distance =
       mix(${distances}.x, ${distances}.y, fillExtrusionPattern_along);
     let fillExtrusionPattern_frame = fill.patternUnitScale * fillPatternScales * fillPatternFrames.zw;
-    fill_uv = ${WALL_UV.replace('vec2(', 'vec2<f32>(')} / fillExtrusionPattern_frame + fillPatternOffsets;
+    let fillExtrusionPattern_uv = ${WALL_UV.replace('vec2(', 'vec2<f32>(')} / fillExtrusionPattern_frame;
+    fill_uv = fillExtrusionPattern_uv + fillPatternOffsets;
+    fillFade_uv = fillExtrusionPattern_uv * fillFade_sizeRatio + vec2<f32>(0.0, fillFade_rowOffset);
   }
 `
     }
@@ -290,11 +295,11 @@ function isExtrudedPolygonLayer(layer: Layer): boolean {
 }
 
 /**
- * `fill-extrusion-pattern` on the extruded `SolidPolygonLayer`s of a layer, with
+ * `fill-extrusion-pattern` on the extruded `SolidPolygonLayer`s of a layer, with a `packed`
  * `FillPatternExtension` before and `FillExtrusionLightingExtension` after it in the layer's
- * extensions. `FillPatternExtension` draws the pattern on the roofs; this extension places it on
- * the walls, along each ring and up the wall, as MapLibre GL JS does, and has the light multiply
- * the pattern. On WebGL and WebGPU.
+ * extensions. `FillPatternExtension` draws the pattern on the roofs, and its cross-fade; this extension
+ * places both images on the walls, along each ring and up the wall, as MapLibre GL JS does, and has the
+ * light multiply the pattern. On WebGL and WebGPU.
  *
  * With `smoothWalls`, the `FillExtrusionLightingExtension` of the layer has the option too, and its
  * attribute has the distances along the rings.

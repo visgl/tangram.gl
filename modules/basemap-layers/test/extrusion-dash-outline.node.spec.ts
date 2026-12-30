@@ -11,13 +11,11 @@ import {log, WebMercatorViewport} from '@deck.gl/core';
 import {describe, expect, test, vi} from 'vitest';
 import {getBasemapLayers} from '../src/index.ts';
 import {
-  getDashFade,
   getDashPattern,
   getLineDash,
   LineDashExtension,
   MAX_DASH_INTERVALS
 } from '../src/line-dash-extension';
-import {getPatternCrossfade, PatternZoomHistory} from '../src/pattern-crossfade';
 
 const SOURCES = {
   tiles: {
@@ -472,25 +470,6 @@ describe('line-dasharray', () => {
     for (const dasharray of [[2, 0], [0, 0], [1e-50, 1e-50], [], undefined]) {
       expect(getLineDash(1, dasharray)).toEqual([0, 0]);
     }
-  });
-
-  test('mixes the dashes of a tile that waits for a new integer zoom', () => {
-    const history = new PatternZoomHistory();
-    const getFade = (zoom: number, dashZoom: number, now = 1000) => {
-      history.update(zoom, 1000);
-      return getDashFade(zoom, dashZoom, getPatternCrossfade(zoom, history, now));
-    };
-    getFade(4.9, 4);
-    // The new dashes, and those of the old zoom at twice their size.
-    expect(getFade(5.25, 5)).toEqual({fromScale: 2, share: 0.25});
-    // The same mix from the dashes of the old zoom: the new ones are half as long.
-    expect(getFade(5.25, 4)).toEqual({fromScale: 0.5, share: 0.75});
-    expect(getFade(5.25, 4, 2000)).toEqual({fromScale: 0.5, share: 0});
-    // The old dashes are too long after a larger step.
-    expect(getFade(6.25, 4)).toEqual({fromScale: 0.25, share: 0});
-    getFade(6.1, 6);
-    expect(getFade(5.75, 5)).toEqual({fromScale: 0.5, share: 0.25});
-    expect(getFade(5.75, 6)).toEqual({fromScale: 2, share: 0.75});
   });
 
   test('takes the zoom of the view in the texture of a terrain', () => {

@@ -133,6 +133,35 @@ export function getPatternCrossfade(
       };
 }
 
+/**
+ * The other pattern that a layer mixes with its own one at a zoom: its scale, and the share of the own
+ * one. The own pattern is that of the integer zoom `layerZoom`. It fades in from that of the zoom that
+ * the view came from. After the view crosses an integer zoom, a tile can wait some frames for the layer
+ * of the new zoom. Until then, the own pattern fades out to the new one, at the size of the old zoom,
+ * as the layer itself. After a larger step, the pattern of the next zoom draws at the scale of the new
+ * one.
+ *
+ * A scale above 1 is that of the pattern of the zoom below, and a scale below 1 of the zoom above.
+ */
+export function getLayerFade(
+  zoom: number,
+  layerZoom: number,
+  {zoomIn, fromScale, t}: Pick<PatternCrossfade, 'zoomIn' | 'fromScale' | 't'>
+): {fromScale: number; share: number} {
+  const step = Math.floor(zoom) - layerZoom;
+  return step === 0
+    ? {fromScale, share: t}
+    : {fromScale: 2 ** -step, share: Math.abs(step) === 1 && zoomIn === step > 0 ? 1 - t : 0};
+}
+
+/**
+ * Whether the next frame of a cross-fade can differ at the same zoom. At an integer zoom, only the "to"
+ * image shows from the start.
+ */
+export function isFadeRunning({t, timeFactor}: Pick<PatternCrossfade, 't' | 'timeFactor'>): boolean {
+  return t < 1 && timeFactor < 1;
+}
+
 /** The zoom histories of each deck, per view. */
 const zoomHistories = new WeakMap<object, Map<string, PatternZoomHistory>>();
 

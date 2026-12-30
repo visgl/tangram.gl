@@ -52,6 +52,7 @@ export default getVitestConfig({
           'modules/basemap-layers/test/pattern-crossfade.browser.spec.ts',
           'modules/basemap-layers/test/line-dash-corners.browser.spec.ts',
           'modules/basemap-layers/test/line-dash-crossfade.browser.spec.ts',
+          'modules/basemap-layers/test/pattern-crossfade-maplibre.browser.spec.ts',
           'modules/basemap-layers/test/label-text-layer.browser.spec.ts',
           'modules/basemap-layers/test/line-label-keep-upright.browser.spec.ts',
           'modules/basemap-layers/test/line-cap-join.browser.spec.ts',

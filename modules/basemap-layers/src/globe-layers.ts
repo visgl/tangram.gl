@@ -102,6 +102,7 @@ import {
   getFeaturesWithoutPattern,
   getFillPatternGroups,
   getPatternRuns,
+  getExtrusionPatternProps,
   getLinePatternProps,
   getFillPatternProps,
   getFillPatternUpdateTriggers,
@@ -568,7 +569,9 @@ const LINE_BLUR_EXTENSION = new LineBlurExtension();
 const LINE_BLUR_PER_FEATURE_EXTENSION = new LineBlurExtension({perFeature: true});
 /** `line-gradient`, shared by every line that draws one. */
 const LINE_GRADIENT_EXTENSION = new LineGradientExtension();
+/** `line-pattern`, shared for the same reason: with the images that each line fades from, or without. */
 const LINE_PATTERN_EXTENSION = new LinePatternExtension();
+const LINE_PATTERN_PER_FEATURE_FADE_EXTENSION = new LinePatternExtension({perFeatureFade: true});
 const warnedGradientLayers = new Set<string>();
 /** The pinned flat polygon WGSL has a position hook but no vertex color hook. */
 class ZoomPaintPolygonLayer extends DrapedPolygonLayer {
@@ -600,11 +603,8 @@ const FILL_PATTERN_EXTENSION = new FillPatternExtension();
 const GLOBE_BACKGROUND_PATTERN_EXTENSION = new FillPatternExtension({perPixel: true});
 /** The `fill-pattern` of a fill without `fill-outline-color`, whose outline draws the pattern too. */
 const OUTLINED_FILL_PATTERN_EXTENSION = new FillPatternExtension({outline: true});
-/**
- * An extrusion's pattern, without the cross-fade: its walls already use 16 vertex attributes, as
- * many as WebGL 2 guarantees.
- */
-const EXTRUSION_FILL_PATTERN_EXTENSION = new FillPatternExtension({crossfade: false});
+/** An extrusion's pattern. Its walls have room for three attributes of the pattern. */
+const EXTRUSION_FILL_PATTERN_EXTENSION = new FillPatternExtension({packed: true});
 const FILL_TRANSLATE_EXTENSION = new FillTranslateExtension();
 
 /** Applies the `raster-*` color adjustments, shared by every raster layer that sets them. */
@@ -5722,6 +5722,13 @@ function createGeometrySubLayer({
     (lineShape.lineCapSquare ||
       (!lineOffset && !lineShape.lineJointRounded && lineShape.lineMiterLimit + 1 < MAX_LINE_SHAPE_MITER_RATIO) ||
       (hasRoundLimit && lineShape.lineRoundLimit > lineShape.lineMiterLimit + 1));
+  const linePatternProps =
+    linePattern && linePatternWidth
+      ? {
+          ...getLinePatternProps(linePattern, zoom),
+          getLinePatternWidth: linePatternWidth.value
+        }
+      : null;
   const geometryExtensions =
     lineDash || lineOffset || fadesLines || zoomPaint || translatesLine
       ? [
@@ -5736,7 +5743,13 @@ function createGeometrySubLayer({
           ...(needsLineShape ? [LINE_SHAPE_EXTENSION] : []),
           ...(hasRoundLimit ? [LINE_ROUND_LIMIT_EXTENSION] : []),
           ...(lineGradient ? [LINE_GRADIENT_EXTENSION] : []),
-          ...(linePattern ? [LINE_PATTERN_EXTENSION] : []),
+          ...(linePatternProps
+            ? [
+                typeof linePatternProps.getLinePatternFades === 'function'
+                  ? LINE_PATTERN_PER_FEATURE_FADE_EXTENSION
+                  : LINE_PATTERN_EXTENSION
+              ]
+            : []),
           ...(translatesLine ? [FILL_TRANSLATE_EXTENSION] : [])
         ]
       : null;
@@ -5829,12 +5842,7 @@ function createGeometrySubLayer({
           getLineReach: lineReach.value
         }
       : {}),
-    ...(linePattern && linePatternWidth
-      ? {
-          ...getLinePatternProps(linePattern, zoom),
-          getLinePatternWidth: linePatternWidth.value
-        }
-      : {}),
+    ...linePatternProps,
     ...(translatesLine
       ? getTranslateProps(first.styleLayer, zoom, 'line', Boolean(zoomPaint))
       : {}),
@@ -5864,6 +5872,7 @@ function createGeometrySubLayer({
       getOffset: getOffset?.updateTrigger,
       getBlur: lineBlur?.updateTrigger,
       getLinePattern: linePattern ? Math.floor(zoom) : undefined,
+      getLinePatternFades: linePattern ? Math.floor(zoom) : undefined,
       getLinePatternWidth: linePatternWidth?.updateTrigger,
       getLineReach: lineReach?.updateTrigger
     },
@@ -6163,7 +6172,7 @@ function createExtrusionSubLayer(
         : []),
       ...(translates ? [FILL_TRANSLATE_EXTENSION] : [])
     ],
-    ...(pattern ? getFillPatternProps(pattern, zoom) : {}),
+    ...(pattern ? getExtrusionPatternProps(pattern, zoom) : {}),
     ...(translates ? getTranslateProps(styleLayer, zoom, 'fill-extrusion') : {}),
     ...(cornerRounding ? {fillExtrusionCornerRounding: cornerRounding} : {}),
     ...(styleLighting

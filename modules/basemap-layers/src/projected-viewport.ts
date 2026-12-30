@@ -98,8 +98,15 @@ export function getMercatorZoom(viewport: ProjectedViewportLike): number {
   return zoom;
 }
 
+/**
+ * The steps of a measured zoom, for each zoom level. They are much longer than the rounding error of the measure
+ * (1e-9). With this error, a moving view at an integer zoom would cross it again and again.
+ */
+const ZOOM_STEPS = 1e6;
+
 function measureMercatorZoom(viewport: ProjectedViewportLike): number {
-  return measureMercatorZoomInPlane(viewport) ?? measureMercatorZoomOnScreen(viewport);
+  const zoom = measureMercatorZoomInPlane(viewport) ?? measureMercatorZoomOnScreen(viewport);
+  return Math.round(zoom * ZOOM_STEPS) / ZOOM_STEPS;
 }
 
 /** The degrees of the two steps that measure the scale of the map plane at the view center. */

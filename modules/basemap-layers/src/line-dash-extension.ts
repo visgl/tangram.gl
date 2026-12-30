@@ -17,10 +17,11 @@ import {lineSegmentPositionPlugin} from './line-segment-position';
 import {createLineDashWGSL} from './line-style-wgsl';
 import {
   DEFAULT_PATTERN_FADE_DURATION,
-  type PatternCrossfade,
   type PatternFadeClock,
   defaultPatternFadeClock,
-  getViewCrossfade
+  getLayerFade,
+  getViewCrossfade,
+  isFadeRunning
 } from './pattern-crossfade';
 import {getCommonUnitScale} from './projected-viewport';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
@@ -396,25 +397,6 @@ const LINE_DASH_PLUGIN = createShaderInjectionPlugin({
 });
 const LINE_DASH_PLUGIN_WGSL = createLineDashWGSL(TABLE_WIDTH, MAX_DASH_ROWS);
 
-/**
- * The other dashes that a layer mixes with its own ones at a zoom: their scale, and the share of its
- * own ones. The own dashes are those of the integer zoom `dashZoom`. They fade in from those of the
- * zoom that the view came from. After the view crosses an integer zoom, a tile can wait some frames
- * for the layer of the new zoom. Until then, the own dashes fade out to the new ones, in the widths of
- * the old zoom, as the line itself. After a larger step, the dashes of the next zoom draw at the scale
- * of the new one.
- */
-export function getDashFade(
-  zoom: number,
-  dashZoom: number,
-  {zoomIn, fromScale, t}: PatternCrossfade
-): {fromScale: number; share: number} {
-  const step = Math.floor(zoom) - dashZoom;
-  return step === 0
-    ? {fromScale, share: t}
-    : {fromScale: 2 ** -step, share: Math.abs(step) === 1 && zoomIn === step > 0 ? 1 - t : 0};
-}
-
 type LineDashExtensionProps = LayerProps & {
   /** `LineDash` of a path. */
   getLineDash?: LineDash | ((object: any, info: {index: number}) => LineDash);
@@ -499,10 +481,10 @@ export class LineDashExtension extends LayerExtension {
         // From common units to pixels at the integer zoom.
         scale: 2 ** dashZoom / getCommonUnitScale(this.context.viewport),
         cornerPixels: this.props.lineDashCornerPixels,
-        ...getDashFade(zoom, dashZoom, fade)
+        ...getLayerFade(zoom, dashZoom, fade)
       }
     });
-    if (fade.timeFactor < 1) {
+    if (isFadeRunning(fade)) {
       requestFadeFrame(this, params);
     }
   }

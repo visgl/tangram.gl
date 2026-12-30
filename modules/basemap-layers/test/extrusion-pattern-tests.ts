@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {MapView, _CustomProjectionView as CustomProjectionView, type View} from '@deck.gl/core';
+import {MapView, _CustomProjectionView as CustomProjectionView, type View, log} from '@deck.gl/core';
 import {Matrix4} from '@math.gl/core/matrix';
 import {lngLatToWorld} from '@math.gl/geospatial/web-mercator';
-import {describe, expect, test} from 'vitest';
+import {describe, expect, test, vi} from 'vitest';
 import {
   DEFAULT_FILL_EXTRUSION_LIGHT,
   getFillExtrusionLightDirection
@@ -177,6 +177,25 @@ async function createStripeSprite(): Promise<SpriteAtlas> {
   };
 }
 
+/**
+ * A sprite that no pattern atlas can hold: `solid` is 4,096 pixels wide, and `outside`, of the same
+ * color, is past it. Two numbers of an attribute cannot hold its place (see `packPatternFrame`).
+ */
+async function createWideSprite(color: number[]): Promise<SpriteAtlas> {
+  const canvas = new OffscreenCanvas(4104, 8);
+  const context = canvas.getContext('2d')!;
+  context.fillStyle = `rgb(${color.join(', ')})`;
+  context.fillRect(0, 0, 4104, 8);
+  return {
+    id: 'default',
+    image: await createImageBitmap(canvas),
+    mapping: {
+      solid: {x: 0, y: 0, width: 4096, height: 8, mask: false, pixelRatio: 1},
+      outside: {x: 4096, y: 0, width: 8, height: 8, mask: false, pixelRatio: 1}
+    }
+  };
+}
+
 /** The indices of the pixels that are not white. */
 function getDrawnPixels(image: ImageData): Set<number> {
   const drawn = new Set<number>();
@@ -314,6 +333,26 @@ export function defineExtrusionPatternTests(options: BackendPaintTestOptions): v
           `${order}: far pixels above the transparent building`
         ).toBeGreaterThan(0.95 * shown.length);
       }
+    });
+
+    test('does not draw a building whose image the shader cannot read, also not its depth', async () => {
+      const warn = vi.spyOn(log, 'warn').mockReturnValue(() => {});
+      const sprite = await createWideSprite([200, 160, 120]);
+      const paint = {
+        'fill-extrusion-pattern': ['get', 'pattern'],
+        'fill-extrusion-vertical-gradient': false
+      };
+      const near = {...BUILDING, properties: {pattern: 'outside'}};
+      const far = {...box(-0.00005, 0.0002, 0.00005, 0.0003), properties: {pattern: 'solid'}};
+      const expected = getDrawnPixels(await render(extrusionTile(paint, [sprite], getMapTileProps([far]))));
+      expect(expected.size).toBeGreaterThan(400);
+      for (const features of [[near, far], [far, near]]) {
+        const drawn = getDrawnPixels(await render(extrusionTile(paint, [sprite], getMapTileProps(features))));
+        expect([...drawn].filter(index => !expected.has(index))).toEqual([]);
+        expect([...expected].filter(index => !drawn.has(index))).toEqual([]);
+      }
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('"outside"'));
+      warn.mockRestore();
     });
 
     test.each([
