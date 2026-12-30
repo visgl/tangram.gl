@@ -74,6 +74,7 @@ import {getVerticesInTile} from './projected-tile-data';
 import {setFeatureOrigin} from './tile-geometry';
 import {DEFAULT_TEXT_FONT, getTextLayerFontWeight, resolveLabelFont} from './text-font';
 import {SdfIconExtension} from './sdf-icon-extension';
+import {createHaloTable, LabelHaloExtension} from './label-halo-extension';
 import {getHaloBlurGamma, TextHaloBlurExtension} from './text-halo-blur-extension';
 import {
   GLYPH_FONT_SETTINGS,
@@ -821,9 +822,9 @@ type MVTLabelLayerState = {
    * were placed in, the first view placed in first (see `getLineGlyphs`).
    */
   lineGlyphs?: Map<string, WeakMap<LabelRow, {key: string; placements: RowGlyphPlacements | null}>>;
-  /** The halos of the label rows: one entry per distinct halo, and each row's entry index. */
+  /** The halos of the label rows. */
   halos?: LabelHalos;
-  /** The `labelData` and style inputs `halos` was computed with; a change recomputes it. */
+  /** The `labelData`, style inputs and font atlas `halos` was computed with. */
   haloKey?: [LabelRow[] | undefined, string];
   /**
    * Label text for the current text update trigger and label rows, per feature, and the wrap
@@ -877,11 +878,22 @@ export type LabelHalo = {
 };
 
 type LabelHalos = {
-  /** Distinct halos, `null` for labels without one. */
-  halos: (LabelHalo | null)[];
-  /** For each label row, its index in `halos`. */
-  rowHalos: number[];
+  /** The halo of all labels; null when they have none, or not the same. */
+  halo: LabelHalo | null;
+  /** The halo of each label for `LabelHaloExtension`, when they are not all the same. */
+  table: Float32Array | null;
 };
+
+function isSameHalo(a: LabelHalo | null, b: LabelHalo | null): boolean {
+  if (!a || !b) {
+    return a === b;
+  }
+  return (
+    a.outlineWidth === b.outlineWidth &&
+    a.outlineBlur === b.outlineBlur &&
+    a.outlineColor.every((value, index) => value === b.outlineColor[index])
+  );
+}
 
 /**
  * Font atlas settings for label text. Glyphs are drawn as signed distance fields, so `TextLayer`
@@ -932,16 +944,8 @@ const TEXT_HALO_BLUR_EXTENSION = new TextHaloBlurExtension();
 /** Shared by every icon sublayer with SDF images, so deck.gl does not see extensions change. */
 const SDF_ICON_EXTENSION = new SdfIconExtension();
 
-/**
- * Most halos one label layer draws, each with its own text sublayer. Labels without a halo get
- * one more sublayer, and with more than one sublayer, another places the labels. Each sublayer
- * holds every label row (see `renderLayers`), so the cap bounds the work per tile when every
- * feature has its own halo.
- */
-export const MAX_HALO_SUBLAYERS = 8;
-
-/** `text-halo-width` is rounded to this step, in pixels, so that close widths share a sublayer. */
-const HALO_WIDTH_STEP = 0.25;
+/** Shared by every text sublayer whose labels have different halos. */
+const LABEL_HALO_EXTENSION = new LabelHaloExtension();
 
 /**
  * `TextLayer` draws an outline of width `w` at `0.75 * w` atlas pixels outside the drawn glyph
@@ -960,8 +964,7 @@ export function getOutlineWidth(
   fontSize: number = LABEL_FONT_SETTINGS.fontSize
 ): number {
   const atlasPixels = (Math.min(haloWidth, textSize / 4) * fontSize) / textSize;
-  // Rounded so that labels whose halos differ imperceptibly share one text sublayer.
-  return Math.round((atlasPixels / SDF_OUTLINE_SCALE) * 100) / 100;
+  return atlasPixels / SDF_OUTLINE_SCALE;
 }
 
 /**
@@ -2726,16 +2729,14 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * Returns the halo of a decoded feature label from `text-halo-color`, `text-halo-width` and
    * `text-halo-blur`, or `null` when it has none: a width of 0 (the default) or a transparent color
    * (the default). The color is faded by the same `text-opacity` as the text, so a hidden or faded
-   * label leaves no halo. Like the width, the blur is rounded to 0.25 px.
+   * label leaves no halo.
    */
   getLabelHalo(feature: FeatureLike): LabelHalo | null {
-    const value = Number(this.evaluateStyleProperty('text-halo-width', feature) ?? 0);
+    const width = Number(this.evaluateStyleProperty('text-halo-width', feature) ?? 0);
     const size = this.getLabelSize(feature);
-    if (!(value > 0) || !(size > 0)) {
+    if (!(width > 0) || !(size > 0)) {
       return null;
     }
-    // Rounded to a step, but a positive width keeps at least one step.
-    const width = Math.max(HALO_WIDTH_STEP, Math.round(value / HALO_WIDTH_STEP) * HALO_WIDTH_STEP);
     const color = this.evaluateStyleProperty('text-halo-color', feature) as number[] | undefined;
     const opacity = this.evaluateStyleProperty('text-opacity', feature) as number | undefined;
     const outlineColor = withOpacity(color, opacity ?? 1).map(Math.round);
@@ -2746,50 +2747,31 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     return {
       outlineColor,
       outlineWidth: getOutlineWidth(width, size, this.getFontSettings().fontSize),
-      outlineBlur: getHaloBlurGamma(
-        Math.round(blur / HALO_WIDTH_STEP) * HALO_WIDTH_STEP,
-        size,
-        this.getFontSettings()
-      )
+      outlineBlur: getHaloBlurGamma(blur, size, this.getFontSettings())
     };
   }
 
   /**
-   * Groups the label rows by halo. `TextLayer` takes one outline color, width and blur per layer,
-   * so each distinct halo is drawn by its own text sublayer. At most `MAX_HALO_SUBLAYERS` halos are
-   * kept, the most common ones; labels with any other halo are drawn with the most common halo.
-   * Labels without a halo are not counted in the cap and never get one: a hidden label stays
-   * hidden. Kept halos are ordered by their first label, so sublayer ids stay stable.
+   * The halos of the label rows: one for all of them or, when they are not the same, the halo of
+   * each. A label without a halo never gets one: a hidden label stays hidden.
    */
   getLabelHalos(rows: LabelRow[]): LabelHalos {
-    const groups = new Map<string, {halo: LabelHalo | null; count: number; first: number}>();
-    const rowKeys = rows.map((row, index) => {
-      const halo = this.getLabelHalo((row as any).__source?.object ?? row);
-      const key = halo
-        ? `${halo.outlineColor.join(',')}|${halo.outlineWidth}|${halo.outlineBlur}`
-        : '';
-      const group = groups.get(key);
-      if (group) {
-        group.count++;
-      } else {
-        groups.set(key, {halo, count: 1, first: index});
-      }
-      return key;
-    });
-    // A stable sort: equally common halos keep the order of their first label.
-    const byCount = [...groups].filter(([key]) => key).sort(([, a], [, b]) => b.count - a.count);
-    const kept = byCount.slice(0, MAX_HALO_SUBLAYERS);
-    const none = groups.get('');
-    if (none) {
-      kept.push(['', none]);
+    const halos = rows.map(row => this.getLabelHalo((row as any).__source?.object ?? row));
+    const [halo = null] = halos;
+    if (halos.every(other => isSameHalo(other, halo))) {
+      return {halo, table: null};
     }
-    kept.sort(([, a], [, b]) => a.first - b.first);
-    const indices = new Map(kept.map(([key], index) => [key, index]));
-    const fallback = byCount.length ? indices.get(byCount[0][0])! : 0;
-    return {
-      halos: kept.map(([, group]) => group.halo),
-      rowHalos: rowKeys.map(key => indices.get(key) ?? fallback)
-    };
+    const {radius} = this.getFontSettings();
+    // The layers draw the rows in the reverse order (see `getRows`).
+    const drawnHalos = halos.reverse().map(
+      rowHalo =>
+        rowHalo && {
+          color: rowHalo.outlineColor,
+          width: (rowHalo.outlineWidth * SDF_OUTLINE_SCALE) / radius,
+          blur: rowHalo.outlineBlur
+        }
+    );
+    return {halo: null, table: createHaloTable(drawnHalos)};
   }
 
   /**
@@ -4152,15 +4134,18 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     } else if (data) {
       this.updateDataRows(data, geographic, Boolean(changeFlags.dataChanged));
     }
+    const haloStyle = this.getStyleUpdateTrigger(
+      'text-halo-color',
+      'text-halo-width',
+      'text-halo-blur',
+      'text-opacity',
+      'text-size'
+    );
+    // The halos are in the units of the font atlas.
+    const {fontSize, radius} = this.getFontSettings();
     const haloKey: [LabelRow[] | undefined, string] = [
       this.state.labelData,
-      this.getStyleUpdateTrigger(
-        'text-halo-color',
-        'text-halo-width',
-        'text-halo-blur',
-        'text-opacity',
-        'text-size'
-      )
+      `${haloStyle}|${fontSize}|${radius}`
     ];
     if (haloKey[0] !== this.state.haloKey?.[0] || haloKey[1] !== this.state.haloKey?.[1]) {
       this.setState({halos: this.getLabelHalos(this.state.labelData || []), haloKey});
@@ -5341,8 +5326,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       const groups = this.getSymbolPartGroups('text', () =>
         spritesLoading ? icons.map(() => true) : icons.map(Boolean)
       );
-      const {halos = [null], rowHalos = []} = this.state.halos || {};
-      const rowCount = rowHalos.length;
+      const {halo = null, table: haloTable = null} = this.state.halos || {};
       for (const {idSuffix, rows} of groups) {
         // Accessors over every row: `fallback` for rows outside the group.
         const forGroupRows = <T>(accessor: (feature: FeatureLike) => T, fallback: T) =>
@@ -5370,6 +5354,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             LABEL_PLACEMENT_EXTENSION,
             GLOBE_HORIZON_EXTENSION,
             TEXT_HALO_BLUR_EXTENSION,
+            ...(haloTable ? [LABEL_HALO_EXTENSION] : []),
             ...this.getLineAngleExtensions('getAngle' in lineLabelProps, 'text-keep-upright'),
             ...pointText.extensions,
             ...this.getPerspectiveExtensions(),
@@ -5436,61 +5421,21 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             ? forGroupRows((feature: FeatureLike) => this.getTextJustify(feature), 'center')
             : 'center'
         };
-        if (halos.length <= 1) {
-          // Every label has the same halo, or none: one sublayer draws them all.
-          const halo = halos[0];
-          layers.push(
-            new LabelTextLayer({
-              ...this.getSubLayerProps({id: `text${idSuffix}`}),
-              ...textProps,
-              ...(!rows && this.getPointTextConstants()),
-              outlineWidth: halo?.outlineWidth ?? 0,
-              outlineColor: (halo?.outlineColor ?? [0, 0, 0, 0]) as any,
-              textHaloBlurGamma: halo?.outlineBlur ?? 0,
-              textHaloBlurCapped: !this.props.glyphs,
-              getText,
-              updateTriggers: {...updateTriggers, getText: getTextTrigger, all: groupTrigger}
-            })
-          );
-        } else {
-          // Several halos. `TextLayer` takes one outline per layer, so each halo is drawn by its
-          // own sublayer. Every sublayer holds every row, in the order of `getRows`, so a row has
-          // one placement slot. The invisible `text` sublayer draws the labels' picking boxes. The
-          // number of halos is capped (see getLabelHalos), so the work stays linear in the rows.
-          layers.push(
-            new LabelTextLayer({
-              ...this.getSubLayerProps({id: `text${idSuffix}`}),
-              ...textProps,
-              outlineWidth: 0,
-              getColor: [0, 0, 0, 0],
-              getText,
-              updateTriggers: {...updateTriggers, getText: getTextTrigger, all: groupTrigger}
-            }),
-            ...halos.map(
-              (halo, haloIndex) =>
-                new LabelTextLayer({
-                  ...this.getSubLayerProps({id: `text${idSuffix}-${haloIndex + 1}`}),
-                  ...textProps,
-                  outlineWidth: halo?.outlineWidth ?? 0,
-                  outlineColor: (halo?.outlineColor ?? [0, 0, 0, 0]) as any,
-                  textHaloBlurGamma: halo?.outlineBlur ?? 0,
-                  textHaloBlurCapped: !this.props.glyphs,
-                  // The placing sublayer's background box is the label's picking box.
-                  background: false,
-                  // `rowHalos` is in `labelData` order, the reverse of `getRows`.
-                  getText: (row: LabelRow, info: {index: number}) =>
-                    rowHalos[rowCount - 1 - info.index] === haloIndex
-                      ? getText(row, info)
-                      : undefined,
-                  updateTriggers: {
-                    ...updateTriggers,
-                    getText: [...getTextTrigger, this.state.haloKey?.[1]],
-                    all: groupTrigger
-                  }
-                })
-            )
-          );
-        }
+        layers.push(
+          new LabelTextLayer({
+            ...this.getSubLayerProps({id: `text${idSuffix}`}),
+            ...textProps,
+            ...(!rows && this.getPointTextConstants()),
+            // With a table, any width draws the halos.
+            outlineWidth: haloTable ? 1 : (halo?.outlineWidth ?? 0),
+            outlineColor: (halo?.outlineColor ?? [0, 0, 0, 0]) as any,
+            textHaloBlurGamma: halo?.outlineBlur ?? 0,
+            textHaloBlurCapped: !this.props.glyphs,
+            labelHalos: haloTable,
+            getText,
+            updateTriggers: {...updateTriggers, getText: getTextTrigger, all: groupTrigger}
+          })
+        );
       }
     }
 

@@ -8,6 +8,7 @@ import {BasemapLayer} from '../src/basemap-layer';
 import type {PlacementShape, PlacementSymbol} from '../src/label-placement';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
 import type {BackendPaintTestOptions} from './backend-paint-tests';
+import {getColorBox} from './covered-box';
 import {toFixtureUrl} from './reference-render/fixtures';
 
 /**
@@ -161,22 +162,6 @@ function getStyle(
   };
 }
 
-/** The box around the pixels in one of `COLORS`, or null. */
-function getColorBox({data, width}: ImageData, colorIndex: number): number[] | null {
-  const box = [Infinity, Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < data.length; i += 4) {
-    if ([0, 1, 2].every(k => (k === colorIndex ? data[i + k] > 100 : data[i + k] < 60))) {
-      const x = (i / 4) % width;
-      const y = Math.floor(i / 4 / width);
-      box[0] = Math.min(box[0], x);
-      box[1] = Math.min(box[1], y);
-      box[2] = Math.max(box[2], x + 1);
-      box[3] = Math.max(box[3], y + 1);
-    }
-  }
-  return Number.isFinite(box[0]) ? box : null;
-}
-
 function width(box: number[]): number {
   return box[2] - box[0];
 }
@@ -315,10 +300,10 @@ export function defineSymbolPerspectiveTests({
       const key = JSON.stringify([place, layout]);
       if (isTranslated && !centerWidths.has(key)) {
         const untranslated = await draw({...symbolCase, isTranslated: false}, place);
-        centerWidths.set(key, width(getColorBox(untranslated, 1)!));
+        centerWidths.set(key, width(getColorBox(untranslated, 1)));
       }
       const frame = await draw(symbolCase, place);
-      const [far, middle, near] = COLORS.map((_, k) => getColorBox(frame, k)!);
+      const [far, middle, near] = COLORS.map((_, k) => getColorBox(frame, k));
       if (!isTranslated) {
         centerWidths.set(key, width(middle));
       }
@@ -337,7 +322,7 @@ export function defineSymbolPerspectiveTests({
       const message = JSON.stringify({far, middle, near, ratios});
       const size = centerWidths.get(key)!;
       [far, middle, near].forEach((box, k) => {
-        expect(Math.abs(width(box) - ratios[k] * size), message).toBeLessThan(2.5);
+        expect(Math.abs(width(box) - ratios[k] * size), message).toBeLessThan(2);
       });
 
       if (!symbolCase.isConstant) {
@@ -352,9 +337,9 @@ export function defineSymbolPerspectiveTests({
           const depth = [farDepth, middleDepth, nearDepth][k];
           const expected = width(drawn) + getRatio(depth) * space;
           const [right, down] = getOffset(drawn, placed[k]);
-          expect(Math.abs(right), boxes).toBeLessThan(2);
-          expect(Math.abs(down), boxes).toBeLessThan(5);
-          expect(Math.abs(width(placed[k]) - expected), boxes).toBeLessThan(3.5);
+          expect(Math.abs(right), boxes).toBeLessThan(1);
+          expect(Math.abs(down), boxes).toBeLessThan(2);
+          expect(Math.abs(width(placed[k]) - expected), boxes).toBeLessThan(3);
         });
       }
     });
@@ -364,7 +349,7 @@ export function defineSymbolPerspectiveTests({
       const placed = getPlacedBoxes();
       expect(placed).toHaveLength(3);
       placed.forEach((box, k) => {
-        const drawn = getColorBox(frame, k)!;
+        const drawn = getColorBox(frame, k);
         const boxes = JSON.stringify({drawn, box});
         // The text has the direction of its box: the space around it is narrow on each side.
         for (const space of [width(box) - width(drawn), height(box) - height(drawn)]) {
@@ -372,7 +357,7 @@ export function defineSymbolPerspectiveTests({
           expect(space, boxes).toBeLessThan(18);
         }
         for (const offset of getOffset(drawn, box)) {
-          expect(Math.abs(offset), boxes).toBeLessThan(5);
+          expect(Math.abs(offset), boxes).toBeLessThan(2);
         }
       });
     });
@@ -386,7 +371,7 @@ export function defineSymbolPerspectiveTests({
           'icon-halo-width': haloWidth
         };
         const frame = await draw({...symbolCase, paint}, place);
-        widths.push(COLORS.map((_, k) => width(getColorBox(frame, k)!)));
+        widths.push(COLORS.map((_, k) => width(getColorBox(frame, k))));
       }
       const [farDepth, middleDepth, nearDepth] = getDepths(place);
       const isOnGround = place === 'map' && symbolCase.layout['text-rotation-alignment'] === 'map';
@@ -394,7 +379,7 @@ export function defineSymbolPerspectiveTests({
       [farDepth, middleDepth, nearDepth].forEach((depth, k) => {
         const expected = 2 * HALO_WIDTH * (isOnGround ? middleDepth / depth : 1);
         const drawn = widths[1][k] - widths[0][k];
-        expect(Math.abs(drawn - expected), JSON.stringify({widths, expected})).toBeLessThan(2.5);
+        expect(Math.abs(drawn - expected), JSON.stringify({widths, expected})).toBeLessThan(2);
       });
     });
   });

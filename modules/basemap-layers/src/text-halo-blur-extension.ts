@@ -30,20 +30,17 @@ export function getHaloBlurGamma(
   if (!(haloBlur > 0) || !(textSize > 0)) {
     return 0;
   }
-  const atlasPixels = (MAPLIBRE_HALO_BLUR_SCALE * haloBlur * fontSize) / textSize;
-  // Rounded so that labels whose blurs differ imperceptibly share one text sublayer.
-  return Math.round((atlasPixels / radius) * 1000) / 1000;
+  return (MAPLIBRE_HALO_BLUR_SCALE * haloBlur * fontSize) / (textSize * radius);
 }
 
 const textHaloBlurModule = {
   name: 'textHaloBlur',
   fs: /* glsl */ `\
 layout(std140) uniform textHaloBlurUniforms {
-  float gamma;
   float capped;
 } textHaloBlur;
 `,
-  uniformTypes: {gamma: 'f32', capped: 'f32'}
+  uniformTypes: {capped: 'f32'}
 } as const;
 
 /**
@@ -56,7 +53,7 @@ const OUTLINE_ALPHA_STATEMENT = 'alpha = inBorder;';
 
 const injection = {
   [OUTLINE_ALPHA_STATEMENT]: /* glsl */ `
-      if (textHaloBlur.gamma > 0.0) {
+      if (labelHalo.y > 0.0) {
         // Fades the halo over the wider edge. The blur widens by 1 / cos(pitch) on a pitched map,
         // as the edge's own antialiasing does: MapLibre divides both by its u_gamma_scale. With
         // 'capped', capped so that the halo is transparent where the distance field ends, at the
@@ -107,7 +104,6 @@ export class TextHaloBlurExtension extends LayerExtension {
     }
     this.setShaderModuleProps({
       textHaloBlur: {
-        gamma: this.props.textHaloBlurGamma ?? 0,
         capped: this.props.textHaloBlurCapped === false ? 0 : 1
       }
     });
