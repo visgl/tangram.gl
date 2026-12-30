@@ -357,19 +357,20 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
     });
 
     test('a text and an icon move over the horizon and back, and a text has the direction of its place', async () => {
-      const square = new OffscreenCanvas(16, 8);
-      const context = square.getContext('2d')!;
+      // The images have a gap: a pixel at the edge of an icon can take color from the next image.
+      const squares = new OffscreenCanvas(24, 8);
+      const context = squares.getContext('2d')!;
       for (const [index, color] of ['red', 'lime'].entries()) {
         context.fillStyle = color;
-        context.fillRect(index * 8, 0, 8, 8);
+        context.fillRect(index * 16, 0, 8, 8);
       }
       const spriteAtlases = [
         {
           id: 'default',
-          image: square.transferToImageBitmap(),
+          image: squares.transferToImageBitmap(),
           mapping: getSpriteIconMapping({
             red: {x: 0, y: 0, width: 8, height: 8},
-            lime: {x: 8, y: 0, width: 8, height: 8}
+            lime: {x: 16, y: 0, width: 8, height: 8}
           })
         }
       ];
