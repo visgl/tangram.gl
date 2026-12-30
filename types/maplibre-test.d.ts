@@ -26,6 +26,9 @@ declare module '@maplibre-test/merge-lines' {
   type Point = {x: number; y: number};
   export function mergeLines<T extends {geometry: Point[][]}>(features: T[]): T[];
 }
+declare module '@maplibre-test/unicode-properties' {
+  export function codePointAllowsIdeographicBreaking(codePoint: number): boolean;
+}
 declare module '@maplibre-test/zoom-history' {
   export class ZoomHistory {
     lastIntegerZoom: number;

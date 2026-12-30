@@ -7,6 +7,8 @@
 // Copyright (c) vis.gl contributors
 
 import {afterEach, describe, expect, test, vi} from 'vitest';
+// MapLibre GL JS's own function, from the source its package ships, to compare against.
+import {codePointAllowsIdeographicBreaking} from '@maplibre-test/unicode-properties';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
 import {
   FALLBACK_CHARACTER_WIDTH,
@@ -93,6 +95,25 @@ describe('wrapText', () => {
   test('breaks between ideographs, including supplementary code points', () => {
     expect(wrapText('天地玄黄', 2, measure)).toBe('天地\n玄黄');
     expect(wrapText('𠀀𠀁𠀂𠀃', 2, measure)).toBe('𠀀𠀁\n𠀂𠀃');
+  });
+
+  test('breaks after each character where MapLibre permits an ideographic break', () => {
+    expect(wrapText('🈁🈂🈚', 1, measure)).toBe('🈁\n🈂\n🈚');
+    expect(wrapText('🌀🌀🌀', 1, measure)).toBe('🌀🌀🌀');
+    // So wide that the penalty of a break after a parenthesis is small.
+    const measureWide = () => 100;
+    const missing: string[] = [];
+    for (let codePoint = 0; codePoint <= 0x3ffff; codePoint++) {
+      const character = String.fromCodePoint(codePoint);
+      if (
+        codePointAllowsIdeographicBreaking(codePoint) &&
+        !/\p{Unassigned}/u.test(character) &&
+        !wrapText(`a${character}a`, 100, measureWide).includes('\n')
+      ) {
+        missing.push(codePoint.toString(16));
+      }
+    }
+    expect(missing).toEqual([]);
   });
 
   test('prefers server-suggested breakpoints without dropping the zero-width space', () => {
