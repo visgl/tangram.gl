@@ -190,6 +190,16 @@ describe('text-letter-spacing', () => {
         'line-center'
       )
     ).toEqual([]);
+    // As in MapLibre GL JS, a text of more than one line needs the length of its longest line.
+    const getCount = (text: string) =>
+      lineLayer({'text-field': text, 'text-letter-spacing': 0.2}).getLineLabelPlacements(
+        line as any,
+        false,
+        'line-center'
+      ).length;
+    expect(getCount('Main')).toBe(1);
+    expect(getCount('Main\nroad')).toBe(1);
+    expect(getCount('Mainroad')).toBe(0);
   });
 });
 

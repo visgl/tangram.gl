@@ -74,6 +74,12 @@ const uniformTypes = {referenceDepth: 'f32', isFlat: 'f32', isConstant: 'f32'} a
 export const SYMBOL_LINE_SCALE = 'symbolPerspective_getLineScale()';
 
 /**
+ * The part of `SYMBOL_LINE_SCALE` that changes the distances along the line. It multiplies the places
+ * of the glyphs where the size filter does not change them.
+ */
+export const SYMBOL_DISTANCE_SCALE = 'symbolPerspective_getDistanceScale()';
+
+/**
  * Multiplies the width of a halo and the width over which its edges fade, two values that are
  * relative to the size of the symbol. As in MapLibre GL JS, a halo does not grow with its symbol:
  * it keeps its width in pixels of the screen, or of the map plane for a symbol drawn flat on the
@@ -138,12 +144,17 @@ vec2 symbolPerspective_getHaloScale() {
     : vec2(1.0 / symbolPerspective_getScreenRatio(depth));
 }
 
+float symbolPerspective_getDistanceScale() {
+  float depth = symbolPerspective_depth;
+  return symbolPerspective.referenceDepth > 0.0 ? 2.0 * depth / (depth + 1.0) : 1.0;
+}
+
 float symbolPerspective_getLineScale() {
   if (symbolPerspective.referenceDepth <= 0.0) {
     return 1.0;
   }
-  float depth = symbolPerspective_depth;
-  return 2.0 * depth / (depth + 1.0) / symbolPerspective_getFlatRatio(depth);
+  return symbolPerspective_getDistanceScale() /
+    symbolPerspective_getFlatRatio(symbolPerspective_depth);
 }
 `,
     uniformTypes
@@ -228,12 +239,17 @@ fn symbolPerspective_getHaloScale() -> vec2<f32> {
   return vec2<f32>(1.0 / symbolPerspective_getScreenRatio(depth));
 }
 
+fn symbolPerspective_getDistanceScale() -> f32 {
+  let depth = symbolPerspective_depth;
+  return select(1.0, 2.0 * depth / (depth + 1.0), symbolPerspective.referenceDepth > 0.0);
+}
+
 fn symbolPerspective_getLineScale() -> f32 {
   if (symbolPerspective.referenceDepth <= 0.0) {
     return 1.0;
   }
-  let depth = symbolPerspective_depth;
-  return 2.0 * depth / (depth + 1.0) / symbolPerspective_getFlatRatio(depth);
+  return symbolPerspective_getDistanceScale() /
+    symbolPerspective_getFlatRatio(symbolPerspective_depth);
 }
 `,
     uniformTypes

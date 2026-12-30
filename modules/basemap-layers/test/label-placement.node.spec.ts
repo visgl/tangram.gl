@@ -1365,10 +1365,16 @@ describe('MVTLabelLayer placement symbols', () => {
     }
   });
 
-  test('on a turned globe, the circles of text along a line follow the line as it is drawn', () => {
+  test('on a turned globe, the circles of text that faces the viewer follow its line as drawn', () => {
     const circles = (bearing: number, layout: Record<string, unknown> = {}) => {
       const layer = labelLayer(
-        {'text-field': 'abcdefgh', 'symbol-placement': 'line', 'text-padding': 0, ...layout},
+        {
+          'text-field': 'abcdefgh',
+          'symbol-placement': 'line',
+          'text-pitch-alignment': 'viewport',
+          'text-padding': 0,
+          ...layout
+        },
         [{properties: {}, x: 0}],
         {tiles: []}
       );
@@ -1398,12 +1404,13 @@ describe('MVTLabelLayer placement symbols', () => {
     }
   });
 
-  test('on a turned globe, the circles of text along a line keep its text-offset on its side', () => {
+  test('on a turned globe, the circles of text that faces the viewer keep its text-offset on its side', () => {
     const offset = (bearing: number) => {
       const layer = labelLayer(
         {
           'text-field': 'abcdefgh',
           'symbol-placement': 'line',
+          'text-pitch-alignment': 'viewport',
           'text-padding': 0,
           'text-size': 10,
           'text-offset': [0, -1]
@@ -1438,6 +1445,49 @@ describe('MVTLabelLayer placement symbols', () => {
       expect(x).toBeCloseTo(-10 * Math.sin(radians), 1);
       expect(y).toBeCloseTo(-10 * Math.cos(radians), 1);
     }
+  });
+
+  test('on a globe, text along a line collides on its part before the horizon', () => {
+    const viewport: any = new GlobeViewport({...VIEWPORT, longitude: 0, latitude: 0, zoom: 1});
+    /** The text of a label of about 40 degrees on the equator. */
+    const place = (longitude: number) => {
+      const layer = labelLayer(
+        {'text-field': 'abcdefgh', 'symbol-placement': 'line', 'text-size': 24, 'text-padding': 0},
+        [{properties: {}, x: longitude}],
+        {tiles: []}
+      );
+      const [row] = layer.state.labelData;
+      row.line = {points: [0, 0, 1000, 0], segment: 0, t: 0.5, zoom: 1};
+      row.angle = 0;
+      layer.context = {viewport};
+      const [symbol] = getPlacementSymbols(layer, viewport);
+      expect(symbol.occluded || symbol.text!.occluded).toBeFalsy();
+      const circles = symbol.text!.circles!;
+      return Array.from({length: circles.length / 3}, (_, i) =>
+        circles.slice(i * 3, i * 3 + 3).map((value, k) => value - (k < 2 ? PLACEMENT_VIEWPORT_PADDING : 0))
+      );
+    };
+    const radius = Math.hypot(...viewport.projectPosition([0, 0, 0]));
+    const cosHorizon = radius / Math.hypot(...viewport.cameraPosition);
+    const horizon = (Math.acos(cosHorizon) * 180) / Math.PI;
+    const getScreenX = (longitude: number) => viewport.project([longitude, 0])[0];
+
+    const all = place(0);
+    expect(all.length).toBeGreaterThan(3);
+    for (const [x, y] of all) {
+      expect(Math.abs(x - 200)).toBeLessThan(getScreenX(20) - 200);
+      expect(y).toBeCloseTo(100, 6);
+    }
+    // The anchor is behind the horizon, and an end of the text is before it.
+    const part = place(horizon + 10);
+    expect(part.length).toBeGreaterThan(0);
+    expect(part.length).toBeLessThan(all.length);
+    for (const [x, , r] of part) {
+      expect(x).toBeGreaterThan(getScreenX(horizon - 15));
+      expect(x).toBeLessThan(getScreenX(horizon) + r);
+    }
+    // All of the text is behind the horizon.
+    expect(place(horizon + 25)).toEqual([]);
   });
 
   test('on a turned globe, an icon along a line collides as it is drawn along the line', () => {

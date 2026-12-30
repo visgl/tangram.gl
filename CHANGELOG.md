@@ -50,6 +50,12 @@ All notable changes to the Tangram layers packages are documented here.
   all in one long frame.
 - Draw the labels along lines of a `BasemapLayer` at the same places as MapLibre
   GL JS when the view zooms in past the last zoom of a vector source.
+- Draw the labels along lines of a `BasemapLayer` on the sphere of a globe, as
+  MapLibre GL JS does. Each glyph follows the line, and the text ends at the
+  horizon. Before, these labels were straight, faced the viewer and went over the
+  edge of the globe. Labels along lines with more than one line of text also
+  follow their line, on a map and on a globe, and need only the length of their
+  longest line.
 - Draw the text and the icons of a `BasemapLayer` at the size of MapLibre GL JS
   on a pitched map and on a globe. Symbols far from the camera are smaller, and
   symbols near it are larger, by half of the perspective of the map. The boxes in

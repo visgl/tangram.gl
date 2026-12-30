@@ -208,9 +208,10 @@ Approximations:
 - Text along lines is drawn glyph by glyph, as MapLibre draws it: each glyph on the line, turned
   to the segment it lands on, and the label hidden where it does not fit on the line. The glyphs
   are placed again at every 1/128 zoom step; a label turns upright at 5° bearing steps, by its
-  first and last glyph. Text keeps its size in pixels under pitch, where MapLibre scales pitched
-  text by its distance from the camera. On a globe, on WebGPU and for multi-line text, labels
-  along lines are drawn straight, turned to the line at their anchor.
+  first and last glyph. On a globe, each glyph lies on the sphere: the glyphs are placed again at
+  every 1/32 zoom step of the scale at the label, and a label turns when it reads from right to left
+  on the screen. Text that faces the viewer on a globe, and text in a projected view, is drawn
+  straight, turned to the line at its anchor.
 - `icon-text-fit` is not applied.
 
 [maplibre-style-spec-js]: https://github.com/maplibre/maplibre-style-spec

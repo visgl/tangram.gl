@@ -19,9 +19,10 @@ import {expectUniformBuffersInLimit, getShadowPlugins, getTerrainPlugin} from '.
 
 const FLAT = {rotation: 'map', pitch: 'map'} as const;
 
-/** The `layout` of a text that turns with the map and faces the viewer, and of a text on the ground. */
+/** The `layout` of a text that turns with the map and faces the viewer, and of texts on the ground. */
 const TURNED = {'text-rotation-alignment': 'map', 'text-pitch-alignment': 'viewport'};
 const FLAT_TEXT = {'text-rotation-alignment': 'map'};
+const LINE_TEXT = {'symbol-placement': 'line'};
 
 describe('getAlignedProjection', () => {
   test('a flat symbol: each point is projected, not extrapolated from one pixel', () => {
@@ -96,7 +97,7 @@ describe('getAlignedProjection', () => {
   });
 });
 
-/** Makes the WebGPU model that draws the glyphs of a text at a point with a `text-translate`. */
+/** Makes the WebGPU model that draws the glyphs of a text with a `text-translate`. */
 function createGlyphModel(
   mode: 'map' | 'globe',
   addition: 'shadows' | 'a mask',
@@ -144,7 +145,9 @@ test.each([
   ['a text that turns with the map', 'map', 'shadows', TURNED],
   ['a text that turns with the map', 'map', 'a mask', TURNED],
   ['a flat text', 'globe', 'shadows', FLAT_TEXT],
-  ['a flat text', 'globe', 'a mask', FLAT_TEXT]
+  ['a flat text', 'globe', 'a mask', FLAT_TEXT],
+  ['a text along a line', 'globe', 'shadows', LINE_TEXT],
+  ['a text along a line', 'globe', 'a mask', LINE_TEXT]
 ] as const)(
   '%s with a translate on a %s, with a terrain and %s, has at most the uniform buffers of WebGPU',
   (_name, mode, addition, layout) => {

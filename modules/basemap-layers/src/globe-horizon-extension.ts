@@ -6,6 +6,7 @@ import {getSdfIconWGSLPatches, SdfIconExtension} from './sdf-icon-extension';
 import {LayerExtension, project} from '@deck.gl/core';
 import {IconLayer, _TextBackgroundLayer as TextBackgroundLayer} from '@deck.gl/layers';
 import type {Layer} from '@deck.gl/core';
+import {hasGlobeLineGlyphs} from './globe-line-glyph-extension';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
 /**
@@ -78,12 +79,16 @@ export class GlobeHorizonExtension extends LayerExtension {
 
 /**
  * deck.gl tests the anchor before the position hook. Replace that test so an orthographic
- * view keeps the full visible hemisphere. Perspective views keep the native test.
+ * view keeps the full visible hemisphere. Perspective views keep the native test. No test is left for
+ * a layer with a `GlobeLineGlyphExtension`, which tests each vertex.
  */
-export function withGlobeHorizonWGSL(source: string): string {
+export function withGlobeHorizonWGSL(source: string, layer: Layer): string {
   const test = 'project_globe_is_occluded(anchorCommon)';
   if (!source.includes(test)) {
     throw new Error('The WGSL billboard horizon test has changed');
+  }
+  if (hasGlobeLineGlyphs(layer)) {
+    return source.replace(test, 'false');
   }
   return source.replace(test, 'label_isOccluded(anchorCommon)') + /* wgsl */ `
 fn label_isOccluded(anchor: vec3<f32>) -> bool {
@@ -116,7 +121,7 @@ export class LabelIconLayer<DataT = unknown, ExtraProps extends {} = {}> extends
     if (this.context.device.type !== 'webgpu') {
       return shaders;
     }
-    let source = withGlobeHorizonWGSL(shaders.source);
+    let source = withGlobeHorizonWGSL(shaders.source, this);
     if (this.props.extensions.some(extension => extension instanceof SdfIconExtension)) {
       source = patchIconShader(source, getSdfIconWGSLPatches(this));
     }
@@ -130,7 +135,7 @@ export class LabelBackgroundLayer extends TextBackgroundLayer {
   getShaders() {
     const shaders = super.getShaders();
     return this.context.device.type === 'webgpu'
-      ? {...shaders, source: withGlobeHorizonWGSL(shaders.source)}
+      ? {...shaders, source: withGlobeHorizonWGSL(shaders.source, this)}
       : shaders;
   }
 }

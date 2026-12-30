@@ -19,6 +19,7 @@ import {
 } from '../src/label-placement';
 import {getPathCircles, shouldFlip, placeLineGlyphs, type LabelLine} from '../src/line-glyphs';
 import {LINE_GLYPH_STATS, MVTLabelLayer} from '../src/mvt-label-layer';
+import {getSymbolReferenceDepth} from '../src/symbol-perspective-extension';
 import {getTextLayerFontWeight} from '../src/text-font';
 import {FALLBACK_CHARACTER_WIDTH, forgetCharacterWidths} from '../src/text-layout';
 
@@ -373,14 +374,156 @@ describe('MVTLabelLayer glyphs along lines', () => {
     expect(hidden.grid.hitTestCircle(x, y, r)).toBe(true);
   });
 
-  test('draws multi-line text and rows not along a line straight', () => {
-    const layer = lineLayer();
+  test('draws rows that are not along a line straight', () => {
+    expect(
+      lineLayer().getLineGlyphs({position: [0, 0]} as any, {zoom: 14}, 0, 'style')
+    ).toBeNull();
+  });
+
+  test.each([
+    ['center', 0.5],
+    ['right', 1]
+  ])('places each line of a text along the line, in the middle of the text (%s)', (anchor, end) => {
+    const layer = lineLayer({'text-field': 'Quai\nde Conti', 'text-anchor': anchor});
     const [row] = rowsOf(layer, EAST);
-    expect(layer.getLineGlyphs({position: [0, 0]} as any, {zoom: 14}, 0, 'style')).toBeNull();
-    const multiLine = lineLayer({'text-field': 'Quai\nde Conti'});
-    const [multiRow] = rowsOf(multiLine, EAST);
-    expect(multiRow && multiLine.getLineGlyphs(multiRow, {zoom: 14}, 0, 'style')).toBeFalsy();
-    expect(row).toBeTruthy();
+    const {glyphs} = layer.getLineGlyphs(row, {zoom: 14}, 0, 'style')!;
+    expect(glyphs.length).toBe('Quai\nde Conti'.length * 4);
+    const width = FALLBACK_CHARACTER_WIDTH * 10;
+    // The text is as wide as its widest line, of 8 characters.
+    const left = -8 * width * end;
+    const offsets = [
+      ...Array.from({length: 4}, (_, i) => left + (i + 2.5) * width),
+      ...Array.from({length: 8}, (_, i) => left + (i + 0.5) * width)
+    ];
+    const drawn = [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12];
+    mapLibreGlyphs(row.line, offsets, 1, false).forEach((glyph, k) => {
+      for (const part of [0, 1, 2]) {
+        expect(glyphs[drawn[k] * 4 + part]).toBeCloseTo(glyph![part], 3);
+      }
+    });
+  });
+
+  /** The glyphs of `row` in `viewport`, as a layer places them. */
+  function getGlyphs(row: any, viewport: any, layout: Record<string, unknown> = {}): Float32Array {
+    const layer = lineLayer(layout);
+    layer.state = {} as any;
+    return layer.getLineGlyphs(row, viewport, 0, 'style')!.glyphs;
+  }
+
+  /** A row on a globe. Its line is `points`, in the pixels of a map at zoom 3. */
+  function globeRow(position: number[], points: number[], angle = 0): any {
+    const segment = Math.floor(points.length / 4) - 1;
+    const line = {points, segment, t: 0.5, zoom: 3};
+    return {position, line, angle, properties: {name: 'Quai de Conti'}};
+  }
+
+  test.each([
+    [0, 0],
+    [40, 50],
+    [-60, 15]
+  ])('on a globe, places glyphs as on a map with the scale at the label (%i, %i)', (...position) => {
+    const viewport: any = new GlobeViewport({
+      width: 400,
+      height: 400,
+      longitude: 0,
+      latitude: 20,
+      zoom: 2.5
+    });
+    const row = globeRow(position, BEND);
+    const glyphs = getGlyphs(row, viewport);
+    // MapLibre GL JS places them on the map of the tile, which has the size of a globe at the equator
+    // of the map. The text takes more of the line the farther it is.
+    const m = viewport.viewProjectionMatrix;
+    const [x, y, z] = viewport.projectPosition([...position, 0]);
+    const depth = (m[3] * x + m[7] * y + m[11] * z + m[15]) / getSymbolReferenceDepth(viewport);
+    const perspective = 0.5 + 0.5 / depth;
+    const cosLatitude = Math.cos((position[1] * Math.PI) / 180);
+    const zoom = Math.log2(Math.PI * viewport.scale * cosLatitude * perspective);
+    // In steps of 1/32 zoom levels.
+    expected(row, 'Quai de Conti', 14 + Math.round(zoom * 32) / 32 - 3, false).forEach((glyph, i) => {
+      expect(glyph).not.toBeNull();
+      expect(glyphs[i * 4]).toBeCloseTo(glyph![0], 3);
+      expect(glyphs[i * 4 + 1]).toBeCloseTo(glyph![1], 3);
+      expect(glyphs[i * 4 + 2]).toBeCloseTo(glyph![2], 3);
+    });
+  });
+
+  test('on a globe, turns a label that reads from the right to the left on the screen', () => {
+    const isTurned = (row: any, bearing: number, name: string) => {
+      const viewport = new GlobeViewport({
+        width: 400,
+        height: 400,
+        longitude: 10,
+        latitude: 75,
+        zoom: 2,
+        bearing
+      });
+      row.properties.name = name;
+      const unturned = getGlyphs(row, viewport, {'text-keep-upright': false});
+      expect(unturned[3]).toBe(1);
+      return Math.abs(getGlyphs(row, viewport)[2] - unturned[2]) > 1;
+    };
+    const east = [0, 0, 1000, 0];
+    const north = [0, 0, 0, -1000];
+    for (const name of ['Quai de Conti', 'Q']) {
+      // In front of the pole, and behind it, where the east is to the left.
+      expect(isTurned(globeRow([10, 60], east), 0, name)).toBe(false);
+      expect(isTurned(globeRow([-170, 80], east), 0, name)).toBe(true);
+      expect(isTurned(globeRow([10, 60], east), 180, name)).toBe(true);
+      expect(isTurned(globeRow([-170, 80], east), 180, name)).toBe(false);
+      // To the north, on both sides of the center.
+      expect(isTurned(globeRow([-20, 60], north, 90), 0, name)).toBe(false);
+      expect(isTurned(globeRow([40, 60], north, 90), 0, name)).toBe(true);
+      // Straight up, whatever the rounding errors are.
+      for (const latitude of [45, 50, 55, 60, 65, 70, 75]) {
+        expect(isTurned(globeRow([10, latitude], north, 90), 0, name)).toBe(false);
+      }
+    }
+  });
+
+  test('on a globe, the end of the segment decides which way a single glyph reads', () => {
+    const getTurn = (longitude: number) => {
+      const viewport = new GlobeViewport({width: 400, height: 400, longitude, latitude: 75, zoom: 0});
+      const position = [80, 70];
+      // The line goes 30 degrees to the east of the glyph, on a map at zoom 3.
+      const reach = (30 / 360) * 512 * 2 ** 3;
+      const row = globeRow(position, [0, 0, 2 * reach, 0]);
+      row.properties.name = 'F';
+      const glyphs = getGlyphs(row, viewport);
+      const [anchorX] = viewport.project(position);
+      const [endX] = viewport.project([110, 70]);
+      return {isTurned: Math.cos((glyphs[2] * Math.PI) / 180) < 0, isLeft: endX < anchorX};
+    };
+    // Near the anchor, the line goes to the right. Its end is to the left.
+    expect(getTurn(0)).toEqual({isTurned: true, isLeft: true});
+    expect(getTurn(60)).toEqual({isTurned: false, isLeft: false});
+  });
+
+  test('on a globe, `text-translate` decides which way a label reads', () => {
+    const viewport: any = new GlobeViewport({
+      width: 400,
+      height: 400,
+      longitude: 10,
+      latitude: 75,
+      zoom: 2
+    });
+    const zoom = Math.log2(Math.PI * viewport.scale * Math.cos(Math.PI / 3));
+    // Far to the east, on the other side of the pole, where the east is to the left.
+    const halfOfMap = 256 * 2 ** zoom;
+    const layer: any = lineLayer();
+    layer.state = {};
+    layer.context = {viewport, device: {type: 'webgl'}};
+    const row = globeRow([10, 60], [0, 0, 1000, 0]);
+    const getProps = (translate: number[]) => {
+      layer.props.styleLayer.paint = {'text-translate': translate};
+      return layer.getLineGlyphProps();
+    };
+    const isTurned = (translate: number[]) =>
+      Math.cos((getProps(translate).getLineGlyphs(row, viewport)[2] * Math.PI) / 180) < 0;
+    expect(isTurned([0, 0])).toBe(false);
+    expect(isTurned([halfOfMap, 0])).toBe(true);
+    // The characters get the new glyphs.
+    expect(getProps([halfOfMap, 0]).trigger).not.toBe(getProps([0, 0]).trigger);
   });
 
   test('places glyphs once per zoom step and style, whatever the bearing', () => {
@@ -409,6 +552,16 @@ describe('MVTLabelLayer glyphs along lines', () => {
       expect(layer.getLineGlyphs(row, mini, 0, 'style')).toBe(other);
     }
     expect(LINE_GLYPH_STATS.rows).toBe(rows);
+  });
+
+  test('places glyphs again when the first row gives another font', () => {
+    const layer = lineLayer({'text-font': ['case', ['get', 'isBold'], ['literal', ['B']], ['literal', ['A']]]});
+    const getKey = (isBold: boolean) => {
+      layer.state = {labelData: [{__source: {object: {properties: {isBold}}}}]} as any;
+      return layer.getLineGlyphStyleKey();
+    };
+    expect(getKey(true)).not.toBe(getKey(false));
+    expect(getKey(true)).toBe(getKey(true));
   });
 
   test('places glyphs again once the label font has loaded with other advances', () => {
@@ -482,20 +635,25 @@ describe('MVTLabelLayer glyphs along lines', () => {
     }
   });
 
-  test('curves line-aligned text on a flat map on both backends', () => {
+  test('curves line-aligned text on a flat map and on a globe on both backends', () => {
     const layer = lineLayer();
     rowsOf(layer, EAST);
     expect(layer.shouldCurveLineText({zoom: 14})).toBe(true);
-    expect(layer.shouldCurveLineText({zoom: 14, projectionMode: 2})).toBe(false);
+    expect(layer.shouldCurveLineText({zoom: 14, projectionMode: 2})).toBe(true);
     // deck.gl v10 sets `resolution` to 0 on a globe too.
     const camera = {width: 256, height: 256, longitude: 0, latitude: 0, zoom: 2};
     const globe = new GlobeViewport(camera);
     const globeAtResolution0 = new GlobeViewport({...camera, resolution: 0});
-    expect(layer.shouldCurveLineText(globe)).toBe(false);
-    expect(layer.shouldCurveLineText(globeAtResolution0)).toBe(false);
+    expect(layer.shouldCurveLineText(globe)).toBe(true);
+    expect(layer.shouldCurveLineText(globeAtResolution0)).toBe(true);
     (layer.context as any).device = {type: 'webgpu'};
     expect(layer.shouldCurveLineText({zoom: 14})).toBe(true);
-    expect(layer.shouldCurveLineText(globe)).toBe(false);
+    expect(layer.shouldCurveLineText(globe)).toBe(true);
+    // Text that faces the viewer is straight on a globe.
+    const facing = lineLayer({'text-pitch-alignment': 'viewport'});
+    rowsOf(facing, EAST);
+    expect(facing.shouldCurveLineText({zoom: 14})).toBe(true);
+    expect(facing.shouldCurveLineText(globe)).toBe(false);
     const viewport = lineLayer({'text-rotation-alignment': 'viewport'});
     rowsOf(viewport, EAST);
     expect(viewport.shouldCurveLineText({zoom: 14})).toBe(false);
