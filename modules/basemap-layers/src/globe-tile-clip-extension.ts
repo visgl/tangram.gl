@@ -6,9 +6,9 @@ import {LayerExtension} from '@deck.gl/core';
 import type {DefaultProps, Layer, Viewport} from '@deck.gl/core';
 import {PathLayer} from '@deck.gl/layers';
 import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
-import {Matrix4} from '@math.gl/core/matrix';
 import {isGlobeViewport} from './is-globe-viewport';
 import {MERCATOR_WORLD_SIZE} from './projected-viewport';
+import {getScreenRays, type ScreenRays} from './screen-rays';
 
 // The features of a vector tile go on past its edges, in a buffer that covers part of the next tile.
 // On a map, `ClipExtension` cuts them at the edges, with coordinates that the GPU interpolates in each
@@ -198,66 +198,13 @@ const globeTileClipPlugin: ShaderPlugin = {
 /** The index of a tile in the grid of Web Mercator tiles: its column, its row and its zoom level. */
 export type GlobeTile = readonly [x: number, y: number, z: number];
 
-type Vector3 = [number, number, number];
 type Vector4 = [number, number, number, number];
-
-/** The rays of the pixels of a view, in its common space, and the w along them. See `UNIFORMS`. */
-type ScreenRays = {
-  origin: Vector3;
-  originX: Vector3;
-  originY: Vector3;
-  ray: Vector3;
-  rayX: Vector3;
-  rayY: Vector3;
-  depths: [number, number];
-};
 
 /** The uniforms of the tile's edges. See `UNIFORMS`. */
 type TileEdges = {edges: Vector4; limits: Vector4};
 
 /** The uniforms of `GlobeTileClipExtension`. See `UNIFORMS`. */
 type GlobeTileClipUniforms = ScreenRays & TileEdges & {viewport: Vector4; isWorld: number};
-
-const screenRays = new WeakMap<Viewport, ScreenRays>();
-
-/**
- * The rays of the pixels of a view. The points of a plane of constant depth change linearly on the
- * screen, with a perspective and with an orthographic camera: so do the near and the far end of a ray.
- */
-function getScreenRays(viewport: Viewport): ScreenRays {
-  let rays = screenRays.get(viewport);
-  if (!rays) {
-    const matrix = new Matrix4(viewport.viewProjectionMatrix).invert();
-    /** The w of a clip space position at the near plane (-1) or the far plane (1). */
-    const getW = (depth: number) => 1 / (matrix[11] * depth + matrix[15]);
-    /** The point at the center of the screen, or its step to an edge, at the near or the far plane. */
-    const getPoint = (depth: number, column?: 0 | 1): Vector3 =>
-      [0, 1, 2].map(row =>
-        (column === undefined ? matrix[8 + row] * depth + matrix[12 + row] : matrix[4 * column + row]) *
-        getW(depth)
-      ) as Vector3;
-    const near = [getPoint(-1), getPoint(-1, 0), getPoint(-1, 1)];
-    const far = [getPoint(1), getPoint(1, 0), getPoint(1, 1)];
-    const length = Math.hypot(...far[0].map((value, axis) => value - near[0][axis])) || 1;
-    const [ray, rayX, rayY] = far.map((point, index) =>
-      point.map((value, axis) => (value - near[index][axis]) / length) as Vector3
-    );
-    const nearW = getW(-1);
-    const step = (getW(1) - nearW) / length;
-    rays = {
-      origin: near[0],
-      originX: near[1],
-      originY: near[2],
-      ray,
-      rayX,
-      rayY,
-      // An orthographic camera has the same w at each depth, which cannot show the far side.
-      depths: step > 1e-6 ? [nearW, step] : [2 * nearW, 0]
-    };
-    screenRays.set(viewport, rays);
-  }
-  return rays;
-}
 
 /**
  * The direction in the plane of the equator that points east at a longitude, given as a share of the

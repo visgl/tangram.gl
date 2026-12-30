@@ -223,29 +223,32 @@ describe.each(LAYER_TYPES)('%s-pattern', type => {
   }, 120_000);
 });
 
-describe('fill-pattern on a globe', () => {
+describe.each(LAYER_TYPES)('%s-pattern on a globe', type => {
+  // Low zooms: in the software renderer of the CI, MapLibre GL JS draws its own globe away from its
+  // place on a GPU. The distance is less than one pixel here, and five pixels at zoom 8.8.
   test.each([
     {pattern: 'road_4', zoom: 3.3},
-    {pattern: 'us-highway_3', zoom: 8.8}
+    {pattern: 'us-highway_3', zoom: 4.8}
   ])('$pattern, z$zoom', async ({pattern, zoom}) => {
     const scene = {...SCENE, zoom};
-    const style = {...(await getStyle('fill', pattern)), projection: {type: 'globe'}};
+    const style = {...(await getStyle(type, pattern)), projection: {type: 'globe'}};
     style.layers.unshift({id: 'page', type: 'background', paint: {'background-color': '#ffffff'}});
     const [longitude, latitude] = scene.center;
     const reference = await renderMapLibre(structuredClone(style), scene);
     const candidate = await renderGlobe(structuredClone(style), {longitude, latitude, zoom});
     const plainStyle = structuredClone(style);
-    delete plainStyle.layers[1].paint['fill-pattern'];
+    delete plainStyle.layers[1].paint[`${type}-pattern`];
     const plain = await renderGlobe(plainStyle, {longitude, latitude, zoom});
     expect(reference.problems).toEqual([]);
 
     const patterned = compareNearbyPixels(reference.pixels, candidate);
     const control = compareNearbyPixels(reference.pixels, plain);
     if (OUTPUT) {
-      await writeComparison(`fill-pattern-globe-${pattern}-z${zoom}`, [reference.pixels, candidate, plain], {
-        patterned,
-        control
-      });
+      await writeComparison(
+        `${type}-pattern-globe-${pattern}-z${zoom}`,
+        [reference.pixels, candidate, plain],
+        {patterned, control}
+      );
     }
     expect(patterned).toBeLessThanOrEqual(P95_PIXEL_TOLERANCE);
     expect(control, 'the plain color differs').toBeGreaterThan(2 * P95_PIXEL_TOLERANCE);
