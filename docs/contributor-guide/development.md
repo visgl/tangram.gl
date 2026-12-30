@@ -204,7 +204,9 @@ every historical style's visual parity.
 (`modules/basemap-layers/test/*-tests.ts`) on both backends. Give each module of
 shared tests its own file there: CI divides the lane between two jobs by files.
 The tests of one file draw with one `Deck`, because the software GPU needs
-seconds to compile the shaders of a new one.
+seconds to compile the shaders of a new one. An error of the GPU device also
+fails a test. For example, WebGPU does not draw a layer with a pipeline that is
+not valid, and the frame can look correct without this layer.
 
 CI exposes separate **Rendering (webgl)** and **Rendering (webgpu)** checks.
 Artifacts `rendering-webgl` / `rendering-webgpu` include PNGs, diagnostics and
