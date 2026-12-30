@@ -324,6 +324,10 @@ Extrusions are depth-tested against each other. The other layers draw in style o
 the buildings hide the layers before the `fill-extrusion` layer, and the layers after it draw over the
 buildings. On a `terrain`, the buildings hide these too. In a flat view, the roofs draw.
 
+`fill-extrusion-rounded-corner-distance` replaces the corners of the buildings by arcs, and the
+light goes smoothly around them, as in MapLibre. The arcs are only drawn: a picked building has the
+corners of its source.
+
 `line-dasharray` dashes lines with deck.gl's `PathStyleExtension`. Lengths are in line widths, as
 in MapLibre, and the pattern runs continuously along each line. Zoom-dependent patterns are
 evaluated at integer zooms, as the style specification says.

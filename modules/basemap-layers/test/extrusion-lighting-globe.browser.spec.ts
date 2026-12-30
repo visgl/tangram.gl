@@ -11,7 +11,8 @@
  * under them, as on a map: the normals, in deck.gl's globe space, are taken in the local east,
  * north and up before MapLibre's shading applies. `reference-render/extrusion-lighting` checks the
  * map's shading against MapLibre GL JS; this checks that a building on the globe, at several
- * longitudes and latitudes, draws its roof and walls in the colors it draws in on the map.
+ * longitudes and latitudes, draws its roof and walls in the colors it draws in on the map. Two
+ * buildings have walls that are not along the meridians and parallels.
  */
 
 import {Deck, MapView, _GlobeView as GlobeView} from '@deck.gl/core';
@@ -41,33 +42,27 @@ afterEach(cleanup);
 /**
  * A square building in the middle of the zoom 11 tile that holds `longitude` and `latitude`, so
  * that one tile holds it, and the view center west and south of it, so that the view shows its
- * roof, its south wall and its west wall. Returns the ring and the view center.
+ * roof, its south wall and its west wall. `turn` turns the building, in degrees. Returns the ring
+ * and the view center.
  */
 function placeBuilding(
   longitude: number,
-  latitude: number
+  latitude: number,
+  turn: number
 ): {ring: number[][]; center: [number, number]} {
   const scale = 2 ** ZOOM;
   const [worldX, worldY] = lngLatToWorld([longitude, latitude]);
   const tileX = Math.floor((worldX / 512) * scale);
   const tileY = Math.floor((worldY / 512) * scale);
-  const [west, south] = worldToLngLat([
-    ((tileX + 0.4) / scale) * 512,
-    ((tileY + 0.4) / scale) * 512
-  ]);
-  const [east, north] = worldToLngLat([
-    ((tileX + 0.6) / scale) * 512,
-    ((tileY + 0.6) / scale) * 512
-  ]);
-  const ring = [
-    [west, south],
-    [east, south],
-    [east, north],
-    [west, north],
-    [west, south]
-  ];
-  const center: [number, number] = [west - (east - west) * 0.6, south - (north - south) * 1.2];
-  return {ring, center};
+  /** The position at `x` to the east and `y` to the north of the middle, in shares of the tile. */
+  const at = (x: number, y: number): [number, number] => {
+    const angle = (turn * Math.PI) / 180;
+    const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+    const position = [tileX + 0.5 + x * cos - y * sin, tileY + 0.5 + x * sin + y * cos];
+    return worldToLngLat(position.map(value => (value / scale) * 512) as [number, number]);
+  };
+  const ring = [at(-0.1, -0.1), at(0.1, -0.1), at(0.1, 0.1), at(-0.1, 0.1), at(-0.1, -0.1)];
+  return {ring, center: at(-0.22, -0.34)};
 }
 
 /**
@@ -189,14 +184,16 @@ function getUnmatched(colors: number[][], others: number[][], tolerance = 3): nu
 }
 
 describe('fill-extrusion lighting on a globe', () => {
-  for (const [longitude, latitude] of [
-    [0.01, 0.05],
-    [120, 35],
-    [-75, -30],
-    [30, 60]
+  for (const [longitude, latitude, turn] of [
+    [0.01, 0.05, 0],
+    [120, 35, 0],
+    [-75, -30, 0],
+    [30, 60, 0],
+    [30, 60, 30],
+    [-75, -30, 45]
   ]) {
-    test(`a building at ${longitude}, ${latitude} is shaded as on a map`, async () => {
-      const {ring, center} = placeBuilding(longitude, latitude);
+    test(`a building at ${longitude}, ${latitude}, turned by ${turn} degrees, is shaded as on a map`, async () => {
+      const {ring, center} = placeBuilding(longitude, latitude, turn);
       const onMap = getFaceColors(
         await render(basemap(ring, 'map'), new MapView({id: 'map'}), ...center)
       );

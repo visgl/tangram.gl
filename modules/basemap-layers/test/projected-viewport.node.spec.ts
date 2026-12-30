@@ -341,6 +341,19 @@ describe('getTileFeaturesInLngLat', () => {
     expect(shapes[0].geometry.coordinates[0]).toHaveLength(5);
   });
 
+  test('keeps a geometry without positions empty', () => {
+    const geometries = ['Point', 'MultiPoint', 'LineString', 'Polygon', 'MultiPolygon'].map(
+      type => ({type, coordinates: []})
+    );
+    const collection = [
+      {type: 'Feature', properties: {}, geometry: {type: 'GeometryCollection', geometries}}
+    ];
+    for (const view of [null, 'globe', 'projected'] as const) {
+      const [feature] = getTileFeaturesInLngLat([...collection], {x: 2, y: 1, z: 2}, view);
+      expect(feature.geometry.geometries).toEqual(geometries);
+    }
+  });
+
   test('a corrupt coordinate far outside the tile adds a bounded count of vertices', () => {
     const line = (coordinates: number[][]) => [
       {type: 'Feature', properties: {}, geometry: {type: 'LineString', coordinates}}

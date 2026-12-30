@@ -144,6 +144,7 @@ function getVertexInputs(
 describe('the vertex inputs of a pattern leave room for a filter of the application', () => {
   test.each([
     {
+      name: 'a fill',
       type: 'fill',
       paint: {'fill-pattern': 'dots', 'fill-translate': [3, 4]},
       filter: {filterSize: 1, categorySize: 1, fp64: true},
@@ -151,13 +152,22 @@ describe('the vertex inputs of a pattern leave room for a filter of the applicat
       count: 2
     },
     {
+      name: 'a fill-extrusion',
       type: 'fill-extrusion',
       paint: {'fill-extrusion-pattern': 'dots', 'fill-extrusion-height': ['get', 'height']},
       filter: {filterSize: 1, fp64: true},
       // The roof and two kinds of sides, which draw the depth and then the color
       count: 3
+    },
+    {
+      name: 'a fill-extrusion with rounded corners',
+      type: 'fill-extrusion',
+      layout: {'fill-extrusion-rounded-corner-distance': 5},
+      paint: {'fill-extrusion-pattern': 'dots', 'fill-extrusion-height': ['get', 'height']},
+      filter: {filterSize: 1, fp64: true},
+      count: 3
     }
-  ] as const)('of a $type', ({count, filter, ...styleLayer}) => {
+  ] as const)('of $name', ({count, filter, name: _name, ...styleLayer}) => {
     for (const deviceType of ['webgpu', 'webgl'] as const) {
       const inputs = getVertexInputs(styleLayer, filter, deviceType);
       expect(inputs).toHaveLength(count);
