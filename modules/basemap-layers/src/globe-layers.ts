@@ -110,6 +110,7 @@ import {
   setPatternFeatureSource
 } from './fill-pattern';
 import {
+  ExtrusionTranslateExtension,
   FillPatternExtension,
   type FillPatternFadeProps,
   FillTranslateExtension,
@@ -652,6 +653,7 @@ const GLOBE_OUTLINED_FILL_PATTERN_EXTENSION = new FillPatternExtension({outline:
 /** An extrusion's pattern. Its walls have room for three attributes of the pattern. */
 const EXTRUSION_FILL_PATTERN_EXTENSION = new FillPatternExtension({packed: true});
 const FILL_TRANSLATE_EXTENSION = new FillTranslateExtension();
+const EXTRUSION_TRANSLATE_EXTENSION = new ExtrusionTranslateExtension();
 
 /** Applies the `raster-*` color adjustments, shared by every raster layer that sets them. */
 const RASTER_COLOR_EXTENSION = new RasterColorExtension();
@@ -6465,7 +6467,7 @@ function createExtrusionSubLayer(
       ...(pattern
         ? [cornerRounding ? SMOOTH_EXTRUSION_PATTERN_EXTENSION : FILL_EXTRUSION_PATTERN_EXTENSION]
         : []),
-      ...(translates ? [FILL_TRANSLATE_EXTENSION] : [])
+      ...(translates ? [EXTRUSION_TRANSLATE_EXTENSION] : [])
     ],
     ...(pattern ? getExtrusionPatternProps(pattern, zoom) : {}),
     ...(translates ? getTranslateProps(styleLayer, zoom, 'fill-extrusion') : {}),

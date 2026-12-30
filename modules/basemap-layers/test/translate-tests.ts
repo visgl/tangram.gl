@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {MapView, _GlobeView as GlobeView, type Layer, type View} from '@deck.gl/core';
-import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
+import {ClipExtension, _TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {SolidPolygonLayer} from '@deck.gl/layers';
 import {describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
@@ -13,7 +13,8 @@ import {
   type BackendPaintTestOptions,
   createBackendRenderer,
   SIZE,
-  vectorTile
+  vectorTile,
+  pixel
 } from './backend-paint-tests';
 
 /**
@@ -305,6 +306,89 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
       };
       expectSame(await drawCircle(-20, [40, 0]), reference);
       expectSame(await drawCircle(20, [-40, 0]), await drawCircle(-20, [0, 0]));
+    });
+
+    test.each([
+      {mode: 'map' as const, view: new MapView({id: 'translate-terrain-map'})},
+      {mode: 'globe' as const, view: new GlobeView({id: 'translate-terrain-globe'})}
+    ])('fill-extrusion-translate moves a building on a terrain of a $mode', async ({mode, view}) => {
+      const zoom = 10;
+      const degreesPerPixel = 360 / (512 * 2 ** zoom);
+      const metersPerPixel = 40_075_017 / (512 * 2 ** zoom);
+      const [groundHeight, buildingHeight] = [20 * metersPerPixel, 10 * metersPerPixel];
+      /** A square around a place in pixels, x east and y south of the center. */
+      const getRing = ([x, y]: number[], halfSize: number, height = 0) =>
+        [[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]].map(([east, north]) => [
+          (x + east * halfSize) * degreesPerPixel,
+          (north * halfSize - y) * degreesPerPixel,
+          height
+        ]);
+      // The ground is lower at the place that the first building moves to.
+      const terrain = new SolidPolygonLayer({
+        id: 'terrain',
+        operation: 'terrain',
+        data: [getRing([-115, 0], 100, groundHeight / 4), getRing([85, 0], 100, groundHeight)],
+        getPolygon: (d: any) => d
+      });
+      // The first building fills its tile. On WebGPU, deck.gl's clip reads the moved position.
+      const clipBounds = [-11, -11, 11, 11].map(pixels => pixels * degreesPerPixel);
+      const getBuilding = (id: string, place: number[], translate: number[]) =>
+        vectorTile(
+          {
+            type: 'fill-extrusion',
+            paint: {
+              'fill-extrusion-color': '#000000',
+              'fill-extrusion-height': buildingHeight,
+              'fill-extrusion-translate': translate
+            }
+          },
+          [feature({type: 'Polygon', coordinates: [getRing(place, 10)]})],
+          deviceType,
+          zoom,
+          mode
+        ).map(layer =>
+          layer.clone({
+            id: `${id}-${layer.id}`,
+            pickable: true,
+            extensions: [
+              ...(id === 'moved' && deviceType === 'webgl' ? [new ClipExtension()] : []),
+              ...layer.props.extensions,
+              new TerrainExtension()
+            ],
+            clipBounds
+          })
+        );
+      const viewState = {longitude: 0, latitude: 0, zoom, pitch: 50, bearing: 0};
+      const viewport = view.makeViewport({width: SIZE, height: SIZE, viewState})!;
+      const picks: boolean[] = [];
+      // The second building is at the mirror image of the place that the first one moves to.
+      const image = await draw(
+        [terrain, getBuilding('moved', [0, 0], [-30, 12]), getBuilding('reference', [30, 12], [0, 0])],
+        {
+          view,
+          viewState,
+          inspect: async deck => {
+            for (const place of [[-30, 12], [0, 0]]) {
+              const [longitude, latitude] = getRing(place, 0)[0];
+              const [x, y] = viewport.project([longitude, latitude, groundHeight + buildingHeight]);
+              picks.push(Boolean(await deck.pickObjectAsync({x, y})));
+            }
+          }
+        }
+      );
+      const isDrawn = (x: number, y: number) => pixel(image, x, y)[0] < 128;
+      let drawn = 0;
+      let different = 0;
+      for (let y = 0; y < SIZE; y++) {
+        for (let x = 0; x < CENTER; x++) {
+          const isReference = isDrawn(SIZE - 1 - x, y);
+          drawn += Number(isReference);
+          different += Number(isReference !== isDrawn(x, y));
+        }
+      }
+      expect(drawn, 'pixels of the reference').toBeGreaterThan(200);
+      expect(different / drawn, 'part of the pixels that are different').toBeLessThan(0.05);
+      expect(picks, 'the building is at the new place, and not at the original one').toEqual([true, false]);
     });
 
     test('circle-translate hides a billboard moved behind the globe', async () => {

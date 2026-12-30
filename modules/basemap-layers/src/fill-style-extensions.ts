@@ -46,6 +46,7 @@ import {FRAGMENT_STAGE, VERTEX_STAGE} from './shader-stages';
 import {getZoomBucket, STYLE_ZOOM_STEP} from './style-accessor';
 import type {CompiledStyleProperty} from './style-expression';
 import {getDrawBearing, getDrawView, requestFadeFrame} from './terrain-cover';
+import {hasTerrainExtension} from './terrain-layer';
 import {getLayerPaintZoom, keepLastValue, type ZoomPaintExtensionProps} from './zoom-paint-extension';
 
 /** Whether a layer's device runs the GLSL injections of these extensions. */
@@ -396,6 +397,43 @@ export class FillTranslateExtension extends LayerExtension {
 
 /** Tells `GlobeHorizonExtension` and `withGlobeHorizonWGSL` to test the moved anchor of a symbol. */
 const SYMBOL_TRANSLATE_DEFINES = {SYMBOL_TRANSLATE: true};
+
+/**
+ * Runs after deck.gl's terrain, which adds the height of the ground to `geometry.position` and calculates
+ * the clip-space position again from it: moves this position too. `geometry.position` does not change,
+ * because the clip at the edges of a tile and a pattern read it. In WGSL, the terrain keeps the
+ * translation.
+ */
+const terrainTranslateModule = createShaderInjectionPlugin({
+  name: 'terrainTranslate',
+  dependencies: [project],
+  inject: {
+    'vs:DECKGL_FILTER_GL_POSITION': {
+      order: 1,
+      injection: /* glsl */ `
+  if (terrain.mode == TERRAIN_MODE_USE_HEIGHT_MAP && fillTranslate.offset != vec2(0.0)) {
+    position = project_common_position_to_clipspace(fillTranslate_getPosition(geometry.position));
+  }
+`
+    }
+  }
+});
+
+/**
+ * `fill-extrusion-translate` with its anchor: the offset of `FillTranslateExtension`. On a terrain, the
+ * extrusion keeps the height of the ground at its original place, as in MapLibre GL JS.
+ */
+export class ExtrusionTranslateExtension extends FillTranslateExtension {
+  static extensionName = 'ExtrusionTranslateExtension';
+
+  getShaders(this: Layer) {
+    if (!isGLSLDevice(this)) {
+      return {plugins: [fillTranslatePluginWGSL]};
+    }
+    const isOnTerrain = hasTerrainExtension(this.props.extensions);
+    return {plugins: isOnTerrain ? [fillTranslateModule, terrainTranslateModule] : [fillTranslateModule]};
+  }
+}
 
 /**
  * After `fillTranslateModule` (both `order: -1`, in that order, before the label placement and

@@ -110,6 +110,8 @@ All notable changes to the Tangram layers packages are documented here.
   `BasemapLayer` at the zoom of each frame, as MapLibre GL JS does, when they
   depend on the zoom only. Before, they changed in steps of 0.25 zoom levels.
   Text and icons with an opacity below 0.1 are not drawn, as in MapLibre GL JS.
+- Move an extrusion of `BasemapLayer` on a terrain by `fill-extrusion-translate`
+  on WebGL, as in MapLibre. Before, it stayed at its original place.
 - Draw the heatmap points of a `BasemapLayer` that are on the west or north edge
   of a tile without a buffer. Before, on a globe and in a projected view, some of
   these points were not there.
