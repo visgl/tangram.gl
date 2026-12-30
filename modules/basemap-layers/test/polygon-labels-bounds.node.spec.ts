@@ -6,8 +6,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {expect, test, vi} from 'vitest';
+import {describe, expect, test, vi} from 'vitest';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
+import {getTileFeaturesInLngLat} from '../src/projected-tile-data';
 import {getPoleOfInaccessibility} from '@math.gl/geometry/polygon';
 
 function square(x: number, y: number, size: number): number[][] {
@@ -142,6 +143,50 @@ test('drops globe polygon labels outside the tile bounding box', () => {
       true
     )
   ).toHaveLength(1);
+});
+
+describe('the first vertices of a line', () => {
+  /** The anchors of a line in tile 1/1/1, whose north-west corner is at longitude and latitude 0. */
+  function getAnchors(coordinates: number[][][], view: 'globe' | 'projected'): number[][] {
+    const feature = {type: 'Feature', properties: {}, geometry: {type: 'MultiLineString', coordinates}};
+    const tileFeatures = getTileFeaturesInLngLat([feature], {x: 1, y: 1, z: 1}, view);
+    return createLayer({tileFeatures}).getLabelAnchors(tileFeatures[0], true);
+  }
+
+  test.each(['globe', 'projected'] as const)('are in one tile, %s', view => {
+    const [anchor, ...others] = getAnchors(
+      [
+        // From the edges of the tile to its center, and back
+        ...[0, 1].flatMap(edge => [
+          [[edge, 0.5], [0.5, 0.5]],
+          [[0.5, edge], [0.5, 0.5]]
+        ]),
+        // From the buffer
+        [[-0.01, 0.5], [0.5, 0.5]],
+        [[1.01, 0.5], [0.5, 0.5]]
+      ],
+      view
+    );
+    expect(anchor[0]).toBeCloseTo(0);
+    expect(others).toHaveLength(1);
+    expect(others[0][0]).toBeCloseTo(90);
+    expect(others[0][1]).toBeCloseTo(0);
+  });
+});
+
+test.each(['point', 'line'])('labels no line past the edge of the world, placement %s', placement => {
+  const feature = {
+    type: 'Feature',
+    properties: {name: 'Past longitude 180'},
+    geometry: {type: 'LineString', coordinates: [[1.01, 0.5], [1.02, 0.5]]}
+  };
+  const tileFeatures = getTileFeaturesInLngLat([feature], {x: 1, y: 1, z: 1}, 'projected');
+  const retain = vi.fn(() => true);
+  const glyphs = {retain, hasGlyphs: () => true};
+  const layer = createLayer({tileFeatures, glyphs}, {'symbol-placement': placement});
+  expect(layer.hasLabelGlyphs(tileFeatures, new Set())).toBe(true);
+  expect(retain).not.toHaveBeenCalled();
+  expect(layer.getLabelData(tileFeatures, true)).toEqual([]);
 });
 
 /** Runs `updateState` outside deck.gl, carrying state over as deck.gl does between updates. */

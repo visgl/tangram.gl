@@ -561,8 +561,13 @@ export function getTileFeaturesInLngLat(
  *
  * `tileFeatures` is the content of the tile that `feature` is from. For a result of
  * `getTileFeaturesInLngLat`, the vertices are those of the tile, without the ones added for the view.
+ * `getPositions` selects the vertices of a geometry to test, by default all of them.
  */
-export function getVerticesInTile(feature: any, tileFeatures: object): number[][] {
+export function getVerticesInTile(
+  feature: any,
+  tileFeatures: object,
+  getPositions: (geometry: any) => any = geometry => geometry.coordinates
+): number[][] {
   const tile = convertedTiles.get(tileFeatures);
   if (tile) {
     tile.sources ??= new Map(
@@ -581,7 +586,7 @@ export function getVerticesInTile(feature: any, tileFeatures: object): number[][
       vertices.push(tile ? convertPosition(coordinates, tile.index) : coordinates);
     }
   };
-  addPositions(feature?.geometry?.coordinates ?? []);
+  addPositions((feature?.geometry && getPositions(feature.geometry)) ?? []);
   return vertices;
 }
 
