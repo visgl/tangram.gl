@@ -63,8 +63,8 @@ export type BasemapStyleLayer = {
   minzoom?: number;
   /** Optional maximum zoom. */
   maxzoom?: number;
-  /** Optional style-spec filter expression. */
-  filter?: unknown[];
+  /** Optional style-spec filter: an expression, a legacy filter, `true` or `false`. */
+  filter?: unknown[] | boolean;
   /** Paint properties from the source style layer. */
   paint?: Record<string, unknown>;
   /** Layout properties from the source style layer. */
@@ -88,8 +88,8 @@ export type ResolvedBasemapStyleLayer = BasemapStyleLayer & {
 export type BasemapStyle = {
   /** Style-spec version number. */
   version?: number;
-  /** Optional style metadata bag. */
-  metadata?: Record<string, unknown>;
+  /** Optional style metadata, of any JSON type. */
+  metadata?: unknown;
   /** Named source definitions used by the style. */
   sources?: Record<string, BasemapSource>;
   /** Ordered list of style layers. */

@@ -16,7 +16,7 @@ export type QuerySourceFeaturesOptions = {
    */
   sourceLayer?: string;
   /** A style-spec filter expression that the features must match. */
-  filter?: unknown[] | null;
+  filter?: unknown[] | boolean | null;
 };
 
 /**
@@ -67,7 +67,7 @@ export function querySourceFeaturesInTiles(
   if (!isGeoJson && !sourceLayer) {
     return [];
   }
-  const filter = options.filter ? compileStyleFilter(options.filter) : null;
+  const filter = (options.filter ?? null) === null ? null : compileStyleFilter(options.filter);
   const readsGeometry = isReadingGeometry(options.filter);
   const getFiltered = (feature: any, properties: Record<string, unknown>) => {
     const filtered = {...feature, properties};

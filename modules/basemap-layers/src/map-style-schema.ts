@@ -33,7 +33,7 @@ export const BasemapStyleLayerSchema = z
     'source-layer': z.string().optional(),
     minzoom: z.number().optional(),
     maxzoom: z.number().optional(),
-    filter: z.array(z.unknown()).optional(),
+    filter: z.union([z.array(z.unknown()), z.boolean()]).optional(),
     paint: z.record(z.string(), z.unknown()).optional(),
     layout: z.record(z.string(), z.unknown()).optional()
   })
@@ -56,7 +56,7 @@ const ResolvedBasemapStyleLayerSchema = z
     'source-layer': z.string().optional(),
     minzoom: z.number().optional(),
     maxzoom: z.number().optional(),
-    filter: z.array(z.unknown()).optional(),
+    filter: z.union([z.array(z.unknown()), z.boolean()]).optional(),
     paint: z.record(z.string(), z.unknown()).optional(),
     layout: z.record(z.string(), z.unknown()).optional()
   })
@@ -66,7 +66,7 @@ const ResolvedBasemapStyleLayerSchema = z
 export const BasemapStyleSchema = z
   .object({
     version: z.number().optional(),
-    metadata: z.record(z.string(), z.unknown()).optional(),
+    metadata: z.unknown().optional(),
     sources: z.record(z.string(), BasemapSourceSchema).optional(),
     layers: z.array(BasemapStyleLayerSchema).optional()
   })
@@ -76,7 +76,7 @@ export const BasemapStyleSchema = z
 export const ResolvedBasemapStyleSchema = z
   .object({
     version: z.number().optional(),
-    metadata: z.record(z.string(), z.unknown()).optional(),
+    metadata: z.unknown().optional(),
     sources: z.record(z.string(), BasemapSourceSchema),
     layers: z.array(ResolvedBasemapStyleLayerSchema)
   })

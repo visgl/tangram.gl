@@ -10,6 +10,10 @@ All notable changes to the Tangram layers packages are documented here.
 
 ## Unreleased
 
+- Read `true` and `false` as the `filter` of a style layer in `BasemapLayer`, and
+  a style `metadata` of each JSON type, as MapLibre GL JS does. Before,
+  such a style did not load. The types `BasemapStyleLayer['filter']` and
+  `BasemapStyle['metadata']` are wider.
 - Use version 26 of `@maplibre/maplibre-gl-style-spec` in `BasemapLayer`, as
   MapLibre GL JS 6.13 does. Styles can use `semiliteral`, and a legacy function
   that fails at a feature gives the default value. Before, it stopped with an

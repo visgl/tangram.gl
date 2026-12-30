@@ -9,6 +9,7 @@ import {BasemapLayer, getBasemapLayers} from '../src/index.ts';
 import {
   BasemapStyleSchema,
   filterFeatures,
+  findFeaturesStyledByLayer,
   MapStyleLoader,
   resolveBasemapStyle
 } from '../src/map-style.ts';
@@ -166,6 +167,24 @@ describe('filterFeatures', () => {
 
     const result = filterFeatures({features, filter: ['==', '$type', filterType]});
     expect(result).toStrictEqual(expected ? features : []);
+  });
+});
+
+describe('a filter that is a boolean', () => {
+  test('selects all features or none', () => {
+    const features = [{type: 'Point', properties: {}}];
+    const select = filter =>
+      findFeaturesStyledByLayer({
+        features: {tiles: {roads: features}},
+        layer: {source: 'tiles', 'source-layer': 'roads', filter}
+      });
+    for (const [filter, expected] of [
+      [true, features],
+      [false, []]
+    ]) {
+      expect(filterFeatures({features, filter})).toStrictEqual(expected);
+      expect(select(filter)).toStrictEqual(expected);
+    }
   });
 });
 

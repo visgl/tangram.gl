@@ -65,7 +65,7 @@ Returns `true` for a style that `resolveBasemapStyle` or `MapStyleLoader` return
 
 ## `filterFeatures({features, filter, globalProperties})`
 
-Applies a Mapbox style-spec filter expression to a feature array.
+Applies a Mapbox style-spec filter expression to a feature array. A `filter` of `true` returns all features, and `false` returns none.
 
 Use this when you already have decoded features and want to apply a style-layer filter expression in user space.
 

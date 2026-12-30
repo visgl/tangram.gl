@@ -25,7 +25,7 @@ type FeatureLike = {
 
 type FilterFeaturesOptions = {
   features: FeatureLike[];
-  filter: unknown[];
+  filter: unknown[] | boolean;
   globalProperties?: GlobalProperties;
 };
 
@@ -34,7 +34,7 @@ type FindFeaturesStyledByLayerOptions = {
   layer: {
     source?: string;
     'source-layer'?: string;
-    filter?: unknown[];
+    filter?: unknown[] | boolean;
   };
   globalProperties?: GlobalProperties;
 };
@@ -87,10 +87,11 @@ export function findFeaturesStyledByLayer({
     return [];
   }
 
-  if (layer.filter && layer.filter.length > 0) {
+  const {filter} = layer;
+  if (typeof filter === 'boolean' || (filter && filter.length > 0)) {
     return filterFeatures({
       features: sourceLayerFeatures,
-      filter: layer.filter,
+      filter,
       globalProperties
     });
   }

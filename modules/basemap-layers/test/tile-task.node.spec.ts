@@ -455,6 +455,32 @@ describe('TileTask filters that the worker did not run', () => {
     expect((content as any).all).not.toBeNull();
   });
 
+  test('a filter of true selects all features, and false none, in the worker and here', async () => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-liberty')!;
+    const tile = style.tiles[style.tiles.length - 1];
+    const zoom = tile.index.z + 1;
+    const createLayer = (filter?: boolean) => ({
+      id: 'roads',
+      type: 'line',
+      source: 'openmaptiles',
+      'source-layer': 'transportation',
+      ...(filter !== undefined && {filter})
+    });
+    const layers = [createLayer(true), createLayer(false)];
+    const features = await decodeOnMainThread(tile, style.sourceLayers);
+    const roads = new TileFilters().createTilePass(features).filter(createLayer(), zoom);
+    expect(roads.length).toBeGreaterThan(0);
+    const inWorker = loadWithTask(tile, {...style, layers});
+    // The worker did not run these filters: the style changed after the tile loaded.
+    const changed = loadWithTask(tile, {...style, layers: []});
+    for (const content of [inWorker, changed]) {
+      const pass = new TileFilters().createTilePass(content);
+      expect(pass.filter(layers[0], zoom)).toEqual(roads);
+      expect(pass.filter(layers[1], zoom)).toEqual([]);
+      expect((content as any).all === null).toBe(content === inWorker);
+    }
+  });
+
   test('adds the filters of later zooms from a second worker task', async () => {
     for (const style of fixtureStyles) {
       const tile = style.tiles[style.tiles.length - 1];
