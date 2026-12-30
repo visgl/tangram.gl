@@ -64,6 +64,7 @@ import {
   getFirstPersonLabelReferenceDepth
 } from './globe-line-angle-extension';
 import {isGeographicFirstPersonViewport} from './projected-background-layer';
+import {setFeatureOrigin} from './tile-geometry';
 import {DEFAULT_TEXT_FONT, getTextLayerFontWeight, resolveLabelFont} from './text-font';
 import {SdfIconExtension} from './sdf-icon-extension';
 import {getHaloBlurGamma, TextHaloBlurExtension} from './text-halo-blur-extension';
@@ -3117,13 +3118,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         return undefined;
       }
       const {type, coordinates} = feature.geometry;
-      return {
-        ...feature,
-        geometry: {
-          ...feature.geometry,
-          coordinates: type === 'MultiLineString' ? [line, ...coordinates.slice(1)] : line
-        }
+      const geometry = {
+        ...feature.geometry,
+        coordinates: type === 'MultiLineString' ? [line, ...coordinates.slice(1)] : line
       };
+      return setFeatureOrigin({...feature, geometry}, feature);
     });
   }
 

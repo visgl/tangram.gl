@@ -23,7 +23,7 @@ import {
 import {bindStyleGlobalState} from '../src/style-expression';
 import {querySourceFeaturesInTiles} from '../src/source-features';
 import {TileFeatures} from '../src/tile-features';
-import {TileFilters} from '../src/tile-filter';
+import {getTileFilterKey, TileFilters} from '../src/tile-filter';
 import {getFilterPropertyKeys, processTileTask, TileTask, type TileTaskInput} from '../src/tile-task';
 import {GEOMETRY_TYPES} from '../src/tile-decode';
 import {readTaskTile} from '../src/tile-task-decode';
@@ -139,6 +139,42 @@ beforeAll(() => {
 });
 
 describe('TileTask on the fixture tiles and styles', () => {
+  test('runs filters that read the geometry as the main thread', async () => {
+    const [{tiles, sourceLayers}] = fixtureStyles;
+    let selected = 0;
+    let rejected = 0;
+    for (const tile of tiles) {
+      const {x, y, z} = tile.index;
+      const toLngLat = (u: number, v: number) => [
+        ((x + u) / 2 ** z) * 360 - 180,
+        (Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + v)) / 2 ** z))) * 180) / Math.PI
+      ];
+      const ring = [[0.1, 0.1], [0.6, 0.1], [0.6, 0.6], [0.1, 0.6], [0.1, 0.1]];
+      const area = {type: 'Polygon', coordinates: [ring.map(([u, v]) => toLngLat(u, v))]};
+      const layers = sourceLayers.flatMap(sourceLayer =>
+        [['within', area], ['<', ['distance', area], 100]].map((filter, index) => ({
+          id: `${sourceLayer}-${index}`,
+          type: 'line',
+          'source-layer': sourceLayer,
+          filter
+        }))
+      );
+      const content = loadWithTask(tile, {name: 'geometry', layers, sourceLayers, tiles});
+      const features = await decodeOnMainThread(tile, sourceLayers);
+      const pass = new TileFilters().createTilePass(features, {index: tile.index});
+      for (const layer of layers) {
+        const expected = pass.filter(layer as any, z);
+        const key = getTileFilterKey(layer as any, JSON.stringify(layer.filter))!;
+        const actual = content.getSelection(key, z);
+        expect(serialize(actual!)).toBe(serialize(expected));
+        selected += expected.length;
+        rejected += features.filter(f => f.properties.layerName === layer['source-layer']).length - expected.length;
+      }
+    }
+    expect(selected).toBeGreaterThan(100);
+    expect(rejected).toBeGreaterThan(100);
+  });
+
   test('selects the same features, in the same order, as the main thread', async () => {
     let compared = 0;
     let selected = 0;

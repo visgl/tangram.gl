@@ -130,6 +130,7 @@ import {
 import {parseProperties} from './map-style';
 import {getTileContentLength, type TileContent, TileFilters} from './tile-filter';
 import {getAllTileFeatures, isTileFeatures} from './tile-features';
+import {setFeatureOrigin} from './tile-geometry';
 import {
   STYLE_ZOOM_STEP,
   type PaintProperty,
@@ -3570,7 +3571,7 @@ function createVectorLayerGroup({
       };
       const features = getTileFeatures(props.data);
       // All style layers of the tile share one filter pass (see `TileFilterPass`).
-      const tileFilter = tileFilters.createTilePass(features);
+      const tileFilter = tileFilters.createTilePass(features, {index: (props as any).tile.index});
       const layers: any[] = [];
       // Where the tile layer collects them, a tile's labels are drawn with the other tiles'.
       const labelFeatures = (props as any)[TILE_LABEL_FEATURES] as Map<number, any[]> | undefined;
@@ -5477,13 +5478,11 @@ function getRaisedFeatures(
       return feature;
     }
     raisedAny = true;
-    const raisedFeature = {
-      ...feature,
-      geometry: {
-        ...feature.geometry,
-        coordinates: raiseCoordinates(feature.geometry.coordinates, featureBase)
-      }
+    const geometry = {
+      ...feature.geometry,
+      coordinates: raiseCoordinates(feature.geometry.coordinates, featureBase)
     };
+    const raisedFeature = setFeatureOrigin({...feature, geometry}, feature);
     // A data-driven `fill-extrusion-pattern` keeps the images of the feature for its copy.
     setPatternFeatureSource(raisedFeature, feature);
     return raisedFeature;

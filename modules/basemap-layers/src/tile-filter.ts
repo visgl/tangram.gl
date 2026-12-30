@@ -14,6 +14,7 @@ import {
 } from './style-expression';
 import type {ResolvedBasemapStyleLayer as BasemapStyleLayer} from './style-resolver';
 import {isTileFeatures, type TileFeatures} from './tile-features';
+import {bindTileGeometry, getTileGeometry, isReadingGeometry} from './tile-geometry';
 
 /** A vector tile's content: its features, or the features that the tile worker decoded. */
 export type TileContent = any[] | TileFeatures;
@@ -83,6 +84,8 @@ type FilteredFeatures = {
   filterZoom: number | null;
   /** The tile content's length when it was filtered: content edited in place is filtered again. */
   length: number;
+  /** The tile, for a style layer that reads the geometry, whose tiles can share their content. */
+  tileKey: string;
   features: any[];
 };
 
@@ -124,6 +127,13 @@ function getSourceLayerFeatures(features: any[], sourceLayer: string): any[] {
   return bySourceLayer.get(sourceLayer) || [];
 }
 
+/** The tile that a content belongs to. */
+export type FilteredTile = {
+  index: {x: number; y: number; z: number};
+  /** The geometry of a feature without a `geometry` of its own, in tile-local coordinates. */
+  getGeometry?: (feature: any) => any;
+};
+
 /**
  * The style filters of one generation of a vector tile layer. It takes the contents of each style
  * layer's filter once per generation, rather than once per tile. Make a new one each time the tile
@@ -131,6 +141,7 @@ function getSourceLayerFeatures(features: any[], sourceLayer: string): any[] {
  */
 export class TileFilters {
   private snapshots = new Map<BasemapStyleLayer, string>();
+  private geometryReaders = new Map<BasemapStyleLayer, boolean>();
 
   /** The contents of the style layer's filter, as the filter cache compares them. */
   getSnapshot(styleLayer: BasemapStyleLayer): string {
@@ -142,12 +153,26 @@ export class TileFilters {
     return snapshot;
   }
 
+  /** Whether the filter or a property of the style layer reads the geometry of the features. */
+  isReadingGeometry(styleLayer: BasemapStyleLayer): boolean {
+    let isReading = this.geometryReaders.get(styleLayer);
+    if (isReading === undefined) {
+      const {filter, layout, paint} = styleLayer;
+      isReading = [filter, ...Object.values(layout ?? {}), ...Object.values(paint ?? {})].some(
+        isReadingGeometry
+      );
+      this.geometryReaders.set(styleLayer, isReading);
+    }
+    return isReading;
+  }
+
   /**
    * Starts to filter the content of one tile. Use the returned pass for all style layers of the
    * tile in one render, and do not keep it: it holds data made from the features as they are now.
+   * `within` and `distance` read the geometry of the features in `tile`.
    */
-  createTilePass(features: TileContent): TileFilterPass {
-    return new TileFilterPass(this, features);
+  createTilePass(features: TileContent, tile?: FilteredTile): TileFilterPass {
+    return new TileFilterPass(this, features, tile);
   }
 }
 
@@ -160,6 +185,9 @@ export class TileFilters {
 export class TileFilterPass {
   private readonly filters: TileFilters;
   private readonly content: TileContent;
+  private readonly tile?: FilteredTile;
+  /** The arrays whose features this pass gave their geometry. */
+  private boundFeatures: Set<any[]> | null = null;
   /** The evaluation features per source layer group, by feature index, made when first read. */
   private evaluationFeatures: Map<any[], (StyleEvaluationFeature | undefined)[]> | null = null;
   /** The results of this pass by source layer, filter zoom and filter contents. */
@@ -170,9 +198,10 @@ export class TileFilterPass {
    */
   private conditionIndices: Map<any[], Map<string | null, Map<unknown, number[]>>> | null = null;
 
-  constructor(filters: TileFilters, content: TileContent) {
+  constructor(filters: TileFilters, content: TileContent, tile?: FilteredTile) {
     this.filters = filters;
     this.content = content;
+    this.tile = tile;
   }
 
   /**
@@ -180,6 +209,30 @@ export class TileFilterPass {
    * tile worker filtered, the worker's selection, else the features that the filter selects here.
    */
   filter(styleLayer: BasemapStyleLayer, zoom: number): any[] {
+    const {content} = this;
+    if (!this.tile || !this.filters.isReadingGeometry(styleLayer)) {
+      return this.select(styleLayer, zoom);
+    }
+    if (!isTileFeatures(content)) {
+      this.bindGeometry(content);
+      return this.select(styleLayer, zoom);
+    }
+    // The features that the tile worker selected are made when they are read.
+    const features = this.select(styleLayer, zoom);
+    this.bindGeometry(features);
+    return features;
+  }
+
+  /** Gives features of the tile their geometry, once in this pass. */
+  private bindGeometry(features: any[]): void {
+    const {tile} = this;
+    if (tile && !this.boundFeatures?.has(features)) {
+      (this.boundFeatures ||= new Set()).add(features);
+      bindTileGeometry(features, tile.index, tile.getGeometry);
+    }
+  }
+
+  private select(styleLayer: BasemapStyleLayer, zoom: number): any[] {
     const {content} = this;
     const tileFeatures = isTileFeatures(content) ? content : null;
     const sourceLayer = styleLayer['source-layer'];
@@ -197,13 +250,18 @@ export class TileFilterPass {
       byStyleLayer = new WeakMap();
       filteredFeatureCache.set(content, byStyleLayer);
     }
+    const tileKey =
+      this.tile && this.filters.isReadingGeometry(styleLayer)
+        ? `${this.tile.index.z}/${this.tile.index.x}/${this.tile.index.y}`
+        : '';
     const cached = byStyleLayer.get(styleLayer);
     if (
       cached &&
       cached.filterSnapshot === filterSnapshot &&
       cached.sourceLayer === sourceLayer &&
       cached.filterZoom === filterZoom &&
-      cached.length === length
+      cached.length === length &&
+      cached.tileKey === tileKey
     ) {
       return cached.features;
     }
@@ -217,6 +275,9 @@ export class TileFilterPass {
       // The worker did not run this filter (a style changed since the tile loaded, or a zoom
       // outside those it ran): filter all features of the tile here.
       const features = tileFeatures ? tileFeatures.getAll() : (content as any[]);
+      if (tileFeatures && this.filters.isReadingGeometry(styleLayer)) {
+        this.bindGeometry(features);
+      }
       const sourceFeatures = sourceLayer ? getSourceLayerFeatures(features, sourceLayer) : features;
       filtered = filter
         ? this.filterSourceFeatures(sourceFeatures, sourceLayer, filter, filterSnapshot, zoom)
@@ -227,6 +288,7 @@ export class TileFilterPass {
       sourceLayer,
       filterZoom,
       length,
+      tileKey,
       features: filtered
     });
     return filtered;
@@ -327,7 +389,7 @@ export class TileFilterPass {
     evaluator: StyleFilterEvaluator,
     globalProperties: Record<string, unknown>
   ): any[] {
-    const {conditions, evaluate} = evaluator;
+    const {conditions, evaluate, readsGeometry} = evaluator;
     let evaluationFeatures = this.evaluationFeatures?.get(sourceFeatures);
     if (!evaluationFeatures) {
       evaluationFeatures = new Array(sourceFeatures.length);
@@ -348,7 +410,8 @@ export class TileFilterPass {
         evaluationFeature = toStyleEvaluationFeature(feature);
         evaluationFeatures[index] = evaluationFeature;
       }
-      if (evaluate(globalProperties, evaluationFeature)) {
+      const geometry = readsGeometry ? getTileGeometry(feature) : undefined;
+      if (evaluate(globalProperties, evaluationFeature, geometry)) {
         filtered.push(feature);
       }
     }

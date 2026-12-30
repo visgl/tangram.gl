@@ -350,6 +350,29 @@ describe('circle layers', () => {
       });
     });
 
+    test.each(['tile', 'globe', 'projected'] as const)(
+      'gives the circles of a line the result of `within` for the whole line (%s)',
+      view => {
+        const tile = {x: 0, y: 0, z: 12};
+        const getLongitude = (x: number) => (360 / 2 ** tile.z) * x - 180;
+        const [west, east] = [0.05, 0.5].map(getLongitude);
+        const ring = [[west, 84], [east, 84], [east, 86], [west, 86], [west, 84]];
+        // The area has the whole first line, and only one end of the second line.
+        const lines = [[0.1, 0.3], [0.3, 0.8]].map(ends =>
+          createFeature({type: 'LineString', coordinates: ends.map(x => [x, 0.5])})
+        );
+        const features = view === 'tile' ? lines : getTileFeaturesInLngLat(lines, tile, view);
+        const isInArea = ['within', {type: 'Polygon', coordinates: [ring]}];
+        const [layer] = render([circle({'circle-color': ['case', isInArea, '#ff0000', '#00ff00']})], features, 12, {
+          mode: view === 'globe' ? 'globe' : 'map',
+          bbox: {west: -180, north: 86, east: getLongitude(1), south: 84}
+        });
+        const colors = layer.props.data.map(layer.props.getFillColor);
+        const [red, green] = [[255, 0, 0, 255], [0, 255, 0, 255]];
+        expect(colors).toEqual([red, red, green, green]);
+      }
+    );
+
     test('draws nothing for a line outside its tile, or without a geometry', () => {
       const outside = createFeature({type: 'LineString', coordinates: [[1, 0.5], [1.1, 0.5]]});
       expect(render([circle()], [outside, {...outside, geometry: null}])).toEqual([]);
