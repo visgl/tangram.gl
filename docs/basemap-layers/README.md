@@ -289,8 +289,9 @@ style URL, and the array form (`[{id, url}]`) is supported: images from a sprite
 Symbol layers with `icon-image` draw a deck.gl `IconLayer` per sprite under their labels.
 `icon-image` accepts expressions and legacy `{token}` names; `icon-size`, `icon-opacity`,
 `icon-anchor` and `icon-offset` are applied, and SDF images take `icon-color`. An image that no
-sprite contains is skipped with one warning per name, and a sprite that fails to load is skipped
-with a warning.
+sprite contains is skipped with one warning per name, for at most 100 names, and a sprite that
+fails to load is skipped with a warning. An `image` in a `format` expression of `text-field` comes
+from the same sprites and draws in the text of the label.
 
 `text-offset` (in ems of `text-size`) and `text-anchor` position labels relative to their point.
 

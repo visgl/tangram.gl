@@ -87,6 +87,9 @@ All notable changes to the Tangram layers packages are documented here.
   `glyphs`. Before, a `text-font` that depends on the data used the font of the
   first label for all labels of the layer. Sections of a `format` expression
   can also have a `text-font`.
+- Draw the images of a `format` expression in `text-field` of `BasemapLayer`,
+  for example the shield of a road in its name, as in MapLibre. Before, the
+  label had its text only.
 - Draw the characters of a glyph range that does not load with the fonts of the
   browser, as MapLibre does. Most glyph servers have no files for emoji and
   other characters above U+FFFF, for example. Before, these characters were not

@@ -35,6 +35,7 @@ import {
   SYMBOL_LINE_SCALE,
   withSymbolPaint
 } from './symbol-perspective-extension';
+import {DRAWN_IMAGE_CHARACTER} from './text-images';
 import {layOutTextSections, type TextSections} from './text-sections';
 
 /** `text-justify`: `auto` aligns the lines of a label by its text anchor, as `TextLayer` does. */
@@ -1128,7 +1129,12 @@ export class LabelTextLayer<DataT = any, ExtraPropsT extends {} = {}> extends Te
       const renderer = manager._getFontRenderer?.(manager.props);
       const used = new Set<string>(manager.props.characterSet);
       const kept = Object.keys(previous?.mapping ?? {}).filter(
-        character => used.has(character) || (renderer?.hasCharacter?.(character) ?? true)
+        character =>
+          used.has(character) ||
+          // An image has no glyph that the store can drop. If its character left the atlas, each
+          // layer with images would make the atlas again.
+          character === DRAWN_IMAGE_CHARACTER ||
+          (renderer?.hasCharacter?.(character) ?? true)
       );
       const characterSet = [...new Set([...kept, ...added])].sort();
       // Reserve the glyph padding that deck.gl reserves for a custom font renderer, so that label

@@ -163,14 +163,15 @@ function getLeastBadBreaks(lastLineBreak: LineBreak | null): number[] {
 
 /**
  * Determines balanced line breaks using MapLibre's dynamic programming algorithm. A line ends
- * between graphemes: after a character of `BREAKABLE`, or between the words of a script that writes
- * no spaces.
+ * between graphemes: after a character of `BREAKABLE`, where `canBreakAfter` permits it, or between
+ * the words of a script that writes no spaces.
  */
 function determineLineBreaks(
   text: string,
   graphemes: string[],
   maxWidth: number,
-  measure: (grapheme: string, index: number) => number
+  measure: (grapheme: string, index: number) => number,
+  canBreakAfter?: (index: number) => boolean
 ): number[] {
   maxWidth *= ONE_EM;
   const advances = graphemes.map((grapheme, index) => measure(grapheme, index) * ONE_EM);
@@ -201,6 +202,7 @@ function determineLineBreaks(
       if (
         BREAKABLE.has(codePoint) ||
         ideographicBreak ||
+        canBreakAfter?.(i) ||
         (i !== graphemes.length - 2 && BREAKABLE_BEFORE.has(nextCodePoint)) ||
         (isWrittenWithoutSpaces(codePoint) &&
           isWrittenWithoutSpaces(nextCodePoint) &&
@@ -293,19 +295,21 @@ function getLineBreaks(
   graphemes: string[],
   maxWidth: number,
   measure: (grapheme: string, index: number) => number,
-  budget?: WrapBudget
+  budget?: WrapBudget,
+  canBreakAfter?: (index: number) => boolean
 ): number[] | null {
   if (text.length > MAX_WRAPPED_TEXT_LENGTH) {
     return null;
   }
   let breakOpportunities = 0;
-  for (const grapheme of graphemes) {
-    const codePoint = grapheme.codePointAt(0)!;
+  for (let i = 0; i < graphemes.length; i++) {
+    const codePoint = graphemes[i].codePointAt(0)!;
     if (
       BREAKABLE.has(codePoint) ||
       BREAKABLE_BEFORE.has(codePoint) ||
       canBreakIdeographicCharacter(codePoint) ||
-      isWrittenWithoutSpaces(codePoint)
+      isWrittenWithoutSpaces(codePoint) ||
+      canBreakAfter?.(i)
     ) {
       breakOpportunities++;
     }
@@ -316,7 +320,7 @@ function getLineBreaks(
     if (cost > budget.steps) return null;
     budget.steps -= cost;
   }
-  return determineLineBreaks(text, graphemes, maxWidth, measure);
+  return determineLineBreaks(text, graphemes, maxWidth, measure, canBreakAfter);
 }
 
 /** Graphemes in the order they are drawn, and the index of the source of each, -1 for a line break. */
@@ -325,18 +329,22 @@ export type StyledTextLayout = {graphemes: string[]; sources: number[]};
 /**
  * As {@link wrapText}, or as {@link orderBidirectionalText} when `maxWidth` is null, for text whose
  * graphemes have styles of their own: `measure` also takes the index of the grapheme, and the
- * result tells which grapheme of `text` each drawn one is.
+ * result tells which grapheme of `text` each drawn one is. A line can also end after a grapheme for
+ * which `canBreakAfter` is true, such as an image.
  */
 export function layOutStyledText(
   text: string,
   maxWidth: number | null,
   measure: (grapheme: string, index: number) => number,
-  budget?: WrapBudget
+  budget?: WrapBudget,
+  canBreakAfter?: (index: number) => boolean
 ): StyledTextLayout {
   const graphemes = toGraphemes(text);
   // Text that is not wrapped still ends a line at each line break.
   const breaks =
-    (maxWidth === null ? null : getLineBreaks(text, graphemes, maxWidth, measure, budget)) ||
+    (maxWidth === null
+      ? null
+      : getLineBreaks(text, graphemes, maxWidth, measure, budget, canBreakAfter)) ||
     // CR and LF are one grapheme.
     graphemes.flatMap((grapheme, index) => (/[\n\r]$/.test(grapheme) ? [index + 1] : []));
   if (breaks[breaks.length - 1] !== graphemes.length) {
