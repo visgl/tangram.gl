@@ -162,6 +162,7 @@ import {ColorReliefTileLayer, createColorRamp, isColorRampVisible} from './color
 import type {LabelPlacement} from './label-placement';
 import {MVTLabelLayer, type LabelTile} from './mvt-label-layer';
 import {hasTerrainExtension} from './terrain-layer';
+import {hasTerrainVisibility} from './terrain-visibility-extension';
 import {isSameList} from './util';
 import {
   type RasterColorAdjustments,
@@ -3942,7 +3943,10 @@ function createStyledVectorSubLayer({
     const isGlobe = mode === 'globe';
     const isGeographic = isGlobe || props.coordinateSystem === 'lnglat';
     const isOnTerrain = [props.extensions, styleProps?.extensions].some(hasTerrainExtension);
-    const circleDepthTest = getCircleDepthTest(mode, depthTest, isOnTerrain);
+    // `TerrainVisibilityExtension` fades the circles behind the ground, without a depth test. The test
+    // stays for the circles after a deck.gl layer of `insertLayers`, which can hide them.
+    const fadesOnTerrain = depthTest !== 'ordered' && hasTerrainVisibility(props.extensions);
+    const circleDepthTest = fadesOnTerrain ? 'none' : getCircleDepthTest(mode, depthTest, isOnTerrain);
     const baseProps = getSubLayerBaseProps(props);
     return createCircleSubLayer({
       baseProps: {
@@ -3973,9 +3977,10 @@ function createStyledVectorSubLayer({
       // cut holes in the circles drawn after it. Back-face culling hides the circles that lie on the
       // globe past its horizon. Billboards face the viewer, so ScatterplotLayer's shader hides those.
       depthTested: circleDepthTest === 'ordered',
-      hiddenOnTerrainBy: isOnTerrain ? (depthTest === 'shared' ? 'ground' : 'objects') : 'none',
+      hiddenOnTerrainBy:
+        isOnTerrain && !fadesOnTerrain ? (depthTest === 'shared' ? 'ground' : 'objects') : 'none',
       getParameters: isDepthTested =>
-        getTileParameters(mode, isDepthTested ? 'ordered' : circleDepthTest)
+        getTileParameters(mode, isDepthTested && !fadesOnTerrain ? 'ordered' : circleDepthTest)
     });
   }
 
@@ -4197,6 +4202,8 @@ function createVectorLayerGroup({
         // The first layer after an extrusion changes when the extrusion crosses its zoom limits, also
         // in another run.
         `${getStyleZoomKey(zoom, getStyleZoomLimits(styleLayers))}:${depthTests.indexOf('none')}`,
+        // The first layer after a layer of `insertLayers`. The tiles do not wait for this change.
+        depthTests.indexOf('ordered'),
         styleDefinition,
         spriteAtlases,
         fontFamily,
@@ -7035,7 +7042,8 @@ function getStyleLayers({
       isStyleLayerVisibleAtZoom(layer, zoom) &&
       styleLayerProps?.get(layer)?.visible !== false
   );
-  const insertionIndex = mode === 'map' && insertions.length > 0 ? insertions[0].index : Infinity;
+  const firstInsertion = insertions.find(({layers}) => [layers as unknown].flat(Infinity).some(Boolean));
+  const insertionIndex = mode === 'map' && firstInsertion ? firstInsertion.index : Infinity;
   // The first background writes the depth of the ground of a globe, also after an extrusion.
   const groundIndex = styleLayers.findIndex(
     layer => layer.type === 'background' && isStyleLayerVisibleAtZoom(layer, zoom)

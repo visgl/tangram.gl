@@ -29,7 +29,7 @@ import {
   TerrainCoverUpdater,
   TerrainSurfaceExtension
 } from '../src/terrain-cover';
-import {addTerrainExtension} from '../src/terrain-layer';
+import {addTerrainExtensions} from '../src/terrain-layer';
 
 const getView = (zoom: number, props: object = {}) =>
   new WebMercatorViewport({id: 'main', width: 256, height: 256, longitude: 10, latitude: 45, zoom, ...props});
@@ -561,7 +561,10 @@ describe.each([
   ] as [string, new (props: object) => Layer, object][])(
     'keeps the geometry of its covers when it is draped on a terrain: %s',
     (_type, LayerClass, props) => {
-      const draped = addTerrainExtension(new LayerClass({id: 'draped', ...props}));
+      const draped = addTerrainExtensions(new LayerClass({id: 'draped', ...props}), {
+        type: 'webgpu',
+        isTextureFormatRenderable: () => true
+      });
       expect(needsNextFrames(draped)).toEqual([false, false, false]);
       expect(needsNextFrames(new LayerClass({id: 'flat', ...props})).slice(1)).toEqual([true, true]);
     }

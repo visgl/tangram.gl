@@ -88,13 +88,14 @@ import {MapStyleLoader, type MapStyleLoaderOptions} from './map-style-loader';
 import {BasemapStyleSchema, ResolvedBasemapStyleSchema} from './map-style-schema';
 import {type DemTileHeader, getDemUnpackVector} from './hillshade-layer';
 import {
-  addTerrainExtension,
+  addTerrainExtensions,
   getStyleTerrain,
   hasTerrainExtension,
   LOST_TERRAIN_EFFECT,
   TerrainTileLayer
 } from './terrain-layer';
 import {hasTranslucentFog} from './terrain-fog-extension';
+import {TerrainVisibilityEffect} from './terrain-visibility-extension';
 import {getTileLoadOptions} from './pmtiles-source';
 import {getStyleZoomKey} from './style-accessor';
 import {StyleTransitions} from './style-transition';
@@ -1708,6 +1709,10 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       // For the layers that lose the terrain later. A deck adds the same effect only once.
       this.context.deck?._addDefaultEffect(LOST_TERRAIN_EFFECT);
     }
+    if (terrainLayer) {
+      // A deck keeps the first effect with this id, and the state of its views.
+      this.context.deck?._addDefaultEffect(new TerrainVisibilityEffect());
+    }
     // The inserted layers are the app's: they do not take the extensions of the basemap, and stay
     // the same objects, which picking finds (see `getPickingInfo`).
     const basemapLayers = layers.map(layer => {
@@ -1715,7 +1720,9 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       const separate = this.getSeparateLayer(layer);
       const extended = extensions.length ? this.addExtensions(separate) : separate;
       // The sky is not on the ground.
-      return !terrainLayer || layer instanceof BasemapSkyLayer ? extended : addTerrainExtension(extended);
+      return !terrainLayer || layer instanceof BasemapSkyLayer
+        ? extended
+        : addTerrainExtensions(extended, this.context.device);
     });
     if (terrainLayer) {
       // The surface is drawn over the sky, which is the first layer of a style that has one, and

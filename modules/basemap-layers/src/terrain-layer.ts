@@ -15,6 +15,7 @@ import type {
 import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {SimpleMeshLayer} from '@deck.gl/mesh-layers';
 import type {TileIndex} from '@loaders.gl/tiles/tileset-2d';
+import type {Device} from '@luma.gl/core';
 import {Matrix4} from '@math.gl/core/matrix';
 import {
   DemTileLayer,
@@ -47,6 +48,7 @@ import {
 } from './terrain-cover';
 import {TerrainFogExtension, type TerrainFogExtensionProps} from './terrain-fog-extension';
 import {NORTH_POLE_V, SOUTH_POLE_V, TerrainGlobeExtension} from './terrain-globe-extension';
+import {TERRAIN_VISIBILITY_EXTENSION} from './terrain-visibility-extension';
 
 /**
  * The style's root `terrain`, drawn as MapLibre GL JS draws it: the basemap on a 3D surface made
@@ -1030,16 +1032,23 @@ export function hasTerrainExtension(extensions: LayerExtension[] = []): boolean 
 
 /**
  * A basemap layer on the terrain: `TerrainExtension` drapes it on the surface, or moves it to the
- * height of the surface. The layer keeps its own extensions, and a `TerrainExtension` among them
- * (from the basemap's `extensions` prop): a second one would do the same work again.
+ * height of the surface, and `TerrainVisibilityExtension` fades its symbols and circles behind the
+ * surface. The layer keeps its own extensions, and a `TerrainExtension` among them (from the basemap's
+ * `extensions` prop): a second one would do the same work again. On a WebGL 2 device that cannot draw
+ * into a float texture, deck.gl has no height map. The symbols and circles there cannot fade.
  */
-export function addTerrainExtension(layer: Layer): Layer {
+export function addTerrainExtensions(
+  layer: Layer,
+  device: Pick<Device, 'type' | 'isTextureFormatRenderable'>
+): Layer {
+  const hasHeightMap = device.type === 'webgpu' || device.isTextureFormatRenderable('rgba32float');
   const extensions = layer.props.extensions || [];
   return layer.clone({
     extensions: [
       ...extensions,
       TERRAIN_COVER_EXTENSION,
-      ...(hasTerrainExtension(extensions) ? [] : [TERRAIN_EXTENSION])
+      ...(hasTerrainExtension(extensions) ? [] : [TERRAIN_EXTENSION]),
+      ...(hasHeightMap ? [TERRAIN_VISIBILITY_EXTENSION] : [])
     ]
   });
 }

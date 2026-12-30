@@ -59,6 +59,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Publish the types of `@tangram.gl/tangram-layers/experimental/webxr` as
   declarations, and add the types of `@tangram.gl/tangram-renderer/style-schema`.
   Before, TypeScript applications with these imports had type errors.
+- Fade the labels, icons and circles of a `BasemapLayer` behind the ground of a
+  style's `terrain`, as MapLibre does. Before, the names of places behind a
+  mountain drew over the mountain, and a circle disappeared at once.
 - Draw the complete circles of a `BasemapLayer` on a style's `terrain`, as MapLibre
   does. Before, the ground hid a part of most circles, for example the lower half
   of a circle in a pitched view.
@@ -459,8 +462,7 @@ All notable changes to the Tangram layers packages are documented here.
   also fades the edge between the fill and the stroke, and can be more than 1.
 - Draw the circles of `BasemapLayer` on a globe as MapLibre does. Before, the ground
   hid a piece of some circles near the center of the view, and circles with
-  `circle-pitch-alignment: map` were flat. Circles on a terrain are flat,
-  as before.
+  `circle-pitch-alignment: map` were flat.
 - Report an `image` source that fails to load to the `onError` of `BasemapLayer`,
   and count it as loaded. Before, only the `onError` of the `Deck` received an
   error, without the source, and `isLoaded` stayed `false`. The image loads again
@@ -515,8 +517,9 @@ All notable changes to the Tangram layers packages are documented here.
   a globe, the fills and lines also disappeared.
 - Draw the fills, lines, circles and rasters after a `fill-extrusion` layer over
   its buildings in `BasemapLayer`, as MapLibre GL JS does. Before, the buildings
-  hid them, as they still do on a `terrain`. To keep a layer behind the
-  buildings, put it before the `fill-extrusion` layer in the style.
+  hid them. On a `terrain`, they still hide the fills, lines and rasters. To keep
+  a layer behind the buildings, put it before the `fill-extrusion` layer in the
+  style.
 - Draw the mountains of a style's `terrain` in front of its `sky` in
   `BasemapLayer`. Before, the sky covered the parts of a mountain that are above
   the horizon line.

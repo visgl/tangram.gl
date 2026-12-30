@@ -43,6 +43,7 @@ import {bindLabelAnchor, LabelTextLayer} from './label-text-layer';
 import type {LabelTextJustify} from './label-text-layer';
 import type {FeatureStateLookup} from './feature-state';
 import {SharedTextureSet} from './shared-texture';
+import {TerrainVisibilityExtension} from './terrain-visibility-extension';
 import {getSymbolHeight} from './symbol-height';
 import {isSameList} from './util';
 import {getLayoutZoom, getZoomBucket, withOpacity} from './style-accessor';
@@ -2189,11 +2190,15 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   /**
    * The extensions of the basemap for the text and icon sublayers. `TerrainExtension` moves symbols
    * to the height of the terrain, so symbols at a height above sea level do not take it.
+   * `TerrainVisibilityExtension` needs its height map, so these symbols do not fade behind the ground.
    */
   private getSymbolExtensions(): LayerExtension[] {
     const {extensions = []} = this.props;
     return this.isAboveSeaLevel()
-      ? extensions.filter(extension => !(extension instanceof TerrainExtension))
+      ? extensions.filter(
+          extension =>
+            !(extension instanceof TerrainExtension || extension instanceof TerrainVisibilityExtension)
+        )
       : extensions;
   }
 

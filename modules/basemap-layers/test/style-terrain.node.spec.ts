@@ -12,6 +12,7 @@ import {
   type Layer,
   type Viewport
 } from '@deck.gl/core';
+import {ScatterplotLayer} from '@deck.gl/layers';
 import {SimpleMeshLayer} from '@deck.gl/mesh-layers';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {projectionEngine} from '@math.gl/geospatial/projection';
@@ -21,7 +22,14 @@ import {BasemapSkyLayer} from '../src/atmosphere-layer';
 import {BasemapLayer} from '../src/basemap-layer';
 import type {DemTile} from '../src/hillshade-layer';
 import {NORTH_POLE_V, SOUTH_POLE_V} from '../src/terrain-globe-extension';
-import {createTerrainMesh, getStyleTerrain, TerrainTileLayer} from '../src/terrain-layer';
+import {
+  addTerrainExtensions,
+  createTerrainMesh,
+  getStyleTerrain,
+  hasTerrainExtension,
+  TerrainTileLayer
+} from '../src/terrain-layer';
+import {hasTerrainVisibility} from '../src/terrain-visibility-extension';
 
 const DEM_SOURCE = {
   type: 'raster-dem',
@@ -621,7 +629,7 @@ describe('BasemapLayer terrain', () => {
     rendered = basemap;
     basemap.initializeState();
     basemap.state.resolvedStyle = style;
-    basemap.context = {viewport: layerViewport} as any;
+    basemap.context = {viewport: layerViewport, device: {type: 'webgpu'}} as any;
     const layers = basemap.renderLayers() as any[];
     return {basemap, layers};
   }
@@ -810,6 +818,13 @@ describe('BasemapLayer terrain', () => {
       );
       expect(terrainExtensions).toEqual([extension]);
     }
+  });
+
+  test.each([true, false])('symbols and circles fade only with a height map: %s', isRenderable => {
+    const device = {type: 'webgl', isTextureFormatRenderable: () => isRenderable} as const;
+    const {extensions} = addTerrainExtensions(new ScatterplotLayer({id: 'circles'}), device).props;
+    expect(hasTerrainExtension(extensions)).toBe(true);
+    expect(hasTerrainVisibility(extensions)).toBe(isRenderable);
   });
 
   test('draws flat without terrain', () => {

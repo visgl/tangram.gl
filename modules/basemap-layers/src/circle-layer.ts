@@ -347,6 +347,8 @@ const circleEdgePluginWGSL: ShaderPlugin = {
   name: 'circleEdge',
   module: {
     name: 'circleEdge',
+    // For `TerrainVisibilityExtension`.
+    defines: {CIRCLE_EDGE: true},
     source: /* wgsl */ `
 var<private> circleEdge_blur: f32;
 var<private> circleEdge_color: vec4<f32>;

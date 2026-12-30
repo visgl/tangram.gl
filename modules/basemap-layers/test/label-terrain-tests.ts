@@ -48,14 +48,22 @@ export function defineLabelTerrainTests(options: BackendPaintTestOptions): void 
   const render = createBackendRenderer(options);
   const viewState = {longitude: CENTER, latitude: CENTER, zoom: ZOOM, pitch: 60, bearing: 0};
 
-  /** Draws a red label in the north and a blue one in the south, and gives the middle row of each one that shows. */
-  const drawLabels = async (view: MapView | GlobeView, highHalf: 'north' | 'south', distance: number, hiddenHalf?: 'south') => {
+  /**
+   * Draws a red label in the north and a blue one in the south, and gives the middle row of each one that shows.
+   * `places` has the pixels of each one from the middle, to the north.
+   */
+  const drawLabels = async (
+    view: MapView | GlobeView,
+    highHalf: 'north' | 'south',
+    places: [number, number],
+    hiddenHalf?: 'south'
+  ) => {
     const createFeature = (color: string, north: number) => ({
       type: 'Feature',
       properties: {color},
       geometry: {type: 'Point', coordinates: [CENTER, CENTER + north * DEGREES_PER_PIXEL]}
     });
-    const features = [createFeature('#ff0000', distance / 2), createFeature('#0000ff', -distance / 2)];
+    const features = [createFeature('#ff0000', places[0]), createFeature('#0000ff', places[1])];
     const createStyle = (half: 'north' | 'south') => ({
       version: 8,
       sources: {
@@ -103,7 +111,7 @@ export function defineLabelTerrainTests(options: BackendPaintTestOptions): void 
     ['globe', new GlobeView({id: 'label-terrain-globe'})]
   ])(`${deviceType}: labels on a terrain on a %s`, (_mode, view) => {
     test('do not collide where the ground moves them apart', async () => {
-      const {north, south} = await drawLabels(view, 'north', 20);
+      const {north, south} = await drawLabels(view, 'north', [10, -10]);
       expect(north).not.toBeNull();
       expect(south).not.toBeNull();
       // At sea level, they are 10 pixels apart on the screen.
@@ -111,14 +119,15 @@ export function defineLabelTerrainTests(options: BackendPaintTestOptions): void 
     });
 
     test('collide where the ground moves them to one place', async () => {
-      // At sea level, they are 35 pixels apart on the screen. The ground raises the one in the south.
-      const {north, south} = await drawLabels(view, 'south', 70);
+      // At sea level, they are 48 pixels apart on the screen. The ground raises the one in the south. The one in
+      // the north is so far behind the high half that this half does not hide it.
+      const {north, south} = await drawLabels(view, 'south', [140, -10]);
       expect([north, south].filter(row => row === null)).toHaveLength(1);
     });
   });
 
   test(`${deviceType}: labels are not placed on the terrain of a hidden basemap`, async () => {
-    const {north, south} = await drawLabels(mapView, 'north', 20, 'south');
+    const {north, south} = await drawLabels(mapView, 'north', [10, -10], 'south');
     expect(north).not.toBeNull();
     expect(south).not.toBeNull();
   });

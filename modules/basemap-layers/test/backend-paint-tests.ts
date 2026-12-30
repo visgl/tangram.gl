@@ -223,7 +223,8 @@ const RASTER_COLOR = [200, 80, 40];
 
 /** The view and view state a frame is drawn with: an orthographic view of the origin by default. */
 export type RenderView = {
-  view?: View;
+  /** With more than one view, `viewState` has the state of each view by its id. */
+  view?: View | View[];
   viewState?: Record<string, unknown>;
   /** The view states to load and draw first, one after another. Their tiles stay in the tilesets. */
   previousViewStates?: Record<string, unknown>[];
