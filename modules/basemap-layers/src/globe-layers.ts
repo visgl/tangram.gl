@@ -9,10 +9,19 @@ import {Tileset2D, type Tile2D, type TileLoadProps} from '@loaders.gl/tiles/tile
 import {MVTLoader} from '@loaders.gl/tiles/mvt';
 import {isGlobeViewport} from './is-globe-viewport';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport, MERCATOR_WORLD_SIZE} from './projected-viewport';
-import {getGlobeCellSize, getSourceFeature, getTileFeaturesInLngLat, hasTileBuffer} from './projected-tile-data';
+import {
+  createVertexBudget,
+  getGlobeCellSize,
+  getSourceFeature,
+  getTileFeaturesInLngLat,
+  getUndividedRing,
+  hasTileBuffer,
+  setUndividedRing
+} from './projected-tile-data';
 import {MapPathBatches, getPathOwner, getPathDraw} from './map-path-batches';
 import {pathRangeClip} from './path-range-clip';
 import {PersistentFillLayer} from './persistent-fill-layer';
+import {type CornerRounding, roundPolygonCorners} from './rounded-corners';
 import type {FillTile} from './fill-ranges';
 import {getFillOutlineRows, getFillRings} from './fill-rings';
 import {
@@ -2695,6 +2704,8 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
   mapFillPickOnly?: boolean;
   styleLayerIds?: string[];
   styleLayerIndex?: number;
+  /** The arcs that replace the corners of the polygons. The features keep their corners. */
+  fillExtrusionCornerRounding?: CornerRounding | null;
   shadowEnabled?: boolean;
   /** Whether to check the paint at draw and pick time before rendering retained geometry. */
   deferredZoomPaint?: boolean;
@@ -2800,7 +2811,7 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     }
     const dataChanged = Boolean(params.changeFlags.dataChanged);
     if (dataChanged) {
-      layerProps.polygons.getPolygon = getFillPolygon;
+      layerProps.polygons.getPolygon = this.getPolygonAccessor();
       const outline = layerProps.polygonsOutline;
       if (this.props.isFill && outline?.data) {
         const data = getFillOutlineRows(outline.data, layerProps.polygons.data);
@@ -2830,6 +2841,27 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     }
   }
 
+  /** The accessor of the polygon that the layer draws for a row. */
+  private getPolygonAccessor(): (feature: any, info: {index: number}) => number[][][] {
+    const {fillExtrusionCornerRounding} = this.props;
+    if (!fillExtrusionCornerRounding) {
+      return getFillPolygon;
+    }
+    const rounding = {
+      ...fillExtrusionCornerRounding,
+      isProjected: isProjectedViewport(this.context.viewport)
+    };
+    // For the buildings of this sublayer. A pattern has one sublayer for each sprite.
+    let budget = createVertexBudget();
+    return (feature, {index}) => {
+      // deck.gl reads the rows in order, and all of them again for another projection.
+      if (index === 0) {
+        budget = createVertexBudget();
+      }
+      return roundPolygonCorners(getFillPolygon(feature), rounding, budget);
+    };
+  }
+
   /** Draws the fill from the worker's triangles for `projection`, where it has them, else the rows. */
   private updateFillTriangles(
     polygons: any,
@@ -2837,7 +2869,7 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
     projection: string | null | undefined
   ): void {
     let data: any[] | null = null;
-    polygons.getPolygon = getFillPolygon;
+    polygons.getPolygon = this.getPolygonAccessor();
     if (rows && projection && this.props.extruded) {
       const {viewport} = this.context;
       const extrusion = getExtrusionPolygonData(rows, projection, position =>
@@ -2873,12 +2905,12 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & {
    * Where the fill can draw the worker's triangles: `null` for a flat fill of tile-local
    * positions, which a map view draws without converting them on the CPU; the signature of the
    * projection of a projected view, for a fill or an extrusion of longitude/latitude positions;
-   * else `undefined`. A globe, an extrusion in a map view and a projected view on WebGPU draw the
-   * fill from deck.gl's triangles.
+   * else `undefined`. A globe, an extrusion in a map view or with rounded corners, and a projected
+   * view on WebGPU draw the fill from deck.gl's triangles.
    */
   private getWorkerTrianglesProjection(): string | null | undefined {
-    const {filled, extruded, coordinateSystem} = this.props;
-    if (!filled) {
+    const {filled, extruded, coordinateSystem, fillExtrusionCornerRounding} = this.props;
+    if (!filled || fillExtrusionCornerRounding) {
       return undefined;
     }
     if (coordinateSystem === 'cartesian') {
@@ -5422,8 +5454,13 @@ function raiseCoordinates(coordinates: any, base: number): any {
     return [coordinates[0], coordinates[1], base];
   }
   const raised = coordinates.map((child: any) => raiseCoordinates(child, base));
-  // A projected view draws the worker's triangles of the polygon at the new height.
+  // A projected view draws the worker's triangles of the polygon at the new height. The corners of
+  // its rings are rounded without the vertices that were added for the view.
   setRaisedPolygonSource(raised, coordinates);
+  const undivided = getUndividedRing(coordinates);
+  if (undivided) {
+    setUndividedRing(raised, {...undivided, ring: raiseCoordinates(undivided.ring, base)});
+  }
   return raised;
 }
 
@@ -5515,6 +5552,22 @@ type ExtrusionSubLayerOptions = {
 };
 
 /**
+ * How `fill-extrusion-rounded-corner-distance` rounds the buildings of a tile, or null if it does
+ * not. The style specification has no expressions for it.
+ */
+function getCornerRounding(
+  {layout}: BasemapStyleLayer,
+  {tile, coordinateSystem}: {tile: {index: CornerRounding['tile']}; coordinateSystem?: string}
+): CornerRounding | null {
+  const distance = layout?.['fill-extrusion-rounded-corner-distance'];
+  if (typeof distance !== 'number' || !(distance > 0)) {
+    return null;
+  }
+  const {x, y, z} = tile.index;
+  return {distance, tile: {x, y, z}, isLngLat: coordinateSystem !== 'cartesian'};
+}
+
+/**
  * Draws a `fill-extrusion` style layer. With `fill-extrusion-pattern`, it draws a sublayer per
  * sprite of the features' images (see `getFillPatternGroups`), and nothing for features whose
  * image is in no loaded sprite, as in MapLibre GL JS; it draws nothing while the sprites load.
@@ -5594,12 +5647,25 @@ function createExtrusionSubLayer(
   // `fill-extrusion-translate` moves the whole extrusion, walls and roof, on the ground.
   const translates = styleLayer.paint?.['fill-extrusion-translate'] !== undefined;
 
-  const id = getStyleSubLayerId(props.id, styleLayer.id);
+  const cornerRounding = getCornerRounding(styleLayer, props);
+  // Rounded corners need a new sublayer for another distance and for another light: deck.gl reads
+  // the polygons again only for new data, and adds an extension's attributes only to a new layer.
+  const id = [
+    getStyleSubLayerId(props.id, styleLayer.id),
+    ...(cornerRounding
+      ? ['rounded', cornerRounding.distance, props.extrusionLighting ?? 'style']
+      : [])
+  ].join('-');
   const mirrored = isMirroringMatrix(props.modelMatrix);
   const deckLighting = props.extrusionLighting === 'deck';
   // A pattern's colors come from the style light's shading (see `FILL_EXTRUSION_PATTERN`), so a
   // patterned extrusion keeps the style light, also with deck.gl lights.
   const styleLighting = !deckLighting || Boolean(pattern);
+  const lightingExtension = cornerRounding
+    ? pattern
+      ? SMOOTH_PATTERN_LIGHTING_EXTENSION
+      : SMOOTH_EXTRUSION_LIGHTING_EXTENSION
+    : FILL_EXTRUSION_LIGHTING_EXTENSION;
   let parameters = EXTRUSION_PARAMETERS;
   if (pattern) {
     parameters = depthOnly
@@ -5657,8 +5723,10 @@ function createExtrusionSubLayer(
       ...(baseProps.extensions || []),
       // The pattern before the light, which shades it in the fragment stage on WebGPU.
       ...(pattern ? [EXTRUSION_FILL_PATTERN_EXTENSION] : []),
-      ...(styleLighting ? [FILL_EXTRUSION_LIGHTING_EXTENSION] : []),
-      ...(pattern ? [FILL_EXTRUSION_PATTERN_EXTENSION] : []),
+      ...(styleLighting ? [lightingExtension] : []),
+      ...(pattern
+        ? [cornerRounding ? SMOOTH_EXTRUSION_PATTERN_EXTENSION : FILL_EXTRUSION_PATTERN_EXTENSION]
+        : []),
       ...(translates ? [FILL_TRANSLATE_EXTENSION] : [])
     ],
     ...(pattern
@@ -5668,6 +5736,7 @@ function createExtrusionSubLayer(
         }
       : {}),
     ...(translates ? getTranslateProps(styleLayer, zoom, 'fill-extrusion') : {}),
+    ...(cornerRounding ? {fillExtrusionCornerRounding: cornerRounding} : {}),
     ...(styleLighting
       ? {
           fillExtrusionLight: light,
@@ -5683,6 +5752,13 @@ const FILL_EXTRUSION_LIGHTING_EXTENSION = new FillExtrusionLightingExtension();
 const PATTERN_EXTRUSION_COLOR = [255, 255, 255, 255];
 /** `fill-extrusion-pattern`'s walls and light, shared by every patterned extrusion. */
 const FILL_EXTRUSION_PATTERN_EXTENSION = new FillExtrusionPatternExtension();
+/** For buildings with rounded corners: the light goes smoothly around them. */
+const SMOOTH_EXTRUSION_LIGHTING_EXTENSION = new FillExtrusionLightingExtension({smoothWalls: true});
+const SMOOTH_PATTERN_LIGHTING_EXTENSION = new FillExtrusionLightingExtension({
+  smoothWalls: true,
+  hasPattern: true
+});
+const SMOOTH_EXTRUSION_PATTERN_EXTENSION = new FillExtrusionPatternExtension({smoothWalls: true});
 
 /** The latest evaluated `light` per style `light` object, reused within one zoom step. */
 const fillExtrusionLightCache = new WeakMap<

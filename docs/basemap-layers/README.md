@@ -294,6 +294,10 @@ depth-tested against each other, and flat layers are depth-tested against them w
 depth, so flat layers keep drawing in style order but do not paint over a building from another
 tile. In a flat view, the roofs draw.
 
+`fill-extrusion-rounded-corner-distance` replaces the corners of the buildings by arcs, and the
+light goes smoothly around them, as in MapLibre. The arcs are only drawn: a picked building has the
+corners of its source.
+
 `line-dasharray` dashes lines with deck.gl's `PathStyleExtension`. Lengths are in line widths, as
 in MapLibre, and the pattern runs continuously along each line. Zoom-dependent patterns are
 evaluated at integer zooms, as the style specification says.

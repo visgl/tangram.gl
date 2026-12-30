@@ -100,7 +100,7 @@ function lngLatToCommon(longitude: number, latitude: number): number[] {
  * fill patterns in: the view's common space on a map, and Web Mercator on a globe, as
  * `FillPatternExtension` places the roofs' pattern.
  */
-function getFlatPositionProjector(layer: Layer): FlatPositionProjector {
+export function getFlatPositionProjector(layer: Layer): FlatPositionProjector {
   const {viewport} = layer.context;
   const {preproject, packedCrs} = layer.state as {preproject?: unknown; packedCrs?: any};
   const position = [0, 0, 0];
@@ -161,14 +161,14 @@ const FRAGMENT_INJECTIONS_GLSL: ShaderInjection[] = [
 /**
  * Places the pattern of a wall along the wall and up it, as MapLibre GL JS does: x is the distance
  * along the ring from its start and y the height above the ground. A roof keeps the pattern of
- * `FillPatternExtension`, which this follows (`order: 2`, after the globe placement).
+ * `FillPatternExtension`, which this follows (`order: 2`, after the globe placement). `distances` is
+ * the attribute with the distances along the ring.
  */
-const fillExtrusionPattern: ShaderPlugin = {
+const createPatternGLSL = (distances: string): ShaderPlugin => ({
   name: 'fillExtrusionPattern',
   module: {
     name: 'fillExtrusionPattern',
     vs: /* glsl */ `\
-in vec2 fillExtrusionPatternDistances;
 bool fillExtrusionPattern_isWall;
 float fillExtrusionPattern_along;
 float fillExtrusionPattern_distance;
@@ -201,11 +201,8 @@ float fillExtrusionPattern_height;
       order: 2,
       glsl: /* glsl */ `
   if (fill.patternEnabled && fillExtrusionPattern_isWall) {
-    fillExtrusionPattern_distance = mix(
-      fillExtrusionPatternDistances.x,
-      fillExtrusionPatternDistances.y,
-      fillExtrusionPattern_along
-    );
+    fillExtrusionPattern_distance =
+      mix(${distances}.x, ${distances}.y, fillExtrusionPattern_along);
     vec2 fillExtrusionPattern_frame = fill.patternUnitScale * fillPatternScales * fillPatternFrames.zw;
     fill_uv = ${WALL_UV} / fillExtrusionPattern_frame + fillPatternOffsets;
   }
@@ -213,14 +210,14 @@ float fillExtrusionPattern_height;
     },
     ...FRAGMENT_INJECTIONS_GLSL
   ]
-};
+});
 
 /**
- * The WGSL of `fillExtrusionPattern`. The lighting's WGSL shades the pattern in the fragment
+ * The WGSL of `createPatternGLSL`. The lighting's WGSL shades the pattern in the fragment
  * stage, after `FillPatternExtension` (see `createExtrusionSubLayer`), so no fragment code is
  * added.
  */
-const fillExtrusionPatternWGSL: ShaderPlugin = {
+const createPatternWGSL = (distances: string): ShaderPlugin => ({
   name: 'fillExtrusionPattern',
   module: {
     name: 'fillExtrusionPattern',
@@ -230,7 +227,6 @@ var<private> fillExtrusionPattern_along: f32;
 var<private> fillExtrusionPattern_height: f32;
 `
   },
-  vertexInputs: {fillExtrusionPatternDistances: 'vec2<f32>'},
   injections: [
     {
       stage: 'vertex',
@@ -256,18 +252,15 @@ var<private> fillExtrusionPattern_height: f32;
       order: 2,
       wgsl: /* wgsl */ `
   if (fill.patternEnabled != 0 && fillExtrusionPattern_isWall) {
-    let fillExtrusionPattern_distance = mix(
-      fillExtrusionPatternDistances.x,
-      fillExtrusionPatternDistances.y,
-      fillExtrusionPattern_along
-    );
+    let fillExtrusionPattern_distance =
+      mix(${distances}.x, ${distances}.y, fillExtrusionPattern_along);
     let fillExtrusionPattern_frame = fill.patternUnitScale * fillPatternScales * fillPatternFrames.zw;
     fill_uv = ${WALL_UV.replace('vec2(', 'vec2<f32>(')} / fillExtrusionPattern_frame + fillPatternOffsets;
   }
 `
     }
   ]
-};
+});
 
 function isExtrudedPolygonLayer(layer: Layer): boolean {
   const state = layer.state as Record<string, unknown> | undefined;
@@ -280,9 +273,16 @@ function isExtrudedPolygonLayer(layer: Layer): boolean {
  * extensions. `FillPatternExtension` draws the pattern on the roofs; this extension places it on
  * the walls, along each ring and up the wall, as MapLibre GL JS does, and has the light multiply
  * the pattern. On WebGL and WebGPU.
+ *
+ * With `smoothWalls`, the `FillExtrusionLightingExtension` of the layer has the option too, and its
+ * attribute has the distances along the rings.
  */
-export class FillExtrusionPatternExtension extends LayerExtension {
+export class FillExtrusionPatternExtension extends LayerExtension<{smoothWalls: boolean}> {
   static extensionName = 'FillExtrusionPatternExtension';
+
+  constructor({smoothWalls = false}: {smoothWalls?: boolean} = {}) {
+    super({smoothWalls});
+  }
 
   isEnabled(layer: Layer): boolean {
     return isExtrudedPolygonLayer(layer);
@@ -292,16 +292,23 @@ export class FillExtrusionPatternExtension extends LayerExtension {
     if (!extension.isEnabled(this)) {
       return null;
     }
+    const createPlugin =
+      this.context.device.type === 'webgpu' ? createPatternWGSL : createPatternGLSL;
     return {
       plugins: [
-        this.context.device.type === 'webgpu' ? fillExtrusionPatternWGSL : fillExtrusionPattern
+        extension.opts.smoothWalls
+          ? createPlugin('fillExtrusionWallEnds.zw')
+          : {
+              ...createPlugin('fillExtrusionPatternDistances'),
+              vertexInputs: {fillExtrusionPatternDistances: 'vec2<f32>'}
+            }
       ],
       defines: {FILL_EXTRUSION_PATTERN: 1}
     };
   }
 
   initializeState(this: Layer, _context: unknown, extension: this) {
-    if (!extension.isEnabled(this)) {
+    if (!extension.isEnabled(this) || extension.opts.smoothWalls) {
       return;
     }
     const attributeManager = this.getAttributeManager()!;

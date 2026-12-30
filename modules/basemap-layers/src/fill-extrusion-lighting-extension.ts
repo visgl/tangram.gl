@@ -9,6 +9,9 @@
 import {LayerExtension} from '@deck.gl/core';
 import type {Layer} from '@deck.gl/core';
 import type {ShaderPlugin} from '@luma.gl/shaders';
+import {getFlatPositionProjector, getWallDistances} from './fill-extrusion-pattern-extension';
+import {FILL_PATTERN_BUFFER_GROUP} from './fill-style-extensions';
+import {type CornerRounding, getTileWallPlane, getWallTurns} from './rounded-corners';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
 /** A style's `light`, evaluated at one zoom. */
@@ -116,6 +119,10 @@ vec3 fillExtrusionLighting_shade(vec3 color, vec3 normal, bool isWall, float t, 
 }
 `;
 
+/**
+ * With `FILL_EXTRUSION_SMOOTH_WALLS`, the normal of a wall turns toward that of the next wall at
+ * each of its ends (see `getWallTurns`), and the light of both ends mixes along the wall.
+ */
 const fillExtrusionLighting = createShaderInjectionPlugin({
   name: 'fillExtrusionLighting',
   inject: {
@@ -124,12 +131,25 @@ bool fillExtrusionLighting_isWall;
 float fillExtrusionLighting_t;
 float fillExtrusionLighting_base;
 float fillExtrusionLighting_height;
+#ifdef FILL_EXTRUSION_SMOOTH_WALLS
+float fillExtrusionLighting_turn;
+#endif
 `,
     // The attributes are declared in the layer's own shaders, which only `main` follows.
     'vs:#main-start': /* glsl */ `
 #ifdef IS_SIDE_VERTEX
   fillExtrusionLighting_isWall = true;
   fillExtrusionLighting_t = positions.y;
+#ifdef FILL_EXTRUSION_SMOOTH_WALLS
+  // Whether the vertex is at the start (0) or at the end (1) of the wall from vertex to vertex.
+#if RING_WINDING_ORDER_CW == 1
+  float fillExtrusionLighting_end = positions.x;
+#else
+  float fillExtrusionLighting_end = 1.0 - positions.x;
+#endif
+  fillExtrusionLighting_turn =
+    mix(fillExtrusionWallEnds.x, fillExtrusionWallEnds.y, fillExtrusionLighting_end);
+#endif
 #else
   fillExtrusionLighting_isWall = false;
   fillExtrusionLighting_t = 1.0;
@@ -142,11 +162,24 @@ float fillExtrusionLighting_height;
     'vs:DECKGL_FILTER_COLOR': /* glsl */ `
   // The light is placed relative to the ground under the building: east, north and up. On a
   // globe, deck.gl turns a roof's normal into globe space (project_normal), but leaves the walls
-  // of longitude/latitude polygons in east and north (project_offset_normal). A roof faces up.
+  // of longitude/latitude polygons in east and north (project_offset_normal). A roof faces up. The
+  // north part of a wall's normal comes from its degrees of longitude, which are shorter than
+  // those of latitude away from the equator.
   vec3 fillExtrusionLighting_normal = geometry.normal;
-  if (project.projectionMode == PROJECTION_MODE_GLOBE && !fillExtrusionLighting_isWall) {
-    fillExtrusionLighting_normal = vec3(0.0, 0.0, 1.0);
+  if (project.projectionMode == PROJECTION_MODE_GLOBE) {
+    fillExtrusionLighting_normal = fillExtrusionLighting_isWall
+      ? normalize(geometry.normal * vec3(1.0, cos(radians(geometry.worldPosition.y)), 1.0))
+      : vec3(0.0, 0.0, 1.0);
   }
+#ifdef FILL_EXTRUSION_SMOOTH_WALLS
+  if (fillExtrusionLighting_isWall) {
+    vec2 fillExtrusionLighting_x =
+      vec2(cos(fillExtrusionLighting_turn), sin(fillExtrusionLighting_turn));
+    fillExtrusionLighting_normal.xy =
+      mat2(fillExtrusionLighting_x, vec2(-fillExtrusionLighting_x.y, fillExtrusionLighting_x.x)) *
+      fillExtrusionLighting_normal.xy;
+  }
+#endif
   color.rgb = fillExtrusionLighting_shade(
     color.rgb,
     fillExtrusionLighting_normal,
@@ -161,17 +194,33 @@ float fillExtrusionLighting_height;
 });
 
 /**
+ * What smooth walls read at their two ends: in x and y, how far the normal turns there (see
+ * `getWallTurns`). With a pattern, z and w are the distances along the ring (see `getWallDistances`):
+ * two attributes would leave no room for a filter of the application.
+ */
+const getWallEndsInput = (hasPattern: boolean): ShaderPlugin['vertexInputs'] => ({
+  fillExtrusionWallEnds: hasPattern ? 'vec4<f32>' : 'vec2<f32>'
+});
+
+/** The light's angle to the face with a normal: `clamp(dot(normal, light direction), 0, 1)`. */
+const DIRECTIONAL_WGSL = (normal: string) =>
+  `clamp(dot(${normal}, fillExtrusionLighting.lightDirectionIntensity.xyz), 0.0, 1.0)`;
+
+/**
  * The WGSL of `fillExtrusionLighting`. deck.gl's WGSL extrusions have no vertex color hook, so the
  * color is shaded in the fragment stage, with MapLibre's per-vertex result: the vertex stage passes
  * the light's angle to the face and the wall gradient at the bottom and top of the wall, and the
  * fragment stage shades the color at both and interpolates between them by the height up the wall,
- * as the vertex colors of a wall are interpolated. A face has one color and one normal.
+ * as the vertex colors of a wall are interpolated. A face has one color. It has one normal too, but
+ * with `smoothWalls`, a wall has one at each side, and the fragment stage interpolates between the
+ * colors of three corners.
  */
-const fillExtrusionLightingWGSL: ShaderPlugin = {
-  name: 'fillExtrusionLighting',
-  module: {
+function createLightingWGSL(smoothWalls: boolean): ShaderPlugin {
+  return {
     name: 'fillExtrusionLighting',
-    source: /* wgsl */ `\
+    module: {
+      name: 'fillExtrusionLighting',
+      source: /* wgsl */ `\
 struct FillExtrusionLightingUniforms {
   lightDirectionIntensity: vec4<f32>,
   lightColorGradient: vec4<f32>,
@@ -182,6 +231,9 @@ struct FillExtrusionLightingUniforms {
 var<private> fillExtrusionLighting_isWall: bool;
 var<private> fillExtrusionLighting_base: f32;
 var<private> fillExtrusionLighting_height: f32;
+#ifdef FILL_EXTRUSION_SMOOTH_WALLS
+var<private> fillExtrusionLighting_turns: vec2<f32>;
+#endif
 
 // The vertical gradient factor of the GLSL shade function, at a height t up the wall.
 fn fillExtrusionLighting_gradient(t: f32) -> f32 {
@@ -193,6 +245,16 @@ fn fillExtrusionLighting_gradient(t: f32) -> f32 {
     1.0
   );
   return (1.0 - verticalGradient) + verticalGradient * gradient;
+}
+
+// The light's angle to a wall whose normal has turned.
+fn fillExtrusionLighting_turnedDirectional(normal: vec3<f32>, turn: f32) -> f32 {
+  let turned = vec3<f32>(
+    normal.x * cos(turn) - normal.y * sin(turn),
+    normal.x * sin(turn) + normal.y * cos(turn),
+    normal.z
+  );
+  return ${DIRECTIONAL_WGSL('turned')};
 }
 
 // The GLSL shade function, for the light's angle to the face and a gradient factor.
@@ -219,70 +281,135 @@ fn fillExtrusionLighting_shade(color: vec3<f32>, directionalAngle: f32, gradient
   return light;
 #endif
 }
+
+#ifdef FILL_EXTRUSION_SMOOTH_WALLS
+// The color between the corners of the face, which has the light's angles directional.x and
+// directional.y at its two sides and the gradients of its bottom and top. As vertex colors, it
+// changes in the two triangles of a wall, which share the edge from (0, 0) to (1, 1).
+fn fillExtrusionLighting_shadeFace(
+  color: vec3<f32>,
+  directional: vec3<f32>,
+  gradients: vec3<f32>
+) -> vec3<f32> {
+  let x = directional.z;
+  let y = gradients.z;
+  let isLower = x > y;
+  return
+    fillExtrusionLighting_shade(color, directional.x, gradients.x) * (1.0 - max(x, y)) +
+    fillExtrusionLighting_shade(color, directional.y, gradients.y) * min(x, y) +
+    fillExtrusionLighting_shade(
+      color,
+      select(directional.x, directional.y, isLower),
+      select(gradients.y, gradients.x, isLower)
+    ) * abs(x - y);
+}
+#else
+// The color at the height gradients.z up the face, between the gradients at its bottom and top.
+fn fillExtrusionLighting_shadeFace(
+  color: vec3<f32>,
+  directional: f32,
+  gradients: vec3<f32>
+) -> vec3<f32> {
+  return mix(
+    fillExtrusionLighting_shade(color, directional, gradients.x),
+    fillExtrusionLighting_shade(color, directional, gradients.y),
+    gradients.z
+  );
+}
+#endif
 `,
-    uniformTypes: {lightDirectionIntensity: 'vec4<f32>', lightColorGradient: 'vec4<f32>'}
-  },
-  interStageVariables: {
-    // The light's angle to the face: clamp(dot(normal, light direction), 0, 1).
-    fillExtrusionLighting_directional: {type: 'f32'},
-    // The gradient factors at the bottom (x) and top (y) of the face, and the height up it (z).
-    fillExtrusionLighting_gradients: {type: 'vec3<f32>'}
-  },
-  injections: [
-    {
-      stage: 'vertex',
-      target: '#main-start',
-      // The attributes are the entry point's, as in the GLSL injection.
-      wgsl: /* wgsl */ `
+      uniformTypes: {lightDirectionIntensity: 'vec4<f32>', lightColorGradient: 'vec4<f32>'}
+    },
+    interStageVariables: {
+      // The light's angle to the face. With smooth walls, at the two sides of the face (x and y), and
+      // the place between them (z).
+      fillExtrusionLighting_directional: {type: smoothWalls ? 'vec3<f32>' : 'f32'},
+      // The gradient factors at the bottom (x) and top (y) of the face, and the height up it (z).
+      fillExtrusionLighting_gradients: {type: 'vec3<f32>'}
+    },
+    injections: [
+      {
+        stage: 'vertex',
+        target: '#main-start',
+        // The attributes are the entry point's, as in the GLSL injection.
+        wgsl: /* wgsl */ `
 #ifdef NON_INSTANCED_MODEL
   fillExtrusionLighting_isWall = false;
   fillExtrusionLighting_gradients = vec3<f32>(1.0, 1.0, 1.0);
 #else
   fillExtrusionLighting_isWall = true;
   fillExtrusionLighting_gradients.z = attributes.positions.y;
+#ifdef FILL_EXTRUSION_SMOOTH_WALLS
+  fillExtrusionLighting_directional.z = attributes.positions.x;
+  // The face starts at the start of the wall from vertex to vertex, or at its end.
+  fillExtrusionLighting_turns =
+    select(fillExtrusionWallEnds.yx, fillExtrusionWallEnds.xy, RING_WINDING_ORDER_CW);
+#endif
 #endif
   // Polygons are raised to fill-extrusion-base, and extruded from there by the rest of the height.
   fillExtrusionLighting_base = attributes.vertexPositions.z;
   fillExtrusionLighting_height = attributes.vertexPositions.z + attributes.elevations;
 `
-    },
-    {
-      stage: 'vertex',
-      target: 'DECKGL_FILTER_GL_POSITION',
-      wgsl: /* wgsl */ `
-  // As in the GLSL injection: on a globe, a roof faces up.
+      },
+      {
+        stage: 'vertex',
+        target: 'DECKGL_FILTER_GL_POSITION',
+        wgsl: /* wgsl */ `
+  // As in the GLSL injection: on a globe, a roof faces up, and a degree of longitude is shorter.
   var fillExtrusionLighting_normal = geometry.normal;
-  if (project.projectionMode == PROJECTION_MODE_GLOBE && !fillExtrusionLighting_isWall) {
-    fillExtrusionLighting_normal = vec3<f32>(0.0, 0.0, 1.0);
+  if (project.projectionMode == PROJECTION_MODE_GLOBE) {
+    if (fillExtrusionLighting_isWall) {
+      let latitude = radians(geometry.worldPosition.y);
+      fillExtrusionLighting_normal =
+        normalize(geometry.normal * vec3<f32>(1.0, cos(latitude), 1.0));
+    } else {
+      fillExtrusionLighting_normal = vec3<f32>(0.0, 0.0, 1.0);
+    }
   }
-  fillExtrusionLighting_directional = clamp(
-    dot(fillExtrusionLighting_normal, fillExtrusionLighting.lightDirectionIntensity.xyz),
-    0.0,
-    1.0
-  );
+#ifdef FILL_EXTRUSION_SMOOTH_WALLS
+  if (fillExtrusionLighting_isWall) {
+    fillExtrusionLighting_directional.x = fillExtrusionLighting_turnedDirectional(
+      fillExtrusionLighting_normal,
+      fillExtrusionLighting_turns.x
+    );
+    fillExtrusionLighting_directional.y = fillExtrusionLighting_turnedDirectional(
+      fillExtrusionLighting_normal,
+      fillExtrusionLighting_turns.y
+    );
+  } else {
+    fillExtrusionLighting_directional =
+      vec3<f32>(${DIRECTIONAL_WGSL('fillExtrusionLighting_normal')}, 0.0, 0.0);
+  }
+#else
+  fillExtrusionLighting_directional = ${DIRECTIONAL_WGSL('fillExtrusionLighting_normal')};
+#endif
   if (fillExtrusionLighting_isWall) {
     fillExtrusionLighting_gradients.x = fillExtrusionLighting_gradient(0.0);
     fillExtrusionLighting_gradients.y = fillExtrusionLighting_gradient(1.0);
   }
 `
-    },
-    {
-      stage: 'fragment',
-      target: 'DECKGL_FILTER_COLOR',
-      // The layer is drawn unlit (see `draw`), so color is the extrusion's own.
-      wgsl: /* wgsl */ `
+      },
+      {
+        stage: 'fragment',
+        target: 'DECKGL_FILTER_COLOR',
+        // The layer is drawn unlit (see `draw`), so color is the extrusion's own.
+        wgsl: /* wgsl */ `
   *color = vec4<f32>(
-    mix(
-      fillExtrusionLighting_shade((*color).rgb, fillExtrusionLighting_directional, fillExtrusionLighting_gradients.x),
-      fillExtrusionLighting_shade((*color).rgb, fillExtrusionLighting_directional, fillExtrusionLighting_gradients.y),
-      fillExtrusionLighting_gradients.z
+    fillExtrusionLighting_shadeFace(
+      (*color).rgb,
+      fillExtrusionLighting_directional,
+      fillExtrusionLighting_gradients
     ),
     (*color).a
   );
 `
-    }
-  ]
-};
+      }
+    ]
+  };
+}
+
+const fillExtrusionLightingWGSL = createLightingWGSL(false);
+const smoothFillExtrusionLightingWGSL = createLightingWGSL(true);
 
 /**
  * The material the extension draws with: deck.gl's lighting leaves the color as it is, for the
@@ -290,10 +417,39 @@ fn fillExtrusionLighting_shade(color: vec3<f32>, directionalAngle: f32, gradient
  */
 const UNLIT_MATERIAL = {unlit: true};
 
+/** The attribute updater of `fillExtrusionWallEnds`, called on the layer. */
+function calculateWallEnds(this: Layer<any>, attribute: any): void {
+  const {polygonTesselator, preproject} = this.state as any;
+  const rounding: CornerRounding | null = this.props.fillExtrusionCornerRounding;
+  const positions = polygonTesselator.get('positions');
+  const vertexValid = polygonTesselator.get('vertexValid');
+  const count = polygonTesselator.instanceCount;
+  const project = getFlatPositionProjector(this);
+  // In a projected view, the positions are on the plane of its projection, and not on the tile.
+  const plane = rounding && !preproject ? getTileWallPlane(rounding) : {project};
+  const turns = getWallTurns(positions, vertexValid, plane, count);
+  attribute.startIndices = polygonTesselator.vertexStarts;
+  attribute.value = turns;
+  if (attribute.size === 4) {
+    const distances = getWallDistances(positions, vertexValid, project, count);
+    attribute.value = Float32Array.from({length: 2 * turns.length}, (_, i) => {
+      const index = (i >> 2) * 2 + (i & 1);
+      return i & 2 ? distances[index] : turns[index];
+    });
+  }
+}
+
 function isExtrudedPolygonLayer(layer: Layer): boolean {
   const state = layer.state as Record<string, unknown> | undefined;
   return Boolean(state && 'polygonTesselator' in state && (layer.props as any).extruded);
 }
+
+type LightingOptions = {
+  /** Whether the light goes smoothly around rounded corners. */
+  smoothWalls: boolean;
+  /** Whether the layer has a `FillExtrusionPatternExtension`. */
+  hasPattern: boolean;
+};
 
 /**
  * Shades the extruded `SolidPolygonLayer`s of a layer as MapLibre GL JS shades `fill-extrusion`,
@@ -303,13 +459,22 @@ function isExtrudedPolygonLayer(layer: Layer): boolean {
  * read at every draw. On a globe, the light is placed relative to
  * the ground under each building. Polygons must lie at `fill-extrusion-base` and be extruded by
  * the rest of the height. On WebGL and WebGPU.
+ *
+ * With `smoothWalls`, the light goes smoothly around the corners that `fillExtrusionCornerRounding`
+ * rounds, as `fill-extrusion-rounded-corner-distance` does in MapLibre. With `hasPattern` too, its
+ * attribute has the distances that a `FillExtrusionPatternExtension` with `smoothWalls` reads.
  */
-export class FillExtrusionLightingExtension extends LayerExtension {
+export class FillExtrusionLightingExtension extends LayerExtension<LightingOptions> {
   static extensionName = 'FillExtrusionLightingExtension';
   static defaultProps = {
     fillExtrusionLight: {type: 'object', value: DEFAULT_FILL_EXTRUSION_LIGHT},
-    fillExtrusionVerticalGradient: true
+    fillExtrusionVerticalGradient: true,
+    fillExtrusionCornerRounding: {type: 'object', value: null, optional: true}
   };
+
+  constructor({smoothWalls = false, hasPattern = false}: Partial<LightingOptions> = {}) {
+    super({smoothWalls, hasPattern});
+  }
 
   isEnabled(layer: Layer): boolean {
     return isExtrudedPolygonLayer(layer);
@@ -319,11 +484,32 @@ export class FillExtrusionLightingExtension extends LayerExtension {
     if (!extension.isEnabled(this)) {
       return null;
     }
-    return {
-      plugins: [
-        this.context.device.type === 'webgpu' ? fillExtrusionLightingWGSL : fillExtrusionLighting
-      ]
-    };
+    const {smoothWalls, hasPattern} = extension.opts;
+    const wgsl = smoothWalls ? smoothFillExtrusionLightingWGSL : fillExtrusionLightingWGSL;
+    const plugin = this.context.device.type === 'webgpu' ? wgsl : fillExtrusionLighting;
+    return smoothWalls
+      ? {
+          plugins: [{...plugin, vertexInputs: getWallEndsInput(hasPattern)}],
+          defines: {FILL_EXTRUSION_SMOOTH_WALLS: 1}
+        }
+      : {plugins: [plugin]};
+  }
+
+  initializeState(this: Layer, _context: unknown, extension: this) {
+    const {smoothWalls, hasPattern} = extension.opts;
+    if (smoothWalls && extension.isEnabled(this)) {
+      const webgpu = this.context.device.type === 'webgpu';
+      this.getAttributeManager()!.add({
+        fillExtrusionWallEnds: {
+          size: hasPattern ? 4 : 2,
+          stepMode: 'dynamic',
+          accessor: 'getPolygon',
+          update: calculateWallEnds,
+          // As the distances of `FillExtrusionPatternExtension`.
+          ...(webgpu && hasPattern ? {bufferGroup: FILL_PATTERN_BUFFER_GROUP} : {})
+        }
+      });
+    }
   }
 
   draw(this: Layer<any>, params: any, extension: this) {

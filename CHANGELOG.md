@@ -82,6 +82,12 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the mountains of a style's `terrain` in front of its `sky` in
   `BasemapLayer`. Before, the sky covered the parts of a mountain that are above
   the horizon line.
+- Read `fill-extrusion-rounded-corner-distance` in `BasemapLayer`, on WebGL and
+  WebGPU. Arcs replace the corners of the buildings, and the light goes smoothly
+  around them, as in MapLibre.
+- Fix the light on the walls of the `fill-extrusion` layers of `BasemapLayer` on
+  a globe. Away from the equator, walls that are not along a meridian or a
+  parallel were too bright or too dark.
 - Compile fewer render pipelines for a `BasemapLayer` on a globe on WebGPU. The
   flat layers share one depth bias, as they already do in map views.
 

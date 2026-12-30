@@ -64,6 +64,12 @@ type TileBudget = {
   isExceeded?: boolean;
 };
 
+/** The vertices that lines and rings can still get. */
+export type VertexBudget = Pick<TileBudget, 'vertices' | 'isExceeded'>;
+
+/** The budget of lines and rings that have no added vertices yet. */
+export const createVertexBudget = (): VertexBudget => ({vertices: MAX_ADDED_VERTICES});
+
 const clampCoordinate = (value: number) =>
   Math.max(MIN_COORDINATE, Math.min(MAX_COORDINATE, value));
 
@@ -78,13 +84,16 @@ function getStepParts(from: number[], to: number[], maxStep: number): number {
   return parts >= 1 ? parts : 1;
 }
 
-/** A line or ring of tile-local positions, with vertices added along its long steps. */
-function addVertices(line: number[][], budget: TileBudget): number[][] {
+/**
+ * A line or ring of tile-local positions, with vertices added along its steps that are longer than
+ * `maxStep`, a share of the tile's side.
+ */
+export function addVertices(line: number[][], maxStep: number, budget: VertexBudget): number[][] {
   const result: number[][] = [];
   line.forEach((position, index) => {
     const previous = line[index - 1];
     if (previous) {
-      const parts = getStepParts(previous, position, budget.maxStep);
+      const parts = getStepParts(previous, position, maxStep);
       // A step that the budget does not cover is left whole.
       if (parts - 1 <= budget.vertices) {
         budget.vertices -= parts - 1;
@@ -123,20 +132,53 @@ function countCells(outerRing: number[][] | undefined, budget: TileBudget): void
   budget.isExceeded ||= budget.cells < 0;
 }
 
-/** The coordinates of a geometry, with vertices added along the long steps of lines and rings. */
-function addGeometryVertices(type: string, coordinates: any, budget: TileBudget): any {
+/** The coordinates of a geometry, with each line, ring and list of points converted. */
+function convertLines(
+  type: string,
+  coordinates: any,
+  convert: (line: number[][], type: string) => number[][]
+): any {
   switch (type) {
+    case 'Point':
+      return coordinates.length ? convert([coordinates], type)[0] : coordinates;
+    case 'MultiPoint':
     case 'LineString':
-      return addVertices(coordinates, budget);
-    case 'MultiLineString':
-      return coordinates.map((line: number[][]) => addVertices(line, budget));
-    case 'Polygon':
-      return coordinates.map((ring: number[][]) => addVertices(ring, budget));
+      return convert(coordinates, type);
     case 'MultiPolygon':
-      return coordinates.map((polygon: number[][][]) => addGeometryVertices('Polygon', polygon, budget));
+      return coordinates.map((polygon: number[][][]) => polygon.map(ring => convert(ring, type)));
     default:
-      return coordinates;
+      return coordinates.map((line: number[][]) => convert(line, type));
   }
+}
+
+/** Returns a function that converts tile-local positions to longitudes and latitudes. */
+export function createLngLatConverter(tile: TileIndex): (position: number[]) => number[] {
+  const scale = 2 ** tile.z;
+  return ([x, y, ...rest]) => [
+    ...mercatorWorldToLngLat([
+      (MERCATOR_WORLD_SIZE * (tile.x + x)) / scale,
+      MERCATOR_WORLD_SIZE * (1 - (tile.y + y) / scale)
+    ]),
+    ...rest
+  ];
+}
+
+/** A tile-local ring before `addVertices`, and the longest step that it was divided with. */
+export type UndividedRing = {ring: number[][]; maxStep: number};
+
+const undividedRings = new WeakMap<number[][], UndividedRing>();
+
+/**
+ * What a ring of a result of `getTileFeaturesInLngLat` was before it got more vertices. Undefined for a
+ * ring without added vertices.
+ */
+export function getUndividedRing(ring: number[][]): UndividedRing | undefined {
+  return undividedRings.get(ring);
+}
+
+/** Records what `getUndividedRing` returns for a copy of a ring, such as a raised one. */
+export function setUndividedRing(ring: number[][], undivided: UndividedRing): void {
+  undividedRings.set(ring, undivided);
 }
 
 /** A range of tile-local x, such as the part inside the world. Positions within `tolerance` are on its edge. */
@@ -150,7 +192,7 @@ type CutRange = {min: number; max: number; tolerance: number};
 const ANTIMERIDIAN_INSET = 1e-10;
 
 /** The x range of the world in a tile, or `null` if the tile is not at the antimeridian. */
-function getWorldRange({x, z}: TileIndex): CutRange | null {
+export function getWorldRange({x, z}: TileIndex): CutRange | null {
   const scale = 2 ** z;
   const inset = ANTIMERIDIAN_INSET * scale;
   const min = x === 0 ? inset : -Infinity;
@@ -487,7 +529,6 @@ export function getTileFeaturesInLngLat(
   }
   let converted = cache.get(key);
   if (!converted) {
-    const scale = 2 ** index.z;
     const createBudget = (maxStep: number): TileBudget => ({
       vertices: MAX_ADDED_VERTICES,
       cells: MAX_ADDED_CELLS,
@@ -495,18 +536,15 @@ export function getTileFeaturesInLngLat(
       cellSize: view === 'globe' ? getCellSize(index.z, maxStep) : 0
     });
     let budget = createBudget(view === 'globe' ? getMaxGlobeStep(index.z) : MAX_PROJECTED_STEP);
-    const convertCoordinates = (coordinates: any): any => {
-      if (typeof coordinates[0] === 'number') {
-        const [x, y, ...rest] = coordinates;
-        return [
-          ...mercatorWorldToLngLat([
-            (MERCATOR_WORLD_SIZE * (index.x + x)) / scale,
-            MERCATOR_WORLD_SIZE * (1 - (index.y + y) / scale)
-          ]),
-          ...rest
-        ];
+    const toLngLat = createLngLatConverter(index);
+    const convertLine = (line: number[][], type: string): number[][] => {
+      const {maxStep} = budget;
+      const divided = view && !type.endsWith('Point') ? addVertices(line, maxStep, budget) : line;
+      const result = divided.map(toLngLat);
+      if (divided.length > line.length && type.endsWith('Polygon')) {
+        setUndividedRing(result, {ring: line, maxStep});
       }
-      return coordinates.map(convertCoordinates);
+      return result;
     };
     const worldRange = view === 'projected' ? getWorldRange(index) : null;
     const cut = (geometry: any) => {
@@ -521,9 +559,7 @@ export function getTileFeaturesInLngLat(
       const geometry = source && cut(source);
       if (!geometry) return geometry;
       const {type} = geometry;
-      const coordinates = convertCoordinates(
-        view ? addGeometryVertices(type, geometry.coordinates, budget) : geometry.coordinates
-      );
+      const coordinates = convertLines(type, geometry.coordinates, convertLine);
       if (budget.cellSize && type.endsWith('Polygon')) {
         const polygons: number[][][][] = type === 'Polygon' ? [coordinates] : coordinates;
         for (const [outerRing] of polygons) countCells(outerRing, budget);

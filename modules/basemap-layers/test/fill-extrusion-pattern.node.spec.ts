@@ -324,8 +324,9 @@ describe('FillExtrusionPatternExtension', () => {
     const webgpu = extension.getShaders.call(layerOn('webgpu'), extension);
     expect(webgl.defines).toEqual({FILL_EXTRUSION_PATTERN: 1});
     expect(webgpu.defines).toEqual({FILL_EXTRUSION_PATTERN: 1});
-    expect(webgl.plugins[0].module.vs).toContain('in vec2 fillExtrusionPatternDistances;');
-    expect(webgpu.plugins[0].vertexInputs).toEqual({fillExtrusionPatternDistances: 'vec2<f32>'});
+    for (const {plugins} of [webgl, webgpu]) {
+      expect(plugins[0].vertexInputs).toEqual({fillExtrusionPatternDistances: 'vec2<f32>'});
+    }
     const scale = FILL_EXTRUSION_PATTERN_HEIGHT_SCALE.toExponential();
     for (const [plugin, language] of [
       [webgl.plugins[0], 'glsl'],
