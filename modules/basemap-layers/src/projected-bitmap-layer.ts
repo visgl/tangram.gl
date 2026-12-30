@@ -5,6 +5,7 @@
 import type {Layer, UpdateParameters, Viewport} from '@deck.gl/core';
 import {BitmapLayer} from '@deck.gl/layers';
 import {subdivideTriangleMesh} from '@math.gl/geometry/polygon';
+import {shouldSkipDrapedGeometry} from './draped-geometry';
 import {isGlobeViewport} from './is-globe-viewport';
 import {addPixelGrid, getPixelGridUniforms} from './pixel-grid';
 import {
@@ -13,6 +14,7 @@ import {
   MERCATOR_WORLD_SIZE,
   mercatorWorldToLngLat
 } from './projected-viewport';
+import {isRasterTileFading} from './raster-fade';
 import {getLayerViewport, keepLayerViewport} from './terrain-cover';
 
 /** The cells along each side of the grid a tile's mesh starts from. */
@@ -367,6 +369,13 @@ export class ProjectedBitmapLayer<ExtraPropsT extends {} = {}> extends BitmapLay
       pixelGrid: getPixelGridUniforms(this, options.shaderModuleProps?.project?.viewport)
     });
     super.draw(options);
+  }
+
+  _drawLayer(options: Parameters<Layer['_drawLayer']>[0]): void {
+    // A tile can lose its cover in the middle of its fade, and is loaded only when it has drawn the end.
+    if (!shouldSkipDrapedGeometry(this, options) || isRasterTileFading(this)) {
+      super._drawLayer(options);
+    }
   }
 
   protected _createMesh() {

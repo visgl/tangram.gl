@@ -8,14 +8,20 @@ import {PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import type {Model} from '@luma.gl/engine';
 import type {ShaderPlugin} from '@luma.gl/shaders';
 import {recordOwnAttributes, updateExtensionState} from './extension-state';
+import {hideCutRoofs, hideCutWalls, type TileBox} from './extrusion-tile-edges';
 import type {GlobeTileClipExtensionProps} from './globe-tile-clip-extension';
 import {packInterStageVariables} from './pack-inter-stage-variables';
 import {FRAGMENT_STAGE} from './shader-stages';
 import {getLayerViewport, isDrapedLayer, keepLayerViewport} from './terrain-cover';
 
-import {hideCutRoofs, hideCutWalls, type TileBox} from './extrusion-tile-edges';
+type DrawLayerOptions = Parameters<Layer['_drawLayer']>[0];
 
-type DrawOptions = Parameters<Layer['draw']>[0];
+/** The state of a layer with deck.gl's `TerrainExtension`. */
+type DrapedState = {
+  terrainDrawMode?: string;
+  /** Whether the last pass with the props of `TerrainEffect` hid the layer. Not set before a cover drew it. */
+  isHiddenByTerrain?: boolean;
+};
 
 type FlatPathState = {
   /** Whether every tessellated position has z = 0. Set after each geometry change. */
@@ -50,17 +56,30 @@ function isFlatModelMatrix(modelMatrix: ArrayLike<number> | null | undefined): b
   return !modelMatrix || (modelMatrix[2] === 0 && modelMatrix[6] === 0 && modelMatrix[14] === 0);
 }
 
-/** A draped vector layer writes its color in the terrain cover pass. */
-export function shouldSkipDrapedGeometry(layer: Layer, options: DrawOptions): boolean {
-  const terrain = options.shaderModuleProps?.terrain;
-  if (!terrain?.dummyHeightMap || terrain.terrainSkipRender !== true) {
-    return false;
+/**
+ * Whether a pass can skip a draped layer. deck.gl's `TerrainEffect` draws the layer into the covers, the
+ * textures of the terrain. In the other passes, the vertex shader drops each vertex of the layer. But deck.gl
+ * calculates all its uniforms there too, runs the `draw` of its extensions and draws its models. This is much
+ * work for a style layer with a layer for each tile, so those skip `_drawLayer`.
+ *
+ * A layer that no cover has drawn skips no pass, because a transition or an extension can wait for a draw.
+ */
+export function shouldSkipDrapedGeometry(layer: Layer, {shaderModuleProps}: DrawLayerOptions): boolean {
+  const state = layer.state as DrapedState;
+  const terrain = shaderModuleProps?.terrain;
+  if (state.terrainDrawMode !== 'drape') {
+    // A basemap whose style loses its terrain keeps the layer.
+    state.isHiddenByTerrain = undefined;
+  } else if (terrain?.dummyHeightMap) {
+    // A pass without the props of the effects, such as that of the shadows, draws with the last ones.
+    const {terrainSkipRender: isHidden, terrainCover} = terrain;
+    if (terrainCover || isHidden === undefined) {
+      state.isHiddenByTerrain = undefined;
+    } else if (!isHidden || state.isHiddenByTerrain !== undefined) {
+      state.isHiddenByTerrain = isHidden;
+    }
   }
-  const framebuffer = options.renderPass.props.framebuffer;
-  return layer.context.device.type === 'webgl' && layer.state.terrainDrawMode === 'drape' &&
-    (!framebuffer || framebuffer.handle === null) && !options.shaderModuleProps.picking?.isActive &&
-    !terrain.isPicking && !terrain.isPickingCover && !terrain.terrainCover &&
-    !terrain.drawToTerrainHeightMap && !terrain.useTerrainHeightMap;
+  return state.isHiddenByTerrain === true;
 }
 
 /**
@@ -215,9 +234,9 @@ export class DrapedPathLayer extends PathLayer {
       Boolean(this.getAttributeManager()?.getAttributes().instanceDashOffsets);
   }
 
-  draw(options: DrawOptions) {
+  _drawLayer(options: DrawLayerOptions): void {
     if (!shouldSkipDrapedGeometry(this, options)) {
-      super.draw(options);
+      super._drawLayer(options);
     }
   }
 }
@@ -253,9 +272,9 @@ export class DrapedPolygonLayer extends SolidPolygonLayer {
     super.updateState(params);
   }
 
-  draw(options: DrawOptions) {
+  _drawLayer(options: DrawLayerOptions): void {
     if (!shouldSkipDrapedGeometry(this, options)) {
-      super.draw(options);
+      super._drawLayer(options);
     }
   }
 

@@ -2,66 +2,79 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {Layer} from '@deck.gl/core';
-import {PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
+import {Layer} from '@deck.gl/core';
 import {afterEach, describe, expect, test, vi} from 'vitest';
-import {DrapedPathLayer, DrapedPolygonLayer, shouldSkipDrapedGeometry} from '../src/draped-geometry';
+import {DrapedPathLayer, DrapedPolygonLayer} from '../src/draped-geometry';
 import {FillOutlineLayer} from '../src/fill-outline-layer';
+import {ProjectedBitmapLayer} from '../src/projected-bitmap-layer';
 
-type DrawOptions = Parameters<Layer['draw']>[0];
-function testLayer(type = 'webgl', terrainDrawMode = 'drape') {
-  return Object.assign(new PathLayer({id: 'test'}), {
-    context: {device: {type}},
-    state: {terrainDrawMode}
+/** The props of `TerrainEffect` for a draped layer in a pass of the view, and in the pass of a cover. */
+const VIEW = {dummyHeightMap: {}, terrainSkipRender: true};
+const COVER = {dummyHeightMap: {}, terrainSkipRender: false};
+
+/** How often deck.gl draws a layer in passes with these props. A pass can have no props of the effects. */
+function countDraws(layer: Layer, passes: (object | undefined)[]): number[] {
+  const drawLayer = vi.spyOn(Layer.prototype, '_drawLayer').mockImplementation(() => {});
+  return passes.map(terrain => {
+    drawLayer.mockClear();
+    layer._drawLayer({shaderModuleProps: terrain ? {terrain} : {}} as Parameters<Layer['_drawLayer']>[0]);
+    return drawLayer.mock.calls.length;
   });
 }
-const layer = testLayer();
 
-function options(
-  terrain = {},
-  framebuffer: {handle: unknown} | null = null,
-  picking = false
-): DrawOptions {
-  return {
-    renderPass: {props: {framebuffer}},
-    shaderModuleProps: {
-      terrain: {dummyHeightMap: {}, terrainSkipRender: true, ...terrain},
-      picking: {isActive: picking}
-    }
-  } as DrawOptions;
-}
+const createLayer = (LayerClass: new (props: any) => Layer, terrainDrawMode?: string, props: object = {}) =>
+  Object.assign(new LayerClass({id: 'test', ...props}), {state: {terrainDrawMode} as Record<string, unknown>});
 
 afterEach(() => vi.restoreAllMocks());
 
-describe('draped vector geometry', () => {
-  test('skips only a default framebuffer with the terrain skip flag', () => {
-    expect(shouldSkipDrapedGeometry(layer, options())).toBe(true);
-    expect(shouldSkipDrapedGeometry(layer, options({}, {handle: null}))).toBe(true);
-    expect(shouldSkipDrapedGeometry(layer, options({}, {handle: {}}))).toBe(false);
-    expect(shouldSkipDrapedGeometry(layer, options({}, null, true))).toBe(false);
-    expect(shouldSkipDrapedGeometry(layer, options({dummyHeightMap: null}))).toBe(false);
-    expect(shouldSkipDrapedGeometry(layer, options({terrainSkipRender: false}))).toBe(false);
-    expect(shouldSkipDrapedGeometry(layer, {shaderModuleProps: {}} as DrawOptions)).toBe(false);
-    expect(shouldSkipDrapedGeometry(testLayer('webgl', 'offset'), options())).toBe(false);
-    expect(shouldSkipDrapedGeometry(testLayer('webgpu'), options())).toBe(false);
+describe('layers on a terrain', () => {
+  test.each([
+    ['DrapedPathLayer', DrapedPathLayer],
+    ['DrapedPolygonLayer', DrapedPolygonLayer],
+    ['FillOutlineLayer', FillOutlineLayer],
+    ['ProjectedBitmapLayer', ProjectedBitmapLayer]
+  ])('draws a draped %s in the covers only', (_name, LayerClass) => {
+    const pick = {...VIEW, isPicking: true};
+    const pickingCover = {...COVER, isPickingCover: true};
+    const passes = [COVER, VIEW, VIEW, pickingCover, pick, COVER];
+    expect(countDraws(createLayer(LayerClass, 'drape'), passes)).toEqual([1, 0, 0, 1, 0, 1]);
   });
 
-  test.each(['isPicking', 'isPickingCover', 'terrainCover', 'drawToTerrainHeightMap', 'useTerrainHeightMap'])(
-    'draws when the terrain pass sets %s',
-    flag => expect(shouldSkipDrapedGeometry(layer, options({[flag]: true}))).toBe(false)
-  );
+  test('a layer draws in the view until a cover has drawn it', () => {
+    const passes = [undefined, VIEW, VIEW, undefined, COVER, VIEW];
+    expect(countDraws(createLayer(DrapedPolygonLayer, 'drape'), passes)).toEqual([1, 1, 1, 1, 1, 0]);
+    // `TerrainEffect` gives a mask only the dummy texture.
+    const mask = {dummyHeightMap: {}};
+    expect(countDraws(createLayer(DrapedPolygonLayer, 'drape'), [mask, VIEW])).toEqual([1, 1]);
+  });
 
-  test.each([
-    [DrapedPathLayer.prototype, PathLayer.prototype],
-    [DrapedPolygonLayer.prototype, SolidPolygonLayer.prototype],
-    [FillOutlineLayer.prototype, PathLayer.prototype]
-  ] as const)('preserves the normal draw path for the next cover pass', (leaf, primitive) => {
-    const draw = vi.spyOn(primitive, 'draw').mockImplementation(() => {});
-    const render = leaf.draw.bind(layer as never);
-    render(options());
-    expect(draw).not.toHaveBeenCalled();
-    const cover = options({terrainSkipRender: false}, {handle: {}});
-    render(cover);
-    expect(draw).toHaveBeenCalledExactlyOnceWith(cover);
+  test('a raster tile draws in the view until it has faded in', () => {
+    const rasterFade = {start: 0, parent: null};
+    const layer = createLayer(ProjectedBitmapLayer, 'drape', {rasterFade});
+    expect(countDraws(layer, [COVER, VIEW, VIEW])).toEqual([1, 1, 1]);
+    layer.state.drawnRasterFade = {fade: rasterFade, isFinished: true};
+    expect(countDraws(layer, [VIEW, COVER, VIEW])).toEqual([0, 1, 0]);
+  });
+
+  test('a layer draws again when the style loses its terrain', () => {
+    const layer = createLayer(DrapedPolygonLayer, 'drape');
+    expect(countDraws(layer, [COVER, VIEW])).toEqual([1, 0]);
+    // `TerrainEffect` gives no props without a terrain.
+    delete layer.state.terrainDrawMode;
+    expect(countDraws(layer, [undefined])).toEqual([1]);
+  });
+
+  test('a pass without the props of the effects draws what the last pass drew', () => {
+    const passes = [COVER, undefined, VIEW, undefined, {}, COVER, undefined];
+    expect(countDraws(createLayer(DrapedPolygonLayer, 'drape'), passes)).toEqual([1, 1, 0, 0, 0, 1, 1]);
+  });
+
+  test('draws a layer that the terrain does not hide', () => {
+    const passes = [COVER, VIEW, undefined];
+    expect(countDraws(createLayer(DrapedPolygonLayer), passes)).toEqual([1, 1, 1]);
+    expect(countDraws(createLayer(DrapedPolygonLayer, 'offset'), passes)).toEqual([1, 1, 1]);
+    // The layer is a surface too, and shows its cover.
+    const surface = {...VIEW, terrainCover: {}};
+    expect(countDraws(createLayer(DrapedPolygonLayer, 'drape'), [COVER, surface, undefined])).toEqual([1, 1, 1]);
   });
 });

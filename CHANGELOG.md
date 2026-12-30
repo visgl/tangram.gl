@@ -268,6 +268,10 @@ All notable changes to the Tangram layers packages are documented here.
   `BasemapLayer`, as MapLibre GL JS does.
 - Draw the labels along lines of a `BasemapLayer` at the same places as MapLibre
   GL JS when the view zooms in past the last zoom of a vector source.
+- Make the frames of a `BasemapLayer` on a terrain shorter. When the textures of
+  the terrain show the tiles of fills, lines, rasters, hillshades and color
+  reliefs, a frame does not draw these tiles one more time. Before, it did the
+  CPU work of these draws for no pixels.
 - Draw the labels along lines of a `BasemapLayer` on the sphere of a globe, as
   MapLibre GL JS does. Each glyph follows the line, and the text ends at the
   horizon. Before, these labels were straight, faced the viewer and went over the

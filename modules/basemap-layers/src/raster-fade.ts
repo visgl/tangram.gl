@@ -225,6 +225,17 @@ export class RasterFadeExtension extends LayerExtension {
   }
 }
 
+/** Whether a layer has drawn the end of `fade`, or a layer without a fade has not drawn another one. */
+function hasDrawnFade(layer: Layer, fade: RasterFade | null | undefined): boolean {
+  const drawn = layer.state?.drawnRasterFade as DrawnRasterFade | undefined;
+  return drawn ? drawn.isFinished && (!fade || drawn.fade === fade) : !fade;
+}
+
+/** Whether a raster tile has not drawn the end of its fade. Only a draw continues the fade. */
+export function isRasterTileFading(layer: Layer): boolean {
+  return !hasDrawnFade(layer, (layer.props as RasterFadeExtensionProps).rasterFade);
+}
+
 /** The props of a `RasterFadeTileLayer`. */
 export type RasterFadeTileLayerProps = {
   /** `raster-fade-duration`, in milliseconds. 0 draws tiles at once. */
@@ -397,9 +408,6 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
   /** Whether the last draw of a tile shows the end of its fade. A tile without layers is not drawn. */
   private isFadeFinished(tile: Tile2DHeader): boolean {
     const fade = this.state.refinement.getFade(tile);
-    return (tile.layers || []).every(({state}) => {
-      const drawn = state?.drawnRasterFade as DrawnRasterFade | undefined;
-      return drawn ? drawn.isFinished && (!fade || drawn.fade === fade) : !fade;
-    });
+    return (tile.layers || []).every(layer => hasDrawnFade(layer, fade));
   }
 }
