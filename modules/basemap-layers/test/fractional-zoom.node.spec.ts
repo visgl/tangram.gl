@@ -91,17 +91,82 @@ describe('fractional zoom steps', () => {
     const style = makeStyle({type: 'line', filter: ['>=', ['zoom'], 15.5]});
     // At z15.7 the filter sees zoom 15, so the style layer renders nothing.
     expect(renderTile(vectorLayerAt(style, 15.7), [feature('LineString', {})])).toBeUndefined();
+    // In a view below zoom 0, the tiles have zoom 0.
+    const fromZoom0 = makeStyle({type: 'line', filter: ['>=', ['zoom'], 0]});
+    expect(renderTile(vectorLayerAt(fromZoom0, -0.5), [feature('LineString', {})])).toBeDefined();
   });
 
-  test('layout keeps its stepped evaluation', () => {
-    const style = makeStyle({
-      ...LINEAR_WIDTH,
-      layout: {'line-cap': ['step', ['zoom'], 'butt', 15.6, 'round']}
+  // The style specification evaluates layout at integer zooms only. MapLibre GL JS does it once for each
+  // tile, at the zoom of the tile.
+  describe('layout', () => {
+    const COORDINATES: Record<string, unknown> = {
+      line: [[0.25, 0.5], [0.75, 0.5]],
+      fill: [[[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.25]]],
+      circle: [0.5, 0.5]
+    };
+    const GEOMETRY_TYPES: Record<string, string> = {line: 'LineString', fill: 'Polygon', circle: 'Point'};
+    const getStep = (before: unknown, after: unknown, zoom = 15.5) => ['step', ['zoom'], before, zoom, after];
+    const getRanks = (layer: any) => layer.props.data.map((row: any) => row.properties.rank);
+
+    /** The sublayers of a tile with two features at each zoom, for a style layer with a layout. */
+    function createRenderer(type: string, ...layouts: Record<string, unknown>[]) {
+      const features = [1, 2].map(rank => ({
+        ...feature(GEOMETRY_TYPES[type], {rank, cap: rank === 1 ? 'butt' : 'round'}),
+        geometry: {type: GEOMETRY_TYPES[type], coordinates: COORDINATES[type]}
+      }));
+      const style = makeStyle({type});
+      style.layers = layouts.map((layout, index) => ({...style.layers[0], id: `land-${index}`, layout}));
+      return (zoom: number): any[] =>
+        vectorLayerAt(style, zoom)
+          .props.renderSubLayers({id: 'tile', data: features, tile: {index: {x: 0, y: 0, z: 15}}})
+          .flat(Infinity)
+          .filter(Boolean);
+    }
+
+    test.each([
+      ['line-cap', getStep('butt', 'round'), (layer: any) => layer.props.lineCapRounded, false, true],
+      ['line-join', getStep('miter', 'round'), (layer: any) => layer.props.lineJointRounded, false, true],
+      [
+        'line-miter-limit',
+        ['interpolate', ['linear'], ['zoom'], 15, 2, 16, 4],
+        (layer: any) => layer.props.lineMiterLimit,
+        1,
+        3
+      ],
+      ['line-sort-key', getStep(['get', 'rank'], ['-', ['get', 'rank']]), getRanks, [1, 2], [2, 1]],
+      ['fill-sort-key', getStep(['get', 'rank'], ['-', ['get', 'rank']]), getRanks, [1, 2], [2, 1]],
+      ['circle-sort-key', getStep(['get', 'rank'], ['-', ['get', 'rank']]), getRanks, [1, 2], [2, 1]]
+    ])('%s is evaluated at the integer zoom', (name, value, read, before, after) => {
+      const render = createRenderer(name.split('-')[0], {[name]: value});
+      const readAt = (zoom: number) => read(render(zoom)[0]);
+      expect([15, 15.25, 15.5, 15.75, 15.99].map(readAt)).toEqual(Array(5).fill(before));
+      expect(readAt(16)).toEqual(after);
     });
-    const roundCapAt = (zoom: number) =>
-      renderTile(vectorLayerAt(style, zoom), [feature('LineString', {})]).props.lineCapRounded;
-    expect(roundCapAt(15.65)).toBe(false);
-    expect(roundCapAt(15.75)).toBe(true);
+
+    test('is evaluated at zoom 0 in a view below zoom 0', () => {
+      const render = createRenderer('line', {'line-cap': getStep('butt', 'round', 0)});
+      expect(render(-0.5)[0].props.lineCapRounded).toBe(true);
+    });
+
+    test.each([
+      ['a cap of each feature', 'line', [{'line-cap': getStep('butt', ['get', 'cap'])}]],
+      ['a sort key of each feature', 'line', [{'line-sort-key': getStep(1, ['-', ['get', 'rank']])}]],
+      [
+        'layers that have the same miter limit at one zoom',
+        'line',
+        [{'line-miter-limit': ['interpolate', ['linear'], ['zoom'], 15, 2, 16, 4]}, {'line-miter-limit': 3}]
+      ],
+      ['a sort key of each circle', 'circle', [{'circle-sort-key': getStep(1, ['-', ['get', 'rank']])}]]
+    ])('the steps between integer zooms keep the sublayers and data of %s', (_title, type, layouts) => {
+      const render = createRenderer(type, ...layouts);
+      const first = render(15);
+      for (const zoom of [15.25, 15.5, 15.75]) {
+        const layers = render(zoom);
+        expect(layers.map(layer => layer.id)).toEqual(first.map(layer => layer.id));
+        // The same array: deck.gl does not calculate the geometry again.
+        layers.forEach((layer, index) => expect(layer.props.data).toBe(first[index].props.data));
+      }
+    });
   });
 
   test('the regeneration key changes at each 0.25 step', () => {

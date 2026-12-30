@@ -16,13 +16,13 @@ type StyleLayerLike = {
 };
 
 /**
- * Zoom step at which style values are evaluated. Layout, stepped paint and the endpoints of
- * composite paint attributes step every `STYLE_ZOOM_STEP` zoom levels.
+ * Zoom step at which style values are evaluated. The layout of symbols, stepped paint and the
+ * endpoints of composite paint attributes step every `STYLE_ZOOM_STEP` zoom levels.
  */
 export const STYLE_ZOOM_STEP = 0.25;
 
 /**
- * Zoom at which stepped paint and layout values are evaluated: the zoom rounded down to a
+ * Zoom at which stepped paint and the layout of symbols are evaluated: the zoom rounded down to a
  * `STYLE_ZOOM_STEP`.
  *
  * On WebGL, supported composite paint blends attributes evaluated at the enclosing style zoom
@@ -40,16 +40,24 @@ export function getZoomPaintZoom(viewportZoom: number, generationZoom?: number):
     : generationZoom;
 }
 
-/** Zoom at which filters are evaluated: the integer zoom, as the style spec specifies. */
+/**
+ * Zoom at which the layout of fills, lines and circles is evaluated: the integer zoom, as the style
+ * spec specifies. MapLibre GL JS takes the zoom of the tile, which is never below 0.
+ */
+export function getLayoutZoom(zoom: number): number {
+  return Math.max(0, Math.floor(zoom));
+}
+
+/** Zoom at which filters are evaluated: the integer zoom, as for layout (see `getLayoutZoom`). */
 export function getFilterZoom(zoom: number): number {
-  return Math.floor(zoom);
+  return getLayoutZoom(zoom);
 }
 
 /**
  * A key that changes whenever style evaluation or layer visibility changes: at every
- * `STYLE_ZOOM_STEP` (which includes every integer zoom, where filters change), and at every
- * fractional `minzoom`/`maxzoom` in `zoomLimits`. Layer visibility uses the exact zoom, as in
- * MapLibre, so crossing a fractional limit must regenerate sublayers too.
+ * `STYLE_ZOOM_STEP` (which includes every integer zoom, where filters and layout change), and at
+ * every fractional `minzoom`/`maxzoom` in `zoomLimits`. Layer visibility uses the exact zoom, as
+ * in MapLibre, so crossing a fractional limit must regenerate sublayers too.
  */
 export function getStyleZoomKey(zoom: number, zoomLimits: readonly (number | undefined)[]): string {
   const crossed = zoomLimits.filter(
@@ -122,10 +130,10 @@ export type StyleAccessor<T> = {
   value: T | ((feature: StyleFeature) => T);
   /**
    * Set for a per-feature value, and undefined for a constant. `getStyleAccessor` gives a string
-   * of the evaluation zoom (`getZoomBucket`) when the value also depends on zoom, of the feature
-   * states when it reads them, of the global state when it reads it, and of the style values of
-   * its properties: it changes at a zoom step, with the states, with the global state, and when a
-   * style change gives new values to the same features.
+   * of the evaluation zoom when the value also depends on zoom, of the feature states when it
+   * reads them, of the global state when it reads it, and of the style values of its properties:
+   * it changes with the evaluation zoom, with the states, with the global state, and when a style
+   * change gives new values to the same features.
    */
   updateTrigger?: number | string;
 };
@@ -161,16 +169,17 @@ function getPropertiesKey(
 }
 
 /**
- * Builds a deck.gl accessor from style properties, evaluated at the stepped zoom
- * (`getZoomBucket`). Feature-independent values become constants. Data-driven values become
- * per-feature functions, with an update trigger that changes at each zoom step when they also
- * depend on zoom, and when their style values change (see `StyleAccessor.updateTrigger`). With
+ * Builds a deck.gl accessor from paint properties, evaluated at the stepped zoom
+ * (`getZoomBucket`), or from layout properties, evaluated at the integer zoom (`getLayoutZoom`).
+ * Feature-independent values become constants. Data-driven values become per-feature functions,
+ * with an update trigger that changes with the evaluation zoom when they also depend on zoom,
+ * and when their style values change (see `StyleAccessor.updateTrigger`). With
  * `featureState`, `["feature-state", ...]` reads each feature's state from it, and the update
  * trigger of a value that reads it changes with the states: only that attribute is computed
  * again, and the geometry is kept. The update trigger of a value that reads `["global-state", ...]`
  * changes with the state bound to the style layer (see `bindStyleGlobalState`).
  *
- * With `exactZoom`, the accessor evaluates the properties at the supplied zoom. With `stepZoom`,
+ * With `exactZoom`, the accessor evaluates paint properties at the supplied zoom. With `stepZoom`,
  * discrete zoom-dependent properties are sampled at that zoom instead.
  */
 export function getStyleAccessor<T>(
@@ -183,7 +192,8 @@ export function getStyleAccessor<T>(
 ): StyleAccessor<T> {
   const properties = propertyNames.map(name => getCompiledStyleProperty(styleLayer, name));
   const isFeatureDependent = properties.some(property => property?.isFeatureDependent);
-  const zoomBucket = exactZoom ? zoom : getZoomBucket(zoom);
+  const isLayout = properties.some(property => property?.isLayout);
+  const zoomBucket = isLayout ? getLayoutZoom(zoom) : exactZoom ? zoom : getZoomBucket(zoom);
   const evaluationZooms = properties.map(property =>
     property?.isZoomDependent && !property.zoomInterpolation ? stepZoom ?? zoomBucket : zoomBucket
   );

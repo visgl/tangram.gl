@@ -28,6 +28,8 @@ export type StyleFeature = {
 
 /** A style property compiled once and evaluated per zoom and feature. */
 export type CompiledStyleProperty = {
+  /** True for a `layout` property, false for a `paint` property. */
+  isLayout: boolean;
   /** True when the value depends on `["zoom"]`. */
   isZoomDependent: boolean;
   /** True when the value depends on feature data (`["get", ...]`, `match`, ...). */
@@ -348,6 +350,7 @@ export function compileStylePropertyValue(
   }
 
   return {
+    isLayout: getStylePropertyType(propertyName) === 'layout',
     isZoomDependent: kind === 'camera' || kind === 'composite',
     isFeatureDependent: kind === 'source' || kind === 'composite',
     isStateDependent: Boolean(compiled.isStateDependent),
