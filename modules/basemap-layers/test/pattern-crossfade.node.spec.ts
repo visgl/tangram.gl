@@ -251,8 +251,57 @@ describe('pattern cross-fade images', () => {
   });
 
   test('a "from" image missing, or in another sprite, falls back to the "to" image', () => {
-    const pattern = ['step', ['zoom'], 'elsewhere', 5, 'blue', 6, 'nowhere'];
+    const pattern = ['step', ['zoom'], 'other:elsewhere', 5, 'blue', 6, 'nowhere'];
     const [group] = getFillPatternGroups([{}], layer(pattern), 5.4, [SPRITE, OTHER_SPRITE]);
     expect(group.getFillPatternFade).toEqual({zoomIn: 'blue', zoomOut: 'blue', scales: [1, 1]});
+  });
+
+  describe('an image that is in no sprite', () => {
+    const getGroups = (
+      propertyName: 'fill-pattern' | 'line-pattern' | 'background-pattern' | 'fill-extrusion-pattern',
+      pattern: unknown,
+      zoom = 5.4
+    ) =>
+      getFillPatternGroups(
+        [{properties: {kind: 'a'}}],
+        {paint: {[propertyName]: pattern}},
+        zoom,
+        [SPRITE, OTHER_SPRITE],
+        propertyName
+      );
+    const MISSING = ['step', ['zoom'], 'red', 5, 'nowhere', 6, 'other:elsewhere'];
+
+    test.each(['fill-pattern', 'fill-extrusion-pattern'] as const)(
+      '%s that depends only on the zoom draws the image of the zoom above, from its sprite',
+      propertyName => {
+        const [group] = getGroups(propertyName, MISSING);
+        expect(group.atlas).toBe(OTHER_SPRITE);
+        expect(group.getFillPattern).toBe('elsewhere');
+        expect(group.getFillPatternFade).toEqual({
+          zoomIn: 'elsewhere',
+          zoomOut: 'elsewhere',
+          scales: [1, 1]
+        });
+        expect(group.names).toEqual(['elsewhere']);
+        // At the zoom of the image itself, it is the image of the style
+        expect(getGroups(propertyName, MISSING, 6)[0].getFillPattern).toBe('elsewhere');
+      }
+    );
+
+    test('nothing is drawn for a pattern without a name at this zoom', () => {
+      expect(getGroups('fill-pattern', ['step', ['zoom'], 'red', 5, '', 6, 'green'])).toEqual([]);
+    });
+
+    test('line-pattern, background-pattern and values from the data draw nothing, as in MapLibre', () => {
+      expect(getGroups('line-pattern', MISSING)).toEqual([]);
+      expect(getGroups('background-pattern', MISSING)).toEqual([]);
+      const byFeature = MISSING.map(value =>
+        ['red', 'nowhere', 'other:elsewhere'].includes(value as string)
+          ? ['match', ['get', 'kind'], 'a', value, 'blue']
+          : value
+      );
+      expect(getGroups('fill-pattern', byFeature)).toEqual([]);
+      expect(getGroups('fill-extrusion-pattern', byFeature)).toEqual([]);
+    });
   });
 });

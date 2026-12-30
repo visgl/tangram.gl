@@ -110,7 +110,7 @@ export function box(west: number, south: number, east: number, north: number) {
   };
 }
 
-/** The sublayers that a fill style layer draws for one tile of `features`. */
+/** The sublayers that a fill (or an extrusion) style layer draws for one tile of `features`. */
 export function fillTile(
   paint: Record<string, unknown>,
   features: unknown[],
@@ -118,11 +118,13 @@ export function fillTile(
     zoom,
     mode = 'map',
     spriteAtlases = [],
+    type = 'fill',
     props = {}
   }: {
     zoom: number;
     mode?: 'map' | 'globe';
     spriteAtlases?: SpriteAtlas[];
+    type?: 'fill' | 'fill-extrusion';
     /** Props of the tile layer, such as extensions with their props. */
     props?: Record<string, unknown>;
   }
@@ -140,7 +142,7 @@ export function fillTile(
           tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']
         }
       },
-      layers: [{id: 'fill', type: 'fill', source: 'tiles', paint}]
+      layers: [{id: 'fill', type, source: 'tiles', paint}]
     } as any
   });
   const vectorLayer: any = layers.find(layer => layer.id === 'test-tiles');

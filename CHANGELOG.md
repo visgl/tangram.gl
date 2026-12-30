@@ -44,6 +44,11 @@ All notable changes to the Tangram layers packages are documented here.
 - Add the `stableLineLabels` prop to `BasemapLayer`. With `true`, labels along
   lines keep their places at the zooms past the last zoom of the source, and new
   labels appear between them. Before, each integer zoom moved them.
+- Draw the image of the next zoom where a `fill-pattern` or a
+  `fill-extrusion-pattern` of `BasemapLayer` depends only on the zoom and the
+  sprite does not have the image of this zoom. Before, nothing was drawn.
+  MapLibre GL JS also draws this image at an integer zoom and after a zoom out,
+  but not after a zoom in.
 - Draw an SDF image of a `fill-pattern` in the `fill-color` of `BasemapLayer`, as
   in MapLibre. Before, the fill showed the colors of the image.
 - Draw the outline of a `BasemapLayer` fill with its `fill-pattern` when the style
