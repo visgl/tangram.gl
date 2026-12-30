@@ -170,6 +170,9 @@ class ShardSequencer extends BaseSequencer {
     return specifications.filter(specification => files.includes(getFile(specification)));
   }
 }
-config.test.sequence = {...config.test.sequence, sequencer: ShardSequencer};
+// Other runs keep the sequencer of Vitest, so that `--sequence.shuffle.files` has an effect.
+if (process.argv.some(argument => argument.startsWith('--shard'))) {
+  config.test.sequence = {...config.test.sequence, sequencer: ShardSequencer};
+}
 
 export default config;

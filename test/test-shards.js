@@ -3,12 +3,12 @@
 // Copyright (c) vis.gl contributors
 
 /**
- * The seconds that the longest browser test files need on a CI runner, which runs three files at the
- * same time. The numbers come from the CI logs. If they are out of date, the times of the shards are
- * less equal, but each shard stays complete.
+ * The weights of the longest browser test files: about the seconds that they need on a CI runner, which
+ * runs three files at the same time. They are estimates from the CI logs. If they are out of date, the
+ * times of the shards are less equal, but each shard stays complete.
  */
 export const FILE_SECONDS = {
-  // This file runs alone, so it takes the time of three files.
+  // This file needs about 240 seconds. It runs alone, so its weight is that of three files.
   'modules/basemap-layers/test/reference-render/reference-render.browser.spec.ts': 3 * 240,
   'modules/basemap-layers/test/style-terrain.browser.spec.ts': 290,
   'modules/basemap-layers/test/reference-render/extrusion-pattern.browser.spec.ts': 230,
@@ -34,15 +34,16 @@ export const FILE_SECONDS = {
   'modules/basemap-layers/test/reference-render/line-dash-cap-join.browser.spec.ts': 60
 };
 
-/** The seconds of a test file. The other files of `basemap-layers` need about 20: they draw maps. */
+/** The weight of a test file, in seconds. The other files of `basemap-layers` need about 20: they draw maps. */
 export function getFileSeconds(file) {
   return FILE_SECONDS[file] ?? (file.startsWith('modules/basemap-layers/') ? 20 : 1);
 }
 
 /**
- * Divides test files into shards that need about the same time. The longest files come first, and each
- * file goes to the shard with the least time. `files` are paths in the repository. The result does not
- * depend on their order, because each CI job divides the files for itself.
+ * Divides test files into shards with about the same weight, so that they need about the same time. The
+ * longest files come first, and each file goes to the shard with the least weight. `files` are paths in
+ * the repository. The result does not depend on their order, because each CI job divides the files for
+ * itself.
  */
 export function divideTestFiles(files, shardCount) {
   const shards = Array.from({length: shardCount}, () => ({files: [], seconds: 0}));
