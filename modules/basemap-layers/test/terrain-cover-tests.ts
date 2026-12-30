@@ -42,6 +42,23 @@ function createBasemap(type: 'fill' | 'line', coordinates: number[][], paint: ob
   } as any);
 }
 
+/** A slope that rises to the east, with a light that has its direction on the screen. */
+function createHillshade(hasTerrain: boolean): BasemapLayer {
+  return new BasemapLayer({
+    id: 'cover-basemap',
+    loadOptions: {fetch: () => createTerrariumTile(20, column => column * 960)},
+    style: {
+      version: 8,
+      sources: {dem: DEM_SOURCE},
+      ...(hasTerrain && {terrain: {source: 'dem', exaggeration: 0.001}}),
+      layers: [
+        {id: 'background', type: 'background', paint: {'background-color': '#ffffff'}},
+        {id: 'hillshade', type: 'hillshade', source: 'dem', paint: {'hillshade-exaggeration': 1}}
+      ]
+    }
+  } as any);
+}
+
 /** The responses for a flat DEM and an image with `checks`: 16 x 16 pixels, black at the top left. */
 async function fetchPatternResource(url: string): Promise<Response> {
   if (url.endsWith('.json')) {
@@ -149,6 +166,22 @@ function getMiddleRow(image: ImageData): number[] {
 
 /** The width in pixels of the only line in the middle row. */
 const getLineWidth = (image: ImageData) => getMiddleRow(image).reduce((sum, value) => sum + value, 0);
+
+/** The left, top, right and bottom edge of the dark pixels, from the center of the view. */
+function getDarkBox(image: ImageData): number[] {
+  const box = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let y = 0; y < SIZE; y++) {
+    for (let x = 0; x < SIZE; x++) {
+      if (pixel(image, x, y)[0] < 128) {
+        box[0] = Math.min(box[0], x);
+        box[1] = Math.min(box[1], y);
+        box[2] = Math.max(box[2], x + 1);
+        box[3] = Math.max(box[3], y + 1);
+      }
+    }
+  }
+  return box.map(value => value - SIZE / 2);
+}
 
 /** Registers the tests of the size and the sharpness of draped layers for one GPU backend. */
 export function defineTerrainCoverTests(options: BackendPaintTestOptions): void {
@@ -264,6 +297,50 @@ export function defineTerrainCoverTests(options: BackendPaintTestOptions): void 
         }
       });
       expect(isLine).toEqual([true, false]);
+    });
+
+    test.each(['fill', 'line'] as const)(
+      'a translate anchored to the viewport has its direction on the screen, across the covers: %s',
+      async type => {
+        const zoom = 9.5;
+        const [start, middle, end] = [2, 10, 18].map(pixels => (pixels * 360) / (512 * 2 ** zoom));
+        // Four covers meet at the center of the view. The translate moves the shape to two of them.
+        const coordinates =
+          type === 'fill'
+            ? [[start, start], [end, start], [end, end], [start, end], [start, start]]
+            : [[middle, start], [middle, end]];
+        const paint = {
+          [`${type}-translate`]: [-24, 16],
+          [`${type}-translate-anchor`]: 'viewport',
+          ...(type === 'line' && {'line-width': 16})
+        };
+        const image = await render([createBasemap(type, coordinates, paint)], {
+          view: VIEWS.map(),
+          viewState: {longitude: 0, latitude: 0, zoom, bearing: 90}
+        });
+        const expected = [-42, -2, -26, 14];
+        const errors = getDarkBox(image).map((value, index) => Math.abs(value - expected[index]));
+        expect(Math.max(...errors), `box ${getDarkBox(image)}`).toBeLessThanOrEqual(1);
+      }
+    );
+
+    test('the light of a hillshade has its direction on the screen, also after the view turns', async () => {
+      const viewState = {longitude: 0.7, latitude: 0.7, zoom: 7.5, bearing: 0};
+      const getBrightness = (image: ImageData) => pixel(image, SIZE / 2, SIZE / 2)[0];
+      let brightness = 0;
+      const start = await render([createHillshade(true)], {
+        view: VIEWS.map(),
+        viewState: {...viewState, bearing: 180},
+        // The slope faces the light only when the north is at the top.
+        inspect: deck =>
+          moveView(deck, viewState, frame => {
+            brightness = getBrightness(frame);
+            expect(brightness).toBeGreaterThan(140);
+          })
+      });
+      expect(getBrightness(start)).toBeLessThan(140);
+      const flat = await render([createHillshade(false)], {update: true});
+      expect(Math.abs(brightness - getBrightness(flat))).toBeLessThanOrEqual(4);
     });
   });
 }

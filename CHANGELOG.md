@@ -65,6 +65,9 @@ All notable changes to the Tangram layers packages are documented here.
   frame draws the textures of a few tiles of the `terrain`, not of all tiles. A
   still view no longer draws them in each frame. Before, a `GlobeView` did this,
   and a `MapView` with dashed lines or patterns.
+- Turn the light of a `hillshade`, and the offset of a `fill-translate` or
+  `line-translate` with the anchor `viewport`, with the view on a `terrain` of a
+  `BasemapLayer`, as MapLibre GL JS does.
 - Draw the labels along lines of a `BasemapLayer` at the same places as MapLibre
   GL JS when the view zooms in past the last zoom of a vector source.
 - Add the `stableLineLabels` prop to `BasemapLayer`. With `true`, labels along

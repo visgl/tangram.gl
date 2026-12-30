@@ -20,6 +20,7 @@ import {getBasemapLayers} from '../src/globe-layers';
 import {createSharedDemTileset} from '../src/hillshade-layer';
 import {ProjectedBitmapLayer} from '../src/projected-bitmap-layer';
 import {
+  getDrawBearing,
   getDrawView,
   getPassZoom,
   redrawCovers,
@@ -90,6 +91,7 @@ function drawCover(cover: (typeof covers)[number], terrain: object = COVER): voi
   for (const layer of layers) {
     const options = getOptions(cover.renderViewport, terrain);
     coverExtension.draw.call(layer, options);
+    if (layer === layers[2]) getDrawBearing(layer, options);
   }
 }
 
@@ -128,7 +130,12 @@ beforeEach(() => {
   frames = [];
   isUpdateNeeded = false;
   const layerManager = {getViewports: () => [viewport], getLayers: () => layers};
-  context = {layerManager} as any;
+  context = {
+    layerManager,
+    get viewport() {
+      return viewport;
+    }
+  } as any;
   layers = [createLayer('drape'), createLayer('offset'), createLayer('drape', BitmapLayer.prototype)];
   covers = [createCover(0), createCover(1)];
   const terrainLayer = {
@@ -185,6 +192,33 @@ describe('TerrainCoverUpdater', () => {
     expect(takeFrames()).toEqual([['0/0'], ['1/0']]);
   });
 
+  test('a map that turns draws only the paint that turns with the view again, when it stops', async () => {
+    const getCoverBearing = () => getDrawBearing(layers[2], getOptions(getCoverViewport(15), COVER));
+    await drawFrame();
+    expect(getCoverBearing()).toBe(0);
+    takeFrames();
+    for (const bearing of [20, 40, 60]) {
+      await drawFrame(getView(12.3, {bearing}));
+      await wait(150);
+      expect(getCoverBearing()).toBe(0);
+    }
+    expect(takeFrames()).toEqual([[], [], []]);
+    await wait(100);
+    expect(getCoverBearing()).toBe(60);
+    expect(takeFrames()).toEqual([['0/0'], ['1/0']]);
+    // Without such paint, the covers are the same for each bearing.
+    layers.pop();
+    covers.forEach(cover => {
+      cover.renderViewport = getCoverViewport(15);
+      cover.isDirty = true;
+    });
+    await drawFrame();
+    takeFrames();
+    await drawFrame(getView(12.3, {bearing: 80}));
+    await wait(1000);
+    expect(takeFrames()).toEqual([[]]);
+  });
+
   test('covers that hold only images are the same at each zoom', async () => {
     layers.splice(0, 2);
     await drawFrame();
@@ -220,11 +254,11 @@ describe('TerrainCoverUpdater', () => {
     expect(getCoverZoom()).toBe(12.4);
   });
 
-  test('a map that only moves, or comes back to its zoom, keeps its covers', async () => {
+  test('a map that only moves, or comes back to its zoom and bearing, keeps its covers', async () => {
     await drawFrame();
     takeFrames();
     await drawFrame(getView(12.3, {longitude: 11, pitch: 40}));
-    await drawFrame(getView(12.35));
+    await drawFrame(getView(12.35, {bearing: 10}));
     await drawFrame(getView(12.3));
     await wait(1000);
     expect(takeFrames()).toEqual([[], [], []]);
@@ -548,5 +582,7 @@ describe('getDrawView', () => {
     expect(getDrawView(layers[1], getOptions(coverViewport, COVER)).viewport).toBe(coverViewport);
     const filterContext = {viewport: coverViewport, renderPass: 'screen'} as any;
     expect(getPassZoom(context, filterContext)).toBe(15);
+    viewport = getView(12.3, {bearing: 25});
+    expect(getDrawBearing(layers[0], screenPass)).toBe(25);
   });
 });

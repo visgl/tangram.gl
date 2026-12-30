@@ -9,6 +9,7 @@
 import {LayerExtension, project} from '@deck.gl/core';
 import type {
   AttributeManager,
+  CompositeLayer,
   DefaultProps,
   Layer,
   LayerContext,
@@ -27,7 +28,7 @@ import {createOutlineCoordinatesPlugin} from './fill-outline-layer';
 import {getStyleZoom} from './projected-viewport';
 import {SDF_ICON_EDGE} from './sdf-icon-extension';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
-import {getDrawView, requestFadeFrame} from './terrain-cover';
+import {getDrawBearing, getDrawView, requestFadeFrame} from './terrain-cover';
 
 /** Whether a layer's device runs the GLSL injections of these extensions. */
 function isGLSLDevice(layer: Layer): boolean {
@@ -153,6 +154,31 @@ export function getFillTranslateOffset(
   return [x * cos - y * sin, x * sin + y * cos];
 }
 
+/** The part of a tile that deck.gl reads to find the covers of a terrain that a layer shows in. */
+type TileBounds = {boundingBox: [number[], number[]]};
+
+/** The latest box of the moved content of each tile. */
+const translatedTiles = new WeakMap<TileBounds, TileBounds & {distance: number}>();
+
+/**
+ * The box of a tile with content that moves by `distance` pixels in any direction. A tile has 512
+ * pixels at its own zoom level, and is not shown with less than 256 pixels once the view is loaded.
+ */
+function getTranslatedTile(tile: TileBounds, distance: number): TileBounds {
+  let translated = translatedTiles.get(tile);
+  if (translated?.distance !== distance) {
+    const [min, max] = tile.boundingBox;
+    const margins = min.map((value, axis) => ((max[axis] - value) * distance) / 256);
+    const boundingBox: TileBounds['boundingBox'] = [
+      min.map((value, axis) => value - margins[axis]),
+      max.map((value, axis) => value + margins[axis])
+    ];
+    translated = {boundingBox, distance};
+    translatedTiles.set(tile, translated);
+  }
+  return translated!;
+}
+
 /**
  * Offsets a fill and its outline by `fill-translate` pixels, anchored to the map or to the
  * viewport by `fill-translate-anchor`, on WebGL and WebGPU.
@@ -170,9 +196,22 @@ export class FillTranslateExtension extends LayerExtension {
     return {plugins: [isGLSLDevice(this) ? fillTranslateModule : fillTranslatePluginWGSL]};
   }
 
-  draw(this: Layer<FillTranslateExtensionProps>) {
+  /** The sublayers also show in the covers of a terrain that their content moves into. */
+  getSubLayerProps(this: CompositeLayer<FillTranslateExtensionProps>, extension: this) {
+    const {tile, fillTranslate = [0, 0]} = this.props as FillTranslateExtensionProps & {
+      tile?: Partial<TileBounds>;
+    };
+    return {
+      ...LayerExtension.prototype.getSubLayerProps.call(this, extension),
+      ...(tile?.boundingBox && {
+        tile: getTranslatedTile(tile as TileBounds, Math.hypot(...fillTranslate))
+      })
+    };
+  }
+
+  draw(this: Layer<FillTranslateExtensionProps>, options: any) {
     const {fillTranslate = [0, 0], fillTranslateAnchor = 'map'} = this.props;
-    const bearing = (this.context.viewport as {bearing?: number}).bearing || 0;
+    const bearing = fillTranslateAnchor === 'viewport' ? getDrawBearing(this, options) : 0;
     this.setShaderModuleProps({
       fillTranslate: {
         offset: getFillTranslateOffset(fillTranslate, fillTranslateAnchor, bearing)
@@ -263,8 +302,8 @@ export class SymbolTranslateExtension extends FillTranslateExtension {
     return {plugins: isGLSLDevice(this) ? [fillTranslateModule, symbolTranslateGlobeModule] : [symbolTranslatePluginWGSL]};
   }
 
-  draw(this: Layer<FillTranslateExtensionProps & {billboard?: boolean}>) {
-    FillTranslateExtension.prototype.draw.call(this);
+  draw(this: Layer<FillTranslateExtensionProps & {billboard?: boolean}>, options: any) {
+    FillTranslateExtension.prototype.draw.call(this, options);
     this.setShaderModuleProps({
       symbolTranslateGlobe: {billboard: this.props.billboard === false ? 0 : 1}
     });

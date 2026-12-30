@@ -78,6 +78,7 @@ import {ProjectedBitmapLayer} from './projected-bitmap-layer';
 import {demAdapter} from './projected-tileset';
 import {getSourceTileTemplates} from './source-tiles';
 import {isProjectedViewport} from './projected-viewport';
+import {getDrawBearing} from './terrain-cover';
 import {getTerrainFilterContext} from './terrain-culling';
 import {getBasemapResourceFetch} from './basemap-request';
 import type {BasemapLoadOptions, BasemapSource} from './style-resolver';
@@ -729,7 +730,7 @@ class HillshadeBitmapLayer extends ProjectedBitmapLayer<HillshadeBitmapLayerProp
 
   draw(options: any) {
     const {hillshadeParameters, hillshadeLatRange} = this.props;
-    const bearing = (this.context.viewport as {bearing?: number}).bearing ?? 0;
+    const bearing = hillshadeParameters.viewportAnchored ? getDrawBearing(this, options) : 0;
     for (const model of this.getModels()) {
       model.shaderInputs.setProps({
         hillshade: getHillshadeUniforms(hillshadeParameters, bearing, hillshadeLatRange)
