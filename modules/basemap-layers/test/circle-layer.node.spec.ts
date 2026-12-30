@@ -4,6 +4,7 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {LayerExtension, WebMercatorViewport} from '@deck.gl/core';
+import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {worldToLngLat} from '@math.gl/geospatial/web-mercator';
 import {ScatterplotLayer} from '@deck.gl/layers';
 import {testLayer} from '@deck.gl/test-utils/vitest';
@@ -179,7 +180,7 @@ describe('circle layers', () => {
       expect(layer.props.circleZoomPaint).toBeTypeOf('function');
       const {plugins, source} = layer.getShaders();
       expect(source).toContain('var attributes = input;');
-      layer.updateState({props: layer.props, changeFlags: {}});
+      layer.updateState({props: layer.props, oldProps: layer.props, changeFlags: {}});
       expect.soft(plugins?.map(({name}: {name: string}) => name) ?? []).toContain('circleZoomPaint');
       expect.soft(attributeManager.addInstanced).toHaveBeenCalledOnce();
     } finally {
@@ -589,7 +590,7 @@ describe('circle layers', () => {
     }
   });
 
-  test.each(['webgl', 'webgpu'])('adds the edges and the blur to the shaders of the tile extensions on %s', type => {
+  test.each(['webgl', 'webgpu'])('adds its plugins to the shaders of the tile extensions on %s', type => {
     class InjectingExtension extends LayerExtension {
       static componentName = 'InjectingExtension';
       getShaders() {
@@ -597,8 +598,8 @@ describe('circle layers', () => {
       }
     }
     const extension = new InjectingExtension();
-    const getShaders = (paint: Record<string, unknown>) => {
-      const [layer] = render([circle(paint)], [point()], 12, {extensions: [extension]});
+    const getShaders = (paint: Record<string, unknown>, mode: 'map' | 'globe' = 'map') => {
+      const [layer] = render([circle(paint)], [point()], 12, {extensions: [extension], mode});
       expect(layer.props.extensions[0]).toBe(extension);
       layer.context = {viewport: new WebMercatorViewport(), device: {type}, defaultShaderModules: []};
       const {inject, plugins} = layer.getShaders();
@@ -608,6 +609,10 @@ describe('circle layers', () => {
     };
     expect(getShaders({})).toEqual(['extension', 'circleEdge']);
     expect(getShaders({'circle-blur': 0.5})).toEqual(['extension', 'circleEdge', 'circleBlur']);
+    expect(getShaders({}, 'globe')).toEqual(['extension', 'circleEdge']);
+    const onMap = {'circle-pitch-alignment': 'map'};
+    expect(getShaders(onMap)).toEqual(['extension', 'circleEdge']);
+    expect(getShaders(onMap, 'globe')).toEqual(['extension', 'circleEdge', 'circleGlobe']);
   });
 
   test('a living layer gets and loses the blur with a change of the style', () => {
@@ -717,13 +722,42 @@ describe('circle layers', () => {
     );
   });
 
-  test.each([
-    'map',
-    'globe'
-  ] as const)('circles are depth-tested without writing depth in %s mode', mode => {
-    const [layer] = render([circle()], [point()], 12, {mode});
-    expect(layer.props.parameters.depthCompare).toBe('less-equal');
-    expect(layer.props.parameters.depthWriteEnabled).toBe(false);
+  test('circles are depth-tested, but on a globe only after an extrusion or on a terrain', () => {
+    const extrusion = {id: 'buildings', type: 'fill-extrusion', source: 'tiles', 'source-layer': 'poi'};
+    const getDepthCompare = (layers: any[], options: Parameters<typeof render>[3]) => {
+      const {billboard, followsGlobe, parameters} = render(layers, [point()], 12, options).at(-1).props;
+      expect(parameters.depthWriteEnabled).toBe(false);
+      // In a depth test, the ground would hide the middle of a circle that follows the sphere.
+      expect(followsGlobe).toBe(!billboard && parameters.depthCompare === 'always');
+      return parameters.depthCompare;
+    };
+    const onMap = circle({'circle-pitch-alignment': 'map'});
+    for (const layer of [circle(), onMap]) {
+      expect(getDepthCompare([layer], {mode: 'map'})).toBe('less-equal');
+      expect(getDepthCompare([layer], {mode: 'globe'})).toBe('always');
+      expect(getDepthCompare([extrusion, layer], {mode: 'globe'})).toBe('less-equal');
+      const extensions = [new TerrainExtension()];
+      expect(getDepthCompare([layer], {mode: 'globe', extensions})).toBe('less-equal');
+      // The application changes the props of the first style layer.
+      const hidden = {mode: 'globe', styleProps: {visible: false}} as const;
+      expect(getDepthCompare([extrusion, layer], hidden)).toBe('always');
+      expect(getDepthCompare([layer], {mode: 'globe', styleProps: {extensions}})).toBe('less-equal');
+      const parameters = {depthCompare: 'less-equal', depthWriteEnabled: false};
+      expect(getDepthCompare([layer], {mode: 'globe', styleProps: {parameters}})).toBe('less-equal');
+    }
+  });
+
+  test('on a globe, a translated circle on the sphere is depth-tested', () => {
+    const getDepthCompare = (paint: Record<string, unknown>, styleProps?: Record<string, unknown>) =>
+      render([circle(paint)], [point()], 12, {mode: 'globe', styleProps})[0].props.parameters.depthCompare;
+    const translate = {'circle-translate': [0, -50]};
+    // The shader hides a circle past the horizon that faces the viewer. For one on the sphere, back-face
+    // culling does it, but a translation can turn the circle to the viewer.
+    expect(getDepthCompare(translate)).toBe('always');
+    expect(getDepthCompare(translate, {billboard: false})).toBe('less-equal');
+    const onMap = {'circle-pitch-alignment': 'map'};
+    expect(getDepthCompare({...onMap, ...translate})).toBe('less-equal');
+    expect(getDepthCompare({...onMap, 'circle-translate': [0, 0]})).toBe('always');
   });
 
   test('on a globe, circles lie on the sphere with a map pitch alignment', () => {
@@ -734,6 +768,33 @@ describe('circle layers', () => {
     expect(render$({}).billboard).toBe(true);
     // Back-face culling hides the circles on the sphere that lie past the horizon.
     expect(render$({'circle-pitch-alignment': 'map'}).parameters.cullMode).toBe('back');
+  });
+
+  test('the squares of a living layer are divided for a map pitch alignment on a globe', () => {
+    const getProps = (mode: 'map' | 'globe', alignment: string) => ({
+      ...render([circle({'circle-pitch-alignment': alignment})], [point()], 12, {mode})[0].props,
+      id: 'living',
+      data: [point()]
+    });
+    const states: {vertices: number; shader: boolean}[] = [];
+    const onAfterUpdate = ({layer}: any) => {
+      const [{vertexCount, vs}] = layer.getModels();
+      states.push({vertices: vertexCount, shader: vs.includes('circleGlobe_slope')});
+    };
+    testLayer({
+      Layer: render()[0].constructor,
+      onError: error => {
+        throw error;
+      },
+      testCases: [
+        {title: 'facing the viewer', props: getProps('globe', 'viewport'), onAfterUpdate},
+        {title: 'on the globe', updateProps: getProps('globe', 'map'), onAfterUpdate},
+        {title: 'on a map', updateProps: getProps('map', 'map'), onAfterUpdate},
+        {title: 'on the globe again', updateProps: getProps('globe', 'map'), onAfterUpdate}
+      ]
+    });
+    const [flat, divided] = [{vertices: 4, shader: false}, {vertices: 28, shader: true}];
+    expect(states).toEqual([flat, divided, flat, divided]);
   });
 
   test.each([

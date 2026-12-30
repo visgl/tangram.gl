@@ -849,7 +849,8 @@ describe('shader injection targets in the installed deck.gl', () => {
       },
       features: [{geometry: {type: 'Point', coordinates: [0, 0]}, properties: {radius: 4}}],
       zoom: 15,
-      parameters: {}
+      depthTested: false,
+      getParameters: () => ({})
     })!;
     const [{vs, fs}] = getModelShaders(circle.constructor, {...circle.props, id: 'circle-shaders'});
     const declaration = vs.indexOf('in float instanceRadius;');
@@ -880,7 +881,8 @@ describe('shader injection targets in the installed deck.gl', () => {
       styleLayer: {id: 'circle', type: 'circle', paint: {'circle-stroke-width': 2}},
       features: [{geometry: {type: 'Point', coordinates: [0, 0]}, properties: {}}],
       zoom: 15,
-      parameters: {}
+      depthTested: false,
+      getParameters: () => ({})
     })!;
     const [{vs, fs}] = getModelShaders(circle.constructor, {...circle.props, id: 'circle-edges'});
     const hook = getHookBody(fs, 'DECKGL_FILTER_COLOR');
