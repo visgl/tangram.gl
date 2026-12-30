@@ -202,7 +202,7 @@ every historical style's visual parity.
 
 `test/rendering/paint/` runs the shared paint tests of `basemap-layers`
 (`modules/basemap-layers/test/*-tests.ts`) on both backends. Give each module of
-shared tests its own file there: CI divides the lane between two jobs by files.
+shared tests its own file there: CI divides the lane between three jobs by files.
 The tests of one file draw with one `Deck`, because the software GPU needs
 seconds to compile the shaders of a new one.
 
