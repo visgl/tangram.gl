@@ -129,7 +129,7 @@ type PatternFrame = {x: number; y: number; width: number; height: number};
  * position of the image in the atlas (`x + 4096 * y`), and its size less one pixel
  * (`width - 1 + 4096 * (height - 1)`). A path without an image does not draw.
  */
-function getPatternValues({start, end}: SegmentDistances, row: PathRow): number[] {
+function getPatternValues({start, end, phase}: SegmentDistances, row: PathRow): number[] {
   const {linePatternMapping, getLinePattern, getLinePatternWidth} = row.props;
   const name = getAccessorValue(getLinePattern, row);
   const frame = (linePatternMapping as Record<string, PatternFrame> | null)?.[name];
@@ -147,7 +147,12 @@ function getPatternValues({start, end}: SegmentDistances, row: PathRow): number[
   // One repeat of the image is its width over its height, in line widths at the integer zoom.
   const repeat = (width / height) * getAccessorValue(getLinePatternWidth, row);
   return repeat > 0
-    ? [start / repeat, end / repeat, x + FRAME_RADIX * y, width - 1 + FRAME_RADIX * (height - 1)]
+    ? [
+        (phase + start) / repeat,
+        (phase + end) / repeat,
+        x + FRAME_RADIX * y,
+        width - 1 + FRAME_RADIX * (height - 1)
+      ]
     : NO_IMAGE;
 }
 

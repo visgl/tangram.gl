@@ -5,7 +5,8 @@
 import {_deepEqual as deepEqual, createIterable} from '@deck.gl/core';
 import type {Attribute, Layer, UpdateParameters} from '@deck.gl/core';
 import type {CRSDescriptor} from '@math.gl/geospatial/projection';
-import {isGeographicViewport, lngLatToMercatorWorld} from './projected-viewport';
+import {isGeographicViewport, lngLatToMercatorWorld, MERCATOR_WORLD_SIZE} from './projected-viewport';
+import {getLastVertex} from './ring-vertices';
 
 /** The distances of one rendered segment of a path, in units of the Web Mercator world. */
 export type SegmentDistances = {
@@ -15,6 +16,8 @@ export type SegmentDistances = {
   end: number;
   /** The path's length. */
   length: number;
+  /** The distance that dashes and patterns have at the start of the path (see `getRingPhase`). */
+  phase: number;
 };
 
 /** The object of a path, as deck.gl gives it to accessors, and the props of its layer. */
@@ -60,6 +63,45 @@ export function getSegmentProgress(
   return [getProgress(start), getProgress(end)];
 }
 
+/** From this tile zoom on, MapLibre GL JS does not divide the lines of a globe. */
+const UNDIVIDED_GLOBE_ZOOM = 9;
+/** The units of MapLibre GL JS across a vector tile. It rounds the vertices to them. */
+const TILE_UNITS = 8192;
+
+/**
+ * The distance that the dashes and the pattern of a path have at its start. It is 0 for a line. For the
+ * ring of a polygon, it is the length of the ring's last segment: MapLibre GL JS measures a ring from
+ * the vertex before its start. In a globe's tile of a zoom below `UNDIVIDED_GLOBE_ZOOM` (`globeZoom`),
+ * MapLibre first divides the lines along a grid with cells of 1 unit of the Web Mercator world, so the
+ * last segment is then the last of these pieces.
+ */
+function getRingPhase(
+  row: any,
+  project: (position: number[]) => number[],
+  globeZoom?: number
+): number {
+  // `GeoJsonLayer` gives a ring as a line string, with the feature that it is from.
+  const type = row?.__source?.object?.geometry?.type;
+  if (type !== 'Polygon' && type !== 'MultiPolygon') {
+    return 0;
+  }
+  const {coordinates} = row.geometry;
+  let [from, to] = [getLastVertex(coordinates), coordinates[0]].map(project);
+  let share = 1;
+  if (globeZoom !== undefined && globeZoom < UNDIVIDED_GLOBE_ZOOM) {
+    const scale = (TILE_UNITS * 2 ** globeZoom) / MERCATOR_WORLD_SIZE;
+    const round = (position: number[]) => position.map(value => Math.round(value * scale) / scale);
+    [from, to] = [round(from), round(to)];
+    for (const axis of [0, 1]) {
+      const length = to[axis] - from[axis];
+      // The distance from the last edge of the grid before the start of the ring.
+      const start = Math.sign(length) * to[axis];
+      share = Math.min(share, (start - Math.ceil(start) + 1) / Math.abs(length));
+    }
+  }
+  return share * Math.hypot(to[0] - from[0], to[1] - from[1]);
+}
+
 /**
  * An attribute `update` for a `PathLayer` that writes `size` values per rendered segment, from
  * `getValues` given the segment's distances and its path. The distances are measured between the
@@ -103,12 +145,15 @@ export function createSegmentAttributeUpdate(
     // or the projection worker converted them.
     const {packedCrs} = this.state as {packedCrs?: CRSDescriptor | null};
     const toLngLat = packedCrs && packedCrs.signature !== 'WGS84' ? packedCrs.converter.WGS84.to : null;
-    const project = (index: number) => {
-      const position = [positions[index * 3], positions[index * 3 + 1], positions[index * 3 + 2] || 0];
-      return isGeographic
-        ? lngLatToMercatorWorld(toLngLat ? toLngLat(position) : position)
+    const project = (position: number[]) =>
+      isGeographic
+        ? lngLatToMercatorWorld(position)
         : this.projectPosition(position, {autoOffset: false});
+    const projectVertex = (index: number) => {
+      const position = [positions[index * 3], positions[index * 3 + 1], positions[index * 3 + 2] || 0];
+      return project(toLngLat ? toLngLat(position) : position);
     };
+    const {globeTile} = this.props as {globeTile?: [x: number, y: number, z: number]};
     const starts: number[] = [];
     const ends: number[] = [];
     const {iterable, objectInfo} = createIterable(this.props.data, firstRow, lastRow);
@@ -122,17 +167,18 @@ export function createSegmentAttributeUpdate(
       let previous = -2;
       let previousEnd: number[] | null = null;
       for (const segment of segments) {
-        const a = segment === previous + 1 && previousEnd ? previousEnd : project(segment);
-        const b = project(segment + 1);
+        const a = segment === previous + 1 && previousEnd ? previousEnd : projectVertex(segment);
+        const b = projectVertex(segment + 1);
         starts.push(distance);
         distance += Math.hypot(b[0] - a[0], b[1] - a[1], (b[2] || 0) - (a[2] || 0));
         ends.push(distance);
         previous = segment;
         previousEnd = b;
       }
+      const phase = segments.length ? getRingPhase(object, project, globeTile?.[2]) : 0;
       segments.forEach((segment, index) => {
         const values = getValues(
-          {start: starts[index], end: ends[index], length: distance},
+          {start: starts[index], end: ends[index], length: distance, phase},
           {object, objectInfo, props: this.props}
         );
         output.set(values, segment * size);

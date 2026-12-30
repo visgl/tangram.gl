@@ -80,6 +80,9 @@ All notable changes to the Tangram layers packages are documented here.
   crosses the edge of a tile on a map. Before, two tiles drew the pixels there.
 - Draw the outline of a `BasemapLayer` fill over a deck.gl layer on the ground in a
   pitched view. Before, the ground hid a part of the outline.
+- Draw the dashes and the `line-pattern` images of a `BasemapLayer` line layer at
+  the places of MapLibre on the outline of a polygon too, for example on the parks
+  of OpenFreeMap Liberty. Before, they were at other places along the outline.
 - Start `@tangram.gl/tangram-renderer` and `@tangram.gl/tangram-layers` in
   webpack applications. Before, the page stopped with
   "`__filename is not defined`". The workers of `@tangram.gl/basemap-layers`

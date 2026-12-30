@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {getLastVertex, setLastVertex} from './ring-vertices';
+
 /** The cosine of the turn above which MapLibre GL JS adds vertices to a line (`line_bucket.ts`). */
 const SHARP_TURN_COSINE = Math.cos((75 * Math.PI) / 180);
 /** Their distance from the corner, in pixels at the integer zoom (`SHARP_CORNER_OFFSET`). */
@@ -122,7 +124,13 @@ function addPathCorners(
       }
     }
   }
-  return points.length > vertices.length ? points : path;
+  if (points.length === vertices.length) {
+    return path;
+  }
+  if (isClosed) {
+    setLastVertex(points, getLastVertex(path));
+  }
+  return points;
 }
 
 /** The vector between two points. Longitude and latitude are scaled as in Web Mercator. */

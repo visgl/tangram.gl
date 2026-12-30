@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {MERCATOR_WORLD_SIZE, mercatorWorldToLngLat} from './projected-viewport';
+import {getLastVertex, setLastVertex} from './ring-vertices';
 
 type TileIndex = {x: number; y: number; z: number};
 
@@ -136,6 +137,15 @@ function addGeometryVertices(type: string, coordinates: any, budget: TileBudget)
       return coordinates.map((polygon: number[][][]) => addGeometryVertices('Polygon', polygon, budget));
     default:
       return coordinates;
+  }
+}
+
+/** Records the last vertex (see `getLastVertex`) of the converted rings that have added vertices. */
+function setLastVertices(coordinates: any, converted: any, index: TileIndex): void {
+  if (typeof coordinates[0]?.[0] !== 'number') {
+    coordinates.forEach((part: any, i: number) => setLastVertices(part, converted[i], index));
+  } else if (converted.length > coordinates.length) {
+    setLastVertex(converted, convertPosition(getLastVertex(coordinates), index));
   }
 }
 
@@ -524,6 +534,9 @@ export function getTileFeaturesInLngLat(
       const coordinates = convertCoordinates(
         view ? addGeometryVertices(type, geometry.coordinates, budget) : geometry.coordinates
       );
+      if (type.endsWith('Polygon')) {
+        setLastVertices(geometry.coordinates, coordinates, index);
+      }
       if (budget.cellSize && type.endsWith('Polygon')) {
         const polygons: number[][][][] = type === 'Polygon' ? [coordinates] : coordinates;
         for (const [outerRing] of polygons) countCells(outerRing, budget);
