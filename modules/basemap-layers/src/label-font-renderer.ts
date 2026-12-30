@@ -18,6 +18,12 @@ const DEFAULT_ASCENT = 0.9;
 const DEFAULT_DESCENT = 0.3;
 
 /**
+ * The distance from the middle of a line down to its baseline, as a share of the size. MapLibre GL JS
+ * draws the text of each font there. `TextLayer` takes the ascent and the descent of the font instead.
+ */
+const BASELINE_OFFSET = 10 / 24;
+
+/**
  * Splits `TextLayer`'s `fontWeight`, which may carry a style in front of the weight (`italic 400`,
  * see `getTextLayerFontWeight`), into a CSS font style and weight.
  */
@@ -95,23 +101,12 @@ export function getLabelFontRenderer(settings: FontSettings): FontRenderer {
   context.font = `${fontStyle} ${fontWeight} ${fontSize}px ${fontFamily}`;
 
   return {
-    // As `TextLayer` measures, but for the width of a glyph that reaches left of its origin.
+    // As `TextLayer` measures, but for the baseline, and the width of a glyph that reaches left of its
+    // origin.
     measure(char?: string) {
       if (char === undefined) {
-        const metrics = context.measureText('A');
-        return metrics.fontBoundingBoxAscent
-          ? {
-              advance: 0,
-              width: 0,
-              ascent: Math.ceil(metrics.fontBoundingBoxAscent),
-              descent: Math.ceil(metrics.fontBoundingBoxDescent)
-            }
-          : {
-              advance: 0,
-              width: 0,
-              ascent: fontSize * DEFAULT_ASCENT,
-              descent: fontSize * DEFAULT_DESCENT
-            };
+        // `TextLayer` sets the baseline `(ascent - descent) / 2` below the middle of the line.
+        return {advance: 0, width: 0, ascent: 2 * BASELINE_OFFSET * fontSize, descent: 0};
       }
       const metrics = context.measureText(char);
       if (!metrics.actualBoundingBoxAscent) {
