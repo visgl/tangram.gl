@@ -167,6 +167,9 @@ describe('GlyphStore', () => {
       'https://tiles.example.com/fonts/..%2F..%2Fadmin%3Fx%3D1%23%7Brange%7D/0-255.pbf'
     );
     expect(store.getRangeUrl('..', 0)).toBe('https://tiles.example.com/fonts/%2E%2E/0-255.pbf');
+    // One half of a surrogate pair has no encoding.
+    expect(store.getRangeUrl('A\ud83d', 0)).toBe('https://tiles.example.com/fonts/A%EF%BF%BD/0-255.pbf');
+    expect(store.getRangeUrl('🙂', 0)).toBe('https://tiles.example.com/fonts/%F0%9F%99%82/0-255.pbf');
   });
 
   test(`keeps the glyphs of at most ${MAX_GLYPH_STACKS} font stacks`, async () => {

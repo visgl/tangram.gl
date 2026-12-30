@@ -582,4 +582,27 @@ describe('BasemapLayer style loads', () => {
     await load(layer, createStyle({...glyphs, metadata: {edit: 2}}), options);
     expect(layer.state.glyphs).not.toBe(store);
   });
+
+  test('a style with other font files loads, and one that fails to load keeps none', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const layer = createLayer();
+    layer.context = {};
+    const {options} = createOptions('a.example.com');
+    const createFontStyle = (url: string, edit = 0) =>
+      createStyle({'font-faces': {'Noto Sans Regular': [{url}]}, metadata: {edit}});
+    await load(layer, createFontStyle('https://assets.example.com/a.woff2'), options);
+    const store = layer.state.glyphs;
+    const finalize = vi.spyOn(store, 'finalize');
+    const repainted = createFontStyle('https://assets.example.com/a.woff2', 1);
+    expect(layer.updateStyleByDiff(repainted)).toBe(true);
+    const changed = createFontStyle('https://assets.example.com/b.woff2', 1);
+    expect(layer.updateStyleByDiff(changed)).toBe(false);
+    expect(layer.updateStyleByDiff(createStyle())).toBe(false);
+    expect(finalize).not.toHaveBeenCalled();
+
+    layer.loadStyle('https://assets.example.com/missing.json', options);
+    await vi.waitFor(() => expect(layer.state.loadError).toBeTruthy());
+    expect(finalize).toHaveBeenCalledTimes(1);
+    expect(layer.state.glyphs).toBeNull();
+  });
 });

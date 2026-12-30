@@ -54,6 +54,9 @@ All notable changes to the Tangram layers packages are documented here.
   glyph that starts more than 3 pixels to the right lost its right edge.
 - Draw the labels of a `BasemapLayer` tile with more than 100,000 labels in one
   style layer. Before, the label layer stopped with an error.
+- Draw the labels of `BasemapLayer` with the font files of `font-faces` in the
+  style, as MapLibre does. Each file loads when a label first needs one of its
+  characters. The `onError` prop receives a file that fails.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.

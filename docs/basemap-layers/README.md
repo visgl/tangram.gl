@@ -247,8 +247,17 @@ A cluster has at most 64 UTF-16 code units: a longer one is cut. The labels of a
 can have 131,070 different clusters and characters of a second font, and so can all the labels of a
 page in the browser's fonts. After that, a new cluster shows at most its first code point.
 
-Without `glyphs`, or with the [`fontFamily`](./api-reference/basemap-layer.md#fontfamily)
-prop set, labels are drawn with the browser's fonts. Each font name of `text-font`, or of the
+The font files of a style's `font-faces` come before its `glyphs`, as in MapLibre. A file loads when
+a label first needs one of its characters (`unicode-range`), through the same `fetch` and
+`transformRequest` as the glyphs, and the browser draws the characters with it. A file that fails to
+load is reported to `onError` and skipped: the next file of the font, or `glyphs`, draws the
+characters. The files get family names of their own in `document.fonts`, and leave it with the style
+or the layer. In a style with `font-faces` and no `glyphs`, the browser's fonts draw all other
+characters.
+
+Without `glyphs` and `font-faces`, or with the
+[`fontFamily`](./api-reference/basemap-layer.md#fontfamily) prop set, labels are drawn with the
+browser's fonts. Each font name of `text-font`, or of the
 style spec's default (`Open Sans Regular`, `Arial Unicode MS Regular`) when the layer does not set
 it, is split into a family and its trailing weight and style words (`Thin`, `Light`, `Regular`,
 `Medium`, `Semibold`, `Bold`, `ExtraBold`, `Black`, `Italic`, `Oblique`, and their variants), so
@@ -260,10 +269,10 @@ installed or loaded by the page. The `fontFamily` prop overrides the mapping, wi
 list or a function from the font names to a family list, weight and style. `getLabelFont(fontStack)`
 exposes the default mapping.
 
-With `glyphs`, each label has its own `text-font`, and each section of a `format` expression can
-have another one. The mapping to CSS fonts has one font for each style layer and zoom step: the
-weight and style come from the first font of the stack, and a data-driven `text-font` uses the
-value of the first label of the layer.
+With `glyphs` or `font-faces`, each label has its own `text-font`, and each section of a `format`
+expression can have another one. The mapping to CSS fonts has one font for each style layer and zoom
+step: the weight and style come from the first font of the stack, and a data-driven `text-font` uses
+the value of the first label of the layer.
 
 ### Icons and sprites
 
