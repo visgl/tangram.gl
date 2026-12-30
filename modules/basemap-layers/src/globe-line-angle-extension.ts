@@ -3,9 +3,8 @@
 // Copyright (c) vis.gl contributors
 
 import {LayerExtension, project32} from '@deck.gl/core';
-import type {FirstPersonViewport, Layer} from '@deck.gl/core';
+import type {Layer} from '@deck.gl/core';
 import type {ShaderPlugin} from '@luma.gl/shaders';
-import {isGeographicFirstPersonViewport} from './projected-background-layer';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
 /**
@@ -202,101 +201,5 @@ export class GlobeLineAngleExtension extends LayerExtension<{
       return {plugins: [GLOBE_LINE_ANGLE_MODULES.upright]};
     }
     return {plugins: [GLOBE_LINE_ANGLE_MODULES[pixelOffset]]};
-  }
-}
-
-/** Forward distance to the ground at the view center, limited to the far plane at the horizon. */
-export function getFirstPersonLabelReferenceDepth(viewport: FirstPersonViewport): number {
-  const {cameraPosition, viewMatrixInverse, projectionMatrix} = viewport;
-  const groundDepth = cameraPosition[2] / viewMatrixInverse[10];
-  const farDepth = projectionMatrix[14] / (projectionMatrix[10] + 1);
-  const hasFarDepth = Number.isFinite(farDepth) && farDepth > 0;
-  if (Number.isFinite(groundDepth) && groundDepth > 0) {
-    return hasFarDepth ? Math.min(groundDepth, farDepth) : groundDepth;
-  }
-  return hasFarDepth ? farDepth : 0;
-}
-
-/** MapLibre's viewport-pitched symbol size, shared with placement. */
-export function getFirstPersonLabelPerspective(referenceDepth: number, anchorDepth: number): number {
-  return referenceDepth > 0 && anchorDepth > 0
-    ? Math.min(4, 0.5 + 0.5 * referenceDepth / anchorDepth)
-    : 1;
-}
-
-const firstPersonLabelSizeUniforms = {referenceDepth: 'f32'} as const;
-
-const firstPersonLabelSizeGLSL = createShaderInjectionPlugin({
-  name: 'firstPersonLabelSize',
-  dependencies: [project32],
-  vs: /* glsl */ `
-layout(std140) uniform firstPersonLabelSizeUniforms {
-  float referenceDepth;
-} firstPersonLabelSize;
-`,
-  uniformTypes: firstPersonLabelSizeUniforms,
-  inject: {
-    'vs:DECKGL_FILTER_SIZE': {
-      order: 1,
-      injection: `
-  float referenceDepth = firstPersonLabelSize.referenceDepth;
-  if (referenceDepth > 0.0) {
-    float anchorDepth = project_common_position_to_clipspace(geometry.position).w;
-    float perspective = anchorDepth > 0.0 ? min(4.0, 0.5 + 0.5 * referenceDepth / anchorDepth) : 1.0;
-    size.xy *= perspective * max(0.0, anchorDepth) / project.focalDistance;
-  }
-`
-    }
-  }
-});
-
-const firstPersonLabelSizeWGSL: ShaderPlugin = {
-  name: 'firstPersonLabelSize',
-  module: {
-    name: 'firstPersonLabelSize',
-    source: /* wgsl */ `
-struct FirstPersonLabelSizeUniforms {
-  referenceDepth: f32,
-};
-@group(1) @binding(auto) var<uniform> firstPersonLabelSize: FirstPersonLabelSizeUniforms;
-`,
-    uniformTypes: firstPersonLabelSizeUniforms
-  },
-  injections: [{
-    stage: 'vertex',
-    target: 'DECKGL_FILTER_SIZE',
-    order: 1,
-    wgsl: `
-  let referenceDepth = firstPersonLabelSize.referenceDepth;
-  if (referenceDepth > 0.0) {
-    let anchorDepth = project_common_position_to_clipspace(geometry.position).w;
-    var perspective = 1.0;
-    if (anchorDepth > 0.0) {
-      perspective = min(4.0, 0.5 + 0.5 * referenceDepth / anchorDepth);
-    }
-    let firstPersonLabelScale = perspective * max(0.0, anchorDepth) / project.focalDistance;
-    *size = vec3<f32>((*size).xy * firstPersonLabelScale, (*size).z);
-  }
-`
-  }]
-};
-
-/** Size first-person billboard symbols in screen pixels with MapLibre's distance falloff. */
-export class FirstPersonLabelSizeExtension extends LayerExtension {
-  static extensionName = 'FirstPersonLabelSizeExtension';
-
-  getShaders(this: Layer) {
-    return {plugins: [this.context.device.type === 'webgpu' ? firstPersonLabelSizeWGSL : firstPersonLabelSizeGLSL]};
-  }
-
-  draw(this: Layer) {
-    const {viewport} = this.context;
-    this.setShaderModuleProps({
-      firstPersonLabelSize: {
-        referenceDepth: isGeographicFirstPersonViewport(viewport)
-          ? getFirstPersonLabelReferenceDepth(viewport)
-          : 0
-      }
-    });
   }
 }

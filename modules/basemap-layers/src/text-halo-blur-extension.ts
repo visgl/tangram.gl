@@ -62,11 +62,11 @@ const injection = {
         // 'capped', capped so that the halo is transparent where the distance field ends, at the
         // edge of the glyph's quad: the font atlas stores a few 1/255 steps of distance there.
         // Uncapped, as MapLibre draws its glyphs, the faintest part of a wide fade is cut there.
-        haloGamma = labelHaloGamma + textHaloBlur.gamma / labelEdge.foreshortening;
+        haloGamma = labelHaloGamma + labelHalo.y / labelEdge.foreshortening;
         if (textHaloBlur.capped > 0.5) {
-          haloGamma = max(labelHaloGamma, min(haloGamma, sdf.outlineBuffer - 4.0 / 255.0));
+          haloGamma = max(labelHaloGamma, min(haloGamma, labelHaloEdge - 4.0 / 255.0));
         }
-        alpha = smoothstep(sdf.outlineBuffer - haloGamma, sdf.outlineBuffer + haloGamma, distance);
+        alpha = smoothstep(labelHaloEdge - haloGamma, labelHaloEdge + haloGamma, distance);
       }
 `
 };

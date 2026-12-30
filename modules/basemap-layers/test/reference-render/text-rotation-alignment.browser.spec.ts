@@ -9,8 +9,7 @@
  * four labels from a GeoJSON source, white on black, at a bearing and pitch of 45 degrees, with both
  * renderers, and compares each label's place and direction on screen: the centroid and the main
  * axis of its drawn pixels. As a control, the same labels aligned to the viewport must point
- * another way. Sizes are not compared: MapLibre damps the perspective scale of pitched symbols
- * (`perspective_ratio`), which `BasemapLayer` does not do in a `MapView`, for any alignment. With
+ * another way. `symbol-perspective.browser.spec.ts` compares the sizes. With
  * `VITE_TEXT_ALIGNMENT_OUTPUT=1`, the renders and the measured values of each case are written to
  * `__output__/`.
  */

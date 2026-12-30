@@ -41,6 +41,12 @@ All notable changes to the Tangram layers packages are documented here.
   all in one long frame.
 - Draw the labels along lines of a `BasemapLayer` at the same places as MapLibre
   GL JS when the view zooms in past the last zoom of a vector source.
+- Draw the text and the icons of a `BasemapLayer` at the size of MapLibre GL JS
+  on a pitched map and on a globe. Symbols far from the camera are smaller, and
+  symbols near it are larger, by half of the perspective of the map. The boxes in
+  which labels collide change in the same way, and the width of a halo does not
+  change. Before, the size changed by the full perspective, and the boxes kept one
+  size.
 - Add the `stableLineLabels` prop to `BasemapLayer`. With `true`, labels along
   lines keep their places at the zooms past the last zoom of the source, and new
   labels appear between them. Before, each integer zoom moved them.

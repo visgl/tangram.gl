@@ -23,6 +23,11 @@ import {LabelBackgroundLayer, withGlobeHorizonWGSL} from './globe-horizon-extens
 import {getLabelFontRenderer} from './label-font-renderer';
 import {SharedTextureSet} from './shared-texture';
 import {withShadowEnabled} from './shadow-props';
+import {
+  hasSymbolPerspective,
+  SYMBOL_HALO_SCALE,
+  SYMBOL_LINE_SCALE
+} from './symbol-perspective-extension';
 
 /** `text-justify`: `auto` aligns the lines of a label by its text anchor, as `TextLayer` does. */
 export type LabelTextJustify = 'auto' | 'left' | 'center' | 'right';
@@ -71,7 +76,8 @@ type _LabelTextLayerProps<DataT> = {
  * `getLineGlyphs` of a label: 4 values per character, `dx, dy, angle, mode`. With mode 1 the
  * character's advance centre is drawn `dx, dy` pixels from the label's position (y down), turned by
  * `angle` degrees counter-clockwise, and `getPixelOffset` is not added; with mode -1 the label is not
- * drawn; with mode 0 it is drawn straight.
+ * drawn; with mode 0 it is drawn straight. With a `SymbolPerspectiveExtension`, `dx, dy` change with
+ * the depth of the label (see `SYMBOL_LINE_SCALE`).
  */
 export type LineGlyphPlacement = Float32Array;
 
@@ -81,6 +87,9 @@ pixelOffset += instancePixelOffset;`;
 
 /** The shader line before which a hidden label's characters collapse. */
 const HIDE_CHARACTER_BEFORE = 'vTextureCoords = mix(';
+
+/** The output of the text fragment shader, declared after its inputs. */
+const FRAGMENT_OUTPUT = 'out vec4 fragColor;';
 
 export type LabelTextLayerProps<DataT = unknown> = _LabelTextLayerProps<DataT> &
   TextLayerProps<DataT>;
@@ -235,6 +244,15 @@ export const LABEL_EDGE_DEVICE_PIXELS = 0.84;
  * `1 / fontSettings.radius`. `foreshortening`: how much the view shortens screen y, see
  * `getLabelForeshortening`. `capped`: 1 when the glyph edge is smoothed no more than `sdf.gamma`.
  */
+const LABEL_EDGE_UNIFORMS_GLSL = /* glsl */ `\
+layout(std140) uniform labelEdgeUniforms {
+  float distancePerAtlasPixel;
+  float foreshortening;
+  float capped;
+  float blur;
+  float blurCapped;
+} labelEdge;
+`;
 const labelEdgeUniforms = {
   name: 'labelEdge',
   source: /* wgsl */ `
@@ -247,15 +265,8 @@ struct LabelEdgeUniforms {
 };
 @group(0) @binding(auto) var<uniform> labelEdge: LabelEdgeUniforms;
 `,
-  fs: /* glsl */ `\
-layout(std140) uniform labelEdgeUniforms {
-  float distancePerAtlasPixel;
-  float foreshortening;
-  float capped;
-  float blur;
-  float blurCapped;
-} labelEdge;
-`,
+  vs: LABEL_EDGE_UNIFORMS_GLSL,
+  fs: LABEL_EDGE_UNIFORMS_GLSL,
   uniformTypes: {distancePerAtlasPixel: 'f32', foreshortening: 'f32', capped: 'f32', blur: 'f32', blurCapped: 'f32'}
 } as const;
 
@@ -329,12 +340,12 @@ if (sdf.enabled) {
         labelEdge.foreshortening;
       alpha = smoothstep(sdf.buffer - labelFillGamma, sdf.buffer + labelFillGamma, distance);
       if (sdf.outlineBuffer > 0.0 && sdf.outlineBuffer < sdf.buffer) {
+        float labelHaloEdge = labelHalo.x;
         // Capped, as TextHaloBlurExtension caps its blur, so that the halo fades out before the
         // distance field ends, at the edge of the glyph's quad, or no later than with sdf.gamma.
-        float labelHaloGamma = min(labelEdgeGamma, max(sdf.gamma, sdf.outlineBuffer - 4.0 / 255.0));
-        float inBorder = smoothstep(
-          sdf.outlineBuffer - labelHaloGamma, sdf.outlineBuffer + labelHaloGamma, distance
-        );
+        float labelHaloGamma = min(labelEdgeGamma, max(sdf.gamma, labelHaloEdge - 4.0 / 255.0));
+        float inBorder =
+          smoothstep(labelHaloEdge - labelHaloGamma, labelHaloEdge + labelHaloGamma, distance);
         color = sdf.outlineColor;
         float haloGamma = labelHaloGamma;
         alpha = inBorder;
@@ -353,14 +364,15 @@ if (sdf.enabled != 0) {
     let fillGamma = select(unpitched, min(sdf.gamma, unpitched), labelEdge.capped > 0.5) / labelEdge.foreshortening;
     alpha = smoothstep(sdf.buffer - fillGamma, sdf.buffer + fillGamma, distance);
     if (sdf.outlineBuffer > 0.0 && sdf.outlineBuffer < sdf.buffer) {
-      let limit = sdf.outlineBuffer - 4.0 / 255.0;
+      let haloEdge = inp.labelHalo.x;
+      let limit = haloEdge - 4.0 / 255.0;
       let edge = min(unpitched / labelEdge.foreshortening, max(sdf.gamma, limit));
-      var gamma = edge + labelEdge.blur / labelEdge.foreshortening;
+      var gamma = edge + inp.labelHalo.y / labelEdge.foreshortening;
       if (labelEdge.blurCapped > 0.5) {
         gamma = max(edge, min(gamma, limit));
       }
       color = sdf.outlineColor;
-      let outer = smoothstep(sdf.outlineBuffer - gamma, sdf.outlineBuffer + gamma, distance);
+      let outer = smoothstep(haloEdge - gamma, haloEdge + gamma, distance);
       alpha = min(outer, 1.0 - smoothstep(sdf.buffer, sdf.buffer + 2.0 * gamma, distance));
     }
   }`;
@@ -404,13 +416,16 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
 
   getShaders(): any {
     const iconShaders = super.getShaders();
+    const hasPerspective = hasSymbolPerspective(this);
+    const lineScale = hasPerspective ? ` * ${SYMBOL_LINE_SCALE}` : '';
     if (this.context.device.type === 'webgpu') {
       const {source} = iconShaders;
       const clip = '@location(11) instanceClipRect: vec4<f32>,';
       const turn = `pixelOffset = rotate_by_angle(pixelOffset, inp.instanceAngles) * instanceScale;
   pixelOffset = pixelOffset + inp.instancePixelOffset;`;
       const position = 'outp.position = pos;';
-      if (![clip, turn, position].every(part => source.includes(part))) {
+      const varying = '@location(4) pickingColor: vec3<f32>,';
+      if (![clip, turn, position, varying].every(part => source.includes(part))) {
         throw new Error('LabelCharactersLayer: the WGSL text vertex shader has changed');
       }
       if (!SDF_EDGES_WGSL.test(iconShaders.source)) {
@@ -426,11 +441,19 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
           .replace(turn, `if (inp.instanceLineGlyphs.w > 0.5) {
     pixelOffset.x -= inp.instanceGlyphCenters;
     pixelOffset = rotate_by_angle(pixelOffset, inp.instanceLineGlyphs.z) * instanceScale +
-      inp.instanceLineGlyphs.xy;
+      inp.instanceLineGlyphs.xy${lineScale};
   } else {
     ${turn}
   }`)
-          .replace(position, `outp.position = select(pos, vec4<f32>(0.0, 0.0, 2.0, 1.0), inp.instanceLineGlyphs.w < -0.5);`).replace(SDF_EDGES_WGSL, LABEL_SDF_EDGES_WGSL)
+          .replace(position, `outp.position = select(pos, vec4<f32>(0.0, 0.0, 2.0, 1.0), inp.instanceLineGlyphs.w < -0.5);
+  let haloScale = ${hasPerspective ? SYMBOL_HALO_SCALE : 'vec2<f32>(1.0)'};
+  outp.labelHalo = vec2<f32>(
+    max(sdf.gamma, sdf.buffer - (sdf.buffer - sdf.outlineBuffer) * haloScale.x),
+    labelEdge.blur * haloScale.y
+  );`)
+          .replace(varying, `${varying}
+  @location(5) @interpolate(flat) labelHalo: vec2<f32>,`)
+          .replace(SDF_EDGES_WGSL, LABEL_SDF_EDGES_WGSL)
       };
     }
     if (!SDF_EDGES.test(iconShaders.fs)) {
@@ -439,25 +462,35 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
     const shaders = {
       ...iconShaders,
       modules: [...iconShaders.modules, labelEdgeUniforms],
-      fs: iconShaders.fs.replace(SDF_EDGES, LABEL_SDF_EDGES)
+      fs: iconShaders.fs
+        .replace(SDF_EDGES, LABEL_SDF_EDGES)
+        .replace(FRAGMENT_OUTPUT, `flat in vec2 labelHalo;\n${FRAGMENT_OUTPUT}`)
     };
-    const {vs} = shaders;
-    if (!vs.includes(TURN_CHARACTER) || !vs.includes(HIDE_CHARACTER_BEFORE)) {
-      throw new Error('LabelCharactersLayer: the text vertex shader has changed');
+    const {vs, fs} = shaders;
+    if (
+      !vs.includes(TURN_CHARACTER) ||
+      !vs.includes(HIDE_CHARACTER_BEFORE) ||
+      !fs.includes('labelHalo;')
+    ) {
+      throw new Error('LabelCharactersLayer: the text shaders have changed');
     }
     return {
       ...shaders,
       vs: vs
         .replace(
           'in vec4 instanceClipRect;',
-          'in vec4 instanceClipRect;\nin vec4 instanceLineGlyphs;\nin float instanceGlyphCenters;'
+          `in vec4 instanceClipRect;
+in vec4 instanceLineGlyphs;
+in float instanceGlyphCenters;
+// The halo's outer edge and the width of its blur, in units of the distance field.
+flat out vec2 labelHalo;`
         )
         .replace(
           TURN_CHARACTER,
           `if (instanceLineGlyphs.w > 0.5) {
   // A glyph along a line: turned about its advance centre, placed on the line.
   pixelOffset.x -= instanceGlyphCenters;
-  pixelOffset = rotate_by_angle(pixelOffset, instanceLineGlyphs.z) * instanceScale + instanceLineGlyphs.xy;
+  pixelOffset = rotate_by_angle(pixelOffset, instanceLineGlyphs.z) * instanceScale + instanceLineGlyphs.xy${lineScale};
 } else {
 ${TURN_CHARACTER}
 }`
@@ -467,6 +500,11 @@ ${TURN_CHARACTER}
           `if (instanceLineGlyphs.w < -0.5) {
   gl_Position = vec4(0.0);
 }
+vec2 haloScale = ${hasPerspective ? SYMBOL_HALO_SCALE : 'vec2(1.0)'};
+labelHalo = vec2(
+  max(sdf.gamma, sdf.buffer - (sdf.buffer - sdf.outlineBuffer) * haloScale.x),
+  labelEdge.blur * haloScale.y
+);
 ${HIDE_CHARACTER_BEFORE}`
         )
     };
@@ -541,24 +579,23 @@ ${HIDE_CHARACTER_BEFORE}`
           const skipped = visibility ? new Uint8Array(this.getNumLineGlyphRows()) : null;
           this.state.lineGlyphView = {id, key, placements: visibility?.placements ?? null};
           this.state.lineGlyphSkipped = skipped;
-          this.fillLineGlyphs(attribute, 0, Infinity, undefined, visibility?.values, skipped);
-          (attribute as any).updateSubBuffer({startOffset: 0, endOffset: attribute.value.length});
-          LINE_GLYPH_ATTRIBUTE_STATS.refreshes++;
+          uploadLineGlyphs(
+            attribute,
+            this.fillLineGlyphs(attribute, 0, Infinity, undefined, visibility?.values, skipped)
+          );
         } else if (held.placements !== null && held.placements !== visibility?.placements) {
           // Another placement at the same step: only the rows it shows that were hidden at the
           // last step's placement are placed. Without any, the attribute stays as it is.
           held.placements = visibility?.placements ?? null;
           const skipped = this.state.lineGlyphSkipped;
-          const filled =
+          uploadLineGlyphs(
+            attribute,
             visibility && skipped
               ? this.fillLineGlyphs(attribute, 0, Infinity, undefined, visibility.values, skipped, true)
-              : this.fillLineGlyphs(attribute, 0, Infinity);
+              : this.fillLineGlyphs(attribute, 0, Infinity)
+          );
           if (!visibility) {
             this.state.lineGlyphSkipped = null;
-          }
-          if (filled) {
-            (attribute as any).updateSubBuffer({startOffset: 0, endOffset: attribute.value.length});
-            LINE_GLYPH_ATTRIBUTE_STATS.refreshes++;
           }
         }
         buffer = attribute.getBuffer();
@@ -607,7 +644,9 @@ ${HIDE_CHARACTER_BEFORE}`
       views.delete(id);
     }
     if (!entry || entry.key !== key || entry.revision !== revision) {
+      let isNew = false;
       if (!entry || entry.values.length !== length) {
+        isNew = true;
         entry?.buffer.destroy();
         const values = new Float32Array(length);
         const buffer = this.context.device.createBuffer({
@@ -619,9 +658,16 @@ ${HIDE_CHARACTER_BEFORE}`
       }
       entry.key = key;
       entry.revision = revision;
-      this.fillLineGlyphs(attribute, 0, Infinity, entry.values);
-      entry.buffer.write(entry.values);
-      LINE_GLYPH_ATTRIBUTE_STATS.refreshes++;
+      const changed = this.fillLineGlyphs(attribute, 0, Infinity, entry.values);
+      const [start, end] = isNew ? [0, length] : changed ?? [0, 0];
+      if (end > start) {
+        entry.buffer.write(
+          entry.values.subarray(start, end),
+          start * Float32Array.BYTES_PER_ELEMENT
+        );
+        LINE_GLYPH_ATTRIBUTE_STATS.refreshes++;
+        LINE_GLYPH_ATTRIBUTE_STATS.bytes += (end - start) * Float32Array.BYTES_PER_ELEMENT;
+      }
     }
     views.set(id, entry);
     for (const [oldId, old] of views) {
@@ -676,7 +722,8 @@ ${HIDE_CHARACTER_BEFORE}`
    * Writes the `getLineGlyphs` values of rows `startRow` to `endRow` at the current viewport, into
    * `output`, laid out as the attribute: by default, its value. With `visibility`, a label
    * placement's values, rows whose text it hides are left as they are, and marked in `skipped`;
-   * with `onlySkipped`, only the marked rows it shows are written. Returns the rows written.
+   * with `onlySkipped`, only the marked rows it shows are written. Returns the range of the values
+   * that changed, or null: on a pitched map, most rows keep their glyphs from one view to the next.
    */
   fillLineGlyphs(
     attribute: Attribute,
@@ -686,12 +733,12 @@ ${HIDE_CHARACTER_BEFORE}`
     visibility?: Uint8Array,
     skipped?: Uint8Array | null,
     onlySkipped = false
-  ): number {
+  ): [number, number] | null {
     const {data, getIcon, getLineGlyphs, getPlacementSlot} = this.props as any;
     const getSlot = visibility && typeof getPlacementSlot === 'function' ? getPlacementSlot : null;
     const {viewport} = this.context;
     const {iterable, objectInfo} = createIterable(data, startRow, endRow);
-    let filled = 0;
+    let changed: [number, number] | null = null;
     for (const object of iterable) {
       objectInfo.index++;
       const row = objectInfo.index;
@@ -716,17 +763,20 @@ ${HIDE_CHARACTER_BEFORE}`
       if (skipped && row < skipped.length) {
         skipped[row] = 0;
       }
-      filled++;
       const glyphs = getLineGlyphs(object, viewport) as Float32Array | null;
-      if (glyphs && glyphs.length === end - start) {
-        output.set(glyphs, start);
-      } else {
-        output.fill(0, start, end);
+      const values = glyphs?.length === end - start ? glyphs : null;
+      let isSame = true;
+      for (let i = start; i < end; i++) {
+        const value = values ? values[i - start] : 0;
+        isSame &&= output[i] === value;
+        output[i] = value;
       }
-      LINE_GLYPH_ATTRIBUTE_STATS.fills++;
-      LINE_GLYPH_ATTRIBUTE_STATS.bytes += (end - start) * 4;
+      if (!isSame) {
+        changed = [changed ? changed[0] : start, end];
+        LINE_GLYPH_ATTRIBUTE_STATS.fills++;
+      }
     }
-    return filled;
+    return changed;
   }
 
   /** The number of rows (labels) in `data`. */
@@ -834,10 +884,20 @@ ${HIDE_CHARACTER_BEFORE}`
 }
 
 /**
- * Glyph attribute work for benchmarks: rows filled and bytes written from `getLineGlyphs`, and
- * refreshes of the whole attribute when the view crosses a zoom or bearing step.
+ * Glyph attribute work for benchmarks: rows changed by `getLineGlyphs`, and the uploads of the
+ * attribute, with their bytes, when the view crosses a zoom, depth or bearing step.
  */
 export const LINE_GLYPH_ATTRIBUTE_STATS = {fills: 0, bytes: 0, refreshes: 0};
+
+/** Uploads the `changed` range of the values of a glyph attribute (see `fillLineGlyphs`). */
+function uploadLineGlyphs(attribute: Attribute, changed: [number, number] | null): void {
+  if (changed) {
+    const [startOffset, endOffset] = changed;
+    (attribute as any).updateSubBuffer({startOffset, endOffset});
+    LINE_GLYPH_ATTRIBUTE_STATS.refreshes++;
+    LINE_GLYPH_ATTRIBUTE_STATS.bytes += (endOffset - startOffset) * Float32Array.BYTES_PER_ELEMENT;
+  }
+}
 
 /** The id of the view `viewport` draws, by which a layer keeps each view's glyphs along lines. */
 function getViewId(viewport: any): string {
