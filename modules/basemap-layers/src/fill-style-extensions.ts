@@ -27,6 +27,7 @@ import {createOutlineCoordinatesPlugin} from './fill-outline-layer';
 import {getStyleZoom} from './projected-viewport';
 import {SDF_ICON_EDGE} from './sdf-icon-extension';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
+import {VERTEX_STAGE} from './shader-stages';
 
 /** Whether a layer's device runs the GLSL injections of these extensions. */
 function isGLSLDevice(layer: Layer): boolean {
@@ -78,6 +79,7 @@ vec4 fillTranslate_getPosition(vec4 position) {
 /** The WGSL uniform and common-space offset shared by fill and circle translation. */
 export const fillTranslateModuleWGSL: ShaderModule = {
   name: 'fillTranslate',
+  bindingLayout: [{name: 'fillTranslate', group: 0, visibility: VERTEX_STAGE}],
   dependencies: [project],
   source: /* wgsl */ `\
 struct FillTranslateUniforms {

@@ -9,6 +9,7 @@ import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
 import {Matrix4} from '@math.gl/core/matrix';
 import {isGlobeViewport} from './is-globe-viewport';
 import {MERCATOR_WORLD_SIZE} from './projected-viewport';
+import {FRAGMENT_STAGE} from './shader-stages';
 import {MAX_TILE_COVERS, type TileCovers, type WorldBox} from './tile-covers';
 
 // The features of a vector tile go on past its edges, in a buffer that covers part of the next tile.
@@ -190,6 +191,7 @@ fn globeTileClip_isInTile(position: vec3<f32>, longitude: f32) -> bool {
 // the view is written at each frame.
 const globeTileCoversModule: ShaderModule = {
   name: 'globeTileCovers',
+  bindingLayout: [{name: 'globeTileCovers', group: 0, visibility: FRAGMENT_STAGE}],
   fs: /* glsl */ `\
 layout(std140) uniform globeTileCoversUniforms {
   vec4 edges[${MAX_TILE_COVERS}];
