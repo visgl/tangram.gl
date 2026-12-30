@@ -80,7 +80,7 @@ async function createPng(size: number, getColor: (x: number, y: number) => numbe
 }
 
 /** A DEM tile of hills that are 2,000 meters high, encoded as terrarium. */
-const createDemTile = () =>
+export const createDemTile = () =>
   createPng(256, (x, y) => {
     const turn = (2 * Math.PI) / 256;
     const elevation = 1000 + 1000 * Math.sin(x * turn) * Math.sin(y * turn);

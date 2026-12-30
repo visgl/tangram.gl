@@ -434,7 +434,7 @@ Type: deck.gl `Color | null`
 
 Sets the fill color of the north-pole cap in globe mode. Pass RGB or RGBA with channels from 0 to 255. An omitted alpha defaults to 255.
 
-With the default `null`, the layer guesses the cap color from the `fill-color` and `fill-opacity` of the first `fill` layer whose `source-layer` contains `water`. If there is no such layer, it uses `[20, 40, 68, 255]`. MapLibre GL JS determines what appears at the poles by stretching its edge tiles to them.
+With the default `null`, the layer guesses the cap color from the `fill-color`, `fill-opacity` and `fill-layer-opacity` of the first `fill` layer whose `source-layer` contains `water`. If there is no such layer, it uses `[20, 40, 68, 255]`. MapLibre GL JS determines what appears at the poles by stretching its edge tiles to them.
 
 ### `extrusionLighting`
 
