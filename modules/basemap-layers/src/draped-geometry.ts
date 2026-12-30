@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {WebMercatorViewport} from '@deck.gl/core';
+import {log, WebMercatorViewport} from '@deck.gl/core';
 import type {Layer, UpdateParameters} from '@deck.gl/core';
 import {PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
+import type {Model} from '@luma.gl/engine';
 import {recordOwnAttributes, updateExtensionState} from './extension-state';
 import type {GlobeTileClipExtensionProps} from './globe-tile-clip-extension';
+import {packInterStageVariables} from './pack-inter-stage-variables';
 
 type DrawOptions = Parameters<Layer['draw']>[0];
 
@@ -61,11 +63,59 @@ export function getPathSubdivisionStep(layer: Layer, viewStep: number): number {
   return (layer.props as GlobeTileClipExtensionProps).globeTile ? 0 : viewStep;
 }
 
+/**
+ * The declarations of the vertex inputs in a GLSL or a WGSL shader. In WGSL, the inputs of a plugin
+ * have a prefix, and the varyings match too.
+ */
+const VERTEX_INPUT = /(?:\bin\s+(?:\w+\s+)?\w+\s+|@location\(\d+\)\s*(?:_luma_)?)(\w+)\s*[;:]/g;
+
+/**
+ * Logs one warning for the lines of a style layer that need more vertex attributes than the device
+ * has. Such lines do not draw. The lines of a style fit, but an extension of the application can add
+ * attributes, as `DataFilterExtension` does.
+ */
+function checkVertexAttributes(layer: Layer, {source, vs}: Model): void {
+  const limit = layer.context.device.limits.maxVertexAttributes;
+  // The geometry of the model has one attribute, the corners of a segment.
+  const names = ['positions'];
+  for (const {id, settings, doublePrecision} of Object.values(layer.getAttributeManager()!.getAttributes())) {
+    const inputs = [id, ...Object.keys(settings.shaderAttributes ?? {})];
+    names.push(...inputs, ...(doublePrecision ? inputs.map(name => `${name}64Low`) : []));
+  }
+  if (names.length <= limit) {
+    return;
+  }
+  // Only those that the shader declares count.
+  const inputs = new Set(Array.from((source || vs).matchAll(VERTEX_INPUT), match => match[1]));
+  const count = names.filter(name => inputs.has(name)).length;
+  if (count > limit) {
+    const {styleLayerIds} = (layer.parent?.props ?? {}) as {styleLayerIds?: string[]};
+    log.warn(
+      `[BasemapLayer] The lines of "${styleLayerIds?.join('", "') ?? layer.id}" need ${count} ` +
+        `vertex attributes. This device has ${limit}, and does not draw them. Give an extension with ` +
+        'vertex attributes of its own, such as DataFilterExtension, to other style layers only (see ' +
+        'getStyleLayerProps).'
+    )();
+  }
+}
+
 export class DrapedPathLayer extends PathLayer {
   static layerName = 'DrapedPathLayer';
 
   getSubdivisionStep(): number {
     return getPathSubdivisionStep(this, super.getSubdivisionStep());
+  }
+
+  /** Leaves WebGPU locations for the extensions of the application, a terrain and shadows. */
+  getShaders() {
+    const shaders = super.getShaders();
+    return this.context.device.type === 'webgpu' ? packInterStageVariables(shaders) : shaders;
+  }
+
+  protected _getModel() {
+    const model = super._getModel();
+    checkVertexAttributes(this, model);
+    return model;
   }
 
   initializeState() {

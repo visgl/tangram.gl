@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {getLineShapeWGSL, hasPathOffset, lineOffsetWGSL, packPathStyleDashWGSL} from './line-style-wgsl';
+import {getLineShapeWGSL, hasPathOffset, lineOffsetWGSL} from './line-style-wgsl';
 import {LayerExtension} from '@deck.gl/core';
-import type {Accessor, CompositeLayer, Layer, LayerContext, UpdateParameters} from '@deck.gl/core';
-import {PathStyleExtension} from '@deck.gl/extensions';
+import type {Accessor, CompositeLayer, Layer, UpdateParameters} from '@deck.gl/core';
 import type {PathStyleExtensionProps} from '@deck.gl/extensions';
-import type {ShaderPlugin} from '@luma.gl/shaders';
+import {isPathLayer, LinePathStyleExtension} from './line-path-style-extension';
+import type {PackedPathAttribute} from './line-path-style-extension';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
 type LineShapeProps = {lineCapSquare?: boolean};
@@ -148,10 +148,6 @@ in vec2 lineShape_cut;
     }
   }
 });
-
-function isPathLayer(layer: Layer): boolean {
-  return 'pathTesselator' in (layer.state || {});
-}
 
 const LINE_SHAPE_WGSL = getLineShapeWGSL(false);
 const LINE_SHAPE_OFFSET_WGSL = getLineShapeWGSL(true);
@@ -459,82 +455,67 @@ float lineOffset_getCoverage(
   }
 });
 
-/**
- * `PathStyleExtension` with fewer inter-stage locations on WebGPU, which leaves room for an
- * extension of the application (see `packPathStyleDashWGSL`). It draws the same dashes.
- */
-export class PackedPathStyleExtension extends PathStyleExtension {
-  static extensionName = 'PackedPathStyleExtension';
-
-  /** Pack the dash values of the WGSL shader. */
-  getShaders(this: Layer<PathStyleExtensionProps>, extension: this) {
-    const shaders = super.getShaders.call(this, extension);
-    return this.context.device.type === 'webgpu' && shaders?.plugins
-      ? {...shaders, plugins: (shaders.plugins as ShaderPlugin[]).map(packPathStyleDashWGSL)}
-      : shaders;
-  }
-}
+/** `getOffset`, with `getGapEdge` and `getBlur` (see `GapCapOffsetExtension.getSubLayerProps`). */
+const OFFSET_WITH_GAP_EDGE_AND_BLUR: PackedPathAttribute = {
+  name: 'instanceOffsets',
+  input: 'instanceOffsetAndCap',
+  components: 'x',
+  size: 3,
+  accessor: 'getOffset'
+};
 
 /**
  * Carries `getGapEdge` alongside the lateral offset: per path, the pixels from the gap's center to
  * the outer edge of this line of a `line-gap-width`, signed as `getLineOffset`'s `side`, or 0
- * without a gap. It is as far as a square cap reaches past the path's end. WebGL2 only guarantees
- * 16 vertex attributes, all of which a dashed and offset path already uses. The offset
- * line's joins and caps are drawn on its own corners (see `OFFSET_JOIN_PLUGIN`). With
- * `offsetCapRing`, the layer draws only the round cap rings of a gap, and `getGapEdge` gives the
- * radius of the gap.
+ * without a gap. It is as far as a square cap reaches past the path's end. The offset also carries
+ * the `getBlur` of each path, for `LineBlurExtension`. WebGL2 only guarantees 16 vertex attributes,
+ * all of which a dashed and offset path already uses. The offset line's joins and caps are drawn on
+ * its own corners (see `OFFSET_JOIN_PLUGIN`). With `offsetCapRing`, the layer draws only the round
+ * cap rings of a gap, and `getGapEdge` gives the radius of the gap.
  */
-export class GapCapOffsetExtension extends PackedPathStyleExtension {
+export class GapCapOffsetExtension extends LinePathStyleExtension {
   static extensionName = 'GapCapOffsetExtension';
   static defaultProps = {
-    ...PathStyleExtension.defaultProps,
+    ...LinePathStyleExtension.defaultProps,
     getGapEdge: {type: 'accessor', value: 0},
+    getBlur: {type: 'accessor', value: 0},
     offsetCapRing: false
   };
 
-  /** Pack the lateral offset and the per-feature gap edge into one accessor. */
+  /** The offset carries the gap edge and the blur of its path. */
+  getPackedAttributes(): PackedPathAttribute[] {
+    return [...super.getPackedAttributes(), OFFSET_WITH_GAP_EDGE_AND_BLUR];
+  }
+
+  /** Pack the lateral offset, the gap edge and the blur of each path into one accessor. */
   getSubLayerProps(this: CompositeLayer, extension: this) {
     const props: {
       getOffset: Accessor<unknown, number>;
       getGapEdge: Accessor<unknown, number>;
+      getBlur: Accessor<unknown, number>;
       updateTriggers: Record<string, unknown>;
-    } = LayerExtension.prototype.getSubLayerProps.call(this, extension);
-    const {getOffset, getGapEdge, updateTriggers} = props;
-    // Constant paint gives both accessors the same tuple. Keep its numbers at the top
-    // level so deck.gl can compare them when a zoom step creates a new tuple.
-    const {getOffset: offsetTrigger, getGapEdge: edgeTrigger} = updateTriggers;
-    const packed: Accessor<unknown, [number, number]> = (feature, info) => [
+    } = super.getSubLayerProps.call(this, extension);
+    const {getOffset, getGapEdge, getBlur, updateTriggers} = props;
+    const packed: Accessor<unknown, [number, number, number]> = (feature, info) => [
       typeof getOffset === 'function' ? getOffset(feature, info) : getOffset,
-      typeof getGapEdge === 'function' ? getGapEdge(feature, info) : getGapEdge
+      typeof getGapEdge === 'function' ? getGapEdge(feature, info) : getGapEdge,
+      typeof getBlur === 'function' ? getBlur(feature, info) : getBlur
     ];
-    return {
-      ...props,
-      getOffset: packed,
-      updateTriggers: {
-        ...updateTriggers,
-        getOffset:
-          Array.isArray(offsetTrigger) && (edgeTrigger === undefined || edgeTrigger === offsetTrigger)
-            ? offsetTrigger
-            : [offsetTrigger, edgeTrigger]
-      }
-    };
+    // A constant is its own trigger. Constant paint gives `getOffset` a tuple as its trigger: keep
+    // the numbers at the top level, so that deck.gl can compare them when a zoom step makes a new
+    // tuple.
+    const trigger = (['getOffset', 'getGapEdge', 'getBlur'] as const).flatMap(name =>
+      typeof props[name] === 'function' ? updateTriggers[name] : props[name]
+    );
+    return {...props, getOffset: packed, updateTriggers: {...updateTriggers, getOffset: trigger}};
   }
 
-  /** Use the packed buffer from the first model build. */
-  initializeState(this: Layer<PathStyleExtensionProps>, context: LayerContext, extension: this) {
-    addGapCapOffsetAttribute(this);
-    super.initializeState.call(this, context, extension);
-  }
-
-  /** Refresh the layout if an existing path starts drawing with an offset. */
+  /** Forward the ring choice to the shader. */
   updateState(
     this: Layer<PathStyleExtensionProps>,
     params: UpdateParameters<Layer<PathStyleExtensionProps>>,
     extension: this
   ) {
-    if (params.changeFlags.extensionsChanged) {
-      addGapCapOffsetAttribute(this);
-    }
     super.updateState.call(this, params, extension);
     if (isPathLayer(this)) {
       const {offsetCapRing} = this.props as {offsetCapRing?: boolean};
@@ -542,51 +523,17 @@ export class GapCapOffsetExtension extends PackedPathStyleExtension {
     }
   }
 
-  /**
-   * Adapt the existing PathStyle shader to read the first component for lateral offsets, and
-   * draw the offset line's own joins and caps (see `OFFSET_JOIN_PLUGIN`).
-   */
+  /** Draw the offset line's own joins and caps (see `OFFSET_JOIN_PLUGIN`). */
   getShaders(this: Layer<PathStyleExtensionProps>, extension: this) {
     const shaders = super.getShaders.call(this, extension);
     if (!isPathLayer(this)) {
       return shaders;
     }
-    const plugins = (shaders.plugins as ShaderPlugin[]).map(plugin => {
-      const vertexInputs = {...plugin.vertexInputs};
-      delete vertexInputs.instanceOffsets;
-      vertexInputs.instanceOffsetAndCap = 'vec2<f32>';
-      return {
-        ...plugin,
-        vertexInputs,
-        module: {
-          ...plugin.module,
-          name: plugin.name,
-          vs: `${plugin.module?.vs ?? ''}\n#define instanceOffsets instanceOffsetAndCap.x\n`
-        }
-      };
-    });
+    const joinPlugin = this.context.device.type === 'webgpu' ? lineOffsetWGSL : OFFSET_JOIN_PLUGIN;
     return {
       ...shaders,
-      plugins: [...plugins, this.context.device.type === 'webgpu' ? lineOffsetWGSL : OFFSET_JOIN_PLUGIN],
+      plugins: [...shaders.plugins, joinPlugin],
       defines: {...shaders.defines, LINE_SHAPE_GAP_CAP: true}
     };
-  }
-}
-
-function addGapCapOffsetAttribute(layer: Layer): void {
-  if (!isPathLayer(layer)) {
-    return;
-  }
-  const attributes = layer.getAttributeManager();
-  if (attributes && attributes.getAttributes().instanceOffsets?.size !== 2) {
-    attributes.remove(['instanceOffsets']);
-    attributes.addInstanced({
-      instanceOffsets: {
-        size: 2,
-        accessor: 'getOffset',
-        shaderAttributes: {instanceOffsetAndCap: {}}
-      }
-    });
-    attributes.getAttributes().instanceOffsets.setLayoutChanged();
   }
 }

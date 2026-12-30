@@ -31,8 +31,21 @@ All notable changes to the Tangram layers packages are documented here.
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.
 - Draw every line of a `BasemapLayer` on WebGPU with a deck.gl `MaskExtension`,
-  a `TerrainExtension` or shadows. Before, a dashed line with an offset or a gap
-  used more vertex outputs than WebGPU permits, and the frame was empty.
+  a `TerrainExtension` and shadows, also with all three together. Before, many
+  lines used more vertex outputs than WebGPU permits, and the frame was empty.
+  The values of deck.gl's path shader and of all extensions now share them.
+- Draw a line of `BasemapLayer` with a `line-pattern` and an offset or a gap with
+  an extension of the application that adds one vertex attribute, such as
+  `DataFilterExtension({filterSize: 1})`. Before, the line used more vertex
+  attributes than a device has. A warning now names the lines that do not fit.
+- Draw `line-gradient` and `line-pattern` around the corners of a line as
+  MapLibre does. Before, the colors and the images of two segments did not meet
+  along the line of their join.
+- Draw `line-gradient` and `line-pattern` in projected views. Before, a line had
+  one color there. On a globe, `line-pattern` images now have the correct length.
+- Draw more line properties of `BasemapLayer` together. Lines with dashes or a
+  pattern keep the `line-blur` of each feature with an offset or a gap, and lines
+  with a gradient keep their dashes with an offset or a gap.
 - Fix changes of a style that give a line, a fill or a circle other paint
   properties, for example a `line-gradient`, a `fill-pattern` or a `circle-blur`.
   Before, some of them raised an error or left the old values on the map.

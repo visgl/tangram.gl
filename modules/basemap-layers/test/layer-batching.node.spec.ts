@@ -83,7 +83,8 @@ function renderTile(
 
 /** The style layer ids each sublayer is named after: one id, or the ids of a batch. */
 function idsOf(layers: any[]): (string | string[])[] {
-  return layers.map(layer => JSON.parse(layer.id.replace(/^tile-/, '')));
+  // Without the names of the line properties that follow the ids.
+  return layers.map(layer => JSON.parse(layer.id.replace(/^tile-/, '').replace(/[a-z-]*$/, '')));
 }
 
 /** An accessor's value for each of a sublayer's features. */
@@ -182,7 +183,7 @@ describe('consecutive style layers share a sublayer', () => {
     expect(idsOf(layers)).toEqual([['rail', 'hatching', 'next']]);
     // The dashes, and the fade of every line (see LineBlurExtension).
     expect(layers[0].props.extensions.map((extension: any) => extension.constructor.name)).toEqual([
-      'PackedPathStyleExtension',
+      'LinePathStyleExtension',
       'LineDashExtension',
       'LineBlurExtension',
       'LineShapeExtension'

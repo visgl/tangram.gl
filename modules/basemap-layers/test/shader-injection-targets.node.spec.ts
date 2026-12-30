@@ -43,6 +43,7 @@ import {GlobeHorizonExtension} from '../src/globe-horizon-extension';
 import {GlobeTileClipExtension} from '../src/globe-tile-clip-extension';
 import {LabelCharactersLayer} from '../src/label-text-layer';
 import {LineBlurExtension} from '../src/line-blur-extension';
+import {GapCapOffsetExtension} from '../src/line-shape-extension';
 import {RasterColorExtension} from '../src/raster-color-extension';
 import {SdfIconExtension} from '../src/sdf-icon-extension';
 import {TextHaloBlurExtension} from '../src/text-halo-blur-extension';
@@ -454,7 +455,7 @@ describe('shader injection targets in the installed deck.gl', () => {
   for (const perFeature of [false, true]) {
     test(`LineBlurExtension (perFeature: ${perFeature}): PathLayer with antialiasing`, () => {
       const extension = new LineBlurExtension({perFeature});
-      const offset = new PathStyleExtension({offset: true});
+      const offset = new GapCapOffsetExtension({offset: true});
       const props = {antialiasing: true, getPath: (d: any) => d.path};
       // The extension tells path layers apart by PathLayer's state; on any other layer it
       // injects nothing, which fails here.
@@ -470,7 +471,7 @@ describe('shader injection targets in the installed deck.gl', () => {
         shaders: shaders[0]
       });
       // The faded edge is drawn only under these defines, set by PathLayer's `antialiasing` and
-      // PathStyleExtension's offsets.
+      // the offsets, which carry the blur of each feature.
       for (const define of ['ANTIALIASING', 'PATH_STYLE_OFFSET']) {
         expect(
           new RegExp(`#define\\s+${define}\\b`).test(shaders[0].fs),

@@ -179,8 +179,8 @@ describe('line-pattern', () => {
 
 describe('line-pattern with every other line attribute', () => {
   test('links and draws with an offset, a gap, dashes and a blur per feature', async () => {
-    // A pattern and an offset leave no vertex attribute for a per-feature blur, which is dropped;
-    // dashes are not drawn with a pattern. The line must still link and draw.
+    // The offset of a line also carries its gap and its blur, as few vertex attributes are left.
+    // Dashes are not drawn with a pattern. The line must still link and draw.
     const style = await getStyle({
       'line-pattern': 'road_4',
       'line-width': 14,

@@ -19,7 +19,7 @@ import {
 } from '../src/globe-layers';
 import {LineBlurExtension, getBlurredLineWidth} from '../src/line-blur-extension';
 import {LineDashExtension} from '../src/line-dash-extension';
-import {LineShapeExtension} from '../src/line-shape-extension';
+import {GapCapOffsetExtension, LineShapeExtension} from '../src/line-shape-extension';
 
 function line(properties: Record<string, unknown> = {}) {
   return {
@@ -103,10 +103,11 @@ function evaluate(layer: any, name: string, features: any[]): unknown[] {
 }
 
 /** A stand-in for a layer's `this` in the extension's methods. */
-function fakeLayer(state: Record<string, unknown>, deviceType = 'webgl'): any {
+function fakeLayer(state: Record<string, unknown>, deviceType = 'webgl', extensions: unknown[] = []): any {
   const attributes: Record<string, unknown> = {};
   return {
     context: {device: {type: deviceType}},
+    props: {extensions},
     state,
     attributes,
     getAttributeManager: () => ({
@@ -275,9 +276,8 @@ describe('line-blur', () => {
     );
   });
 
-  test('draws a per-feature blur with dashes and offsets sharp', () => {
-    // Dashes and offsets leave no vertex attribute for it.
-    const features = [line({blur: 2})];
+  test('draws a per-feature blur with dashes and offsets', () => {
+    const features = [line({blur: 2}), line({blur: 0})];
     const layers = renderLines(
       {
         'line-width': 4,
@@ -288,18 +288,28 @@ describe('line-blur', () => {
       features
     );
     expect(layers).toHaveLength(2);
+    const [, rowMarker] = getDashArray([2, 1]);
     for (const layer of layers) {
-      // Without a blur: the constant extension, which needs no attribute, fades over a pixel.
-      expect(getBlurExtensions(layer).map(extension => extension.opts.perFeature)).toEqual([false]);
-      expect(layer.props.getBlur).toBe(0);
-      expect(evaluate(layer, 'getLineWidth', features)).toEqual([4]);
-      expect(layer.props.getDashArray).toEqual(getDashArray([2, 1]));
+      expect(getBlurExtensions(layer).map(extension => extension.opts.perFeature)).toEqual([true]);
+      expect(evaluate(layer, 'getBlur', features)).toEqual([2, 0]);
+      // The blurred line is drawn 2 pixels wider, with dashes as long as those of the sharp one.
+      expect(evaluate(layer, 'getLineWidth', features)).toEqual([6, 4]);
+      expect(evaluate(layer, 'getDashArray', features)).toEqual([[4, rowMarker], [6, rowMarker]]);
     }
-    expect(layers[0].props.getOffset(features[0])).toBe(6 / 4);
-    // Either alone keeps the blur.
-    for (const paint of [{'line-dasharray': [2, 1]}, {'line-gap-width': 8}, {'line-offset': 2}]) {
-      const [layer] = renderLines({'line-blur': ['get', 'blur'], ...paint}, features);
-      expect(getBlurExtensions(layer)).toHaveLength(1);
+    expect(features.map(layers[0].props.getOffset)).toEqual([5 / 6, 6 / 4]);
+  });
+
+  test('takes no attribute of its own for a per-feature blur with an offset', () => {
+    // Dashes and offsets leave no vertex attribute: the offset carries the blur.
+    const extension = new LineBlurExtension({perFeature: true});
+    const offset = new GapCapOffsetExtension({dash: true, dashMode: 'path', offset: true});
+    for (const deviceType of ['webgl', 'webgpu']) {
+      const path = fakeLayer({pathTesselator: {}}, deviceType, [offset, extension]);
+      extension.initializeState.call(path, undefined as any, extension);
+      expect(path.attributes).toEqual({});
+      const [plugin] = extension.getShaders.call(path, extension).plugins as any[];
+      expect(plugin.vertexInputs?.instanceLineBlur).toBeUndefined();
+      expect(JSON.stringify(plugin)).toContain('instanceOffsetAndCap.z');
     }
   });
 
@@ -426,7 +436,7 @@ describe('line-blur', () => {
       setShaderModuleProps: (moduleProps: Record<string, unknown>) =>
         Object.assign(props, moduleProps)
     };
-    extension.updateState.call(path, {} as any, extension);
+    extension.updateState.call(path, {changeFlags: {}} as any, extension);
     expect(props.lineBlur).toEqual({blur: 3, gapOffset: 2, gapSide: -1});
   });
 });

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, MapView, OrthographicView, type Layer, type View} from '@deck.gl/core';
+import {Deck, type Effect, MapView, OrthographicView, type Layer, type View} from '@deck.gl/core';
 import {luma, type Adapter, type Device} from '@luma.gl/core';
 import {afterAll, afterEach, describe, expect, test, vi} from 'vitest';
 import {SolidPolygonLayer} from '@deck.gl/layers';
@@ -210,6 +210,8 @@ export type RenderView = {
   pixelRatio?: number;
   /** Replaces the layers of the last frame in the same Deck, with its view and view state. */
   update?: boolean;
+  /** For example a light with shadows. */
+  effects?: Effect[];
   /** Reads the Deck of the stable frame, for example to pick. */
   inspect?: (deck: Deck<any>) => void | Promise<void>;
 };
@@ -261,7 +263,9 @@ export async function finishBackendTest({
  * of each test: the frame's errors must be empty, and the last frame is kept.
  *
  * With `isDeviceShared`, all frames use one GPU device, which compiles each shader once. The
- * software GPU of the test lanes takes most of the time of a frame to compile its shaders.
+ * software GPU of the test lanes takes most of the time of a frame to compile its shaders. On WebGPU,
+ * this device has only the vertex attributes and the locations between the shader stages that WebGPU
+ * guarantees, so a layer that needs more fails here too.
  */
 export function createBackendRenderer(
   {deviceType, adapters, saveFrame}: BackendPaintTestOptions,
@@ -377,6 +381,7 @@ export function createBackendRenderer(
       viewState = {target: [0, 0, 0], zoom: 0},
       pixelRatio = 1,
       update = false,
+      effects = [],
       inspect
     }: RenderView = {}
   ): Promise<ImageData> {
@@ -394,6 +399,7 @@ export function createBackendRenderer(
         type: deviceType,
         adapters,
         webgl: {preserveDrawingBuffer: true},
+        requiredLimits: {maxVertexAttributes: 16, maxInterStageShaderVariables: 16},
         createCanvasContext: {canvas, useDevicePixels: false, autoResize: true}
       });
     }
@@ -414,6 +420,7 @@ export function createBackendRenderer(
       views: view,
       initialViewState: viewState as any,
       layers: layers as any,
+      effects,
       onError: error => {
         errors.push(String(error?.message ?? error));
       },

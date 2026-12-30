@@ -145,6 +145,7 @@ describe('segment distances', () => {
           getPathSegmentIndices: (row: number) => (row === 0 ? [0, 1] : [4])
         }
       },
+      context: {viewport: {}},
       projectPosition: (position: number[]) => position
     };
   }
@@ -162,6 +163,30 @@ describe('segment distances', () => {
     );
     expect(indices).toEqual([0, 0, 1]);
   });
+
+  // deck.gl's `PROJECTION_MODE.GLOBE`, and `CUSTOM_GEOSPATIAL` with the positions of its plane.
+  test.each<[string, number, number]>([['a globe', 2, 1], ['a projected view', 3, 1000]])(
+    'are those of the map on %s, which has other common units',
+    (_name, projectionMode, scale) => {
+      const layer: any = fakePathLayer();
+      layer.context.viewport = {projectionMode};
+      layer.projectPosition = ([x, y, z]: number[]) => [x * 3, y * 3, z];
+      if (scale !== 1) {
+        const to = (position: number[]) => position.map(value => value / scale);
+        layer.state.packedCrs = {signature: 'a plane', converter: {WGS84: {to}}};
+      }
+      layer.state.pathTesselator.get = () =>
+        [0, 0, 0, 90, 0, 0, 90, 60, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0].map(value => value * scale);
+      const attribute: any = {size: 2, value: new Float32Array(7 * 2)};
+      const update = createSegmentAttributeUpdate(({start, end}) => [start, end]);
+      update.call(layer, attribute, {startRow: 0, endRow: 1});
+      // A quarter of the world's 512 units, then the Web Mercator position of latitude 60.
+      const north = (256 / Math.PI) * Math.asinh(Math.sqrt(3));
+      expect(attribute.value[1]).toBeCloseTo(128, 3);
+      expect(attribute.value[2]).toBeCloseTo(128, 3);
+      expect(attribute.value[3]).toBeCloseTo(128 + north, 3);
+    }
+  );
 
   test('update only the rows asked for', () => {
     const attribute: any = {size: 1, value: new Float32Array(7).fill(-1)};
@@ -220,11 +245,25 @@ describe('line-gradient sublayers', () => {
     expect(layer.props.getLineClip(layer.props.data[0])).toEqual([0.25, 0.75]);
   });
 
+  test('name what they need for the vertices near sharp corners', () => {
+    // The zoom 4 tile is drawn at zoom 4, and the line reaches 5 pixels from its path, or the
+    // width of one line, half the gap and the offset.
+    const [layer] = sublayers({lineMetrics: true}, {'line-width': 10});
+    expect(layer.props).toMatchObject({linePixelSize: 1 / 512, getLineReach: 5});
+    const [gap] = sublayers(
+      {lineMetrics: true}, {'line-width': 3, 'line-gap-width': 8, 'line-offset': -2}
+    );
+    expect(gap.props.getLineReach).toBe(9);
+    // A line in one color has no value that its joins could change.
+    const [plain] = sublayers({}, {'line-width': 10, 'line-gradient': undefined});
+    expect(plain.props.linePixelSize).toBeUndefined();
+  });
+
   test('uses the line gradient shader on WebGPU', () => {
     const extension = new LineGradientExtension();
     const path = {context: {device: {type: 'webgpu'}}, state: {pathTesselator: {}}} as any;
     const shaders = extension.getShaders.call(path, extension);
-    expect(shaders?.plugins?.[0].name).toBe('lineGradient');
+    expect(shaders?.plugins?.map((plugin: any) => plugin.name)).toEqual(['lineSegment', 'lineGradient']);
   });
 
   test('need a GeoJSON source with lineMetrics: otherwise line-color, with a warning', () => {

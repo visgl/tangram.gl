@@ -17,6 +17,7 @@ import {projectionEngine} from '@math.gl/geospatial/projection';
 import {beforeAll, describe, expect, test} from 'vitest';
 import {getFillProjection} from '../src/fill-projection';
 import {flattenFillPolygons} from '../src/fill-triangles';
+import {LineGradientExtension} from '../src/line-gradient-extension';
 import {ProjectedFillTask} from '../src/projected-fill-task';
 import {
   flattenPaths,
@@ -136,10 +137,10 @@ function getTesselation(layer: any) {
   };
 }
 
-/** The tesselation of a `PathLayer` with `props`, in a viewport. */
-function getPathTesselation(props: Record<string, unknown>, viewport: any) {
+/** What `read` returns of a `PathLayer` with `props`, in a viewport. */
+function readPathLayer<T>(props: Record<string, unknown>, viewport: any, read: (layer: any) => T): T {
   const device = createDevice();
-  let result: ReturnType<typeof getTesselation> | undefined;
+  let result: T | undefined;
   try {
     testLayer({
       Layer: PathLayer as any,
@@ -154,7 +155,7 @@ function getPathTesselation(props: Record<string, unknown>, viewport: any) {
           title: 'tesselates the paths',
           props: {coordinateOrigin: [0, 0, 0], modelMatrix: new Matrix4(), ...props},
           onAfterUpdate: ({layer}: {layer: any}) => {
-            result = getTesselation(layer);
+            result = read(layer);
           }
         }
       ]
@@ -163,6 +164,17 @@ function getPathTesselation(props: Record<string, unknown>, viewport: any) {
     device.destroy();
   }
   return result!;
+}
+
+/** The tesselation of a `PathLayer` with `props`, in a viewport. */
+function getPathTesselation(props: Record<string, unknown>, viewport: any) {
+  return readPathLayer(props, viewport, getTesselation);
+}
+
+/** The `line-progress` at the start and the end of each segment. */
+function getSegmentProgress(layer: any): number[] {
+  const {value, size} = layer.getAttributeManager().getAttributes().instanceLineProgress;
+  return Array.from(value.subarray(0, layer.getNumInstances() * size));
 }
 
 /** Runs the projected task as the worker runs it, on a copy of its input, for paths only. */
@@ -219,6 +231,29 @@ describe('the projected task for paths', () => {
         viewport
       );
       expect(binary).toEqual(main);
+    });
+
+    test(`measures the segments of a line as on the main thread in ${view.title}`, async () => {
+      const viewport = viewports.get(view.crs);
+      const paths = getTilePaths(getTileFeaturesInLngLat(getFeatures(), view.tile), null);
+      const props = {
+        getPath: (row: any) => row.geometry.coordinates,
+        extensions: [new LineGradientExtension()],
+        getLineClip: [0, 1]
+      };
+      const main = readPathLayer(
+        {...props, data: getRows(paths), coordinateSystem: 'lnglat'}, viewport, getSegmentProgress
+      );
+      setProjectedPaths(paths, await projectInWorker(paths, viewport));
+      const data = getPathPositionData(getRows(paths), viewport.crs.signature)!;
+      const worker = readPathLayer(
+        {...props, data, coordinateSystem: viewport.crs.signature}, viewport, getSegmentProgress
+      );
+      // The first line has a long, a middle and a long segment: 0.85, 0.45 and 0.71 of the tile.
+      const corner = main.findIndex(progress => Math.abs(progress - 0.423) < 0.001);
+      expect(corner).toBeGreaterThan(0);
+      expect(worker).toHaveLength(main.length);
+      worker.forEach((progress, index) => expect(progress).toBeCloseTo(main[index], 6));
     });
   }
 

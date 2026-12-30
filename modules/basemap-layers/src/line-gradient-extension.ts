@@ -5,7 +5,13 @@
 import type {ShaderPlugin} from '@luma.gl/shaders';
 import {LayerExtension} from '@deck.gl/core';
 import type {Layer, UpdateParameters} from '@deck.gl/core';
-import {createSegmentAttributeUpdate, getAccessorValue, updateSharedConstants} from './line-metrics';
+import {
+  createSegmentAttributeUpdate,
+  getSegmentProgress,
+  updateSharedConstants
+} from './line-metrics';
+import {hasDashedLineProgress, isPathLayer} from './line-path-style-extension';
+import {lineSegmentPositionPlugin} from './line-segment-position';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {getCompiledStyleProperty} from './style-expression';
 
@@ -85,40 +91,55 @@ export function getLineClip(feature: {properties?: Record<string, unknown>}): [n
 
 const SHADER_MODULE_NAME = 'lineGradient';
 
-const VS = `\
-in vec2 instanceLineProgress;
-out float lineGradient_progress;
+/** The `line-progress` at each segment's start and end: an input, or part of the dashes. */
+const getVS = (dashed: boolean) => `\
+${dashed ? '#define instanceLineProgress instanceDashArrayAndProgress.zw' : 'in vec2 instanceLineProgress;'}
+// The position along the segment (see lineSegmentPositionPlugin), and the progress at its ends.
+out vec3 lineGradient_position;
+out vec2 lineGradient_ends;
 `;
 
 const FS = `\
 uniform sampler2D lineGradient_texture;
-in float lineGradient_progress;
+in vec3 lineGradient_position;
+in vec2 lineGradient_ends;
 `;
 
-const lineGradientWGSL: ShaderPlugin = {
-  name: SHADER_MODULE_NAME,
-  module: {
+/**
+ * The progress is part of the dashes of a dashed path (`LinePathStyleExtension`), which leave no
+ * vertex input for it.
+ */
+function getLineGradientWGSL(dashed: boolean): ShaderPlugin {
+  const ends = dashed ? 'instanceDashArrayAndProgress.zw' : 'instanceLineProgress';
+  return {
     name: SHADER_MODULE_NAME,
-    source: /* wgsl */ `
+    module: {
+      name: SHADER_MODULE_NAME,
+      source: /* wgsl */ `
 @group(0) @binding(auto) var lineGradient_texture: texture_2d<f32>;
 @group(0) @binding(auto) var lineGradient_textureSampler: sampler;
 `
-  },
-  vertexInputs: {instanceLineProgress: 'vec2<f32>'},
-  interStageVariables: {lineGradient_progress: {type: 'f32'}},
-  injections: {
-    'wgsl:vs:DECKGL_FILTER_PATH_COLOR_VERTEX': /* wgsl */ `
-  let along = select(0.0, pathPosition.y / pathLength, pathLength > 0.0);
-  lineGradient_progress = mix(instanceLineProgress.x, instanceLineProgress.y, along);
+    },
+    vertexInputs: dashed ? {} : {instanceLineProgress: 'vec2<f32>'},
+    interStageVariables: {
+      lineGradient_position: {type: 'vec3<f32>'},
+      lineGradient_ends: {type: 'vec2<f32>'}
+    },
+    injections: {
+      'wgsl:vs:DECKGL_FILTER_PATH_COLOR_VERTEX': /* wgsl */ `
+  lineGradient_position = lineSegment_position;
+  lineGradient_ends = ${ends};
 `,
-    'wgsl:fs:DECKGL_PATH_STYLE_COLOR': /* wgsl */ `
+      'wgsl:fs:DECKGL_PATH_STYLE_COLOR': /* wgsl */ `
   if (picking.isActive <= 0.5) {
+    let progress = lineSegment_getValue(lineGradient_position, lineGradient_ends);
     *color *= textureSampleLevel(lineGradient_texture, lineGradient_textureSampler,
-      vec2<f32>(lineGradient_progress, 0.5), 0.0);
+      vec2<f32>(progress, 0.5), 0.0);
   }
 `
-  }
-};
+    }
+  };
+}
 
 /**
  * Adds `line-gradient` to the `PathLayer`s of a layer: each fragment takes the color of
@@ -138,24 +159,19 @@ export class LineGradientExtension extends LayerExtension {
   };
 
   isEnabled(layer: Layer): boolean {
-    return 'pathTesselator' in (layer.state || {});
+    return isPathLayer(layer);
   }
 
   initializeState(this: Layer, context: unknown, extension: this) {
-    if (!extension.isEnabled(this)) {
+    if (!extension.isEnabled(this) || hasDashedLineProgress(this)) {
       return;
     }
-    const getProgress = (distance: number, length: number, [start, end]: number[]) =>
-      start + (end - start) * (length > 0 ? distance / length : 0);
     this.getAttributeManager()?.addInstanced({
       // The `line-progress` at each segment's start and end.
       instanceLineProgress: {
         size: 2,
         accessor: ['getPath', 'getLineClip'],
-        update: createSegmentAttributeUpdate(({start, end, length}, row) => {
-          const lineClip = getAccessorValue(row.props.getLineClip, row);
-          return [getProgress(start, length, lineClip), getProgress(end, length, lineClip)];
-        }),
+        update: createSegmentAttributeUpdate(getSegmentProgress),
         noAlloc: false
       }
     });
@@ -180,28 +196,27 @@ export class LineGradientExtension extends LayerExtension {
     if (!extension.isEnabled(this)) {
       return {};
     }
+    const dashed = hasDashedLineProgress(this);
     if (this.context.device.type === 'webgpu') {
-      return {plugins: [lineGradientWGSL]};
+      return {plugins: [lineSegmentPositionPlugin, getLineGradientWGSL(dashed)]};
     }
     const plugin = createShaderInjectionPlugin({
       name: SHADER_MODULE_NAME,
-      vs: VS,
+      vs: getVS(dashed),
       fs: FS,
       inject: {
-        // The progress at this vertex: along its segment, from the segment's start, as PathLayer
-        // measures `vPathPosition.y` in the segment's widths. Vertices of joins and caps lie
-        // before or after the segment: the ramp's edge pixels color them.
         'vs:#main-end': `
-  float lineGradient_along = vPathLength > 0.0 ? vPathPosition.y / vPathLength : 0.0;
-  lineGradient_progress = mix(instanceLineProgress.x, instanceLineProgress.y, lineGradient_along);
+  lineGradient_position = lineSegment_position;
+  lineGradient_ends = instanceLineProgress;
 `,
         'fs:DECKGL_FILTER_COLOR': `
   if (!bool(picking.isActive)) {
-    color *= texture(lineGradient_texture, vec2(lineGradient_progress, 0.5));
+    float progress = lineSegment_getValue(lineGradient_position, lineGradient_ends);
+    color *= texture(lineGradient_texture, vec2(progress, 0.5));
   }
 `
       }
     });
-    return {plugins: [plugin]};
+    return {plugins: [lineSegmentPositionPlugin, plugin]};
   }
 }

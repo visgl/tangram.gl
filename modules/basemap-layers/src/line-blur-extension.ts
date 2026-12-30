@@ -6,16 +6,18 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {getLineBlurWGSL, hasPathOffset} from './line-style-wgsl';
 import {LayerExtension} from '@deck.gl/core';
 import type {Layer, UpdateParameters} from '@deck.gl/core';
+import {hasPackedOffset, isPathLayer} from './line-path-style-extension';
+import {getLineBlurWGSL, hasPathOffset} from './line-style-wgsl';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
 export type LineBlurExtensionOptions = {
   /**
    * Reads `getBlur` per path, from an attribute. Otherwise `getBlur` must be a constant, which a
-   * uniform carries: a `PathLayer` with `PathStyleExtension`'s path dashes and offsets already
-   * uses all 16 vertex attributes that WebGL2 guarantees, and does not link with one more.
+   * uniform carries. The offset of a path carries its blur too (see `GapCapOffsetExtension`): a
+   * `PathLayer` with dashes and offsets already uses all 16 vertex attributes that WebGL2
+   * guarantees, and does not link with one more.
    */
   perFeature: boolean;
 };
@@ -69,16 +71,15 @@ export class LineBlurExtension extends LayerExtension<LineBlurExtensionOptions> 
   }
 
   initializeState(this: Layer, context: unknown, extension: this) {
-    if (!isBlurredPathLayer(this) || !extension.opts.perFeature) {
-      return;
+    if (isPathLayer(this) && extension.opts.perFeature && !hasPackedOffset(this)) {
+      this.getAttributeManager()?.addInstanced({
+        instanceLineBlur: {size: 1, accessor: 'getBlur', defaultValue: 0}
+      });
     }
-    this.getAttributeManager()?.addInstanced({
-      instanceLineBlur: {size: 1, accessor: 'getBlur', defaultValue: 0}
-    });
   }
 
   updateState(this: Layer<any>, params: UpdateParameters<Layer<any>>, extension: this) {
-    if (!isBlurredPathLayer(this)) {
+    if (!isPathLayer(this)) {
       return;
     }
     const {getBlur, blurGapSide, blurGapOffset} = this.props;
@@ -91,11 +92,12 @@ export class LineBlurExtension extends LayerExtension<LineBlurExtensionOptions> 
   }
 
   getShaders(this: Layer, extension: this) {
-    if (!isBlurredPathLayer(this)) {
+    if (!isPathLayer(this)) {
       return {};
     }
     if (this.context.device.type === 'webgpu') {
-      return {plugins: [getLineBlurWGSL(extension.opts.perFeature, hasPathOffset(this))]};
+      const {perFeature} = extension.opts;
+      return {plugins: [getLineBlurWGSL(perFeature, hasPathOffset(this), hasPackedOffset(this))]};
     }
     // deck.gl appends these to the layer's and other extensions' code for the same hooks.
     // `edgePixels` is PathLayer's signed distance to the stroke's edge in device pixels, and
@@ -112,7 +114,11 @@ export class LineBlurExtension extends LayerExtension<LineBlurExtensionOptions> 
       inject: {
         'vs:#decl': `${UNIFORMS}
 #ifdef LINE_BLUR_PER_FEATURE
+#ifdef LINE_SHAPE_GAP_CAP
+#define instanceLineBlur instanceOffsetAndCap.z
+#else
 in float instanceLineBlur;
+#endif
 #endif
 out float lineBlur_blur;
 out float lineBlur_gapCenter;
@@ -231,10 +237,6 @@ in float lineBlur_padPixels;
       defines: {LINE_BLUR_ENABLED: true, LINE_BLUR_PER_FEATURE: extension.opts.perFeature}
     };
   }
-}
-
-function isBlurredPathLayer(layer: Layer): boolean {
-  return 'pathTesselator' in (layer.state || {});
 }
 
 /**

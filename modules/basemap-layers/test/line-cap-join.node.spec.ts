@@ -183,11 +183,11 @@ describe('line-cap and line-join', () => {
           },
           onAfterUpdate: ({subLayer}) => {
             const offset = subLayer?.getAttributeManager()?.getAttributes().instanceOffsets;
-            expect(offset?.size).toBe(2);
+            expect(offset?.size).toBe(3);
             expect(offset?.value?.[0]).toBeCloseTo(7 / 6);
             expect(offset?.value?.[1]).toBe(7);
             const [model] = subLayer?.getModels() ?? [];
-            expect(model.vs).toContain('in vec2 instanceOffsetAndCap;');
+            expect(model.vs).toContain('in vec3 instanceOffsetAndCap;');
             expect(model.vs).toContain('#define instanceOffsets instanceOffsetAndCap.x');
             expect(model.vs).toContain(
               'capLength = project_pixel_size(abs(instanceOffsetAndCap.y));'
