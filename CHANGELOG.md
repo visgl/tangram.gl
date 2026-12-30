@@ -78,6 +78,11 @@ All notable changes to the Tangram layers packages are documented here.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.
+- Draw the poles of a globe with a `terrain` in `BasemapLayer`, with the
+  background and the `poleColor`. Before, there was a hole at each pole.
+- Draw the layers up to longitude 180° on a globe with a `terrain` in
+  `BasemapLayer`. Before, a strip on each side had the colors of the opposite
+  edge of its tile.
 - Draw every line of a `BasemapLayer` on WebGPU with a deck.gl `MaskExtension`,
   a `TerrainExtension` or shadows. Before, a dashed line with an offset or a gap
   used more vertex outputs than WebGPU permits, and the frame was empty.

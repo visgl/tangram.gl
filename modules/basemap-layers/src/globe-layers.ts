@@ -513,6 +513,40 @@ export function isOpaqueBackground(layer: Layer): boolean {
   );
 }
 
+/** The globe between a pole, at latitude 90 or -90, and the Web Mercator tiles. */
+function getPolePatches(pole: number): number[][][] {
+  const edge = Math.sign(pole) * 85.0511287798066;
+  const patches: number[][][] = [];
+  for (let west = -180; west < 180; west += 10) {
+    // Steps of a quarter of a degree: the edge is a circle on the globe.
+    const edgePoints = Array.from({length: 41}, (_, index) => [west + index / 4, edge]);
+    patches.push([...edgePoints, [west + 10, pole], [west, pole]]);
+  }
+  return patches;
+}
+
+const NORTH_POLE_PATCHES = getPolePatches(90);
+/** The parts past the Web Mercator tiles of the data that covers a globe. */
+const POLE_DATA = new Map<unknown, number[][][]>([
+  [GLOBE_BACKGROUND_DATA, [...NORTH_POLE_PATCHES, ...getPolePatches(-90)]],
+  [BACKGROUND_NORTH_POLE_DATA, NORTH_POLE_PATCHES]
+]);
+
+/**
+ * The poles of a background layer of a globe, as a layer with another `id`, or null for the other layers.
+ * The surface of a `terrain` consists of Web Mercator tiles: a background that is draped on it does not
+ * draw past them.
+ */
+export function getPoleLayer(layer: Layer, id: string): Layer | null {
+  const data = POLE_DATA.get((layer.props as {data?: unknown}).data);
+  if (!data) {
+    return null;
+  }
+  // With a `TerrainExtension` of the app, deck.gl would drape the poles on the surface.
+  const extensions = layer.props.extensions.filter(extension => !hasTerrainExtension([extension]));
+  return layer.clone({id, data, extensions} as any);
+}
+
 const SUPPORTED_TYPES = new Set([
   'background',
   'circle',
