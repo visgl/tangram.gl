@@ -44,6 +44,10 @@ All notable changes to the Tangram layers packages are documented here.
 - Add the `stableLineLabels` prop to `BasemapLayer`. With `true`, labels along
   lines keep their places at the zooms past the last zoom of the source, and new
   labels appear between them. Before, each integer zoom moved them.
+- Decode the vector tiles of `BasemapLayer` in a worker of the package on a globe,
+  in a projected view and in applications with `onTileLoad` or `onViewportLoad`.
+  Before, the worker came from `unpkg.com`. An application without access to this
+  host drew no vector tiles there.
 - Draw an SDF image of a `fill-pattern` in the `fill-color` of `BasemapLayer`, as
   in MapLibre. Before, the fill showed the colors of the image.
 - Draw the outline of a `BasemapLayer` fill with its `fill-pattern` when the style

@@ -47,6 +47,7 @@ import {BasemapLayer} from '@tangram.gl/basemap-layers';
 
 - accepts a style URL or parsed style object
 - resolves TileJSON-backed sources, and fetches the data of GeoJSON sources given by URL
+- decodes vector tiles in web workers of this package (on the main thread where none can start)
 - cuts GeoJSON sources into vector tiles on the client, in a web worker
 - in a map view and a projected view, triangulates the `fill` polygons of vector tiles in web workers, and in a projected view the `fill-extrusion` polygons too (on the main thread where none can start)
 - generates sublayers for the `background`, `fill`, `line`, `symbol`, `circle`, `fill-extrusion`, `raster` and `hillshade` style layers
@@ -232,6 +233,14 @@ Options for the requests of the layer. The object holds two kinds of options:
 - loaders.gl options, such as `mvt` and `core`. They go to the tile loaders.
 
 A style URL loads with `MapStyleLoader`, with these options as its `mapStyle` options. The tiles of vector and raster sources load with `loadOptions` and with the `fetch` prop of the layer. With `rejectRasterTile`, raster tiles load with the `fetch` and `fetchOptions` of `loadOptions` (see below).
+
+Vector tiles decode in web workers that are a part of this package. The layer does not load a worker from another host. Where no worker can start, the tiles decode on the main thread. Two loaders.gl options change this:
+
+- `core: {worker: false}` decodes the tiles on the main thread on a globe, in a projected view and in an application with `onTileLoad` or `onViewportLoad`. In other map views, the worker also filters the features for the style layers, and this option has no effect.
+- `mvt: {workerUrl}` decodes the tiles in the worker with this URL, for example a copy of `@loaders.gl/tiles/dist/mvt-worker.js` on the server of the application.
+
+The other worker options of loaders.gl, such as `core: {maxConcurrency}`, have an effect on vector tiles only with `mvt: {workerUrl}`.
+
 ### `transformRequest`
 
 Type: `((url: string, resourceType: BasemapResourceType) => BasemapTransformedRequest | null | undefined) | null`

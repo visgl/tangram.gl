@@ -192,7 +192,8 @@ export type BasemapLayerProps = {
    *   glyph requests (see `resolveBasemapStyle`). With `rejectRasterTile`, they also apply to
    *   raster tiles.
    * - loaders.gl namespaces such as `mvt` and `core` go to the tile loaders, with the deck.gl
-   *   `fetch` prop.
+   *   `fetch` prop. Vector tiles decode in a worker of this package, or in the worker of
+   *   `mvt.workerUrl`.
    * - A style URL loads with `MapStyleLoader`, with these options as its `mapStyle` options.
    */
   loadOptions?: BasemapLayerLoadOptions | null;

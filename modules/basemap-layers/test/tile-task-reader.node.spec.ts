@@ -323,6 +323,29 @@ describe('readTaskTile on hand-encoded tiles', () => {
     expectWorkerAsMainThread(bytes, mvt);
   });
 
+  test('reads a tile that ends too early as the MVT decoder does', () => {
+    const bytes = encodeTile([
+      {
+        keys: ['name', 'rank'],
+        values: [VALUE.string('a'), VALUE.uint(300), VALUE.double(0.5)],
+        features: [
+          {id: 1, tags: [0, 0, 1, 1], geometry: point()},
+          {id: 300, type: 2, tags: [1, 2], geometry: encodeLines([[[0, 0], [100, 200], [4000, 3000]]])},
+          {id: 3, type: 3, geometry: encodeLines([square(0, 0, 100)], true)}
+        ]
+      }
+    ]);
+    for (let length = 0; length < bytes.byteLength; length++) {
+      expectWorkerAsMainThread(bytes.slice(0, length));
+    }
+    // The last geometry of the tile ends before the y of its point.
+    const geometry = point().slice(0, 3);
+    const end = bytesField(3, [...bytesField(1, utf8('shapes')), ...bytesField(2, encodeFeature({geometry}))]);
+    const partial = new Uint8Array(end).buffer;
+    expect(decode(partial, LOCAL)).toHaveProperty('error');
+    expectWorkerAsMainThread(partial);
+  });
+
   test('reads the polygons and the lines of the geometry as the MVT decoder does', () => {
     const outer = square(0, 0, 100);
     const hole = [...square(10, 10, 20)].reverse();

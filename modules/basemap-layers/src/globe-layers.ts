@@ -6,7 +6,6 @@ import {shouldSkipShadowCaster} from './shadow-props';
 import type {GlyphStore} from './glyph-store';
 import {_getURLFromTemplate as getURLFromTemplate, _Tile2DLayer as Tile2DLayer} from '@deck.gl/geo-layers';
 import {Tileset2D, type Tile2D, type TileLoadProps} from '@loaders.gl/tiles/tileset-2d';
-import {MVTLoader} from '@loaders.gl/tiles/mvt';
 import {isGlobeViewport} from './is-globe-viewport';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {getGlobeCellSize, getSourceFeature, getTileFeaturesInLngLat, hasTileBuffer} from './projected-tile-data';
@@ -24,7 +23,7 @@ import {
 import {getPathPositionData} from './path-positions';
 import {getFillProjection} from './fill-projection';
 import {getTileTaskPool, triangulateTileFills} from './fill-worker';
-import {isTileBytes, loadTileWithTask} from './tile-task-loader';
+import {isTileBytes, loadTileWithTask, VectorTileLoader} from './tile-task-loader';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getTerrainFilterContext} from './terrain-culling';
@@ -2637,7 +2636,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
   static defaultProps = {
     ...GeoJsonLayer.defaultProps,
     ...Tile2DLayer.defaultProps,
-    loaders: [MVTLoader],
+    loaders: [VectorTileLoader],
     fetch: DEFAULT_MVT_FETCH,
     uniqueIdProperty: '',
     highlightedFeatureId: null,

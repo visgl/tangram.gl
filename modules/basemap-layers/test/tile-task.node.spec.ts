@@ -27,7 +27,8 @@ import {TileFilters} from '../src/tile-filter';
 import {getFilterPropertyKeys, processTileTask, TileTask, type TileTaskInput} from '../src/tile-task';
 import {GEOMETRY_TYPES} from '../src/tile-decode';
 import {readTaskTile} from '../src/tile-task-decode';
-import {getTileTaskGroups} from '../src/tile-task-loader';
+import {getTileTaskGroups, VectorTileLoader} from '../src/tile-task-loader';
+import * as fillWorker from '../src/fill-worker';
 
 const FIXTURES = join(__dirname, 'reference-render/fixtures');
 const STYLES = join(FIXTURES, 'styles');
@@ -241,6 +242,36 @@ describe('TileTask on the fixture tiles and styles', () => {
       }
     }
     expect(checked).toBeGreaterThan(20);
+  });
+});
+
+describe('VectorTileLoader', () => {
+  test('gives the features of the fixture tiles as the main thread decodes them', async () => {
+    // The tile worker, through a structured clone as a worker does.
+    const run = vi.fn(async (getInput: () => TileTaskInput) =>
+      structuredClone(TileTask.process(structuredClone(getInput())))
+    );
+    const getPool = vi.spyOn(fillWorker, 'getTileTaskPool').mockReturnValue({run});
+    let compared = 0;
+    let tiles = 0;
+    try {
+      for (const style of fixtureStyles) {
+        for (const tile of style.tiles) {
+          const {features} = (await parse(tile.bytes.slice(0), VectorTileLoader as any, {
+            mvt: getDecodeOptions(tile, style.sourceLayers)
+          } as any)) as {features: any[]};
+          expect(run).toHaveBeenCalledTimes(++tiles);
+          // The same features in the same order, with the same keys in the same order.
+          expect(serialize(features), `${style.name} ${tile.name}`).toBe(
+            serialize(await decodeOnMainThread(tile, style.sourceLayers))
+          );
+          compared += features.length;
+        }
+      }
+    } finally {
+      getPool.mockRestore();
+    }
+    expect(compared).toBeGreaterThan(10000);
   });
 });
 
