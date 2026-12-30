@@ -438,7 +438,6 @@ Limits:
 - In deck.gl 10.0.0-alpha.1, `MaskExtension` draws its mask in Web Mercator. It does not mask a basemap in a `_CustomProjectionView`.
 - WebGL 2 and WebGPU guarantee 16 vertex attributes for each layer. `DataFilterExtension` needs one for its values (two with `fp64`) and one for its categories. A line has one to three free attributes. But a line with a `line-gradient`, a `line-dasharray`, and a `line-offset`, a `line-gap-width` or a per-feature `line-blur` has none. A line without enough free attributes does not draw, and the layer logs a warning. Give the extension to the other style layers only, with [`getStyleLayerProps`](#getstylelayerprops).
 - The paint of a line that depends on both the zoom and the features also needs a vertex attribute. Without a free one, all paint of this line changes in steps of 0.25 zoom. In this count, an extension of your own with an `initializeState` method needs two.
-- WebGPU guarantees 12 uniform buffers for each layer. In a `GlobeView`, a line with a `line-dasharray` or a `line-pattern`, but without a `line-offset` or a `line-gap-width`, needs 13 with a mask, a `terrain`, the shadows of a light and a `DataFilterExtension` together. Such a line does not draw on a device with 12.
 
 ### `visible`
 

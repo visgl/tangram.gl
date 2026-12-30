@@ -6,9 +6,11 @@ import {log, WebMercatorViewport} from '@deck.gl/core';
 import type {Layer, UpdateParameters, Viewport} from '@deck.gl/core';
 import {PathLayer, SolidPolygonLayer} from '@deck.gl/layers';
 import type {Model} from '@luma.gl/engine';
+import type {ShaderPlugin} from '@luma.gl/shaders';
 import {recordOwnAttributes, updateExtensionState} from './extension-state';
 import type {GlobeTileClipExtensionProps} from './globe-tile-clip-extension';
 import {packInterStageVariables} from './pack-inter-stage-variables';
+import {FRAGMENT_STAGE} from './shader-stages';
 import {getLayerViewport, isDrapedLayer, keepLayerViewport} from './terrain-cover';
 
 import {hideCutRoofs, hideCutWalls, type TileBox} from './extrusion-tile-edges';
@@ -75,6 +77,15 @@ export function getPathSubdivisionStep(layer: Layer, viewStep: number): number {
  */
 const VERTEX_INPUT = /(?:\bin\s+(?:\w+\s+)?\w+\s+|@location\(\d+\)\s*(?:_luma_)?)(\w+)\s*[;:]/g;
 
+/** Tells luma.gl which stage of a line reads this block of deck.gl, on WebGPU (see `shader-stages.ts`). */
+const pathStagesPlugin: ShaderPlugin = {
+  name: 'pathStages',
+  module: {
+    name: 'pathStages',
+    bindingLayout: [{name: 'shadow', group: 2, visibility: FRAGMENT_STAGE}]
+  }
+};
+
 /**
  * Logs one warning for the lines of a style layer that need more vertex attributes than the device
  * has. Such lines do not draw. The lines of a style fit, but an extension of the application can add
@@ -121,10 +132,15 @@ export class DrapedPathLayer extends PathLayer {
     return getPathSubdivisionStep(this, super.getSubdivisionStep());
   }
 
-  /** Leaves WebGPU locations for the extensions of the application, a terrain and shadows. */
+  /**
+   * Leaves WebGPU locations and uniform buffers for the extensions of the application, a terrain and
+   * shadows.
+   */
   getShaders() {
     const shaders = super.getShaders();
-    return this.context.device.type === 'webgpu' ? packInterStageVariables(shaders) : shaders;
+    return this.context.device.type === 'webgpu'
+      ? packInterStageVariables({...shaders, plugins: [...(shaders.plugins ?? []), pathStagesPlugin]})
+      : shaders;
   }
 
   protected _getModel() {

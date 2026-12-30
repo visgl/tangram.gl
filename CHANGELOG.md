@@ -176,8 +176,9 @@ All notable changes to the Tangram layers packages are documented here.
   with a miter shorter than the limit is a miter, as in MapLibre. The default
   limit is 1.05, so round joins at shallow turns are miters now.
 - Draw dashed lines and lines with a pattern of `BasemapLayer` on WebGPU with a
-  mask, a terrain, shadows and a `DataFilterExtension` together. Before, such a
-  line used 13 uniform buffers, and WebGPU guarantees 12.
+  mask, a terrain, shadows and a `DataFilterExtension` together, also in a
+  `GlobeView` or with a `line-translate`. Before, such a line used 13 or more uniform buffers in a shader
+  stage, and WebGPU guarantees 12.
 - Slant the ends of the dashes of a `BasemapLayer` toward the line of the join at
   a corner, as MapLibre does. Before, a dash ended straight across its segment.
 - Fade the cut edge of a `bevel` join of a line with `line-blur`, as MapLibre

@@ -4,6 +4,7 @@
 
 import type {Layer} from '@deck.gl/core';
 import type {ShaderPlugin} from '@luma.gl/shaders';
+import {VERTEX_STAGE} from './shader-stages';
 
 /**
  * Whether a path offsets its lines (`PATH_STYLE_OFFSET`). WebGPU guarantees only 16 inter-stage
@@ -140,6 +141,7 @@ export function getLineBlurWGSL(perFeature: boolean): ShaderPlugin {
     name: 'lineBlur',
     module: {
       name: 'lineBlur',
+      bindingLayout: [{name: 'lineBlur', group: 0, visibility: VERTEX_STAGE}],
       source: /* wgsl */ `
 struct LineBlurUniforms { blur: f32 };
 @group(0) @binding(auto) var<uniform> lineBlur: LineBlurUniforms;
