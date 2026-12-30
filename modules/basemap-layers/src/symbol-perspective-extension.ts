@@ -48,13 +48,19 @@ export function getSymbolReferenceDepth(viewport: any): number {
 }
 
 /**
- * MapLibre GL JS's `perspectiveRatio`: the size on the screen of a symbol whose anchor is at
- * `depth`, against its own size. The perspective of the map is damped by half.
+ * MapLibre GL JS's `perspectiveRatio`, which changes the distances of the glyphs along a line whose
+ * anchor is at `depth`. The perspective of the map is damped by half.
+ */
+export function getLinePerspective(referenceDepth: number, depth: number): number {
+  return referenceDepth > 0 && depth > 0 ? 0.5 + (0.5 * referenceDepth) / depth : 1;
+}
+
+/**
+ * The size on the screen of a symbol whose anchor is at `depth`, against its own size: at most
+ * `MAX_RATIO` times `getLinePerspective`.
  */
 export function getScreenPerspective(referenceDepth: number, depth: number): number {
-  return referenceDepth > 0 && depth > 0
-    ? Math.min(MAX_RATIO, 0.5 + (0.5 * referenceDepth) / depth)
-    : 1;
+  return Math.min(MAX_RATIO, getLinePerspective(referenceDepth, depth));
 }
 
 /**
@@ -87,9 +93,10 @@ const uniformTypes = {
 /**
  * Multiplies the places of glyphs along a line, in pixels of the map plane (see
  * `LabelCharactersLayer`). As in MapLibre GL JS, the distances along the line change by
- * `1 / getScreenPerspective`, and the glyphs by `getPlanePerspective`. The size filter below
- * applies the second to both, so that this factor takes it out again. It also takes out the scale of
- * the zoom: the places are those at the zoom of the view.
+ * `1 / getLinePerspective`, and the glyphs by `getPlanePerspective`. The size filter below
+ * applies the second to both, so that this factor takes it out again. For text that faces the viewer,
+ * the places change with the size of the glyphs. The factor also takes out the scale of the zoom: the
+ * places are those at the zoom of the view.
  */
 export const SYMBOL_LINE_SCALE = 'symbolPerspective_getLineScale()';
 
@@ -259,7 +266,7 @@ float symbolPerspective_getDistanceScale() {
 
 float symbolPerspective_getLineScale() {
   float scale = 1.0 / max(symbolPerspective_zoomScale, 1e-6);
-  if (symbolPerspective.referenceDepth <= 0.0) {
+  if (symbolPerspective.referenceDepth <= 0.0 || symbolPerspective.isFlat < 0.5) {
     return scale;
   }
   return scale * symbolPerspective_getDistanceScale() /
@@ -404,7 +411,7 @@ fn symbolPerspective_getDistanceScale() -> f32 {
 
 fn symbolPerspective_getLineScale() -> f32 {
   let scale = 1.0 / max(symbolPerspective_zoomScale, 1e-6);
-  if (symbolPerspective.referenceDepth <= 0.0) {
+  if (symbolPerspective.referenceDepth <= 0.0 || symbolPerspective.isFlat < 0.5) {
     return scale;
   }
   return scale * symbolPerspective_getDistanceScale() /

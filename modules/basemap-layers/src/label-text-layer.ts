@@ -98,14 +98,22 @@ type _LabelTextLayerProps<DataT> = {
 };
 
 /**
- * `getLineGlyphs` of a label: 4 values per character, `dx, dy, angle, mode`. With mode 1 the
+ * `getLineGlyphs` of a label: 4 values per character, `dx, dy, angle, mode`. With a mode above 0, the
  * character's advance centre is drawn `dx, dy` pixels from the label's position (y down), turned by
  * `angle` degrees counter-clockwise, and `getPixelOffset` is not added; with mode -1 the label is not
  * drawn; with mode 0 it is drawn straight. With a `SymbolPerspectiveExtension`, `dx, dy` change with
- * the depth of the label (see `SYMBOL_LINE_SCALE`). Mode 2 is mode 1 for a label at a point: there,
- * `dx, dy` change with that depth as the size of the characters.
+ * the depth of the label (see `SYMBOL_LINE_SCALE`). With a `GlobeLineGlyphExtension`, a mode above 0
+ * also multiplies the size of the character.
+ * `POINT_GLYPH_MODE` is mode 1 for a label at a point: there, `dx, dy` change with that depth as the
+ * size of the characters.
  */
 export type LineGlyphPlacement = Float32Array;
+
+/**
+ * The mode of the characters of a label at a point (see `LineGlyphPlacement`). It is larger than each
+ * mode that multiplies the size of a character.
+ */
+export const POINT_GLYPH_MODE = 1000;
 
 /** The vertex shader line that turns a character about the label's anchor, which curved glyphs replace. */
 const TURN_CHARACTER = `pixelOffset = rotate_by_angle(pixelOffset, instanceAngles) * instanceScale;
@@ -558,10 +566,10 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
         source: withSymbolPaint(this, labelShaders.source, this.getColorModeCode()).replace(clip, `${clip}
   @location(13) instanceLineGlyphs: vec4<f32>,
   @location(14) instanceGlyphCenters: vec3<f32>,`)
-          .replace(turn, `if (inp.instanceLineGlyphs.w > 0.5) {
+          .replace(turn, `if (inp.instanceLineGlyphs.w > 0.0) {
     pixelOffset.x -= inp.instanceGlyphCenters.x;
     pixelOffset = rotate_by_angle(pixelOffset, inp.instanceLineGlyphs.z) * instanceScale +
-      inp.instanceLineGlyphs.xy * select(1.0${lineScale}, 1.0, inp.instanceLineGlyphs.w > 1.5);
+      inp.instanceLineGlyphs.xy * select(1.0${lineScale}, 1.0, inp.instanceLineGlyphs.w >= ${POINT_GLYPH_MODE.toFixed(1)});
   } else {
     ${turn}
   }`)
@@ -642,11 +650,11 @@ flat out vec2 labelHalo;${hasHaloColor ? '\nflat out vec4 labelHaloColor;' : ''}
         .replace(CHARACTER_QUAD, 'positions / 2.0 * iconSize * instanceColorModes + ')
         .replace(
           TURN_CHARACTER,
-          `if (instanceLineGlyphs.w > 0.5) {
+          `if (instanceLineGlyphs.w > 0.0) {
   // A glyph along a line: turned about its advance centre, placed on the line.
   pixelOffset.x -= instanceGlyphCenters.x;
   pixelOffset = rotate_by_angle(pixelOffset, instanceLineGlyphs.z) * instanceScale +
-    instanceLineGlyphs.xy * (instanceLineGlyphs.w > 1.5 ? 1.0 : 1.0${lineScale});
+    instanceLineGlyphs.xy * (instanceLineGlyphs.w >= ${POINT_GLYPH_MODE.toFixed(1)} ? 1.0 : 1.0${lineScale});
 } else {
 ${TURN_CHARACTER}
 }`

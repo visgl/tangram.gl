@@ -10,12 +10,19 @@ import {
 } from '@deck.gl/core';
 import {describe, expect, test, vi} from 'vitest';
 import {GridIndex} from '../src/grid-index.ts';
-import {ICON_VISIBLE, placeSymbol, TEXT_VISIBLE, type PlacementSymbol} from '../src/label-placement.ts';
+import {
+  ICON_VISIBLE,
+  PLACEMENT_VIEWPORT_PADDING,
+  placeSymbol,
+  TEXT_VISIBLE,
+  type PlacementSymbol
+} from '../src/label-placement.ts';
 import {LabelTextLayer} from '../src/label-text-layer.ts';
 import {MVTLabelLayer} from '../src/mvt-label-layer.ts';
 import {getSpriteIconMapping} from '../src/sprite.ts';
 import {DATA_PAINT_UNIFORMS} from '../src/symbol-paint.ts';
 import {
+  getLinePerspective,
   getPlanePerspective,
   getScreenPerspective,
   getSymbolReferenceDepth,
@@ -57,6 +64,9 @@ describe('getSymbolReferenceDepth', () => {
 test("the sizes are MapLibre GL JS's perspective ratios", () => {
   expect(getScreenPerspective(2, 4)).toBe(0.75);
   expect(getScreenPerspective(2, 1)).toBe(1.5);
+  // Near the camera, a symbol grows to four times its size. The distances along a line have no limit.
+  expect(getScreenPerspective(2, 0.1)).toBe(4);
+  expect(getLinePerspective(2, 0.1)).toBe(10.5);
   expect(getScreenPerspective(2, 0.01)).toBe(4);
   expect(getPlanePerspective(2, 4)).toBe(1.5);
   expect(getPlanePerspective(2, 1)).toBe(0.75);
@@ -232,7 +242,6 @@ describe('placement on a pitched map', () => {
         'text-pitch-alignment': 'viewport'
       }
     ],
-    ['text along a line', {'text-field': 'Main Street', 'symbol-placement': 'line'}],
     ['an icon', {'icon-image': 'square'}],
     ['an icon on the ground', {'icon-image': 'square', 'icon-rotation-alignment': 'map'}]
   ])('the box of translated %s is that of a symbol there', (_, layout) => {
@@ -247,16 +256,56 @@ describe('placement on a pitched map', () => {
     });
     const getShapes = (layer: any) =>
       getSymbols(layer, turned).map(({text, icon}) => {
-        const {box, circles} = (text ?? icon)!;
-        return (box ?? circles)!.map(value => expect.closeTo(value, 2));
+        const {box} = (text ?? icon)!;
+        return box!.map(value => expect.closeTo(value, 2));
       });
     const translated = createLayer(layout, positions, turned, {styleLayer: {layout, paint}});
     expect(getSymbols(translated, turned)).toHaveLength(3);
     expect(getSymbols(translated, turned).map(({text, icon}) => (text ?? icon)!)).toEqual(
-      getShapes(createLayer(layout, moved, turned)).map(shape =>
-        expect.objectContaining(layout['symbol-placement'] ? {circles: shape} : {box: shape})
-      )
+      getShapes(createLayer(layout, moved, turned)).map(box => expect.objectContaining({box}))
     );
+  });
+
+  test.each([
+    ['on the ground', 'map'],
+    ['that faces the viewer', 'viewport']
+  ])('text along a line %s keeps its size when it is moved', (_, alignment) => {
+    // MapLibre GL JS places it with the depth that it has before `text-translate`.
+    const layout = {
+      'text-field': 'Main Street',
+      'symbol-placement': 'line',
+      'text-pitch-alignment': alignment
+    };
+    const getCircles = (styleLayer: object) =>
+      getSymbols(createLayer(layout, [positions[0]], viewport, {styleLayer}), viewport)[0].text!
+        .circles!;
+    const circles = getCircles({layout});
+    const moved = getCircles({layout, paint: {'text-translate': [0, 300]}});
+    const depths = [circles, moved].map(([x, y]) => {
+      const pixel = [x - PLACEMENT_VIEWPORT_PADDING, y - PLACEMENT_VIEWPORT_PADDING];
+      return getDepth(viewport, viewport.unproject(pixel).slice(0, 2));
+    });
+    expect(depths[0] / depths[1]).toBeGreaterThan(1.2);
+    expect(moved[2]).toBeCloseTo(circles[2], 5);
+    // The ends of the path are moved in by a quarter of the radius.
+    const [length, movedLength] = [circles, moved].map(
+      values => values.at(-3)! - values[0] + 0.5 * values[2]
+    );
+    // The view makes the distances on the ground longer nearer to the camera.
+    const scale = alignment === 'map' ? depths[0] / depths[1] : 1;
+    expect(movedLength / length).toBeCloseTo(scale, 2);
+  });
+
+  test('text that faces the viewer has no circles where it is moved behind the camera', () => {
+    const layout = {
+      'text-field': 'Main Street',
+      'symbol-placement': 'line-center',
+      'text-pitch-alignment': 'viewport'
+    };
+    const view = pitched(60, {height: 100});
+    const styleLayer = {layout, paint: {'text-translate': [0, 5000]}};
+    const [symbol] = getSymbols(createLayer(layout, [[0, 0]], view, {styleLayer}), view);
+    expect(symbol.text!.circles).toEqual([]);
   });
 
   test('text along a line has circles in the view only', () => {

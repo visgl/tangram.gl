@@ -1524,6 +1524,9 @@ describe('MVTLabelLayer placement symbols', () => {
     }
   });
 
+  /** A line to the east, with the anchor of the label in its middle. */
+  const EASTWARD = {line: {points: [0, 0, 400, 0], segment: 0, t: 0.5, zoom: 4}, angle: 0};
+
   test('on a turned globe, the circles of text that faces the viewer follow its line as drawn', () => {
     const circles = (bearing: number, layout: Record<string, unknown> = {}) => {
       const layer = labelLayer(
@@ -1544,22 +1547,19 @@ describe('MVTLabelLayer placement symbols', () => {
         zoom: 4,
         bearing
       });
+      Object.assign(layer.state.labelData[0], EASTWARD);
       layer.context = {viewport};
       const out: PlacementSymbol[] = [];
       layer.getPlacementSymbols(viewport, 0, out);
       return out[0].text!.circles!;
     };
-    // An eastward line, drawn up the screen and a little left at bearing 100, where the view turns
-    // the label to it (screen y points down). Kept upright, it reads from the top left down to the
-    // bottom right; otherwise as the line runs.
-    for (const [layout, degrees] of [
-      [{}, 80],
-      [{'text-keep-upright': false}, -100]
-    ] as const) {
+    // An eastward line, drawn up the screen and a little left at bearing 100 (screen y points down).
+    // As in MapLibre GL JS, the circles have the order of the line, also under turned text.
+    for (const layout of [{}, {'text-keep-upright': false}]) {
       const turned = circles(100, layout);
       const last = turned.length - 3;
       const drawn = Math.atan2(turned[last + 1] - turned[1], turned[last] - turned[0]);
-      expect((drawn * 180) / Math.PI).toBeCloseTo(degrees, 0);
+      expect((drawn * 180) / Math.PI).toBeCloseTo(-100, 0);
     }
   });
 
@@ -1584,6 +1584,7 @@ describe('MVTLabelLayer placement symbols', () => {
         zoom: 4,
         bearing
       });
+      Object.assign(layer.state.labelData[0], EASTWARD);
       layer.context = {viewport};
       const out: PlacementSymbol[] = [];
       layer.getPlacementSymbols(viewport, 0, out);

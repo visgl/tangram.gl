@@ -706,8 +706,9 @@ The function receives the resolved style layer. Select style layers by `id`, `ty
 ## First-person views
 
 In a geospatial `FirstPersonView`, map-aligned line text with `text-pitch-alignment` set to
-`viewport` faces the camera and follows the line's screen direction. In a `MapView` or a `GlobeView`,
-pixel-sized, map-aligned text follows the line glyph by glyph wherever it fits.
+`viewport` faces the camera. It is straight and follows the line's screen direction. In a `MapView` or a
+`GlobeView`, pixel-sized, map-aligned text follows the line glyph by glyph wherever it fits, also when it
+faces the viewer.
 
 The size of billboard symbols changes with their distance when `labelSizeUnits` is `'pixels'`
 (the default), as in a `MapView` with pitch: a symbol is drawn at its own size at the distance of

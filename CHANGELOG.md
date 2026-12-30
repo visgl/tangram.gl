@@ -320,6 +320,15 @@ All notable changes to the Tangram layers packages are documented here.
   edge of the globe. Labels along lines with more than one line of text also
   follow their line, on a map and on a globe, and need only the length of their
   longest line.
+- Draw the labels along lines of a `BasemapLayer` with
+  `text-pitch-alignment: viewport` to face the viewer on a pitched map and on a
+  globe, as MapLibre GL JS does. Each glyph has its place on the line as the view
+  draws the line. Before, this text lay on the ground of a pitched map and was
+  straight on a globe. Keep each glyph along a line upright with
+  `text-rotation-alignment: viewport-glyph`. Turn each glyph of text that follows a
+  line about its own center with `text-rotate`. Before, these values did not change
+  the glyphs along a line. Keep the distances between these glyphs where
+  `text-translate` moves the text on a map with a pitch and on a globe.
 - Draw the text and the icons of a `BasemapLayer` at the size of MapLibre GL JS
   on a pitched map and on a globe. Symbols far from the camera are smaller, and
   symbols near it are larger, by half of the perspective of the map. The boxes in

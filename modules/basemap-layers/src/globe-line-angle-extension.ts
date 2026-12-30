@@ -187,6 +187,8 @@ type GlobeLineAngleOptions = {
   /** Whether billboards turn on a map too. */
   mercator?: boolean;
   rotated?: boolean;
+  /** Whether a text layer turns only its boxes: its characters have their own places on the screen. */
+  isBoxOnly?: boolean;
 };
 
 /**
@@ -223,6 +225,9 @@ export class GlobeLineAngleExtension extends LayerExtension<GlobeLineAngleOption
     const keepOffsetSide = keepUpright && Boolean(extension.opts.keepOffsetSide);
     // `TextLayer`'s backgrounds name the attribute in the plural.
     const attributes = (this.getAttributeManager() as any)?.attributes || {};
+    if (extension.opts.isBoxOnly && attributes.instanceLineGlyphs) {
+      return null;
+    }
     const pixelOffset = attributes.instancePixelOffsets ? 'instancePixelOffsets' : 'instancePixelOffset';
     const isTranslated = hasSymbolTranslate(this);
     const plugin =

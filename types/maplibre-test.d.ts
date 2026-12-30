@@ -11,7 +11,13 @@ declare module '@maplibre-test/projection' {
     offsetX: number, lineOffsetX: number, lineOffsetY: number, flip: boolean,
     anchorSegment: number, lineStartIndex: number, lineEndIndex: number,
     projectionContext: unknown, rotateToLine: boolean
-  ): {point: Point; angle: number} | null;
+  ): {point: Point; angle: number; path: Point[]} | null;
+  export function updateLineLabels(
+    bucket: unknown, painter: unknown, isText: boolean, pitchedLabelPlaneMatrix: unknown,
+    pitchedLabelPlaneMatrixInverse: unknown, pitchWithMap: boolean, keepUpright: boolean,
+    rotateToLine: boolean, unwrappedTileID: unknown, viewportWidth: number, viewportHeight: number,
+    translation: [number, number], getElevation: unknown
+  ): void;
   export function pathSlicedToLongestUnoccluded<T extends {isOccluded: boolean}>(path: T[]): T[];
 }
 declare module '@maplibre-test/path-interpolator' {

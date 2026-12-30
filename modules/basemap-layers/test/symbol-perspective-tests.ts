@@ -294,17 +294,20 @@ export function defineSymbolPerspectiveTests({
     return (100 * 10) / 24 / context.measureText('H').actualBoundingBoxAscent - 0.5;
   }
 
-  /** The distances of the symbols to the camera plane, far, middle and near, moved `up` pixels. */
-  function getDepths(place: Place, up = 0): number[] {
+  /**
+   * The distances of the symbols to the camera plane, far, middle and near, moved `up` pixels. `scale` is
+   * how much a Web Mercator map enlarges the ground there. It is 1 on a flat map, which has one scale.
+   */
+  function getAnchors(place: Place, up = 0): {depth: number; scale: number}[] {
     const viewport: any = deck!.getViewports()[0];
     const m = viewport.pixelProjectionMatrix;
     return PLACES[place].getPoints(0).map(([x, y]) => {
-      const point = viewport.projectPosition([x, y, 0]);
-      const next = viewport.projectPosition([x, y + 1e-3, 0]);
-      const north = next.map((value: number, k: number) => value - point[k]);
-      const step = up / viewport.scale / Math.hypot(...north);
-      const [px, py, pz] = point.map((value: number, k: number) => value + north[k] * step);
-      return m[3] * px + m[7] * py + m[11] * pz + m[15];
+      // `*-translate` moves a symbol on a Web Mercator map, also on a globe.
+      const north = Math.asinh(Math.tan((y * Math.PI) / 180));
+      const latitude = Math.atan(Math.sinh(north + (2 * Math.PI * up) / (512 * 2 ** viewport.zoom)));
+      const [px, py, pz] = viewport.projectPosition([x, (latitude * 180) / Math.PI, 0]);
+      const depth = m[3] * px + m[7] * py + m[11] * pz + m[15];
+      return {depth, scale: place === 'globe' ? 1 / Math.cos(latitude) : 1};
     });
   }
 
@@ -321,14 +324,23 @@ export function defineSymbolPerspectiveTests({
       if (!isTranslated) {
         centerWidths.set(key, width(middle));
       }
-      const [, centerDepth] = getDepths(place);
+      const anchors = getAnchors(place);
+      const centerDepth = anchors[1].depth;
       const up = isTranslated ? PLACES[place].up : 0;
-      const [farDepth, middleDepth, nearDepth] = getDepths(place, up);
+      const moved = getAnchors(place, up);
+      const [farDepth, middleDepth, nearDepth] = moved.map(({depth}) => depth);
       // MapLibre GL JS's `perspective_ratio`.
-      const getRatio = (depth: number) => {
-        const perspective = symbolCase.isConstant ? 1 : 0.5 + (0.5 * centerDepth) / depth;
-        // The distances between glyphs along a line, which lie on the ground, change by this.
-        return symbolCase.line ? 2 - 1 / perspective : perspective;
+      const getPerspective = (depth: number) =>
+        symbolCase.isConstant ? 1 : 0.5 + (0.5 * centerDepth) / depth;
+      const getRatio = (depth: number, k: number) => {
+        if (!symbolCase.line) {
+          return getPerspective(depth);
+        }
+        // The distances between glyphs along a line are distances on a Web Mercator map. They change
+        // with the depth of the label before `text-translate` moves it. The view then changes them with
+        // the depth and, on a globe, the latitude after it.
+        const {depth: anchorDepth, scale} = anchors[k];
+        return ((centerDepth / depth) * (scale / moved[k].scale)) / getPerspective(anchorDepth);
       };
       expect(farDepth / middleDepth).toBeGreaterThan(1.2);
       expect(nearDepth / middleDepth).toBeLessThan(0.95);
@@ -350,7 +362,7 @@ export function defineSymbolPerspectiveTests({
         [far, middle, near].forEach((drawn, k) => {
           const boxes = `${message} ${JSON.stringify(placed)}`;
           const depth = [farDepth, middleDepth, nearDepth][k];
-          const expected = width(drawn) + getRatio(depth) * space;
+          const expected = width(drawn) + getRatio(depth, k) * space;
           const [right, down] = getOffset(drawn, placed[k]);
           expect(Math.abs(right), boxes).toBeLessThan(1);
           expect(Math.abs(down - letterOffset * height(drawn)), boxes).toBeLessThan(2);
@@ -388,7 +400,7 @@ export function defineSymbolPerspectiveTests({
         const frame = await draw({...symbolCase, paint}, place);
         widths.push(COLORS.map((_, k) => width(getColorBox(frame, k))));
       }
-      const [farDepth, middleDepth, nearDepth] = getDepths(place);
+      const [farDepth, middleDepth, nearDepth] = getAnchors(place).map(({depth}) => depth);
       const isOnGround = symbolCase.layout['text-rotation-alignment'] === 'map';
       // The halo does not change with its symbol: only the view makes one on the ground smaller.
       [farDepth, middleDepth, nearDepth].forEach((depth, k) => {
