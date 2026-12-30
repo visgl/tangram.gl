@@ -40,6 +40,17 @@ declare module '@maplibre-test/get-anchors' {
     glyphSize: number, boxScale: number
   ): Point | undefined;
 }
+declare module '@maplibre-test/shaping' {
+  type Glyphs = Record<string, {metrics: {advance: number}}>;
+  export function shapeText(
+    text: {sections: object[]}, glyphMap: Record<string, {default: Glyphs}>, glyphPositions: object,
+    imagePositions: object, defaultFontStack: string, maxWidth: number, lineHeight: number,
+    textAnchor: string, textJustify: string, spacing: number, translate: [number, number],
+    writingMode: number, allowVerticalPlacement: boolean, layoutTextSize: number,
+    layoutTextSizeThisZoom: number
+  ): {positionedLines: {positionedGlyphs: {x: number; vertical: boolean; grapheme: string}[]}[]} | false;
+  export const WritingMode: {horizontal: number; vertical: number};
+}
 declare module '@maplibre-test/zoom-history' {
   export class ZoomHistory {
     lastIntegerZoom: number;

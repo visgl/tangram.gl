@@ -175,7 +175,9 @@ export function getGlyphFontRenderer(store: GlyphStore, fontStack: string): Font
       }
       return {
         advance: glyph.advance,
-        width: glyph.width,
+        // The atlas keeps two borders on each side of this width. `draw` moves the bitmap right by
+        // the left bearing: without more room, a wide opening bracket would reach into the next cell.
+        width: glyph.width + Math.max(0, Math.ceil(glyph.left) - GLYPH_BORDER),
         ascent: glyph.top,
         descent: glyph.height - glyph.top
       };

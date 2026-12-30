@@ -48,12 +48,18 @@ export const MAX_RETAINED_GLYPH_STACKS = 2 * MAX_GLYPH_STACKS;
  */
 export const MAX_STORE_RETAINED_GLYPH_STACKS = 4 * MAX_GLYPH_STACKS;
 
+// The characters of MapLibre GL JS's `codePointUsesLocalIdeographFontFamily`, from its
+// src/util/unicode_properties.g.ts (BSD-3-Clause).
+const LOCAL_GLYPH_REGEXP =
+  /[\u02EA\u02EB\u1100-\u11FF\u2E80-\u2FDF\u3000-\u30FF\u3105-\u312F\u3131-\u318E\u31A0-\u4DBF\u4E00-\uA48C\uA490-\uA4C6\uA960-\uA97C\uAC00-\uD7C6\uD7CB-\uD7FB\uF900-\uFA6D\uFA70-\uFAD9\uFE10-\uFE1F\uFE30-\uFE4F\uFF00-\uFFEF]|\uD81B[\uDFE0-\uDFFF]|[\uD81C-\uD822\uD840-\uD868\uD86A-\uD86D\uD86F-\uD872\uD874-\uD879\uD880-\uD883\uD885-\uD88C][\uDC00-\uDFFF]|\uD823[\uDC00-\uDCD5\uDCFF-\uDD1E\uDD80-\uDDF2]|\uD82B[\uDFF0-\uDFFF]|\uD82C[\uDC00-\uDEFB]|\uD83C[\uDE00-\uDEFF]|\uD869[\uDC00-\uDEDF\uDF00-\uDFFF]|\uD86E[\uDC00-\uDC1D\uDC20-\uDFFF]|\uD873[\uDC00-\uDEAD\uDEB0-\uDFFF]|\uD87A[\uDC00-\uDFE0\uDFF0-\uDFFF]|\uD87B[\uDC00-\uDE5D]|\uD87E[\uDC00-\uDE1D]|\uD884[\uDC00-\uDF4A\uDF50-\uDFFF]|\uD88D[\uDC00-\uDC79]/;
+
 /**
  * Whether MapLibre GL JS draws a character with the browser's fonts rather than the style's
- * glyphs: CJK ideographs, hangul, hiragana and katakana, by default (`localIdeographFontFamily`).
+ * glyphs, by default (`localIdeographFontFamily`): CJK ideographs, hangul, hiragana and katakana,
+ * with their punctuation, its vertical forms and the full-width forms.
  */
 export function isLocalGlyph(codePoint: number): boolean {
-  return /\p{Ideo}|\p{sc=Hang}|\p{sc=Hira}|\p{sc=Kana}/u.test(String.fromCodePoint(codePoint));
+  return LOCAL_GLYPH_REGEXP.test(String.fromCodePoint(codePoint));
 }
 
 /** The glyphs of one font stack: each loaded range, by its index, as a map from code point. */

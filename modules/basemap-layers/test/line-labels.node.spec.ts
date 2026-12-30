@@ -813,6 +813,11 @@ describe('MVTLabelLayer line placement', () => {
     expect(lineLayer({}, {'symbol-spacing': 100}).getAnchorKey(false)).not.toBe(key);
     expect(lineLayer({}, {'text-max-angle': 10}).getAnchorKey(false)).not.toBe(key);
     expect(lineLayer({}, {'text-size': 12}).getAnchorKey(false)).not.toBe(key);
+    // They decide whether the text can be written down, which has another length.
+    expect(lineLayer({}, {'text-keep-upright': false}).getAnchorKey(false)).not.toBe(key);
+    expect(
+      lineLayer({}, {'text-rotation-alignment': 'viewport'}).getAnchorKey(false)
+    ).not.toBe(key);
     // Upper-casing can lengthen the text ('ß' becomes 'SS').
     expect(lineLayer({}, {'text-transform': 'uppercase'}).getAnchorKey(false)).not.toBe(key);
     expect(lineLayer({zoom: 14.5}).getAnchorKey(false)).toBe(key);

@@ -58,8 +58,11 @@ describe('GlyphStore', () => {
     await store.load(font, ['A']);
     expect(store.hasGlyphs(font, 'AAあ東한🙂A')).toBe(true);
     expect(store.hasGlyphs(font, 'AAあ東한🙂AΩ')).toBe(false);
-    // The local character and the missing space share a range.
-    expect(store.hasGlyphs(font, 'あ\u3000')).toBe(false);
+    // MapLibre also draws the wide space with the browser's fonts.
+    expect(store.hasGlyphs(font, 'あ\u3000')).toBe(true);
+    // The local character and the missing one after it share a range.
+    expect(store.hasGlyphs(font, '\u02ea')).toBe(true);
+    expect(store.hasGlyphs(font, '\u02ea\u02ec')).toBe(false);
   });
 
   test('checks the loaded range of the current font stack', async () => {
@@ -94,6 +97,10 @@ describe('GlyphStore', () => {
     expect(isLocalGlyph('東'.codePointAt(0)!)).toBe(true);
     expect(isLocalGlyph('ア'.codePointAt(0)!)).toBe(true);
     expect(isLocalGlyph('한'.codePointAt(0)!)).toBe(true);
+    // Also the punctuation of these scripts and its vertical forms.
+    expect(isLocalGlyph('、'.codePointAt(0)!)).toBe(true);
+    expect(isLocalGlyph('︑'.codePointAt(0)!)).toBe(true);
+    expect(isLocalGlyph('﹁'.codePointAt(0)!)).toBe(true);
     expect(isLocalGlyph('A'.codePointAt(0)!)).toBe(false);
     expect(store.load('Noto Sans Regular', ['東京', 'アキバ'])).toBeNull();
     expect(store.hasGlyphs('Noto Sans Regular', '東京')).toBe(true);

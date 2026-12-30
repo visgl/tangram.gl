@@ -22,6 +22,14 @@ All notable changes to the Tangram layers packages are documented here.
   Before, TypeScript applications with these imports had type errors.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
+- Read `text-writing-mode` in `BasemapLayer`: labels at points in Chinese,
+  Japanese and Korean can be written from top to bottom, as in MapLibre.
+- Write Chinese, Japanese and Korean labels of `BasemapLayer` from top to bottom
+  along steep lines, as MapLibre does. Before, the complete text turned with the
+  line.
+- Draw the punctuation and the symbols of Chinese, Japanese and Korean, and the
+  full-width forms, with the browser's font in `BasemapLayer`, as MapLibre does.
+  Before, they came from the `glyphs` of the style.
 - Turn icons along lines with `icon-rotate` as MapLibre does when they face the
   viewer: `BasemapLayer` projects the direction of the line, then adds the
   rotation. `icon-keep-upright` now also applies to these icons.

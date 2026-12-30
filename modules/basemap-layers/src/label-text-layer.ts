@@ -63,6 +63,12 @@ type _LabelTextLayerProps<DataT> = {
    */
   getLineGlyphKey?: ((viewport: any) => string) | null;
   /**
+   * With `getLineGlyphs`, the background box of a label, which picks it: `x, y, width, height` in ems
+   * from the label's position, y down, before `getAngle` and `getPixelOffset`. Null for a label that
+   * is drawn straight. Without it, only the glyphs pick their labels.
+   */
+  getGlyphBox?: ((object: DataT) => [number, number, number, number] | null) | null;
+  /**
    * Mip levels of the font atlas texture (see `LABEL_ATLAS_MIP_LEVELS`). 1 samples the atlas
    * without mipmaps, as MapLibre GL JS samples its 24 px glyphs.
    */
@@ -80,7 +86,8 @@ type _LabelTextLayerProps<DataT> = {
  * character's advance centre is drawn `dx, dy` pixels from the label's position (y down), turned by
  * `angle` degrees counter-clockwise, and `getPixelOffset` is not added; with mode -1 the label is not
  * drawn; with mode 0 it is drawn straight. With a `SymbolPerspectiveExtension`, `dx, dy` change with
- * the depth of the label (see `SYMBOL_LINE_SCALE`).
+ * the depth of the label (see `SYMBOL_LINE_SCALE`). Mode 2 is mode 1 for a label at a point: there,
+ * `dx, dy` change with that depth as the size of the characters.
  */
 export type LineGlyphPlacement = Float32Array;
 
@@ -163,6 +170,7 @@ const defaultProps: DefaultProps<LabelTextLayerProps> = {
   getTextJustify: {type: 'accessor', value: 'auto'},
   getLineGlyphs: {type: 'function', value: null, optional: true} as any,
   getLineGlyphKey: {type: 'function', value: null, optional: true} as any,
+  getGlyphBox: {type: 'function', value: null, optional: true} as any,
   atlasMipLevels: {type: 'number', value: 2},
   edgeGammaCapped: {type: 'boolean', value: true},
   // Keeps the part of italic glyphs left of their origin (see `getLabelFontRenderer`).
@@ -453,7 +461,7 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
           .replace(turn, `if (inp.instanceLineGlyphs.w > 0.5) {
     pixelOffset.x -= inp.instanceGlyphCenters;
     pixelOffset = rotate_by_angle(pixelOffset, inp.instanceLineGlyphs.z) * instanceScale +
-      inp.instanceLineGlyphs.xy${lineScale};
+      inp.instanceLineGlyphs.xy * select(1.0${lineScale}, 1.0, inp.instanceLineGlyphs.w > 1.5);
   } else {
     ${turn}
   }`)
@@ -528,7 +536,8 @@ flat out vec2 labelHalo;${hasTable ? '\nflat out vec4 labelHaloColor;' : ''}`
           `if (instanceLineGlyphs.w > 0.5) {
   // A glyph along a line: turned about its advance centre, placed on the line.
   pixelOffset.x -= instanceGlyphCenters;
-  pixelOffset = rotate_by_angle(pixelOffset, instanceLineGlyphs.z) * instanceScale + instanceLineGlyphs.xy${lineScale};
+  pixelOffset = rotate_by_angle(pixelOffset, instanceLineGlyphs.z) * instanceScale +
+    instanceLineGlyphs.xy * (instanceLineGlyphs.w > 1.5 ? 1.0 : 1.0${lineScale});
 } else {
 ${TURN_CHARACTER}
 }`
@@ -1015,6 +1024,21 @@ export class LabelTextLayer<DataT = any, ExtraPropsT extends {} = {}> extends Te
     layouts?: WeakMap<object, CachedLayout>;
   };
 
+  constructor(
+    ...props: ConstructorParameters<
+      typeof TextLayer<DataT, Required<_LabelTextLayerProps<DataT>> & ExtraPropsT>
+    >
+  ) {
+    super(...props);
+    // `TextLayer` makes the background box with this accessor, in pixels of the font atlas.
+    const {getBoundingRect} = this as any;
+    (this as any).getBoundingRect = (object: DataT, objectInfo: AccessorContext<DataT>) =>
+      (this.props as any)
+        .getGlyphBox?.(object)
+        ?.map((value: number) => value * this.state.fontAtlasManager.props.fontSize) ??
+      getBoundingRect(object, objectInfo);
+  }
+
   initializeState(): void {
     super.initializeState();
     // deck.gl caches font atlases by their font and settings, not by the renderer that draws their
@@ -1093,7 +1117,8 @@ export class LabelTextLayer<DataT = any, ExtraPropsT extends {} = {}> extends Te
     }
     // The placement slot is a row's, and the sublayers draw this layer's rows: it is handed down
     // as is. deck.gl would otherwise call it with the feature a row was made from.
-    const {getPlacementSlot, getLineGlyphs, getLineGlyphKey, updateTriggers} = this.props as any;
+    const {getPlacementSlot, getLineGlyphs, getLineGlyphKey, getGlyphBox, updateTriggers} = this
+      .props as any;
     if (typeof getPlacementSlot === 'function') {
       props.getPlacementSlot = getPlacementSlot;
     }
@@ -1108,7 +1133,11 @@ export class LabelTextLayer<DataT = any, ExtraPropsT extends {} = {}> extends Te
     }
     // The background box stays straight, about the anchor, where glyphs along a line may not be:
     // it would pick empty space beside a bend. The glyphs pick their labels.
-    if (sublayerProps.id === 'background' && typeof getLineGlyphs === 'function') {
+    if (
+      sublayerProps.id === 'background' &&
+      typeof getLineGlyphs === 'function' &&
+      typeof getGlyphBox !== 'function'
+    ) {
       props.pickable = false;
     }
     return props;

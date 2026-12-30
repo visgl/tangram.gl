@@ -23,6 +23,9 @@ const SIZE = 256;
  */
 const PICKABLE_TIMEOUT_MS = 50_000;
 
+/** The center of tile 1-1-1, (0.75, 0.75) of the world. */
+const ANCHOR = [90, (360 / Math.PI) * Math.atan(Math.exp(-0.5 * Math.PI)) - 90];
+
 type ViewState = {longitude: number; latitude: number; zoom: number};
 
 let deck: Deck<any> | null = null;
@@ -150,14 +153,54 @@ describe('a picked label', () => {
       fetch: fetchTile,
       style: STYLE
     } as any);
-    // The center of tile 1-1-1, (0.75, 0.75) of the world, at the center of the view.
-    const anchor = [90, (360 / Math.PI) * Math.atan(Math.exp(-0.5 * Math.PI)) - 90];
-    createDeck(basemap, {longitude: anchor[0], latitude: anchor[1], zoom: 1.2});
+    createDeck(basemap, {longitude: ANCHOR[0], latitude: ANCHOR[1], zoom: 1.2});
     const info = await pickWhenDrawn(SIZE / 2, SIZE / 2);
     expect(info.object.properties.name).toBe('T111');
     expect(info.tile?.id).toBe('1-1-1');
     const [lng, lat] = info.object.geometry.coordinates;
-    expect(lng).toBeCloseTo(anchor[0], 4);
-    expect(lat).toBeCloseTo(anchor[1], 4);
+    expect(lng).toBeCloseTo(ANCHOR[0], 4);
+    expect(lat).toBeCloseTo(ANCHOR[1], 4);
+  }, 60_000);
+
+  test('is picked in the complete box of its vertical text', async () => {
+    const [background, place] = STYLE.layers;
+    const basemap = new PickableBasemapLayer({
+      id: 'basemap',
+      mode: 'map',
+      fetch: fetchTile,
+      style: {
+        ...STYLE,
+        layers: [
+          background,
+          {
+            ...place,
+            layout: {
+              ...place.layout,
+              // The ink of these characters is flat, so there is much space between them.
+              'text-field': '一一一一',
+              'text-writing-mode': ['vertical'],
+              // The offset turns with the text: one character down.
+              'text-offset': [1, 0],
+              // With an image, the offset of all labels can be one value.
+              'icon-image': 'missing'
+            }
+          }
+        ]
+      }
+    } as any);
+    createDeck(basemap, {longitude: ANCHOR[0], latitude: ANCHOR[1], zoom: 1.2});
+    // Four characters of 20 pixels, one below the other: this point is between two of them.
+    const [x, y] = [SIZE / 2, SIZE / 2 + 20];
+    const info = await pickWhenDrawn(x, y);
+    expect(info.object.properties.name).toBe('T111');
+    const isPicked = (dx: number, dy: number) =>
+      Boolean(deck!.pickObject({x: x + dx, y: y + dy})?.object?.properties);
+    expect(isPicked(0, 36)).toBe(true);
+    expect(isPicked(0, -36)).toBe(true);
+    expect(isPicked(0, 50)).toBe(false);
+    expect(isPicked(0, -50)).toBe(false);
+    // The box of the horizontal text would reach here.
+    expect(isPicked(25, 0)).toBe(false);
+    expect(isPicked(-25, 0)).toBe(false);
   }, 60_000);
 });

@@ -59,7 +59,31 @@ function getAtlas(glyphs: GlyphStore) {
   return {atlas, layer, advance: frame.advance, width: frame.width, pixel};
 }
 
+/** A store whose glyph `A` has its ink far to the right of the pen, as a wide opening bracket. */
+class BearingGlyphStore extends FixedGlyphStore {
+  override getGlyph(fontStack: string, codePoint: number): Glyph {
+    const glyph = super.getGlyph(fontStack, codePoint);
+    const isFirst = codePoint === 65;
+    return {...glyph, bitmap: glyph.bitmap.fill(isFirst ? 100 : 200), left: isFirst ? 14 : 0};
+  }
+}
+
 describe('the font atlas of a glyph store', () => {
+  test('keeps a glyph with a large left bearing apart from the next glyph', () => {
+    const glyphs = new BearingGlyphStore(24, 8, 0);
+    const layer = new MVTLabelLayer({id: 'labels', styleLayer: STYLE_LAYER, glyphs} as any);
+    const manager = new FontAtlasManager();
+    const {fontSettings, ...font} = layer.getFontProps() as any;
+    manager.setProps({...font, ...fontSettings, characterSet: new Set(['A', 'B'])});
+    const {mapping, data} = manager.atlas!;
+    const context = (data as HTMLCanvasElement).getContext('2d')!;
+    const getPixels = ({x, y, width, height}: {x: number; y: number; width: number; height: number}) =>
+      [...context.getImageData(x, y, width, height).data.filter((_, index) => index % 4 === 3)];
+    // Each frame has all of its own bitmap.
+    expect(new Set(getPixels(mapping.A))).toEqual(new Set([100]));
+    expect(new Set(getPixels(mapping.B))).toEqual(new Set([200]));
+  });
+
   test('is drawn again for a new store at the same URL', () => {
     const first = getAtlas(new FixedGlyphStore(10, 8, 100));
     const second = getAtlas(new FixedGlyphStore(20, 16, 200));
