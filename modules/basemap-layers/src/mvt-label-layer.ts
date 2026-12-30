@@ -71,7 +71,6 @@ import {
 } from './symbol-perspective-extension';
 import {isGeographicFirstPersonViewport} from './projected-background-layer';
 import {getVerticesInTile} from './projected-tile-data';
-import {setFeatureOrigin} from './tile-geometry';
 import {DEFAULT_TEXT_FONT, getTextLayerFontWeight, resolveLabelFont} from './text-font';
 import {SdfIconExtension} from './sdf-icon-extension';
 import {createHaloTable, LabelHaloExtension} from './label-halo-extension';
@@ -192,7 +191,18 @@ function areNumbersEqual(a?: ArrayLike<number>, b?: ArrayLike<number>): boolean 
   return true;
 }
 
-function areTileRowsEqual(previous: LabelRow[], rows: LabelRow[]): boolean {
+/** Whether two lists of rows of a tile have the same labels at the same places. */
+export function areTileRowsEqual(previous: LabelRow[], rows: LabelRow[]): boolean {
+  // The rows on a line share its vertices, so these are compared once for the line.
+  let lastLines: [ArrayLike<number>?, ArrayLike<number>?] = [];
+  let areLastEqual = true;
+  const areLinesEqual = (old?: ArrayLike<number>, points?: ArrayLike<number>) => {
+    if (old !== lastLines[0] || points !== lastLines[1]) {
+      lastLines = [old, points];
+      areLastEqual = areNumbersEqual(old, points);
+    }
+    return areLastEqual;
+  };
   return previous.length === rows.length && rows.every((row, i) => {
     const old = previous[i];
     return old.__source?.object === row.__source?.object &&
@@ -202,7 +212,7 @@ function areTileRowsEqual(previous: LabelRow[], rows: LabelRow[]): boolean {
       areNumbersEqual((old as any).world, (row as any).world) &&
       areNumbersEqual((old as any).pixel, (row as any).pixel) &&
       old.line?.zoom === row.line?.zoom && old.line?.segment === row.line?.segment &&
-      Object.is(old.line?.t, row.line?.t) && areNumbersEqual(old.line?.points, row.line?.points);
+      Object.is(old.line?.t, row.line?.t) && areLinesEqual(old.line?.points, row.line?.points);
   });
 }
 
@@ -1400,10 +1410,26 @@ function isLinePlacement(placement: string): boolean {
   return placement === 'line' || placement === 'line-center';
 }
 
-function isLineGeometry(feature: FeatureLike): boolean {
-  const type = feature.geometry?.type;
-  return type === 'LineString' || type === 'MultiLineString';
+/**
+ * The lines that `symbol-placement: line` and `line-center` label: as in MapLibre GL JS, the lines
+ * of a feature or the rings of its polygons.
+ */
+function getLabelLines({geometry}: FeatureLike): number[][][] {
+  switch (geometry?.type) {
+    case 'LineString':
+      return [geometry.coordinates];
+    case 'MultiLineString':
+    case 'Polygon':
+      return geometry.coordinates || [];
+    case 'MultiPolygon':
+      return (geometry.coordinates || []).flat();
+    default:
+      return [];
+  }
 }
+
+/** The size, in pixels, at which MapLibre GL JS lays out glyphs, and the icons along lines. */
+const GLYPH_SIZE = 24;
 
 /** The rows whose `part` (text or icon) is drawn by the same sublayers, with the same collision. */
 type SymbolPartGroup = {
@@ -3050,19 +3076,17 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * Extracts candidate label anchor positions from a feature geometry. With
-   * `symbol-placement: point`, points are labelled where they are, each part of a line at its first
-   * vertex, and each polygon at its pole of inaccessibility, as in MapLibre. A line or a polygon gets
-   * no label from this tile if that point lies outside it. The other placements do not label points,
-   * and polygons are not labelled along their outline; `getLabelData` places the labels along lines
-   * (see `getLineLabelPlacements`). `geographic` says whether coordinates are longitude/latitude
-   * (globe tiles) or tile-local. `budget` bounds the polygon searches; pass one budget for all
-   * features of a tile.
+   * Extracts candidate label anchor positions from a feature geometry, for
+   * `symbol-placement: point`; the other placements label lines and the rings of polygons, and no
+   * points (see `getLineLabelPlacements`). Points are labelled where they are, each part of a line at
+   * its first vertex, and each polygon at its pole of inaccessibility, as in MapLibre. A line or a
+   * polygon gets no label from this tile if that point lies outside it. `geographic` says whether
+   * coordinates are longitude/latitude (globe tiles) or tile-local. `budget` bounds the polygon
+   * searches; pass one budget for all features of a tile.
    */
   getLabelAnchors(
     feature: FeatureLike,
     geographic: boolean = isGeographicViewport(this.context?.viewport),
-    placement: string = this.getSymbolPlacement(),
     budget: PoleSearchBudget = {segmentTests: TILE_POLE_SEARCH_SEGMENT_TESTS}
   ): number[][] {
     // A line or polygon past the edge of the world has no geometry in a projected view.
@@ -3073,26 +3097,21 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const zoom = this.props.zoom || 0;
     switch (type) {
       case 'Point':
-        return placement === 'point' ? [coordinates] : [];
+        return [coordinates];
       case 'MultiPoint':
-        return placement === 'point' ? coordinates : [];
+        return coordinates;
       case 'LineString':
       case 'MultiLineString':
         return getVerticesInTile(feature, this.getTileProps().tileFeatures ?? [], getLineStarts);
       case 'Polygon':
-        return placement === 'point'
-          ? getPolygonAnchors(
-              [coordinates],
-              geographic,
-              zoom,
-              budget,
-              this.getTileBounds(geographic)
-            )
-          : [];
       case 'MultiPolygon':
-        return placement === 'point'
-          ? getPolygonAnchors(coordinates, geographic, zoom, budget, this.getTileBounds(geographic))
-          : [];
+        return getPolygonAnchors(
+          type === 'Polygon' ? [coordinates] : coordinates,
+          geographic,
+          zoom,
+          budget,
+          this.getTileBounds(geographic)
+        );
       default:
         return [];
     }
@@ -3191,28 +3210,28 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * Label anchors along the lines of a `LineString` or `MultiLineString` feature, for
+   * Label anchors along the lines of a feature, or the rings of its polygons, for
    * `symbol-placement: line` or `line-center`, with the direction of the line at each. Lines are
    * measured in pixels at the tile's zoom (see `getLinePlacementScale`), where `symbol-spacing`,
-   * `text-max-angle` and the label's `text-letter-spacing` are evaluated. As in MapLibre, the label's length, the window its bends
-   * are summed in and the first label's offset come from `text-size` at zoom 18, the same for
-   * every tile; where that size is 0, the size at the tile's zoom is used. The text is measured by
+   * `text-max-angle` and the label's `text-letter-spacing` are evaluated. As in MapLibre, the
+   * label's length, the window its bends are summed in and the first label's offset come from
+   * `text-size` at zoom 18, the same for every tile; where that size is 0, the size at the tile's
+   * zoom is used. An icon has a length too, which `text-size` scales. The text is measured by
    * `context.measureText`. Anchors outside the tile's own extent are left to the neighbouring tile.
    * With `line` placement, lines are clipped to the tile's extent first, as in MapLibre, and a
    * label is dropped within half a `symbol-spacing` of an earlier label with the same text on the
    * tile (`context.placed`); `line-center` measures the whole line. Each feature draws on the
-   * shared `budget`, at most `DEFAULT_LINE_ANCHOR_STEPS` of it.
+   * shared `budget`, at most `DEFAULT_LINE_ANCHOR_STEPS` of it. `lines` replaces the lines of a
+   * feature that others were joined to (see `getMergedLines`).
    */
   getLineLabelPlacements(
     feature: FeatureLike,
     geographic: boolean,
     placement: string,
     budget: LineAnchorBudget = {steps: TILE_LINE_ANCHOR_STEPS},
-    context: LinePlacementContext = this.getLinePlacementContext()
+    context: LinePlacementContext = this.getLinePlacementContext(),
+    lines: number[][][] = getLabelLines(feature)
   ): {position: number[]; angle: number; line: RowLine}[] {
-    const {type, coordinates} = feature.geometry;
-    const lines: number[][][] =
-      type === 'LineString' ? [coordinates] : type === 'MultiLineString' ? coordinates : [];
     if (!lines.length || !(budget.steps > 0)) {
       return [];
     }
@@ -3229,8 +3248,6 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const start = featureBudget.steps;
     // Measuring the text costs a step per character.
     featureBudget.steps -= text?.length || 0;
-    // As MapLibre's `getShapedLabelLength`: the longer of the text and the icon. A symbol with
-    // neither has no length, and is not placed.
     // As MapLibre's shaping, the letter spacing follows every character but the last. MapLibre
     // lays symbols out at the tile's zoom, so the spacing is the one at the placement zoom, not
     // at the map's.
@@ -3245,9 +3262,17 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             this.getLabelSections(feature)?.scales
           ) * textSize
         : 0;
-    const iconLength = icon
-      ? (icon.entry.width / icon.entry.pixelRatio) * evaluate('icon-size')
-      : 0;
+    // MapLibre measures the icon at `icon-size` 1, or stretched to the text by `icon-text-fit`, and
+    // scales it with the text: an icon has its own length at a `text-size` of 24 pixels.
+    let iconWidth = icon ? icon.entry.width / icon.entry.pixelRatio : 0;
+    const textFit = this.getStyleProperty('icon-text-fit')?.evaluate(zoom);
+    if (icon && text && (textFit === 'width' || textFit === 'both')) {
+      const [, right, , left] = (this.getStyleProperty('icon-text-fit-padding')?.evaluate(zoom) ??
+        getStylePropertyDefault('icon-text-fit-padding')) as number[];
+      const emWidth = textSize > 0 ? textLength / textSize : 0;
+      iconWidth = emWidth * evaluate('text-size', zoom + 1) + left + right;
+    }
+    const iconLength = (iconWidth * textSize) / GLYPH_SIZE;
     const spacing = evaluate('symbol-spacing');
     const options = {
       placement: placement === 'line-center' ? ('line-center' as const) : ('line' as const),
@@ -3256,8 +3281,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       textSize,
       hasText: Boolean(text),
       overscaling,
+      // As MapLibre's `getShapedLabelLength`.
       labelLength: Math.max(textLength, iconLength)
     };
+    // A feature without text and icon has no symbol. At a `text-size` of 0, an icon has one.
+    const hasSymbol = Boolean(icon) || textLength > 0;
     // `tileSize` is the tile's size at the placement zoom, so the world is `2 ** tileZoom` tiles
     // across: globe coordinates, `[0, 1]` across the world, take the overzoom factor only once.
     const scale = geographic ? tileSize * 2 ** tileZoom : tileSize;
@@ -3297,7 +3325,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     };
 
     const placements = lines.flatMap(line => {
-      if (!Array.isArray(line) || line.length < 2 || featureBudget.steps <= 0) {
+      if (!hasSymbol || !Array.isArray(line) || line.length < 2 || featureBudget.steps <= 0) {
         return [];
       }
       const parts = clipBounds ? clipLine(line, clipBounds) : [line];
@@ -3367,44 +3395,36 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /**
    * For `symbol-placement: line`, the line features with the same label text whose ends meet,
-   * joined as MapLibre does (see `mergeLines`): per feature, the feature with the joined line to
-   * place labels along, `null` for a feature joined into another, or `undefined` to place the
-   * feature as it is. As in MapLibre, a `MultiLineString` joins by its first line only, and a
-   * feature joined into another is dropped whole, with any other lines it has: MapLibre's
-   * `mergeLines` takes each feature's `geometry[0]` and keeps the feature of the chain it joins.
+   * joined as MapLibre does (see `mergeLines`): per feature, the lines to place its labels along,
+   * or `null` for a feature joined into another. As in MapLibre, the rings of polygons join as
+   * lines do, a feature with several lines joins by its first line only, and a feature joined into
+   * another is dropped whole, with any other lines it has: MapLibre's `mergeLines` takes each
+   * feature's `geometry[0]` and keeps the feature of the chain it joins.
    */
-  getMergedLines(features: FeatureLike[]): (FeatureLike | null | undefined)[] {
-    const lines = features.map(feature => {
-      const {type, coordinates} = feature.geometry || {};
-      const line =
-        type === 'LineString' ? coordinates : type === 'MultiLineString' ? coordinates?.[0] : null;
+  getMergedLines(features: FeatureLike[]): (number[][][] | null)[] {
+    const featureLines = features.map(getLabelLines);
+    const firstLines = features.map((feature, index) => {
+      const [line] = featureLines[index];
       // As in MapLibre, lines with the same text join, whatever their fonts.
       const text = this.getLabelText(feature);
       return line
         ? {text: text && decodeFontText(this.props.glyphs, text), line}
         : {text: null, line: []};
     });
-    return mergeLines(lines).map((line, index) => {
-      if (line === null) {
+    return mergeLines(firstLines).map((line, index) => {
+      if (!line) {
         return null;
       }
-      const feature = features[index];
-      if (line === lines[index].line) {
-        return undefined;
-      }
-      const {type, coordinates} = feature.geometry;
-      const geometry = {
-        ...feature.geometry,
-        coordinates: type === 'MultiLineString' ? [line, ...coordinates.slice(1)] : line
-      };
-      return setFeatureOrigin({...feature, geometry}, feature);
+      const lines = featureLines[index];
+      return line === firstLines[index].line ? lines : [line, ...lines.slice(1)];
     });
   }
 
   /**
    * Label rows for every anchor of `features`: `symbol-placement` is evaluated once, and one
    * search budget is shared by all polygons of the tile. With `line` or `line-center` placement,
-   * line features get rows along their lines, each with the line's direction.
+   * features get rows along their lines, or the rings of their polygons, each with the direction
+   * of the line.
    */
   getLabelData(features: FeatureLike[], geographic: boolean): LabelRow[] {
     const placement = this.getSymbolPlacement();
@@ -3413,17 +3433,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const lineContext = isLinePlacement(placement) ? this.getLinePlacementContext() : undefined;
     const merged = placement === 'line' ? this.getMergedLines(features) : null;
     const rows = features.flatMap((feature, index) =>
-      isLinePlacement(placement) && isLineGeometry(feature)
-        ? merged?.[index] === null
-          ? []
-          : this.getLineLabelPlacements(
-              merged?.[index] || feature,
-              geographic,
-              placement,
-              lineBudget,
-              lineContext
-            ).map(row => this.getSubLayerRow(row, feature, index))
-        : this.getLabelAnchors(feature, geographic, placement, budget).flatMap(position => {
+      isLinePlacement(placement)
+        ? this.getLineLabelPlacements(
+            feature,
+            geographic,
+            placement,
+            lineBudget,
+            lineContext,
+            merged ? merged[index] || [] : undefined
+          ).map(row => this.getSubLayerRow(row, feature, index))
+        : this.getLabelAnchors(feature, geographic, budget).flatMap(position => {
             // A row per variable anchor, so that each is laid out and drawn on its own, and
             // placement shows the one it places the label at (see `getPlacementSymbols`).
             const count = this.getTextAnchors(feature, placement)?.length ?? 0;
@@ -3476,7 +3495,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             // step do not fit the next.
             this.getStyleUpdateTrigger(
               'text-size',
-              'icon-size',
+              'icon-text-fit',
+              'icon-text-fit-padding',
               'symbol-spacing',
               'text-max-angle',
               'text-letter-spacing'

@@ -129,6 +129,11 @@ All notable changes to the Tangram layers packages are documented here.
   the most common halo. One text sublayer now draws all the labels of a style
   layer, so labels with different halos overlap in the same order as labels with
   the same halo.
+- Place symbols with `symbol-placement: line` or `line-center` along the rings of
+  polygons, as MapLibre GL JS does. Also place the symbols of a line as near to
+  each other as MapLibre GL JS when `symbol-spacing` is small. Before, polygons
+  got no symbols, at least 16 pixels stayed free between two symbols, and
+  `icon-size` changed the places of icons.
 - Add the `stableLineLabels` prop to `BasemapLayer`. With `true`, labels along
   lines keep their places at the zooms past the last zoom of the source, and new
   labels appear between them. Before, each integer zoom moved them.

@@ -26,6 +26,20 @@ declare module '@maplibre-test/merge-lines' {
   type Point = {x: number; y: number};
   export function mergeLines<T extends {geometry: Point[][]}>(features: T[]): T[];
 }
+declare module '@maplibre-test/get-anchors' {
+  import type Point from '@mapbox/point-geometry';
+  /** What the anchors need of shaped text or a positioned icon: its sides, in pixels of 24 px text. */
+  type Shape = {left: number; right: number};
+  export function getAnchors(
+    line: Point[], spacing: number, maxAngle: number, shapedText: Shape | null,
+    shapedIcon: Shape | null, glyphSize: number, boxScale: number, overscaling: number,
+    tileExtent: number
+  ): Point[];
+  export function getCenterAnchor(
+    line: Point[], maxAngle: number, shapedText: Shape | null, shapedIcon: Shape | null,
+    glyphSize: number, boxScale: number
+  ): Point | undefined;
+}
 declare module '@maplibre-test/unicode-properties' {
   export function codePointAllowsIdeographicBreaking(codePoint: number): boolean;
 }

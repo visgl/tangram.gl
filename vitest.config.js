@@ -37,6 +37,8 @@ const config = getVitestConfig({
           replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/symbol/path_interpolator.ts', import.meta.url))},
         {find: '@maplibre-test/merge-lines',
           replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/symbol/merge_lines.ts', import.meta.url))},
+        {find: '@maplibre-test/get-anchors',
+          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/symbol/get_anchors.ts', import.meta.url))},
         {find: '@maplibre-test/unicode-properties',
           replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/util/unicode_properties.g.ts', import.meta.url))},
         // The cross-fade of `*-pattern` images: MapLibre's zoom history, evaluation and the
