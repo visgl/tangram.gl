@@ -8,13 +8,17 @@
  * A GeoJSON source of squares, lines and points, whose fill color, line color and width, and
  * circle color and radius read a `hover` state, is rendered with states set on some features,
  * by MapLibre (`setFeatureState`) and by `BasemapLayer` (`featureState`), and the pixels either
- * renderer draws on are compared. With `VITE_FEATURE_STATE_OUTPUT=1`, a comparison image and the
+ * renderer draws on are compared. A second style does the same with the colors, the opacity and the
+ * halos of labels and SDF icons. With `VITE_FEATURE_STATE_OUTPUT=1`, comparison images and the
  * measured values are written to `__output__/`.
  */
 
+import {WebMercatorViewport} from '@deck.gl/core';
 import * as maplibregl from 'maplibre-gl';
 import {afterAll, describe, expect, test} from 'vitest';
 import {commands} from 'vitest/browser';
+import {writeComparison} from './comparison-output';
+import {loadReferenceStyle, toFixtureUrl} from './fixtures';
 import {renderBasemapLayer} from './renderers';
 import {VIEWPORT, type ReferenceScene} from './scenes';
 
@@ -35,6 +39,8 @@ const MEDIAN_PIXEL_TOLERANCE = 6;
 const MEAN_TOLERANCE = 8;
 /** The least share of the pixels either renderer draws on that both draw on. */
 const MIN_OVERLAP = 0.95;
+/** The most share of the pixels of the labels and icons that can differ from MapLibre's by 48. */
+const MAX_SYMBOL_DIFFERENCE = 0.02;
 
 const square = (lng: number, lat: number) => [
   [
@@ -115,8 +121,69 @@ const STYLE = {
   ]
 };
 
-/** Renders the style with MapLibre GL JS, with `hover` set on the features of `HOVERED`. */
-async function renderMapLibreWithState(style: any): Promise<Uint8ClampedArray> {
+/** A row of labels and a row of SDF discs with halos; every second feature is hovered. */
+async function getSymbolStyle(): Promise<any> {
+  const {glyphs} = await loadReferenceStyle(SCENE.style);
+  const [longitude, latitude] = SCENE.center;
+  const viewport = new WebMercatorViewport({...VIEWPORT, longitude, latitude, zoom: SCENE.zoom});
+  const features = Array.from({length: 24}, (_, index) => ({
+    type: 'Feature',
+    id: index + 1,
+    properties: {kind: index < 16 ? 'label' : 'icon'},
+    geometry: {
+      type: 'Point',
+      coordinates: viewport.unproject([64 + (index % 4) * 128, 48 + Math.floor(index / 4) * 80])
+    }
+  }));
+  const layout = {
+    'text-font': ['Noto Sans Regular'],
+    'text-size': 40,
+    'text-allow-overlap': true,
+    'icon-size': 2,
+    'icon-allow-overlap': true
+  };
+  return {
+    version: 8,
+    glyphs,
+    sprite: toFixtureUrl('https://sprites/sdf-disc'),
+    sources: {shapes: {type: 'geojson', data: {type: 'FeatureCollection', features}}},
+    layers: [
+      {id: 'background', type: 'background', paint: {'background-color': '#000000'}},
+      {
+        id: 'labels',
+        type: 'symbol',
+        source: 'shapes',
+        filter: ['==', ['get', 'kind'], 'label'],
+        layout: {...layout, 'text-field': 'State'},
+        paint: {
+          'text-color': hover('#ff6600', '#2080d0'),
+          'text-opacity': hover(1, 0.6),
+          'text-halo-color': hover('#ffff00', '#ffffff'),
+          'text-halo-width': hover(4, 1)
+        }
+      },
+      {
+        id: 'icons',
+        type: 'symbol',
+        source: 'shapes',
+        filter: ['==', ['get', 'kind'], 'icon'],
+        layout: {...layout, 'icon-image': 'disc'},
+        paint: {
+          'icon-color': hover('#ff00ff', '#40d070'),
+          'icon-opacity': hover(1, 0.6),
+          'icon-halo-color': hover('#ffff00', '#ffffff'),
+          'icon-halo-width': hover(3, 1)
+        }
+      }
+    ]
+  };
+}
+
+/** Renders the style with MapLibre GL JS, with `hover` set on the features `hovered`. */
+async function renderMapLibreWithState(
+  style: any,
+  hovered: number[]
+): Promise<Uint8ClampedArray> {
   const container = document.createElement('div');
   container.style.cssText = `position: absolute; left: 0; top: 0; width: ${VIEWPORT.width}px; height: ${VIEWPORT.height}px;`;
   document.body.append(container);
@@ -133,7 +200,7 @@ async function renderMapLibreWithState(style: any): Promise<Uint8ClampedArray> {
   });
   try {
     await new Promise(resolve => map.once('load', resolve));
-    for (const id of HOVERED) {
+    for (const id of hovered) {
       map.setFeatureState({source: 'shapes', id}, {hover: true});
     }
     map.triggerRepaint();
@@ -210,7 +277,7 @@ const measured: Record<string, unknown> = {};
 
 describe('feature-state', () => {
   test('draws hovered features as MapLibre GL JS does after setFeatureState', async () => {
-    const reference = await renderMapLibreWithState(structuredClone(STYLE));
+    const reference = await renderMapLibreWithState(structuredClone(STYLE), HOVERED);
     const candidate = await renderBasemapLayer(structuredClone(STYLE), SCENE, {
       featureState: {shapes: Object.fromEntries(HOVERED.map(id => [id, {hover: true}]))}
     });
@@ -262,6 +329,31 @@ describe('feature-state', () => {
       comparison.medianDifference,
       'median pixel difference from MapLibre'
     ).toBeLessThanOrEqual(MEDIAN_PIXEL_TOLERANCE);
+  }, 120_000);
+
+  test('draws hovered labels and icons as MapLibre GL JS does', async () => {
+    const style = await getSymbolStyle();
+    const hovered = Array.from({length: 12}, (_, index) => 2 * index + 1);
+    const reference = await renderMapLibreWithState(structuredClone(style), hovered);
+    const candidate = await renderBasemapLayer(style, SCENE, {
+      featureState: {shapes: Object.fromEntries(hovered.map(id => [id, {hover: true}]))}
+    });
+    expect(candidate.problems).toEqual([]);
+
+    let drawn = 0;
+    let different = 0;
+    for (let i = 0; i < reference.length; i += 4) {
+      const channels = [i, i + 1, i + 2];
+      drawn += channels.some(k => reference[k] > 24 || candidate.pixels[k] > 24) ? 1 : 0;
+      different += channels.some(k => Math.abs(reference[k] - candidate.pixels[k]) > 48) ? 1 : 0;
+    }
+    const symbols = {drawn, different, share: different / drawn};
+    measured.symbols = symbols;
+    if (OUTPUT) {
+      await writeComparison('feature-state-symbols', [reference, candidate.pixels], symbols);
+    }
+    expect(drawn).toBeGreaterThan(20_000);
+    expect(symbols.share, JSON.stringify(symbols)).toBeLessThan(MAX_SYMBOL_DIFFERENCE);
   }, 120_000);
 
   afterAll(async () => {

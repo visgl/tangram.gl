@@ -28,6 +28,7 @@ import type {OverlapMode} from './grid-index';
 import {GeoJsonLayer} from '@deck.gl/layers';
 import {bindLabelAnchor, LabelTextLayer} from './label-text-layer';
 import type {LabelTextJustify} from './label-text-layer';
+import type {FeatureStateLookup} from './feature-state';
 import {SharedTextureSet} from './shared-texture';
 import {isSameList} from './util';
 import {getZoomBucket, withOpacity} from './style-accessor';
@@ -216,6 +217,8 @@ export type MVTLabelLayerProps = {
   styleLayer?: StyleLayerLike;
   /** Zoom level used to evaluate style expressions. */
   zoom?: number;
+  /** The states that `["feature-state", ...]` reads in the paint of `styleLayer`. */
+  featureState?: FeatureStateLookup | null;
   /** Text fill color. */
   textColor?: number[];
   /**
@@ -850,12 +853,12 @@ type MVTLabelLayerState = {
   /** The sprite textures of the icon layers, shared with other label layers. */
   iconTextures?: SharedTextureSet;
   /**
-   * Style property values by compiled property, for the zoom step they were evaluated at, by
-   * feature (see `evaluateStyleProperty`).
+   * Style property values by compiled property, for the zoom step and the feature states they were
+   * evaluated with, by feature (see `evaluateStyleProperty`).
    */
   styleValues?: WeakMap<
     CompiledStyleProperty,
-    {zoom: number; values: WeakMap<FeatureLike, unknown>}
+    {zoom: number; stateToken: number; values: WeakMap<FeatureLike, unknown>}
   >;
   /** In a `tiles` layer: each tile's anchors, by tile index, and the tiles they were combined for. */
   tileRows?: Map<string, TileRows>;
@@ -884,11 +887,17 @@ export type LabelHalo = {
 };
 
 type LabelHalos = {
-  /** The halo of all labels; null when they have none, or not the same. */
+  /** The halo of all labels; null when they have none, or when `table` has their halos. */
   halo: LabelHalo | null;
-  /** The halo of each label for `LabelHaloExtension`, when they are not all the same. */
+  /**
+   * The halo of each label for `LabelHaloExtension`, when they are not all the same, or when a new
+   * feature state can change one of them.
+   */
   table: Float32Array | null;
 };
+
+/** The paint properties that give a label its halo. */
+const HALO_PROPERTIES = ['text-halo-color', 'text-halo-width', 'text-halo-blur', 'text-opacity'];
 
 function isSameHalo(a: LabelHalo | null, b: LabelHalo | null): boolean {
   if (!a || !b) {
@@ -1710,10 +1719,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /**
    * Update trigger for accessors that read `propertyNames`: the properties' style values, plus the
-   * stepped zoom when any of them depends on zoom, and the global state bound to the style layer
-   * when any of them reads `["global-state", ...]` (see `bindStyleGlobalState`). A value edited in
-   * place, a new zoom step for a zoom-dependent value, or a new global state for a value that reads
-   * it, re-evaluates the accessor; other zoom changes do not.
+   * stepped zoom when any of them depends on zoom, the global state bound to the style layer
+   * when any of them reads `["global-state", ...]` (see `bindStyleGlobalState`), and the feature
+   * states when any of them reads `["feature-state", ...]`. A value edited in place, a new zoom step
+   * for a zoom-dependent value, or a new state for a value that reads it, re-evaluates the accessor;
+   * other zoom changes do not.
    */
   getStyleUpdateTrigger(...propertyNames: string[]): string {
     const {styleLayer} = this.props;
@@ -1726,7 +1736,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const globalState = properties.some(property => property?.isGlobalStateDependent)
       ? `global-${getBoundGlobalStateId(styleLayer)}|`
       : '';
-    return `${globalState}${isZoomDependent ? getZoomBucket(this.props.zoom || 0) : ''}|${values.join('|')}`;
+    const featureStates = properties.some(property => property?.isStateDependent)
+      ? `state-${this.props.featureState?.token ?? 0}|`
+      : '';
+    return `${globalState}${featureStates}${isZoomDependent ? getZoomBucket(this.props.zoom || 0) : ''}|${values.join('|')}`;
   }
 
   /** Update triggers for the icon accessors (see `getStyleUpdateTrigger`). */
@@ -1989,7 +2002,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
               ...props,
               data: rows
                 ? labelRows
-                : this.getIconData(atlas, JSON.stringify(iconTriggers), getAngle),
+                : this.getIconData(
+                    atlas,
+                    // The accessors that the columns replace. The colors are not among them.
+                    [iconTriggers.getSize, iconTriggers.getAngle, iconTriggers.getPixelOffset].join(),
+                    getAngle
+                  ),
               iconMapping: atlas.mapping,
               getIcon: ((_: LabelRow, {index}: {index: number}) =>
                 isOwnRow(index) ? icons[index]!.name : null) as any,
@@ -2303,9 +2321,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /**
    * Evaluates a style property for a feature at the stepped zoom (`getZoomBucket`). The value is
-   * kept for the feature until the zoom step or the property changes: a `tiles` layer makes its
-   * rows again whenever a tile is shown or hidden, and the rows of the other tiles keep their
-   * features, so their values are not evaluated again.
+   * kept for the feature until the zoom step, the property or the feature states that it reads
+   * change: a `tiles` layer makes its rows again whenever a tile is shown or hidden, and the rows of
+   * the other tiles keep their features, so their values are not evaluated again.
    */
   private evaluateStyleProperty(propertyName: string, feature: FeatureLike): unknown {
     const property = this.getStyleProperty(propertyName);
@@ -2313,19 +2331,21 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return undefined;
     }
     const zoom = getZoomBucket(this.props.zoom || 0);
+    const featureState = property.isStateDependent ? this.props.featureState : null;
     if (!this.state || !feature || typeof feature !== 'object') {
-      return property.evaluate(zoom, feature);
+      return property.evaluate(zoom, feature, undefined, feature && featureState?.get(feature));
     }
+    const stateToken = featureState?.token ?? 0;
     this.state.styleValues ||= new WeakMap();
     let cache = this.state.styleValues.get(property);
-    if (!cache || cache.zoom !== zoom) {
-      cache = {zoom, values: new WeakMap()};
+    if (!cache || cache.zoom !== zoom || cache.stateToken !== stateToken) {
+      cache = {zoom, stateToken, values: new WeakMap()};
       this.state.styleValues.set(property, cache);
     }
     if (cache.values.has(feature)) {
       return cache.values.get(feature);
     }
-    const value = property.evaluate(zoom, feature);
+    const value = property.evaluate(zoom, feature, undefined, featureState?.get(feature));
     cache.values.set(feature, value);
     return value;
   }
@@ -2716,14 +2736,27 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     };
   }
 
+  /** Whether a new feature state can change the halo of a label. */
+  private areHalosStateDependent(): boolean {
+    const width = this.getStyleProperty('text-halo-width');
+    // One width of 0 for every label, also the default, leaves them all without a halo.
+    const canHaveHalos =
+      width?.isFeatureDependent || Number(width?.evaluate(getZoomBucket(this.props.zoom || 0))) > 0;
+    return (
+      canHaveHalos && HALO_PROPERTIES.some(name => this.getStyleProperty(name)?.isStateDependent)
+    );
+  }
+
   /**
    * The halos of label rows in draw order (see `getRows`): one for all of them or, when they are not
    * the same, the halo of each. A label without a halo never gets one: a hidden label stays hidden.
+   * Halos that read `["feature-state", ...]` are always in a table: the text sublayer then keeps its
+   * extensions, and with them its attributes, when one label gets another halo.
    */
   getLabelHalos(rows: LabelRow[]): LabelHalos {
     const halos = rows.map(row => this.getLabelHalo((row as any).__source?.object ?? row));
     const [halo = null] = halos;
-    if (halos.every(other => isSameHalo(other, halo))) {
+    if (!this.areHalosStateDependent() && halos.every(other => isSameHalo(other, halo))) {
       return {halo, table: null};
     }
     const {radius} = this.getFontSettings();
@@ -4040,13 +4073,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     } else if (data) {
       this.updateDataRows(data, geographic, Boolean(changeFlags.dataChanged));
     }
-    const haloStyle = this.getStyleUpdateTrigger(
-      'text-halo-color',
-      'text-halo-width',
-      'text-halo-blur',
-      'text-opacity',
-      'text-size'
-    );
+    const haloStyle = this.getStyleUpdateTrigger(...HALO_PROPERTIES, 'text-size');
     // The halos are in the units of the font atlas.
     const {fontSize, radius} = this.getFontSettings();
     const drawnRows = this.state.labelData && this.getRows();
@@ -5242,8 +5269,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           ? [this.getStyleUpdateTrigger('icon-image'), this.props.spriteAtlases]
           : null;
         // `TextLayer` refreshes its glyphs with the `getText` trigger only, not with `all`: the
-        // group's rows decide which rows have text, so they are part of it.
-        const getTextTrigger = [updateTriggers.getText, ...(groupTrigger || [])];
+        // group's rows decide which rows have text, so they are part of it. Without a group it is a
+        // string: `TextLayer` compares it by identity for the boxes of the labels.
+        const getTextTrigger = groupTrigger
+          ? [updateTriggers.getText, ...groupTrigger]
+          : updateTriggers.getText;
         const lineLabelProps = this.getLineLabelProps();
         const pointText = this.getPointTextAlignmentProps();
         const getTextRotate = this.getTextRotateAngle();
