@@ -43,7 +43,7 @@ layout(std140) uniform lineBlurUniforms {
  * one device pixel inside it. On deck.gl's antialiased stroke alone, that fade leaves a line
  * narrower than a pixel too faint, so lines without an offset (which is measured in widths) are
  * drawn half a device pixel wider on each side, and faded from their own edge. The fade follows round
- * caps and joins, as in MapLibre. Other sublayers, and layers drawn without `antialiasing`, are left
+ * caps and joins, and the cuts of `LineShapeExtension` at bevels, as in MapLibre. Other sublayers, and layers drawn without `antialiasing`, are left
  * unchanged. `LineOffsetExtension` fades the lines with a `line-offset` or a `line-gap-width`.
  *
  * A layer with a `zoomPaint` (see `ZoomPaintExtension`) takes the blur that is the same for all paths
@@ -180,6 +180,20 @@ in float lineBlur_padPixels;
       lineBlur_edgePixels, (1.0 - lineBlur_cornerCoord) / lineBlur_cornerGradient
     );
   }
+#if defined(LINE_SHAPE_CUTS) && !defined(PATH_STYLE_OFFSET)
+  // The cut edge of a bevel fades too. Across the triangle that MapLibre draws there, from the cut to
+  // the inner corner, the fade is as long as across the line. A flip bevel (0) has no fade.
+  for (int i = 0; i < 2; i++) {
+    float lineBlur_cut = lineShape_cut[i];
+    if (lineBlur_cut > 0.0 && lineBlur_cut <= 1.0) {
+      float lineBlur_height = lineBlur_cut + 1.0 / lineBlur_cut;
+      lineBlur_edgePixels = min(
+        lineBlur_edgePixels,
+        2.0 * (lineBlur_cut - lineShape_beyond[i]) / lineBlur_height / lineBlur_bodyGradient
+      );
+    }
+  }
+#endif
   lineBlur_edgePixels -= lineBlur_padPixels;
   // Picking colors keep the coverage PathLayer gave them.
   float lineBlur_fade = lineBlur_coverage;

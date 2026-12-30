@@ -15,7 +15,11 @@ export function hasPathOffset(layer: Layer): boolean {
   );
 }
 
-/** How far a fragment is past the cut of a bevel or a flip bevel (see `JOINT_CUT`). */
+/**
+ * How far a fragment is past the cut of a bevel or a flip bevel (see `JOINT_CUT`): more than 0 is cut. At a
+ * bevel, it is in the units of the fade of `LineBlurExtension`: MapLibre fades the triangle from the cut to
+ * the inner corner as the width of the line. A flip bevel has no fade, so its values are large.
+ */
 const JOINT_CUT_WGSL = /* wgsl */ `
 fn lineShape_cut(a: vec2<f32>, b: vec2<f32>, delta: vec2<f32>, cap: bool) -> f32 {
   if (cap || length(a) == 0.0 || length(b) == 0.0) {
@@ -30,7 +34,8 @@ fn lineShape_cut(a: vec2<f32>, b: vec2<f32>, delta: vec2<f32>, cap: bool) -> f32
   if (isRound || miter <= path.miterLimit + 1.0 || length(outward) == 0.0) {
     return -1.0;
   }
-  return dot(delta, normalize(outward)) - select(sine, 0.0, miter > 2.0);
+  let beyond = dot(delta, normalize(outward));
+  return select(2.0 * (beyond - sine) / (sine + miter), beyond * 1e4 - 1.0, miter > 2.0);
 }
 `;
 
@@ -117,6 +122,9 @@ ${projectPointsWGSL('lineShape_projectPoints')}
       lineShape_cut(((start-left)*local).xy, segment, ((geometry.position.xyz-start)*local).xy / width, first),
       lineShape_cut(segment, ((right-end)*local).xy, ((geometry.position.xyz-end)*local).xy / width, last)
     );
+  } else {
+    // Not cut: a billboard.
+    lineShape_distance = vec2<f32>(-1.0);
 #endif
   }
 }
@@ -151,7 +159,7 @@ struct LineBlurUniforms { blur: f32 };
         'wgsl:vs:DECKGL_PATH_STYLE_COORDINATES':
           'lineBlur_blur = lineBlur_pixels * project.devicePixelRatio;'
       }),
-      'wgsl:fs:#decl': 'var<private> lineBlur_edge: f32;' +
+      'wgsl:fs:#decl': 'var<private> lineBlur_edge: f32; var<private> lineBlur_halfWidth: f32;' +
         (perFeature ? '' : ' var<private> lineBlur_blur: f32;'),
       // Evaluate derivatives before PathLayer discards fragments outside the stroke.
       'wgsl:fs:#main-start': (perFeature ? '' : /* wgsl */ `
@@ -161,7 +169,8 @@ lineBlur_blur = lineBlur.blur * project.devicePixelRatio;
 {
   let x = varyings.vPathPosition.x;
   let corner = length(varyings.vCornerOffset);
-  let bodyPixels = (1.0 - abs(x)) / max(length(vec2<f32>(dpdx(x), dpdy(x))), 1e-6);
+  lineBlur_halfWidth = 1.0 / max(length(vec2<f32>(dpdx(x), dpdy(x))), 1e-6);
+  let bodyPixels = (1.0 - abs(x)) * lineBlur_halfWidth;
   let normal = varyings.vCornerOffset / max(corner, 1e-6);
   let slope = vec2<f32>(dot(normal, dpdx(varyings.vCornerOffset)), dot(normal, dpdy(varyings.vCornerOffset)));
   let cornerPixels = (1.0 - corner) / max(length(slope), 1e-6);
@@ -174,7 +183,14 @@ lineBlur_blur = lineBlur.blur * project.devicePixelRatio;
 #ifdef ANTIALIASING
 {
   if (pathCoverage > 0.0 && picking.isActive <= 0.5) {
-    let fade = clamp((lineBlur_edge + 0.5) / (lineBlur_blur + 1.0), 0.0, 1.0);
+    var edge = lineBlur_edge;
+#ifdef LINE_SHAPE_CUTS
+#ifndef PATH_STYLE_OFFSET
+    // The cut edge of a bevel fades too.
+    edge = min(edge, -max(lineShape_distance.x, lineShape_distance.y) * lineBlur_halfWidth);
+#endif
+#endif
+    let fade = clamp((edge + 0.5) / (lineBlur_blur + 1.0), 0.0, 1.0);
     (*color).a *= fade / pathCoverage;
   }
 }

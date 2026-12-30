@@ -180,6 +180,8 @@ All notable changes to the Tangram layers packages are documented here.
   line used 13 uniform buffers, and WebGPU guarantees 12.
 - Slant the ends of the dashes of a `BasemapLayer` toward the line of the join at
   a corner, as MapLibre does. Before, a dash ended straight across its segment.
+- Fade the cut edge of a `bevel` join of a line with `line-blur`, as MapLibre
+  does. Before, this edge was sharp in a line without an offset and a gap.
 - Draw a line of `BasemapLayer` with a `line-pattern` and an offset or a gap with
   an extension of the application that adds one vertex attribute, such as
   `DataFilterExtension({filterSize: 1})`. Before, the line used more vertex
