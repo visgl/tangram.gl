@@ -58,6 +58,10 @@ All notable changes to the Tangram layers packages are documented here.
   failed for the same reason, and the main thread did their work.
 - Fix fully transparent fills on a globe. `BasemapLayer` drew them as opaque
   black areas, for example the water of the Carto Positron style.
+- Fix labels of `BasemapLayer` that were drawn more than one time on a globe and in
+  a projected view. Each tile drew the labels of the points in its buffer too. Near
+  the edges of tiles, texts and translucent icons that can overlap were darker, and
+  a label with `text-variable-anchor` was there two times.
 - Draw the lines and fills of `BasemapLayer` on a globe only inside the edges of
   their tiles, as MapLibre GL JS does. Before, all fills were opaque, translucent
   lines were darker near the edges of tiles, and an outline of a polygon followed
