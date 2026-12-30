@@ -6,7 +6,8 @@ import {processBidirectionalText} from './bidi';
 import type {LogicalLabelText, VisualLabelText} from './types';
 
 export {applyArabicShaping} from './arabic-shaping';
-export {containsRightToLeftText, processBidirectionalText} from './bidi';
+export {containsRightToLeftText, processBidirectionalLines, processBidirectionalText} from './bidi';
+export type {VisualLine} from './bidi';
 
 /**
  * Reorder a logical label for glyph placement. Breaks are UTF-16 offsets into

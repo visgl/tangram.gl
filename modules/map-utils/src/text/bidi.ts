@@ -67,7 +67,10 @@ const ALWAYS_RESET = new Set<BidiCharTypeName>(['S', 'B']);
 const RIGHT_TO_LEFT = new Set<BidiCharTypeName>(['R', 'AL', 'RLE', 'RLO', 'RLI']);
 
 /** One grapheme cluster of a line, with its embedding level. */
-type Cluster = {text: string; level: number};
+type Cluster = {text: string; level: number; start: number};
+
+/** One line in visual order: its text, and per code point the offset of its source in the input. */
+export type VisualLine = {text: string; sources: number[]};
 
 let graphemeSegmenter: {segment(text: string): Iterable<{segment: string}>} | null | undefined;
 
@@ -149,13 +152,14 @@ function reorderLine(
   levels: Uint8Array,
   paragraphLevel: number,
   start: number,
-  end: number
+  end: number,
+  sources: number[] | null
 ): string {
   const bidi = getBidi();
   const clusters: Cluster[] = [];
   let index = start;
   for (const cluster of toGraphemes(text.slice(start, end))) {
-    clusters.push({text: cluster, level: levels[index]});
+    clusters.push({text: cluster, level: levels[index], start: index});
     index += cluster.length;
   }
   resetTrailingNeutrals(clusters, paragraphLevel);
@@ -165,6 +169,14 @@ function reorderLine(
     // A bracket read right to left is drawn as its mirror image.
     reordered +=
       cluster.level % 2 ? (bidi.getMirroredCharacter(cluster.text) ?? cluster.text) : cluster.text;
+    if (sources) {
+      // A mirrored bracket is one code point, as the bracket it replaces.
+      let source = cluster.start;
+      for (const character of cluster.text) {
+        sources.push(source);
+        source += character.length;
+      }
+    }
   }
   return reordered;
 }
@@ -175,6 +187,21 @@ function reorderLine(
  * at `lineBreakPoints` (UTF-16 code unit offsets) and wherever a paragraph ends.
  */
 export function processBidirectionalText(text: string, lineBreakPoints: number[]): string[] {
+  return reorderLines(text, lineBreakPoints);
+}
+
+/**
+ * As {@link processBidirectionalText}, with the source of each code point, so that the style of a
+ * character, such as its size and color in formatted text, moves with it.
+ */
+export function processBidirectionalLines(text: string, lineBreakPoints: number[]): VisualLine[] {
+  const sources: number[][] = [];
+  const lines = reorderLines(text, lineBreakPoints, sources);
+  return lines.map((line, index) => ({text: line, sources: sources[index]}));
+}
+
+/** The lines of `text` in visual order. Adds the sources of each line to `sources`. */
+function reorderLines(text: string, lineBreakPoints: number[], sources?: number[][]): string[] {
   const {levels, paragraphs} = getBidi().getEmbeddingLevels(text);
   const inside = lineBreakPoints
     .concat(paragraphs.map(paragraph => paragraph.start))
@@ -193,7 +220,11 @@ export function processBidirectionalText(text: string, lineBreakPoints: number[]
       paragraph < paragraphs.length && paragraphs[paragraph].start <= start
         ? paragraphs[paragraph].level
         : 0;
-    lines.push(reorderLine(text, levels, paragraphLevel, start, bounds[i + 1]));
+    const lineSources: number[] | null = sources ? [] : null;
+    lines.push(reorderLine(text, levels, paragraphLevel, start, bounds[i + 1], lineSources));
+    if (lineSources) {
+      sources!.push(lineSources);
+    }
   }
   return lines;
 }

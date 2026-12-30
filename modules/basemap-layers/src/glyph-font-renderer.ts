@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {decodeFontCharacter} from './font-characters';
 import TinySDF from '@mapbox/tiny-sdf';
 import type {TextLayerProps} from '@deck.gl/layers';
 import {GLYPH_BORDER, GLYPH_EM} from './glyph-pbf';
@@ -123,14 +124,16 @@ export function getStyleGlyph(
   fontStack: string,
   character: string
 ): Glyph | null {
-  const codePoint = character.codePointAt(0);
+  // A character may stand for one of another font stack.
+  const source = decodeFontCharacter(store, fontStack, character);
+  const codePoint = source.character.codePointAt(0);
   if (codePoint === undefined) {
     return null;
   }
   if (isLocalGlyph(codePoint)) {
-    return getLocalGlyph(fontStack, codePoint);
+    return getLocalGlyph(source.fontStack, codePoint);
   }
-  return store.getGlyph(fontStack, codePoint) ?? null;
+  return store.getGlyph(source.fontStack, codePoint) ?? null;
 }
 
 /**
@@ -148,7 +151,8 @@ export function getGlyphCharacterMeasurer(
       const glyph = getStyleGlyph(store, fontStack, character);
       width = (glyph?.advance ?? 0) / GLYPH_EM;
       // A character whose range is still loading is measured again once it has loaded.
-      if (glyph || store.hasGlyphs(fontStack, character)) {
+      const source = decodeFontCharacter(store, fontStack, character);
+      if (glyph || store.hasGlyphs(source.fontStack, source.character)) {
         widths.set(character, width);
       }
     }
@@ -156,14 +160,25 @@ export function getGlyphCharacterMeasurer(
   };
 }
 
+/** A font renderer that knows whether a character has glyphs, in a font stack that is in use. */
+export type GlyphFontRenderer = FontRenderer & {hasCharacter: (character: string) => boolean};
+
 /**
  * `TextLayer`'s font renderer for the glyphs of a font stack. With
  * {@link GLYPH_FONT_SETTINGS}, `TextLayer` lays each character's glyph out as MapLibre GL JS does:
  * the line's baseline offset puts it {@link LINE_GLYPH_OFFSET} pixels below the line's top, and the
  * glyph's bitmap is drawn `top` pixels below that and `left` pixels right of the pen.
  */
-export function getGlyphFontRenderer(store: GlyphStore, fontStack: string): FontRenderer {
+export function getGlyphFontRenderer(store: GlyphStore, fontStack: string): GlyphFontRenderer {
   return {
+    hasCharacter(character: string) {
+      const source = decodeFontCharacter(store, fontStack, character);
+      return (
+        store.hasGlyphs(source.fontStack, source.character) &&
+        // Local glyphs are always there: those of other font stacks count while a layer uses them.
+        (source.fontStack === fontStack || store.isRetained(source.fontStack))
+      );
+    },
     measure(character?: string) {
       if (character === undefined) {
         // `TextLayer` sets the baseline `(ascent - descent) / 2` from the middle of the line.

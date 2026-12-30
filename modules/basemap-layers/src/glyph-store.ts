@@ -339,7 +339,8 @@ export class GlyphStore {
     }
   }
 
-  private isRetained(fontStack: string): boolean {
+  /** Whether a consumer draws or waits for `fontStack` (see `retain`). */
+  isRetained(fontStack: string): boolean {
     return this.retainCounts.has(fontStack);
   }
 
