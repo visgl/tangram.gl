@@ -605,7 +605,7 @@ const FILL_TRANSLATE_EXTENSION = new FillTranslateExtension();
 
 /** Applies the `raster-*` color adjustments, shared by every raster layer that sets them. */
 const RASTER_COLOR_EXTENSION = new RasterColorExtension();
-/** `raster-fade-duration`, shared by every raster tile. */
+/** `raster-fade-duration` and the parts under other tiles, shared by every raster tile. */
 const RASTER_FADE_EXTENSION = new RasterFadeExtension();
 
 /**
@@ -1304,7 +1304,7 @@ function createRasterLayer({
   // The tiles of a PMTiles archive load with a `fetch` that reads them from the archive.
   const tileLoadOptions = getTileLoadOptions(source, withTransformRequest(loadOptions, transformRequest));
 
-  // MapLibre fades a raster tile in over `raster-fade-duration` once it loads.
+  // MapLibre fades raster tiles into each other over `raster-fade-duration` when the zoom changes.
   const fadeDuration = Math.max(0, Number(getRasterPaintValue(paint, 'raster-fade-duration')) || 0);
 
   // Also selects tiles in a projected view.
@@ -1357,9 +1357,7 @@ function createRasterLayer({
         // A texture keeps the filter it was created with, so a filter change needs a new layer.
         id: isNearest ? `${props.id}-nearest` : props.id,
         _imageCoordinateSystem: 'cartesian',
-        ...(fadeDuration > 0
-          ? {extensions: [...(props.extensions || []), RASTER_FADE_EXTENSION]}
-          : {}),
+        extensions: [...(props.extensions || []), RASTER_FADE_EXTENSION],
         data: null,
         image: props.data,
         bounds: [west, south, east, north],

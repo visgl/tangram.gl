@@ -1,0 +1,245 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+import {Deck, type Layer, type View} from '@deck.gl/core';
+import type {Adapter} from '@luma.gl/core';
+import {expect} from 'vitest';
+import {getBasemapLayers} from '../src/index';
+import {readFrame} from './stable-frame';
+
+/** The `raster-fade-duration` of a style that does not set it, in milliseconds. */
+export const FADE_DURATION = 300;
+
+/** The size of the tiles of `getRasterStyle` on the screen, in pixels. */
+export const TILE_SIZE = 128;
+
+/** The colors of the tiles of each zoom level, from zoom level 0. */
+const ZOOM_COLORS = [
+  [200, 60, 60],
+  [60, 200, 60],
+  [60, 60, 200],
+  [200, 200, 60],
+  [60, 200, 200],
+  [200, 60, 200]
+];
+
+/** The color of a tile. In one zoom level, tiles side by side have different colors. */
+export function getTileColor(z: number, x = 0, y = 0): number[] {
+  return ZOOM_COLORS[z % ZOOM_COLORS.length].map(value => value + ((x + y) % 2) * 30);
+}
+
+/** The color between two colors. */
+export function mixColors(from: number[], to: number[], part: number): number[] {
+  return from.map((value, channel) => value + (to[channel] - value) * part);
+}
+
+export const wait = (milliseconds: number) =>
+  new Promise<void>(resolve => {
+    setTimeout(resolve, milliseconds);
+  });
+
+/** Draws the image of a tile on a canvas of 8 by 8 pixels. */
+export type DrawTile = (context: CanvasRenderingContext2D, z: number, x: number, y: number) => void;
+
+/** Raster tiles that the page draws. A request for a tile waits until the test makes it available. */
+export class RasterTileService {
+  private readonly waiting = new Map<string, () => void>();
+  private isAvailable = (_key: string) => true;
+
+  /** Without `drawTile`, a tile has the color that `getTileColor` returns. */
+  constructor(
+    private readonly drawTile: DrawTile = (context, z, x, y) => {
+      context.fillStyle = `rgb(${getTileColor(z, x, y)})`;
+      context.fillRect(0, 0, 8, 8);
+    }
+  ) {}
+
+  /** Sets which tiles arrive, now and when they are requested later. A key is `z/x/y`. */
+  setAvailable(isAvailable: (key: string) => boolean): void {
+    this.isAvailable = isAvailable;
+    for (const [key, resolve] of this.waiting) {
+      if (isAvailable(key)) {
+        this.waiting.delete(key);
+        resolve();
+      }
+    }
+  }
+
+  /** Whether a tile does not arrive. */
+  isHeld(z: number, x: number, y: number): boolean {
+    return !this.isAvailable(`${z}/${x}/${y}`);
+  }
+
+  /** The tile of a URL that ends with `z/x/y`. */
+  async load(url: string): Promise<HTMLCanvasElement> {
+    const key = url.split('/').slice(-3).join('/');
+    if (!this.isAvailable(key)) {
+      await new Promise<void>(resolve => {
+        this.waiting.set(key, resolve);
+      });
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 8;
+    const [z, x, y] = key.split('/').map(Number);
+    this.drawTile(canvas.getContext('2d')!, z, x, y);
+    return canvas;
+  }
+}
+
+/** A style with one raster layer. */
+export function getRasterStyle(tileUrl: string, paint: Record<string, unknown> = {}): any {
+  return {
+    version: 8,
+    sources: {imagery: {type: 'raster', tiles: [tileUrl], tileSize: TILE_SIZE}},
+    layers: [{id: 'imagery', type: 'raster', source: 'imagery', paint}]
+  };
+}
+
+export type RasterFadeDeckOptions = {
+  deviceType: 'webgl' | 'webgpu';
+  adapters: Adapter[];
+  /** The width and height of the canvas, in pixels. */
+  size: number;
+  mode?: 'map' | 'globe';
+  view: View;
+  viewState: Record<string, unknown>;
+  /** The paint properties of the raster layer. */
+  paint?: Record<string, unknown>;
+  service?: RasterTileService;
+};
+
+/** A deck with one raster layer. Its fades have a clock that the test moves. */
+export class RasterFadeDeck {
+  readonly service: RasterTileService;
+  readonly errors: string[] = [];
+  /** The frames that the deck drew. */
+  frameCount = 0;
+  /** The last frame that `drawFrame` returned, as a PNG data URL. */
+  lastFrame: string | null = null;
+
+  private readonly canvas = document.createElement('canvas');
+  private readonly deck: Deck<any>;
+  private readonly deviceType: 'webgl' | 'webgpu';
+  private time = 0;
+  private capture: ((frame: ImageData) => void) | null = null;
+
+  constructor({deviceType, adapters, size, mode = 'map', view, viewState, paint, service}: RasterFadeDeckOptions) {
+    this.service = service ?? new RasterTileService();
+    this.deviceType = deviceType;
+    const {canvas} = this;
+    canvas.style.cssText = `position: absolute; left: 0; top: 0; width: ${size}px; height: ${size}px;`;
+    document.body.append(canvas);
+    const layers = getBasemapLayers({
+      idPrefix: 'basemap',
+      mode,
+      zoom: 0,
+      fetch: (async (url: string) => createImageBitmap(await this.service.load(url))) as any,
+      styleDefinition: getRasterStyle('https://tiles.test/{z}/{x}/{y}', paint)
+    }).map((layer: any) => layer.clone({rasterFadeClock: () => this.time}));
+    this.deck = new Deck<any>({
+      canvas,
+      width: size,
+      height: size,
+      useDevicePixels: false,
+      deviceProps: {type: deviceType, adapters},
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType),
+      views: view,
+      viewState,
+      layers,
+      onError: error => {
+        this.errors.push(String(error?.message ?? error));
+      },
+      onAfterRender: () => {
+        this.frameCount++;
+        const {capture} = this;
+        this.capture = null;
+        if (capture) {
+          this.lastFrame = canvas.toDataURL('image/png');
+          capture(readFrame(this.deck, size, size, '#ffffff'));
+        }
+      }
+    });
+  }
+
+  setView(viewState: Record<string, unknown>): void {
+    this.deck.setProps({viewState});
+  }
+
+  /**
+   * Draws the view at a time of the clock, in milliseconds. The frame shows all the tiles of the view
+   * that the service has.
+   */
+  async drawFrame(time: number): Promise<ImageData> {
+    this.time = time;
+    const start = Date.now();
+    for (;;) {
+      // A frame after a change of the view selects the tiles of the view. So this tests before the
+      // frame and after it.
+      const isSettled = this.isSettled();
+      const frame = await this.captureFrame();
+      if (isSettled && this.isSettled()) {
+        return frame;
+      }
+      if (Date.now() - start > 60_000) {
+        throw new Error('The tiles did not load');
+      }
+      await wait(20);
+    }
+  }
+
+  /** Whether the deck will draw one more frame without a change of the test. */
+  needsFrame(): boolean {
+    const {layerManager} = this.deck as any;
+    return Boolean(this.deck.needsRedraw()) || Boolean(layerManager.needsUpdate());
+  }
+
+  /** Whether all layers are loaded. */
+  isLoaded(): boolean {
+    return this.getLayers().every(layer => layer.isLoaded);
+  }
+
+  /** The zoom levels of the tiles that the deck draws, lowest first. */
+  getDrawnZooms(): number[] {
+    const tiles = this.getTiles().filter(tile => tile.isVisible && tile.content);
+    return [...new Set<number>(tiles.map(tile => tile.index.z))].sort((a, b) => a - b);
+  }
+
+  finalize(): void {
+    this.deck.finalize();
+    this.canvas.remove();
+  }
+
+  private getLayers(): Layer[] {
+    return (this.deck as any).layerManager?.getLayers() ?? [];
+  }
+
+  private getTiles(): any[] {
+    return this.getLayers().flatMap((layer: any) => layer.state?.tileset?.tiles ?? []);
+  }
+
+  private isSettled(): boolean {
+    const {layerManager} = this.deck as any;
+    const layers = this.getLayers();
+    if (!layers.length || layerManager.needsUpdate()) {
+      return false;
+    }
+    const tiles = this.getTiles();
+    const pipelines = layers.flatMap(layer => layer.getModels().map(model => model.pipeline));
+    return (
+      tiles.some(tile => tile.isSelected) &&
+      tiles.every(({isSelected, isLoaded, index: {z, x, y}}) =>
+        !isSelected || isLoaded || this.service.isHeld(z, x, y)
+      ) &&
+      // WebGL links a pipeline when it is first drawn, and does not report it as pending.
+      (this.deviceType === 'webgl' || pipelines.every(pipeline => !pipeline?.isPending))
+    );
+  }
+
+  private captureFrame(): Promise<ImageData> {
+    return new Promise(resolve => {
+      this.capture = resolve;
+      this.deck.redraw('capture');
+    });
+  }
+}

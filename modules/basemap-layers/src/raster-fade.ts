@@ -6,9 +6,10 @@ import {LayerExtension} from '@deck.gl/core';
 import type {Layer, LayerProps, UpdateParameters} from '@deck.gl/core';
 import type {_Tile2DHeader as Tile2DHeader} from '@deck.gl/geo-layers';
 import type {ShaderPlugin} from '@luma.gl/shaders';
-import type {Texture} from '@luma.gl/core';
+import {Texture} from '@luma.gl/core';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {ProjectedTileLayer} from './projected-tileset';
+import {type CoveredCells, type RasterFade, RasterTileRefinement} from './raster-tile-refinement';
 
 /** Returns the current time in milliseconds. `raster-fade-duration` is measured on this clock. */
 export type RasterFadeClock = () => number;
@@ -16,85 +17,27 @@ export type RasterFadeClock = () => number;
 /** The default clock: `performance.now`. */
 export const defaultRasterFadeClock: RasterFadeClock = () => performance.now();
 
-/**
- * The most zoom levels above a tile that its fading ancestor can be, as in MapLibre GL JS
- * (`TileManager._maxFadingAncestorLevels`).
- */
-export const MAX_FADING_ANCESTOR_LEVELS = 5;
-
 /** How a tile is drawn at one moment of its fade. */
 export type RasterFadeValues = {
   /** The factor of the tile's alpha. */
   opacity: number;
-  /** The share of the ancestor's color in the tile's color, 0 to 1. */
+  /** The share of the parent's color in the tile's color, 0 to 1. */
   mix: number;
 };
 
-/** A tile that has finished its fade. */
-const FADED_IN: RasterFadeValues = {opacity: 1, mix: 0};
-
 /**
- * The fade of a tile `elapsed` milliseconds after it loaded, as MapLibre GL JS computes the fade
- * of an incoming tile in `draw_raster`. A tile with a loaded ancestor cross-fades from the
- * ancestor's image (`getCrossFadeValues`): the share of the ancestor goes from 1 to 0, and the
- * tile stays opaque. A tile without one fades in from transparent (`getSelfFadeValues`). With a
- * `duration` of 0, the tile is drawn at once.
+ * How a tile is drawn at a time, as MapLibre GL JS computes it in `draw_raster`. A tile with a parent
+ * stays opaque and mixes with the image of the parent (`getCrossFadeValues`): the share of the parent
+ * goes from 1 to 0, and from 0 to 1 for a tile that departs. A tile without one fades in from
+ * transparent (`getSelfFadeValues`). With a duration of 0, the fade is at its end.
  */
-export function getRasterFadeValues(
-  elapsed: number,
-  duration: number,
-  crossFade: boolean
-): RasterFadeValues {
-  if (!(duration > 0)) {
-    return FADED_IN;
+export function getRasterFadeValues(fade: RasterFade, time: number): RasterFadeValues {
+  const {start, duration, parent, isDeparting} = fade;
+  const progress = duration > 0 ? Math.min(1, Math.max(0, (time - start) / duration)) : 1;
+  if (!parent) {
+    return {opacity: progress, mix: 0};
   }
-  const progress = Math.min(1, Math.max(0, elapsed / duration));
-  return crossFade ? {opacity: 1, mix: 1 - progress} : {opacity: progress, mix: 0};
-}
-
-/** The part of an ancestor tile's image that covers a tile. */
-export type RasterFadeParent = {
-  /** The texture coordinates of the tile's top-left corner in the ancestor's image. */
-  topLeft: [number, number];
-  /** The size of the tile in the ancestor's texture coordinates: `2 ** -levels`. */
-  scale: number;
-};
-
-/** The fade of one tile, fixed when the tile is first drawn. */
-export type RasterFade = {
-  /** The time the tile was first drawn, on the layer's clock. */
-  start: number;
-  /** The ancestor that the tile cross-fades from, or `null` when it fades in alone. */
-  parent: RasterFadeParent | null;
-};
-
-/** A tile's position in its pyramid. */
-type TileIndex = {x: number; y: number; z: number};
-
-/**
- * The part of the image of `ancestor` that covers `index`, as MapLibre GL JS's `parentTopLeft` and
- * `parentScaleBy`.
- */
-export function getRasterFadeParent(index: TileIndex, ancestor: TileIndex): RasterFadeParent {
-  const scale = 2 ** (ancestor.z - index.z);
-  return {topLeft: [(index.x * scale) % 1, (index.y * scale) % 1], scale};
-}
-
-/**
- * The nearest ancestor of a tile that has an image to fade from, at most
- * `MAX_FADING_ANCESTOR_LEVELS` zoom levels above it.
- */
-export function getFadingAncestor(tile: Tile2DHeader): Tile2DHeader | null {
-  const {z} = tile.index as TileIndex;
-  for (let ancestor = tile.parent; ancestor; ancestor = ancestor.parent) {
-    if (z - (ancestor.index as TileIndex).z > MAX_FADING_ANCESTOR_LEVELS) {
-      return null;
-    }
-    if (ancestor.isLoaded && ancestor.content) {
-      return ancestor;
-    }
-  }
-  return null;
+  return {opacity: 1, mix: isDeparting ? progress : 1 - progress};
 }
 
 const rasterFadePlugin = createShaderInjectionPlugin({
@@ -102,17 +45,34 @@ const rasterFadePlugin = createShaderInjectionPlugin({
   fs: /* glsl */ `\
 uniform sampler2D rasterFadeParentTexture;
 
+// Without highp, an integer in a fragment shader can have 16 bits.
 layout(std140) uniform rasterFadeUniforms {
   vec2 parentTopLeft;
   float parentScale;
   float parentMix;
+  highp uvec2 coveredCells;
   float opacity;
 } rasterFade;
+
+// Whether the view draws a tile of a higher zoom level at a point of the image.
+bool rasterFade_isPointCovered(vec2 uv) {
+  ivec2 cell = clamp(ivec2(floor(uv * 8.0)), 0, 7);
+  highp uint rows = cell.y < 4 ? rasterFade.coveredCells.x : rasterFade.coveredCells.y;
+  return ((rows >> uint(cell.x + 8 * (cell.y % 4))) & 1u) == 1u;
+}
+
+// Also at the corners of an area around the point.
+bool rasterFade_isCovered(vec2 uv, vec2 margin) {
+  vec2 mirrored = vec2(margin.x, -margin.y);
+  return rasterFade_isPointCovered(uv - margin) && rasterFade_isPointCovered(uv + margin) &&
+    rasterFade_isPointCovered(uv - mirrored) && rasterFade_isPointCovered(uv + mirrored);
+}
 `,
   uniformTypes: {
     parentTopLeft: 'vec2<f32>',
     parentScale: 'f32',
     parentMix: 'f32',
+    coveredCells: 'vec2<u32>',
     opacity: 'f32'
   },
   inject: {
@@ -130,22 +90,15 @@ layout(std140) uniform rasterFadeUniforms {
     color = mix(color, vec4(rasterFade_parent.rgb, rasterFade_parent.a * layer.opacity), rasterFade.parentMix);
   }
   color.a *= rasterFade.opacity;
+  if (rasterFade.coveredCells != uvec2(0u)) {
+    // The edge of the other tile can cross a pixel. An opaque tile fills the rest of that pixel.
+    vec2 rasterFade_margin = 0.5 * fwidth(geometry.uv);
+    if (rasterFade_isCovered(geometry.uv, color.a < 1.0 ? vec2(0.0) : rasterFade_margin)) discard;
+  }
 `
     }
   }
 });
-
-/** The props that `RasterFadeExtension` adds to a `BitmapLayer`. */
-export type RasterFadeExtensionProps = {
-  /** `raster-fade-duration`, in milliseconds. */
-  rasterFadeDuration?: number;
-  /** The clock the fade is measured on. */
-  rasterFadeClock?: RasterFadeClock;
-  /** The fade of the tile; `null` draws the tile faded in. */
-  rasterFade?: RasterFade | null;
-  /** The image of the ancestor the tile cross-fades from. */
-  rasterFadeParentImage?: unknown;
-};
 
 const rasterFadeWGSL: ShaderPlugin = {
   ...rasterFadePlugin,
@@ -157,11 +110,25 @@ struct RasterFadeUniforms {
   parentTopLeft: vec2<f32>,
   parentScale: f32,
   parentMix: f32,
+  coveredCells: vec2<u32>,
   opacity: f32,
 };
 @group(0) @binding(auto) var<uniform> rasterFade: RasterFadeUniforms;
 @group(0) @binding(auto) var rasterFadeParentTexture: texture_2d<f32>;
 @group(0) @binding(auto) var rasterFadeParentTextureSampler: sampler;
+
+// The GLSL functions above, in WGSL.
+fn rasterFade_isPointCovered(uv: vec2<f32>) -> bool {
+  let cell = clamp(vec2<i32>(floor(uv * 8.0)), vec2<i32>(0), vec2<i32>(7));
+  let rows = select(rasterFade.coveredCells.y, rasterFade.coveredCells.x, cell.y < 4);
+  return ((rows >> u32(cell.x + 8 * (cell.y % 4))) & 1u) == 1u;
+}
+
+fn rasterFade_isCovered(uv: vec2<f32>, margin: vec2<f32>) -> bool {
+  let mirrored = vec2<f32>(margin.x, -margin.y);
+  return rasterFade_isPointCovered(uv - margin) && rasterFade_isPointCovered(uv + margin) &&
+    rasterFade_isPointCovered(uv - mirrored) && rasterFade_isPointCovered(uv + mirrored);
+}
 `
   },
   injections: [{
@@ -177,24 +144,51 @@ struct RasterFadeUniforms {
     *color = mix(*color, vec4<f32>(parentColor.rgb, parentColor.a * layer.opacity), rasterFade.parentMix);
   }
   (*color).a *= rasterFade.opacity;
+  if (any(rasterFade.coveredCells != vec2<u32>(0u))) {
+    let rasterFade_margin = 0.5 * fwidth(geometry.uv);
+    if (rasterFade_isCovered(geometry.uv, select(rasterFade_margin, vec2<f32>(0.0), (*color).a < 1.0))) {
+      discard;
+    }
+  }
 `
   }]
 };
 
+/** The props that `RasterFadeExtension` adds to a `BitmapLayer`. */
+export type RasterFadeExtensionProps = {
+  /** The clock of the fade. */
+  rasterFadeClock?: RasterFadeClock;
+  /** The fade of the tile; `null` draws the tile without a fade. */
+  rasterFade?: RasterFade | null;
+  /** The parts of the tile that are not drawn, because tiles of higher zoom levels cover them. */
+  rasterCoveredCells?: CoveredCells;
+};
+
+/** The texture that a tile's `BitmapLayer` made from its image, or null if it has none now. */
+function getTileTexture(tile: Tile2DHeader): Texture | null {
+  const image = (tile.layers?.[0]?.props as {image?: unknown} | undefined)?.image;
+  return image instanceof Texture && !image.destroyed ? image : null;
+}
+
+/** The state of the last fade that `RasterFadeExtension` drew on a layer. */
+type DrawnRasterFade = {fade: RasterFade | null; isFinished: boolean};
+
 /**
- * Fades a raster tile's `BitmapLayer` in over `raster-fade-duration`, as MapLibre GL JS does:
- * from its ancestor's image (`rasterFadeParentImage`, enlarged) where one was loaded, else from
- * transparent. The fade is read from the clock at each draw, and the layer redraws until it
- * ends. Both shaders mix the images before the raster color adjustments.
+ * Draws a raster tile's `BitmapLayer` during a change of its zoom level, as MapLibre GL JS does. The
+ * tile mixes with its part of the image of another tile (`rasterFade.parent`), or fades in from
+ * transparent. It uses the texture of the other tile. The fade is read from the clock at each draw,
+ * and the layer redraws until it ends. Both shaders mix the images before the raster color
+ * adjustments.
+ *
+ * The tile is not drawn where the view draws a tile of a higher zoom level. MapLibre GL JS uses the
+ * stencil buffer for this. So each pixel shows one tile, also of a translucent layer or image.
  */
 export class RasterFadeExtension extends LayerExtension {
   static extensionName = 'RasterFadeExtension';
   static defaultProps = {
-    rasterFadeDuration: 0,
     rasterFadeClock: {type: 'function', value: defaultRasterFadeClock},
     rasterFade: {type: 'object', value: null},
-    // Made a texture with the layer's `textureParameters`, as `BitmapLayer.image` is.
-    rasterFadeParentImage: {type: 'image', value: null, async: true}
+    rasterCoveredCells: {type: 'array', value: [0, 0], compare: true}
   };
 
   getShaders(this: Layer<RasterFadeExtensionProps>) {
@@ -202,29 +196,29 @@ export class RasterFadeExtension extends LayerExtension {
   }
 
   draw(this: Layer<RasterFadeExtensionProps & {image?: unknown}>) {
-    const {rasterFade, rasterFadeDuration = 0, rasterFadeParentImage, image} = this.props;
-    const clock = this.props.rasterFadeClock || defaultRasterFadeClock;
-    const parent = rasterFade?.parent && rasterFadeParentImage ? rasterFade.parent : null;
-    const values = rasterFade
-      ? getRasterFadeValues(clock() - rasterFade.start, rasterFadeDuration, Boolean(parent))
-      : FADED_IN;
+    const {rasterFade: fade = null, rasterCoveredCells, image} = this.props;
+    const time = (this.props.rasterFadeClock || defaultRasterFadeClock)();
+    const values = fade ? getRasterFadeValues(fade, time) : {opacity: 1, mix: 0};
+    const parentTexture = fade?.parent ? getTileTexture(fade.parent.tile) : null;
     this.setShaderModuleProps({
       rasterFade: {
-        parentTopLeft: parent?.topLeft ?? [0, 0],
-        parentScale: parent?.scale ?? 1,
-        parentMix: values.mix,
+        parentTopLeft: fade?.parent?.topLeft ?? [0, 0],
+        parentScale: fade?.parent?.scale ?? 1,
+        // If the other tile left the cache, the tile shows its own image.
+        parentMix: parentTexture ? values.mix : 0,
+        coveredCells: rasterCoveredCells ?? [0, 0],
         opacity: values.opacity,
-        // Without an ancestor, the tile's own texture is bound, and not sampled.
-        rasterFadeParentTexture: (parent ? rasterFadeParentImage : image) as Texture
+        // Without a parent, the tile's own texture is bound, and not sampled.
+        rasterFadeParentTexture: parentTexture ?? (image as Texture)
       }
     } as any);
-    const drawnFadedIn = values.opacity === FADED_IN.opacity && values.mix === FADED_IN.mix;
-    this.state.rasterFadeDrawnFadedIn = drawnFadedIn;
-    if (!drawnFadedIn) {
+    const isFinished = !fade || time - fade.start >= fade.duration;
+    const drawnRasterFade: DrawnRasterFade = {fade, isFinished};
+    this.state.drawnRasterFade = drawnRasterFade;
+    if (!isFinished) {
       this.setNeedsRedraw();
-    } else if (parent && rasterFadeDuration > 0) {
-      // The cross-fade has ended: the tile layer renders the tile again without the ancestor's
-      // image (see `RasterFadeTileLayer.getSubLayerPropsByTile`), which releases its texture.
+    } else if (fade?.parent) {
+      // The tile layer lets go of the parent, and does not draw a tile that faded out.
       this.parent?.setNeedsUpdate();
     }
   }
@@ -238,27 +232,12 @@ export type RasterFadeTileLayerProps = {
   rasterFadeClock?: RasterFadeClock;
 };
 
-/** The sublayer props of one tile's fade. */
-type TileFadeProps = {rasterFade: RasterFade; rasterFadeParentImage: unknown};
-
-/** The size of the texture that replaces an ancestor's image when a fade ends. */
-const RELEASED_PARENT_IMAGE_SIZE = 1;
-
-/**
- * A `ProjectedTileLayer` of raster tiles that fade in over `rasterFadeDuration` (see
- * `RasterFadeExtension`, which `renderSubLayers` adds to the tiles' layers). A tile's fade starts
- * when it is first drawn, from the nearest ancestor that was loaded then. When the fade ends, the
- * tile lets go of the ancestor's image. The layer is loaded once its selected tiles have been
- * drawn faded in, as MapLibre GL JS is idle only once its raster tiles have.
- */
-type TileSubLayerProps = {
-  fade: TileFadeProps | null;
-  opacity: number | undefined;
-  props: Partial<LayerProps>;
-};
+/** The sublayer props of one tile that do not come from `renderSubLayers`. */
+type TileSubLayerProps = Pick<LayerProps, 'opacity'> &
+  Required<Pick<RasterFadeExtensionProps, 'rasterFade' | 'rasterCoveredCells'>>;
 
 /** The props whose change keeps the tile sublayers (see `RasterFadeTileLayer.updateState`). */
-const TILE_KEEPING_PROPS = new Set(['opacity', 'hidden', 'updateTriggers']);
+const TILE_KEEPING_PROPS = new Set(['opacity', 'hidden', 'rasterFadeDuration', 'updateTriggers']);
 
 /**
  * Whether two prop sets differ only in `keys`. Functions are skipped, as deck.gl does not
@@ -299,6 +278,26 @@ function isPlainValue(value: unknown): boolean {
   return prototype === Object.prototype || prototype === null;
 }
 
+/** Whether deck.gl draws a layer: it and the layers above it are `visible`. */
+function isShown(layer: Layer): boolean {
+  return layer.props.visible && (!layer.parent || isShown(layer.parent));
+}
+
+/** Whether deck.gl draws a layer on a terrain. An application can have its own copy of the extension. */
+function isOnTerrain(layer: Layer): boolean {
+  return layer.props.extensions.some(
+    extension =>
+      (extension.constructor as typeof LayerExtension).extensionName === 'TerrainExtension'
+  );
+}
+
+/**
+ * A `ProjectedTileLayer` of raster tiles that change into each other when the zoom changes, over
+ * `rasterFadeDuration`. `RasterTileRefinement` selects the tiles and their fades, and not the
+ * `refinementStrategy` prop. `renderSubLayers` adds `RasterFadeExtension` to the tiles' layers. The
+ * layer is loaded once its fades have been drawn to their end, as MapLibre GL JS is idle only then. As
+ * in MapLibre GL JS, tiles do not fade on a terrain.
+ */
 export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> extends ProjectedTileLayer<
   DataT,
   ExtraPropsT & RasterFadeTileLayerProps
@@ -311,38 +310,23 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
   };
 
   declare state: ProjectedTileLayer<DataT, ExtraPropsT & RasterFadeTileLayerProps>['state'] & {
-    tileFades?: WeakMap<Tile2DHeader, TileFadeProps>;
+    refinement: RasterTileRefinement;
     /** The last props that each tile's sublayers took (see `getSubLayerPropsByTile`). */
-    tileSubLayerProps?: WeakMap<Tile2DHeader, TileSubLayerProps>;
-    releasedParentImage?: Texture;
+    tileSubLayerProps: WeakMap<Tile2DHeader, TileSubLayerProps>;
   };
 
-  /**
-   * The image that a tile's layer takes in place of its ancestor's image when the fade ends. The
-   * layer then releases the texture it made from the ancestor's image. It cannot take `null`:
-   * deck.gl's `image` prop type makes a texture of each new value, and fails on `null`. deck.gl
-   * does not delete a texture that a layer receives, so the tile layer owns this one.
-   */
-  private getReleasedParentImage(): Texture {
-    this.state.releasedParentImage ||= this.context.device.createTexture({
-      id: `${this.id}-released-parent-image`,
-      width: RELEASED_PARENT_IMAGE_SIZE,
-      height: RELEASED_PARENT_IMAGE_SIZE
-    });
-    return this.state.releasedParentImage;
+  initializeState(): void {
+    super.initializeState();
+    this.state.refinement = new RasterTileRefinement();
+    this.state.tileSubLayerProps = new WeakMap();
   }
 
-  finalizeState(): void {
-    super.finalizeState();
-    this.state?.releasedParentImage?.destroy();
-    if (this.state) {
-      this.state.releasedParentImage = undefined;
-    }
-  }
-
-  /** Tiles fade when the duration is positive. */
-  private shouldFade(): boolean {
-    return this.props.rasterFadeDuration! > 0;
+  _getTilesetOptions() {
+    const {refinement} = this.state;
+    return {
+      ...super._getTilesetOptions(),
+      refinementStrategy: (tiles: Tile2DHeader[]) => refinement.update(tiles)
+    };
   }
 
   /**
@@ -354,6 +338,8 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
    */
   updateState(params: UpdateParameters<this>): void {
     const {props, oldProps, changeFlags} = params;
+    this.state.refinement.clock = props.rasterFadeClock!;
+    this.state.refinement.duration = isOnTerrain(this) ? 0 : props.rasterFadeDuration!;
     if (
       changeFlags.propsChanged &&
       !changeFlags.dataChanged &&
@@ -375,71 +361,49 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
   }
 
   /**
-   * The tile's fade and the layer's opacity. The tile sublayers keep the opacity that they were
-   * built with, as `updateState` does not build them again for a new opacity. The same object is
-   * returned while neither changes, so that `TileLayer` does not clone the tile's layers at every
-   * render.
+   * The tile's fade, its covered parts and the layer's opacity. The tile sublayers keep the opacity
+   * that they were built with, as `updateState` does not build them again for a new opacity. The same
+   * object is returned while nothing changes, so that `TileLayer` does not clone the tile's layers at
+   * every render.
    */
   getSubLayerPropsByTile(tile: Tile2DHeader): Partial<LayerProps> | null {
     if (!tile.content) {
       return null;
     }
-    const fade = this.shouldFade() ? this.getTileFade(tile) : null;
+    const {refinement, tileSubLayerProps} = this.state;
     const {opacity} = this.props;
-    this.state.tileSubLayerProps ||= new WeakMap();
-    const last = this.state.tileSubLayerProps.get(tile);
-    if (last && last.fade === fade && last.opacity === opacity) {
-      return last.props;
+    const rasterFade = refinement.getFade(tile);
+    const rasterCoveredCells = refinement.getCoveredCells(tile);
+    let props = tileSubLayerProps.get(tile);
+    if (
+      props?.opacity !== opacity ||
+      props.rasterFade !== rasterFade ||
+      props.rasterCoveredCells !== rasterCoveredCells
+    ) {
+      props = {opacity, rasterFade, rasterCoveredCells};
+      tileSubLayerProps.set(tile, props);
     }
-    const props = (fade ? {...fade, opacity} : {opacity}) as Partial<LayerProps>;
-    this.state.tileSubLayerProps.set(tile, {fade, opacity, props});
     return props;
   }
 
-  /** The tile's fade record. A new record starts the fade, or ends it and lets the ancestor go. */
-  private getTileFade(tile: Tile2DHeader): TileFadeProps {
-    this.state.tileFades ||= new WeakMap();
-    let fade = this.state.tileFades.get(tile);
-    if (!fade) {
-      const ancestor = getFadingAncestor(tile);
-      fade = {
-        rasterFade: {
-          start: this.props.rasterFadeClock!(),
-          parent: ancestor
-            ? getRasterFadeParent(tile.index as TileIndex, ancestor.index as TileIndex)
-            : null
-        },
-        rasterFadeParentImage: ancestor ? ancestor.content : null
-      };
-      this.state.tileFades.set(tile, fade);
-    } else if (
-      fade.rasterFade.parent &&
-      this.props.rasterFadeClock!() - fade.rasterFade.start >= this.props.rasterFadeDuration!
-    ) {
-      // Keep the fade record so `isLoaded` still checks what the sublayers last drew.
-      fade = {
-        rasterFade: {start: fade.rasterFade.start, parent: null},
-        rasterFadeParentImage: this.getReleasedParentImage()
-      };
-      this.state.tileFades.set(tile, fade);
-    }
-    return fade;
+  /**
+   * Whether the selected tiles are loaded and all fades have been drawn to their end. deck.gl does not
+   * draw the fades of a layer that is not shown. Such a layer is loaded with its tiles.
+   */
+  get isLoaded(): boolean {
+    return (
+      super.isLoaded &&
+      (!isShown(this) ||
+        this.state.tileset!.tiles.every(tile => !tile.isVisible || this.isFadeFinished(tile)))
+    );
   }
 
-  /** Whether the selected tiles are loaded and their fades have been drawn to completion. */
-  get isLoaded(): boolean {
-    if (!super.isLoaded) {
-      return false;
-    }
-    if (!this.shouldFade()) {
-      return true;
-    }
-    return (this.state.tileset?.selectedTiles || []).every(tile => {
-      const layers = tile.layers;
-      return (
-        !this.state.tileFades?.has(tile) ||
-        Boolean(layers?.length && layers.every(layer => layer.state?.rasterFadeDrawnFadedIn === true))
-      );
+  /** Whether the last draw of a tile shows the end of its fade. A tile without layers is not drawn. */
+  private isFadeFinished(tile: Tile2DHeader): boolean {
+    const fade = this.state.refinement.getFade(tile);
+    return (tile.layers || []).every(({state}) => {
+      const drawn = state?.drawnRasterFade as DrawnRasterFade | undefined;
+      return drawn ? drawn.isFinished && (!fade || drawn.fade === fade) : !fade;
     });
   }
 }

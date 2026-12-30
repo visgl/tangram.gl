@@ -366,6 +366,12 @@ All notable changes to the Tangram layers packages are documented here.
   and count it as loaded. Before, only the `onError` of the `Deck` received an
   error, without the source, and `isLoaded` stayed `false`. The image loads again
   with another `url`, `loadOptions` or `transformRequest`.
+- Fade the raster tiles of a `BasemapLayer` into the new tile after a zoom out, as
+  in MapLibre. Before, the page showed through the new tile while it faded in.
+- Draw each pixel of a translucent raster layer of `BasemapLayer` from one tile.
+  Before, a tile of a lower zoom showed through the new tiles while they loaded.
+- Report a hidden `BasemapLayer` with a raster layer as loaded when its tiles are
+  loaded. Before, `isLoaded` stayed `false` while `visible` was `false`.
 - Take the layout of the lines, fills and circles of a `BasemapLayer` at the
   integer zoom, as the style specification says and MapLibre does. This is for
   zoom expressions in `line-cap`, `line-join`, `line-miter-limit` and the sort
