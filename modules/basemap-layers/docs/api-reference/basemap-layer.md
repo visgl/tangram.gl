@@ -107,9 +107,10 @@ style applies in the same update, without a load, and the next frame draws it. A
 source, the sprite or the glyphs loads the style as above. Give a new style object for each
 change: the same object again does nothing, also when it was changed in place.
 
-A paint value that changes this way goes to its new value over the style's `transition`, as in
-MapLibre GL JS: 300 ms with no delay by default, or the `duration` and `delay` of the property's
-`<property>-transition`. A style that loads draws its values at once.
+A paint value, or a value of the style's `light` or `sky`, that changes this way goes to its new
+value over the style's `transition`, as in MapLibre GL JS: 300 ms with no delay by default, or the
+`duration` and `delay` of the property's `<property>-transition`. A style that loads draws its
+values at once.
 
 On WebGL, the line dash atlas holds up to 4,096 distinct patterns per loaded module, with up to 32 dashes per pattern. When the atlas is full, the layer logs a warning once and new patterns draw as one dash and one gap per period. Each keeps the total dash and gap lengths. Patterns longer than 32 dashes and all WebGPU patterns use the same merged rendering.
 
@@ -163,7 +164,7 @@ extrusions of the style layer when the state changes.
 Type: `BasemapGlobalState | null`
 
 Values of the global state, by name, which `["global-state", name]` reads in the paint, layout and
-filter expressions of the style. It is the state that MapLibre GL JS's
+filter expressions of the style, and in its `light` and `sky`. It is the state that MapLibre GL JS's
 `map.setGlobalStateProperty(name, value)` sets, as data. Each value replaces the `default` of the
 same entry in the style's `state`. A `null` or `undefined` value gives the default, as
 `setGlobalStateProperty(name, null)` does. A name that has no value and no default reads `null`.
@@ -194,6 +195,13 @@ the same values changes nothing. Only the style layers that read a changed value
 new style object changes only their paint, layout or filter. A filter applies again to the tiles
 that are loaded: no tile loads again. `querySourceFeatures` also reads the global state in its
 `filter`.
+
+A paint, `light` or `sky` value that reads a changed value goes to its new value over the style's
+`transition`, as after a new `style` object, and as in MapLibre GL JS: 300 ms by default. A
+data-driven paint value changes at once, and so does a property that has no transition in the style
+specification, such as `fill-antialias`. For a change of all values at once, set
+`"transition": {"duration": 0}` in the style. A `<property>-transition` of the style still applies
+to its property.
 
 A new `style` object with a different `state` changes the defaults. A value of `globalState`
 stays over its default. MapLibre GL JS instead sets each value of the new `state` back to its
@@ -578,9 +586,9 @@ not draw an attribution control. Defaults to `null`.
 
 `BasemapLayer.isLoaded` is `false` while the style resolves, while its sprites load, and while the
 tiles of the current viewport load, as `TileLayer.isLoaded`.
-It is also `false` while an `image` source has no picture yet, and while a paint transition runs, as
-MapLibre GL JS's `loaded()`. A style, a sprite, a tile or an image that failed to load counts as
-loaded.
+It is also `false` while an `image` source has no picture yet, and while a transition of the style
+runs, as MapLibre GL JS's `loaded()`. A style, a sprite, a tile or an image that failed to load
+counts as loaded.
 
 ## Draping on terrain (experimental)
 

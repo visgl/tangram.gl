@@ -3,17 +3,29 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {afterEach, describe, expect, test} from 'vitest';
-import {LayerManager, WebMercatorViewport} from '@deck.gl/core';
+import {afterEach, describe, expect, test, vi} from 'vitest';
+import {LayerManager, log, WebMercatorViewport} from '@deck.gl/core';
 import {NullDevice} from '@luma.gl/core/test-utils';
+import {BasemapSkyLayer} from '../src/atmosphere-layer';
 import {BasemapLayer} from '../src/basemap-layer';
 import {getDashArray} from '../src/globe-layers';
 import {getBasemapLayers} from '../src/index.ts';
 import {
+  createGlobalStateCache,
+  getStyleWithGlobalState,
+  type BasemapGlobalState
+} from '../src/global-state';
+import {
+  evaluateStyleLight,
+  evaluateStyleSky,
+  getCompiledStyleProperty,
+  getStylePropertyReference
+} from '../src/style-expression';
+import {
   easeTransition,
-  getPaintTransitionOptions,
-  interpolatePaintValue,
-  PaintTransitions
+  getTransitionOptions,
+  interpolateStyleValue,
+  StyleTransitions
 } from '../src/style-transition';
 import type {ResolvedBasemapStyle, ResolvedBasemapStyleLayer} from '../src/style-resolver';
 
@@ -29,7 +41,7 @@ function styleOf(layer: Partial<ResolvedBasemapStyleLayer>, transition?: unknown
 
 /** The paint value of `name` that `transitions` draws at `now`. */
 function drawnPaint(
-  transitions: PaintTransitions,
+  transitions: StyleTransitions,
   style: ResolvedBasemapStyle,
   name: string,
   now: number,
@@ -39,10 +51,10 @@ function drawnPaint(
 }
 
 /** The transitions of a change from `from` to `to` at time 1000. */
-function startTransition(from: ResolvedBasemapStyle, to: ResolvedBasemapStyle): PaintTransitions {
-  const transitions = new PaintTransitions();
+function startTransition(from: ResolvedBasemapStyle, to: ResolvedBasemapStyle): StyleTransitions {
+  const transitions = new StyleTransitions();
   transitions.apply(from, 10, 0);
-  transitions.update(from, to, 1000);
+  transitions.apply(to, 10, 1000);
   return transitions;
 }
 
@@ -58,60 +70,78 @@ describe('easeTransition', () => {
   });
 });
 
-describe('getPaintTransitionOptions', () => {
-  const layer = {id: 'water', type: 'fill', paint: {'fill-color-transition': {duration: 50}}};
+describe('getTransitionOptions', () => {
+  const paint = {'fill-color-transition': {duration: 50}};
 
   test('is 300 ms with no delay without a transition', () => {
-    expect(getPaintTransitionOptions(undefined, {id: 'a', type: 'fill'}, 'fill-color')).toEqual({
+    expect(getTransitionOptions(undefined, undefined, 'fill-color')).toEqual({
       duration: 300,
       delay: 0
     });
   });
 
   test("takes the style's transition, then the property's, field by field", () => {
-    expect(getPaintTransitionOptions({duration: 500, delay: 20}, layer, 'fill-opacity')).toEqual({
+    expect(getTransitionOptions({duration: 500, delay: 20}, paint, 'fill-opacity')).toEqual({
       duration: 500,
       delay: 20
     });
-    expect(getPaintTransitionOptions({duration: 500, delay: 20}, layer, 'fill-color')).toEqual({
+    expect(getTransitionOptions({duration: 500, delay: 20}, paint, 'fill-color')).toEqual({
       duration: 50,
       delay: 20
     });
   });
 
   test('ignores a value that is not a number of 0 or more', () => {
-    expect(getPaintTransitionOptions({duration: -1, delay: '5'}, layer, 'fill-opacity')).toEqual({
+    expect(getTransitionOptions({duration: -1, delay: '5'}, paint, 'fill-opacity')).toEqual({
       duration: 300,
       delay: 0
     });
   });
 });
 
-describe('interpolatePaintValue', () => {
+describe('interpolateStyleValue', () => {
+  const interpolate = (propertyName: string, from: unknown, to: unknown, t: number) =>
+    interpolateStyleValue(getStylePropertyReference(propertyName), from, to, t);
+
   test('interpolates numbers, colors and number arrays linearly', () => {
-    expect(interpolatePaintValue('fill-opacity', 0, 1, 0.25)).toBe(0.25);
+    expect(interpolate('fill-opacity', 0, 1, 0.25)).toBe(0.25);
     // Colors interpolate in RGB with alpha not premultiplied, as MapLibre GL JS does.
-    expect(interpolatePaintValue('fill-color', [255, 0, 0, 1], [0, 0, 255, 0.5], 0.5)).toEqual([
+    expect(interpolate('fill-color', [255, 0, 0, 1], [0, 0, 255, 0.5], 0.5)).toEqual([
       127.5, 0, 127.5, 0.75
     ]);
-    expect(interpolatePaintValue('fill-translate', [0, 0], [10, -4], 0.5)).toEqual([5, -2]);
+    expect(interpolate('fill-translate', [0, 0], [10, -4], 0.5)).toEqual([5, -2]);
+    // A list of colors interpolates color by color.
+    const from = [[255, 0, 0, 1], [0, 0, 0, 1]];
+    const to = [[0, 0, 255, 1], [0, 0, 0, 0]];
+    expect(interpolate('hillshade-shadow-color', from, to, 0.5)).toEqual([
+      [127.5, 0, 127.5, 1],
+      [0, 0, 0, 0.5]
+    ]);
+  });
+
+  test('gives the new value for an array of another length, as MapLibre GL JS does', () => {
+    const [red, blue] = [
+      [255, 0, 0, 1],
+      [0, 0, 255, 1]
+    ];
+    expect(interpolate('hillshade-shadow-color', [red], [blue, red], 0.5)).toEqual([blue, red]);
+    expect(interpolate('hillshade-shadow-color', [blue, red], [red], 0.5)).toEqual([red]);
   });
 
   test('does not interpolate other values', () => {
-    expect(interpolatePaintValue('fill-pattern', 'a', 'b', 0.5)).toBeUndefined();
-    expect(interpolatePaintValue('fill-translate', [0, 0], [1, 2, 3], 0.5)).toBeUndefined();
-    expect(interpolatePaintValue('fill-opacity', undefined, 1, 0.5)).toBeUndefined();
+    expect(interpolate('fill-pattern', 'a', 'b', 0.5)).toBeUndefined();
+    expect(interpolate('fill-opacity', undefined, 1, 0.5)).toBeUndefined();
     // MapLibre GL JS does not interpolate a cross-faded property in a transition.
-    expect(interpolatePaintValue('line-dasharray', [2, 2], [4, 1], 0.5)).toBeUndefined();
+    expect(interpolate('line-dasharray', [2, 2], [4, 1], 0.5)).toBeUndefined();
   });
 });
 
-describe('PaintTransitions', () => {
+describe('StyleTransitions', () => {
   const red = styleOf({paint: {'fill-color': '#ff0000'}});
   const blue = styleOf({paint: {'fill-color': '#0000ff'}});
 
   test('draws a style without transitions as it is', () => {
-    const transitions = new PaintTransitions();
+    const transitions = new StyleTransitions();
     expect(transitions.apply(red, 10, 0)).toBe(red);
     expect(transitions.isActive).toBe(false);
   });
@@ -162,11 +192,64 @@ describe('PaintTransitions', () => {
     expect(transitions.apply(instant, 10, 1000)).toBe(instant);
   });
 
+  test('keeps the RGB of a transparent color, as MapLibre GL JS does', () => {
+    const transparent = styleOf({paint: {'fill-color': 'rgba(255, 0, 0, 0)'}});
+    const fadeIn = startTransition(transparent, red);
+    expect(drawnPaint(fadeIn, red, 'fill-color', 1150)).toBe('rgba(255,0,0,0.5)');
+    const fadeOut = startTransition(blue, transparent);
+    expect(drawnPaint(fadeOut, transparent, 'fill-color', 1150)).toBe('rgba(128,0,128,0.5)');
+    // The keyword is a transparent black.
+    const none = styleOf({paint: {'fill-color': 'transparent'}});
+    expect(drawnPaint(startTransition(none, red), red, 'fill-color', 1150)).toBe('rgba(128,0,0,0.5)');
+  });
+
+  test('draws an outline without its own color during a change from or to one', () => {
+    // MapLibre GL JS draws the outline with the color of the fill then.
+    const none = styleOf({paint: {'fill-color': '#0000ff'}});
+    const [outlined, perFeature] = ['#ff0000', ['get', 'outline']].map(color =>
+      styleOf({paint: {'fill-color': '#0000ff', 'fill-outline-color': color}}, {delay: 100})
+    );
+    const outline = (transitions: StyleTransitions, style: ResolvedBasemapStyle, now: number) =>
+      drawnPaint(transitions, style, 'fill-outline-color', now);
+    const toOutline = startTransition(none, outlined);
+    expect(outline(toOutline, outlined, 1399)).toBeUndefined();
+    expect(outline(toOutline, outlined, 1400)).toBe('#ff0000');
+    const delayed = {...none, transition: {delay: 100}};
+    const fromOutline = startTransition(outlined, delayed);
+    expect(outline(fromOutline, delayed, 1099)).toBe('#ff0000');
+    expect(outline(fromOutline, delayed, 1100)).toBeUndefined();
+    expect(fromOutline.isActive).toBe(true);
+    // A per-feature color stays until the end.
+    expect(outline(startTransition(perFeature, none), none, 1299)).toEqual(['get', 'outline']);
+  });
+
+  test('eases a hillshade color, and each color of a list of the same length', () => {
+    const [one, two, three] = ['#ff0000', ['#0000ff', '#000000'], ['#00ff00', '#ffffff']].map(value =>
+      styleOf({type: 'hillshade', paint: {'hillshade-highlight-color': value}})
+    );
+    const drawnColors = (transitions: StyleTransitions, style: ResolvedBasemapStyle, now: number) =>
+      getCompiledStyleProperty(
+        transitions.apply(style, 10, now).layers[0],
+        'hillshade-highlight-color'
+      )?.evaluate(10);
+    // The default is one white color.
+    const none = styleOf({type: 'hillshade', paint: {}});
+    expect(drawnColors(startTransition(none, one), one, 1150)).toEqual([[255, 128, 128, 1]]);
+    expect(drawnColors(startTransition(two, three), three, 1150)).toEqual([
+      [0, 128, 128, 1],
+      [128, 128, 128, 1]
+    ]);
+    // Another number of colors draws at once.
+    expect(drawnColors(startTransition(one, two), two, 1001)).toEqual([
+      [0, 0, 255, 1],
+      [0, 0, 0, 1]
+    ]);
+  });
+
   test('starts a new change from the value of the moment', () => {
     const transitions = startTransition(red, blue);
     expect(drawnPaint(transitions, blue, 'fill-color', 1150)).toBe('rgba(128,0,128,1)');
     const green = styleOf({paint: {'fill-color': '#00ff00'}});
-    transitions.update(blue, green, 1150);
     // The prior change goes on under the new one.
     expect(drawnPaint(transitions, green, 'fill-color', 1150)).toBe('rgba(128,0,128,1)');
     expect(drawnPaint(transitions, green, 'fill-color', 1300)).toBe('rgba(0,128,128,1)');
@@ -227,10 +310,11 @@ describe('PaintTransitions', () => {
     expect(drawnPaint(back, none, 'fill-opacity', 1300, 12)).toBeUndefined();
   });
 
-  test('stops when the style changes without a diff', () => {
+  test('goes on when a style with the same values replaces the style', () => {
     const transitions = startTransition(red, blue);
-    const reloaded = styleOf({paint: {'fill-color': '#0000ff'}});
-    expect(transitions.apply(reloaded, 10, 1100)).toBe(reloaded);
+    const same = structuredClone(blue);
+    expect(drawnPaint(transitions, same, 'fill-color', 1150)).toBe('rgba(128,0,128,1)');
+    expect(drawnPaint(transitions, same, 'fill-color', 1300)).toBe('#0000ff');
     expect(transitions.isActive).toBe(false);
   });
 
@@ -240,9 +324,20 @@ describe('PaintTransitions', () => {
     const other = {...blue, layers: [{...blue.layers[0], id: 'other'}]};
     expect(startTransition(red, other).isActive).toBe(false);
   });
+
+  test('has no transition for a layer with other data', () => {
+    // MapLibre GL JS removes the layer and adds a new one.
+    const {paint} = blue.layers[0];
+    for (const data of [{source: 'other'}, {'source-layer': 'ocean'}]) {
+      const other = styleOf({paint, ...data} as Partial<ResolvedBasemapStyleLayer>);
+      const transitions = startTransition(red, other);
+      expect(transitions.isActive).toBe(false);
+      expect(drawnPaint(transitions, other, 'fill-color', 1000)).toBe('#0000ff');
+    }
+  });
 });
 
-describe('BasemapLayer paint transitions', () => {
+describe('BasemapLayer transitions', () => {
   let manager: LayerManager | null = null;
 
   afterEach(() => {
@@ -346,6 +441,151 @@ describe('BasemapLayer paint transitions', () => {
       manager.finalize();
     }
     manager = null;
+  });
+
+  test('draws a style that must load at once', async () => {
+    manager = new LayerManager(new NullDevice({}), {
+      viewport: new WebMercatorViewport({width: 64, height: 64, zoom: 2})
+    });
+    // The clock of deck.gl's transitions, which the test sets: no time passes.
+    manager.context.timeline.setTime(5000);
+    manager.setLayers([new BasemapLayer({id: 'basemap', style: backgroundStyle('#ff0000')} as any)]);
+    await settle();
+    // Other glyphs load with the style, as a new map (see `updateStyleByDiff`).
+    const glyphs = 'https://tiles.example.com/fonts/{fontstack}/{range}.pbf';
+    const style = {...backgroundStyle('#0000ff'), glyphs};
+    manager.setLayers([new BasemapLayer({id: 'basemap', style} as any)]);
+    await settle();
+    expect(backgroundColor()).toEqual([0, 0, 255, 255]);
+    expect(manager.needsUpdate()).toBe(false);
+  });
+
+  /** The colors of the background and of the sky read the global state. */
+  const STATE_STYLE = {
+    version: 8,
+    state: {color: {default: '#ff0000'}},
+    sources: {},
+    sky: {'sky-color': ['global-state', 'color'], 'fog-color': '#00ff00'},
+    layers: [
+      {
+        id: 'background',
+        type: 'background',
+        paint: {'background-color': ['global-state', 'color']}
+      }
+    ]
+  };
+
+  /** The `sky` that the sky sublayer draws, evaluated. */
+  function drawnSky(): any {
+    const layer = getBasemap()
+      .getSubLayers()
+      .find(sublayer => sublayer instanceof BasemapSkyLayer)!;
+    return evaluateStyleSky((layer.props as any).sky, 2);
+  }
+
+  test('changes the values of the sky over the transition', async () => {
+    manager = new LayerManager(new NullDevice({}), {
+      viewport: new WebMercatorViewport({width: 64, height: 64, zoom: 2, pitch: 60})
+    });
+    const {timeline} = manager.context;
+    timeline.setTime(5000);
+    const basemap = (color: string) =>
+      new BasemapLayer({
+        id: 'basemap',
+        atmosphere: true,
+        style: {...backgroundStyle('#ffffff'), sky: {'sky-color': color}}
+      } as any);
+    manager.setLayers([basemap('#ff0000')]);
+    await settle();
+    expect(drawnSky()['sky-color']).toEqual([255, 0, 0, 1]);
+
+    manager.setLayers([basemap('#0000ff')]);
+    manager.updateLayers();
+    expect(drawnSky()['sky-color']).toEqual([255, 0, 0, 1]);
+    expect(getBasemap().isLoaded).toBe(false);
+    timeline.setTime(5150);
+    manager.updateLayers();
+    expect(drawnSky()['sky-color']).toEqual([128, 0, 128, 1]);
+    timeline.setTime(5300);
+    manager.updateLayers();
+    expect(drawnSky()['sky-color']).toEqual([0, 0, 255, 1]);
+    expect(getBasemap().isLoaded).toBe(true);
+    expect(manager.needsUpdate()).toBe(false);
+  });
+
+  test('keeps the tile sublayers and their extra props while only the sky changes', async () => {
+    manager = new LayerManager(new NullDevice({}), {
+      viewport: new WebMercatorViewport({width: 64, height: 64, zoom: 2, pitch: 60})
+    });
+    const {timeline} = manager.context;
+    timeline.setTime(5000);
+    const getStyleLayerProps = () => ({maskId: 'mask'});
+    const basemap = (waterColor: string, skyColor: string) =>
+      new BasemapLayer({
+        id: 'basemap',
+        atmosphere: true,
+        getStyleLayerProps,
+        style: {
+          ...styleOf({paint: {'fill-color': waterColor}}),
+          sources: {tiles: {type: 'geojson', data: {type: 'FeatureCollection', features: []}}},
+          sky: {'sky-color': skyColor}
+        }
+      } as any);
+    /** What makes the tile sublayers again when it changes. */
+    const triggers = () =>
+      (getBasemap().getSubLayers().find(sublayer => sublayer.id === 'basemap-tiles')!.props as any)
+        .updateTriggers.renderSubLayers;
+    manager.setLayers([basemap('#ff0000', '#ff0000')]);
+    await settle();
+    // A transition of the paint draws a copy of the style layer, also after its end.
+    manager.setLayers([basemap('#0000ff', '#ff0000')]);
+    manager.updateLayers();
+    timeline.setTime(5300);
+    manager.updateLayers();
+    expect(manager.needsUpdate()).toBe(false);
+
+    manager.setLayers([basemap('#0000ff', '#0000ff')]);
+    manager.updateLayers();
+    const first = triggers();
+    const drawnStyle = first.find((trigger: any) => trigger?.layers);
+    const extraProps = first.find((trigger: unknown) => trigger instanceof Map);
+    expect(extraProps.get(drawnStyle.layers[0])).toEqual({maskId: 'mask'});
+    for (const time of [5450, 5600]) {
+      timeline.setTime(time);
+      manager.updateLayers();
+      triggers().forEach((trigger: unknown, index: number) => expect(trigger).toBe(first[index]));
+    }
+    expect(drawnSky()['sky-color']).toEqual([0, 0, 255, 1]);
+  });
+
+  test('changes the values that read the global state over the transition', async () => {
+    manager = new LayerManager(new NullDevice({}), {
+      viewport: new WebMercatorViewport({width: 64, height: 64, zoom: 2, pitch: 60})
+    });
+    const {timeline} = manager.context;
+    timeline.setTime(5000);
+    const basemap = (globalState: Record<string, unknown> | null) =>
+      new BasemapLayer({id: 'basemap', atmosphere: true, style: STATE_STYLE, globalState} as any);
+    const background = () =>
+      (getBasemap().getSubLayers().find(sublayer => sublayer.id === 'basemap-background')!.props as any)
+        .getFillColor;
+    manager.setLayers([basemap(null)]);
+    await settle();
+    expect(background()).toEqual([255, 0, 0, 255]);
+    expect(drawnSky()['sky-color']).toEqual([255, 0, 0, 1]);
+
+    manager.setLayers([basemap({color: '#0000ff'})]);
+    manager.updateLayers();
+    timeline.setTime(5150);
+    manager.updateLayers();
+    expect(background()).toEqual([128, 0, 128, 255]);
+    expect(drawnSky()['sky-color']).toEqual([128, 0, 128, 1]);
+    expect(drawnSky()['fog-color']).toEqual([0, 255, 0, 1]);
+    timeline.setTime(5300);
+    manager.updateLayers();
+    expect(background()).toEqual([0, 0, 255, 255]);
+    expect(drawnSky()['sky-color']).toEqual([0, 0, 255, 1]);
+    expect(manager.needsUpdate()).toBe(false);
   });
 
   test('applies a change at once with a transition of 0', async () => {
@@ -524,43 +764,392 @@ describe('fill-extrusion height transitions', () => {
   });
 });
 
-describe('PaintTransitions with global state', () => {
-  const opacity = ['global-state', 'o'];
+/** `light` and `sky` of a style that `transitions` draws at `now`, evaluated. */
+function drawnLightAndSky(
+  transitions: StyleTransitions,
+  style: ResolvedBasemapStyle,
+  now: number
+) {
+  const {light, sky} = transitions.apply(style, 10, now);
+  return {light: evaluateStyleLight(light, 10), sky: evaluateStyleSky(sky, 10)};
+}
 
-  test('evaluates a target that reads the global state with that state', () => {
-    const to = styleOf({paint: {'fill-opacity': opacity}});
-    const transitions = startTransition(styleOf({paint: {'fill-opacity': 0}}), to);
-    // At the middle of the default 300 ms, the value is half of the state's 0.2.
-    const middle = transitions.apply(to, 10, 1150, {o: 0.2}).layers[0].paint?.['fill-opacity'];
-    expect(middle).toBeCloseTo(0.1);
+/** A style without layers, with these root properties. */
+function rootStyleOf(properties: Record<string, unknown>): ResolvedBasemapStyle {
+  return {version: 8, sources: {}, layers: [], ...properties};
+}
+
+// The values are those that MapLibre GL JS 6.13 evaluates at the same times.
+describe('transitions of light and sky', () => {
+  const RED_SKY = {'sky-color': '#ff0000', 'fog-ground-blend': 0.2, 'atmosphere-blend': 0};
+  const from = rootStyleOf({
+    light: {anchor: 'map', position: [1, 0, 0], color: '#ff0000', intensity: 0},
+    sky: RED_SKY
+  });
+  const to = rootStyleOf({
+    light: {anchor: 'viewport', position: [2, 90, 90], color: '#0000ff', intensity: 1},
+    sky: {'sky-color': '#0000ff', 'fog-ground-blend': 1, 'atmosphere-blend': 1}
   });
 
-  test('evaluates a start value that reads the global state with that state', () => {
-    const from = styleOf({paint: {'fill-opacity': opacity}});
-    const to = styleOf({paint: {'fill-opacity': 0}});
-    const transitions = new PaintTransitions();
-    transitions.apply(from, 10, 0, {o: 0.4});
-    transitions.update(from, to, 1000);
-    const middle = transitions.apply(to, 10, 1150, {o: 0.4}).layers[0].paint?.['fill-opacity'];
-    expect(middle).toBeCloseTo(0.2);
+  test('ease the values over 300 ms, and change the anchor of the light at once', () => {
+    const transitions = startTransition(from, to);
+    const quarter = drawnLightAndSky(transitions, to, 1075);
+    expect(quarter.light).toEqual({
+      anchor: 'viewport',
+      position: [1.0625, 5.625, 5.625],
+      color: [239, 0, 16, 1],
+      intensity: 0.0625
+    });
+    expect(quarter.sky['sky-color']).toEqual([239, 0, 16, 1]);
+    expect(quarter.sky['fog-ground-blend']).toBeCloseTo(0.25);
+    expect(quarter.sky['atmosphere-blend']).toBe(0.0625);
+
+    const middle = drawnLightAndSky(transitions, to, 1150);
+    expect(middle.light).toEqual({
+      anchor: 'viewport',
+      position: [1.5, 45, 45],
+      color: [128, 0, 128, 1],
+      intensity: 0.5
+    });
+    expect(middle.sky['sky-color']).toEqual([128, 0, 128, 1]);
+    expect(middle.sky['fog-ground-blend']).toBeCloseTo(0.6);
+    expect(middle.sky['atmosphere-blend']).toBe(0.5);
+
+    expect(transitions.isActive).toBe(true);
+    const last = transitions.apply(to, 10, 1300);
+    expect(last.light).toBe(to.light);
+    expect(last.sky).toBe(to.sky);
+    expect(transitions.isActive).toBe(false);
   });
 
-  test('reads a changed state in a running transition', () => {
-    const to = styleOf({paint: {'fill-opacity': opacity}});
-    const transitions = startTransition(styleOf({paint: {'fill-opacity': 0}}), to);
-    transitions.apply(to, 10, 1150, {o: 0.2});
-    const changed = transitions.apply(to, 10, 1150, {o: 0.8}).layers[0].paint?.['fill-opacity'];
-    expect(changed).toBeCloseTo(0.4);
+  test('fade a sky that the style removes, and keep the blends without a fade', () => {
+    const blends = {'sky-horizon-blend': 0.4, 'horizon-fog-blend': 0.6};
+    const withSky = rootStyleOf({sky: {...RED_SKY, ...blends}});
+    const without = rootStyleOf({});
+    const transitions = startTransition(withSky, without);
+    const {sky} = drawnLightAndSky(transitions, without, 1150);
+    expect(sky).toEqual({
+      'sky-color': [128, 0, 0, 0.5],
+      'horizon-color': [128, 128, 128, 0.5],
+      'fog-color': [128, 128, 128, 0.5],
+      'fog-ground-blend': 0.6000000000000001,
+      'atmosphere-blend': 0,
+      ...blends
+    });
+    expect(transitions.apply(without, 10, 1300).sky).toBeUndefined();
+    expect(transitions.isActive).toBe(false);
+  });
+
+  test('fade a sky that the style adds, and take a light from the default light', () => {
+    const none = rootStyleOf({});
+    const transitions = startTransition(none, from);
+    const quarter = drawnLightAndSky(transitions, from, 1075);
+    expect(quarter.light).toEqual({
+      anchor: 'map',
+      position: [1.140625, 196.875, 28.125],
+      color: [255, 239, 239, 1],
+      intensity: 0.46875
+    });
+    expect(quarter.sky['sky-color']).toEqual([16, 0, 0, 0.0625]);
+    expect(quarter.sky['fog-ground-blend']).toBeCloseTo(0.95);
+    expect(transitions.apply(from, 10, 1300).sky).toBe(from.sky);
+  });
+
+  test('ease to the default of a property that the new object does not have', () => {
+    const fewer = rootStyleOf({light: {}, sky: {}});
+    const transitions = startTransition(from, fewer);
+    const {light, sky} = drawnLightAndSky(transitions, fewer, 1150);
+    expect(light.intensity).toBe(0.25);
+    expect(sky['fog-ground-blend']).toBeCloseTo(0.35);
+    expect(drawnLightAndSky(transitions, fewer, 1300)).toEqual({
+      light: evaluateStyleLight({}, 10),
+      sky: evaluateStyleSky({}, 10)
+    });
+  });
+
+  test("take the property's transition, then the style's", () => {
+    const options = rootStyleOf({
+      transition: {duration: 1000},
+      light: {...(from.light as object), intensity: 1, 'intensity-transition': {duration: 150, delay: 75}},
+      sky: {
+        ...RED_SKY,
+        'sky-color': '#0000ff',
+        'sky-color-transition': {duration: 300},
+        'fog-ground-blend': 1
+      }
+    });
+    const transitions = startTransition(from, options);
+    const samples = [1075, 1150, 1300].map(now => drawnLightAndSky(transitions, options, now));
+    expect(samples.map(({light}) => light.intensity)).toEqual([0, 0.5, 1]);
+    expect(samples.map(({sky}) => sky['sky-color'])).toEqual([
+      [239, 0, 16, 1],
+      [128, 0, 128, 1],
+      [0, 0, 255, 1]
+    ]);
+    expect(samples[2].sky['fog-ground-blend']).toBeCloseTo(0.2864);
+    expect(transitions.isActive).toBe(true);
+  });
+
+  test('keep the drawn style and its layers while only the sky changes', () => {
+    const layers = styleOf({paint: {'fill-color': '#ff0000'}}).layers;
+    const [red, blue] = ['#ff0000', '#0000ff'].map(color =>
+      rootStyleOf({layers, light: from.light, sky: {'sky-color': color}})
+    );
+    const transitions = startTransition(red, blue);
+    const first = transitions.apply(blue, 10, 1100);
+    const sky = first.sky;
+    const second = transitions.apply(blue, 10, 1200);
+    // The tile sublayers are made again for another style object.
+    expect(second).toBe(first);
+    expect(second.sky).not.toBe(sky);
+    const last = transitions.apply(blue, 10, 1300);
+    expect(last).toBe(first);
+    expect(last.sky).toBe(blue.sky);
+    // The style itself does not change.
+    expect(blue.sky).toEqual({'sky-color': '#0000ff'});
+
+    const bright = rootStyleOf({layers, light: {intensity: 1}, sky: blue.sky});
+    transitions.apply(bright, 10, 2000);
+    const light = transitions.apply(bright, 10, 2100);
+    expect(transitions.apply(bright, 10, 2200)).not.toBe(light);
+  });
+
+  test('evaluate the light at the zoom step at which the layers draw it', () => {
+    const [before, after] = [0.5, ['step', ['zoom'], 0, 10.1, 1]].map(intensity =>
+      rootStyleOf({light: {intensity}})
+    );
+    const transitions = new StyleTransitions();
+    transitions.apply(before, 10.15, 0);
+    // Zoom 10.15 is in the step of zoom 10, where the new intensity is 0.
+    transitions.apply(after, 10.15, 1000);
+    const drawnIntensity = (now: number) =>
+      evaluateStyleLight(transitions.apply(after, 10.15, now).light, 10).intensity;
+    expect(drawnIntensity(1150)).toBeCloseTo(0.25);
+    expect(drawnIntensity(1299)).toBeCloseTo(0);
+    expect(drawnIntensity(1300)).toBe(0);
+  });
+
+  test('take the default, which the layers draw, for a value of the wrong type', () => {
+    const [invalid, valid] = [
+      {intensity: 'bright', position: [1, 2]},
+      {intensity: 1, position: [2.15, 90, 60]}
+    ].map(light => rootStyleOf({light}));
+    // The defaults are 0.5 and [1.15, 210, 30].
+    const middle = {intensity: 0.75, position: [1.65, 150, 45]};
+    for (const [from, to] of [[invalid, valid], [valid, invalid]]) {
+      const {light} = drawnLightAndSky(startTransition(from, to), to, 1150);
+      expect(light).toMatchObject(middle);
+    }
+    const [one, two] = [1, 2].map(color => styleOf({paint: {'fill-outline-color': color}}));
+    expect(drawnPaint(startTransition(one, two), two, 'fill-outline-color', 1150)).toBeUndefined();
+  });
+
+  test('do not take a style layer with the id sky or light for the sky or the light', () => {
+    const [red, blue] = ['#ff0000', '#0000ff'].map(color => ({
+      ...styleOf({id: 'sky', type: 'background', paint: {'background-color': color}}),
+      sky: RED_SKY
+    }));
+    const transitions = startTransition(red, blue);
+    const drawn = transitions.apply(blue, 10, 1150);
+    expect(drawn.layers[0].paint).toEqual({'background-color': 'rgba(128,0,128,1)'});
+    expect(drawn.sky).toBe(RED_SKY);
   });
 });
 
-describe('PaintTransitions with non-finite global state', () => {
-  test('reads a change between Infinity and -Infinity in a running transition', () => {
+describe('transitions of a change of the global state', () => {
+  /** Applies `style` with a global state to `transitions`, as a frame at `now` draws it. */
+  function createStateStyle(style: ResolvedBasemapStyle) {
+    const cache = createGlobalStateCache();
+    const transitions = new StyleTransitions();
+    const apply = (globalState: BasemapGlobalState, now: number) =>
+      transitions.apply(getStyleWithGlobalState(style, globalState, cache), 10, now);
+    return {transitions, apply};
+  }
+
+  const color = ['global-state', 'color'];
+  const style = rootStyleOf({
+    state: {color: {default: '#ff0000'}, intensity: {default: 0.2}},
+    light: {intensity: ['global-state', 'intensity']},
+    sky: {'sky-color': color, 'fog-color': '#00ff00'},
+    layers: [
+      {id: 'background', type: 'background', paint: {'background-color': color}},
+      {id: 'other', type: 'background', paint: {'background-color': '#ffffff'}}
+    ]
+  });
+
+  test('ease the values that read it over the transition of the style', () => {
+    const {transitions, apply} = createStateStyle(style);
+    apply({}, 0);
+    expect(transitions.isActive).toBe(false);
+    apply({color: '#0000ff', intensity: 1}, 1000);
+    const middle = apply({color: '#0000ff', intensity: 1}, 1150);
+    expect(middle.layers[0].paint?.['background-color']).toBe('rgba(128,0,128,1)');
+    expect(middle.layers[1]).toBe(style.layers[1]);
+    expect(evaluateStyleSky(middle.sky, 10)['sky-color']).toEqual([128, 0, 128, 1]);
+    expect(evaluateStyleSky(middle.sky, 10)['fog-color']).toEqual([0, 255, 0, 1]);
+    expect(evaluateStyleLight(middle.light, 10).intensity).toBeCloseTo(0.6);
+
+    const last = apply({color: '#0000ff', intensity: 1}, 1300);
+    expect(transitions.isActive).toBe(false);
+    expect(last.layers[0].paint).toBe(style.layers[0].paint);
+    expect(evaluateStyleSky(last.sky, 10)['sky-color']).toEqual([0, 0, 255, 1]);
+    // A value that no value of the style reads starts no transition.
+    apply({color: '#0000ff', intensity: 1, other: 1}, 1400);
+    expect(transitions.isActive).toBe(false);
+  });
+
+  test('go on from the value of the moment, each with its own state', () => {
+    const {transitions, apply} = createStateStyle(style);
+    apply({}, 0);
+    apply({color: '#0000ff'}, 1000);
+    apply({color: '#00ff00'}, 1150);
+    const skyColor = (now: number) => {
+      const {layers, sky} = apply({color: '#00ff00'}, now);
+      const drawn = evaluateStyleSky(sky, 10)['sky-color'];
+      expect(layers[0].paint?.['background-color']).toBe(
+        now < 1450 ? `rgba(${drawn.join(',')})` : color
+      );
+      return drawn;
+    };
+    expect(skyColor(1150)).toEqual([128, 0, 128, 1]);
+    // The first change is complete: half of the way from its blue to green.
+    expect(skyColor(1300)).toEqual([0, 128, 128, 1]);
+    expect(skyColor(1450)).toEqual([0, 255, 0, 1]);
+    expect(transitions.isActive).toBe(false);
+  });
+
+  test('keep a prior pattern with the state from before, for the images and the zoom', () => {
+    const pattern = (zoom: string) => [
+      'coalesce',
+      ['image', ['concat', ['global-state', 'kind'], zoom]],
+      ['image', 'fallback']
+    ];
+    const style = styleOf({paint: {'fill-pattern': ['step', ['zoom'], pattern('-low'), 10, pattern('')]}});
+    const {apply} = createStateStyle(style);
+    const drawnPatterns = (kind: string, now: number) => {
+      const property = getCompiledStyleProperty(apply({kind}, now).layers[0], 'fill-pattern');
+      return [9, 10].map(zoom =>
+        String(property?.evaluate(zoom, undefined, ['fallback', 'a', 'b', 'b-low']))
+      );
+    };
+    expect(drawnPatterns('a', 0)).toEqual(['fallback', 'a']);
+    expect(drawnPatterns('b', 1000)).toEqual(['fallback', 'a']);
+    expect(drawnPatterns('b', 1299)).toEqual(['fallback', 'a']);
+    expect(drawnPatterns('b', 1300)).toEqual(['b-low', 'b']);
+  });
+
+  describe('draw a prior per-feature value', () => {
+    const perFeature = ['case', ['has', 'color'], color, '#000000'];
+    const feature = {type: 3, properties: {color: true}};
+    const [red, green, blue] = ['#ff0000', '#00ff00', '#0000ff'];
+
+    /** Draws the styles of the paint values with their state, and gives a color of `feature`. */
+    function createDrawing(name: string) {
+      const cache = createGlobalStateCache();
+      const transitions = new StyleTransitions();
+      return (style: ResolvedBasemapStyle, state: string, now: number) => {
+        const stateStyle = getStyleWithGlobalState(style, {color: state}, cache);
+        const [layer] = transitions.apply(stateStyle, 10, now).layers;
+        return getCompiledStyleProperty(layer, name)?.evaluate(10, feature);
+      };
+    }
+
+    test('with its state when the new value reads no state', () => {
+      const [before, after, last] = [perFeature, blue, green].map(value =>
+        styleOf({paint: {'fill-color': value}})
+      );
+      const drawnColor = createDrawing('fill-color');
+      expect(drawnColor(before, red, 0)).toEqual([255, 0, 0, 1]);
+      expect(drawnColor(after, red, 1000)).toEqual([255, 0, 0, 1]);
+      expect(drawnColor(after, red, 1200)).toEqual([255, 0, 0, 1]);
+      // The first change goes on below another one.
+      expect(drawnColor(last, red, 1200)).toEqual([255, 0, 0, 1]);
+      expect(drawnColor(last, red, 1299)).toEqual([255, 0, 0, 1]);
+      expect(drawnColor(last, red, 1350)).toEqual([0, 128, 128, 1]);
+      expect(drawnColor(last, red, 1500)).toEqual([0, 255, 0, 1]);
+    });
+
+    test('with the state of now when the layer reads it, as MapLibre GL JS does', () => {
+      // After the change, the outline takes the color of the fill. The update trigger of the outline
+      // is then the same, because the expression is the same. So the color must be the same too.
+      const [before, after] = [
+        {'fill-color': perFeature, 'fill-outline-color': perFeature},
+        {'fill-color': perFeature}
+      ].map(paint => styleOf({paint}));
+      const drawnColor = createDrawing('fill-outline-color');
+      expect(drawnColor(before, red, 0)).toEqual([255, 0, 0, 1]);
+      expect(drawnColor(after, blue, 1000)).toEqual([0, 0, 255, 1]);
+      expect(drawnColor(after, blue, 1299)).toEqual([0, 0, 255, 1]);
+      expect(drawnColor(after, blue, 1300)).toBeUndefined();
+    });
+  });
+
+  test('keep the state from before in a branch that does not run', () => {
+    // Without a color in the state, a null is not a valid color.
+    const branch = ['case', ['global-state', 'custom'], color, '#ff0000'];
+    const paint = {'fill-color': branch, 'fill-color-transition': {delay: 100}};
+    const {apply} = createStateStyle(styleOf({paint}));
+    const drawnColor = (state: BasemapGlobalState, now: number) =>
+      getCompiledStyleProperty(apply(state, now).layers[0], 'fill-color')?.evaluate(10);
+    const after = {custom: true, color: '#0000ff'};
+    expect(drawnColor({custom: false}, 0)).toEqual([255, 0, 0, 1]);
+    expect(drawnColor(after, 1000)).toEqual([255, 0, 0, 1]);
+    expect(drawnColor(after, 1250)).toEqual([128, 0, 128, 1]);
+    expect(drawnColor(after, 1400)).toEqual([0, 0, 255, 1]);
+  });
+
+  test('draw a new state of a per-feature value at once', () => {
+    const perFeature = ['case', ['has', 'color'], color, '#000000'];
+    const {transitions, apply} = createStateStyle(styleOf({paint: {'fill-color': perFeature}}));
+    apply({color: '#ff0000'}, 0);
+    const [layer] = apply({color: '#0000ff'}, 1000).layers;
+    expect(transitions.isActive).toBe(false);
+    const feature = {type: 3, properties: {color: true}};
+    expect(getCompiledStyleProperty(layer, 'fill-color')?.evaluate(10, feature)).toEqual([
+      0, 0, 255, 1
+    ]);
+  });
+
+  test('start from the default for a value that is not valid, which logs one time', () => {
+    const warn = vi.spyOn(log, 'warn').mockReturnValue(() => {});
+    const invalid = ['to-color', color, ['no-such-operator']];
+    const createStyle = (value: unknown) =>
+      rootStyleOf({
+        sky: {'sky-color': value},
+        layers: [{id: 'background', type: 'background', paint: {'background-color': value}}]
+      });
+    const cache = createGlobalStateCache();
+    const transitions = new StyleTransitions();
+    const apply = (style: ResolvedBasemapStyle, state: BasemapGlobalState, now: number) => {
+      const {layers, sky} = transitions.apply(getStyleWithGlobalState(style, state, cache), 10, now);
+      return [
+        getCompiledStyleProperty(layers[0], 'background-color')?.evaluate(10),
+        evaluateStyleSky(sky, 10)['sky-color']
+      ];
+    };
+    const [before, after] = [invalid, '#ffffff'].map(createStyle);
+    for (const [now, value] of ['#ff0000', '#00ff00', '#0000ff'].entries()) {
+      apply(before, {color: value}, now * 1000);
+      apply(before, {color: value}, now * 1000 + 150);
+    }
+    expect(warn.mock.calls.map(([message]) => String(message).split(':')[0])).toEqual([
+      'Ignoring invalid style value for background-color',
+      'Ignoring invalid style value for sky.sky-color'
+    ]);
+    warn.mockRestore();
+    apply(after, {}, 4000);
+    // The defaults are black and #88C6FC.
+    expect(apply(after, {}, 4150)).toEqual([
+      [128, 128, 128, 1],
+      [196, 227, 254, 1]
+    ]);
+  });
+
+  test('read a change between two values that JSON writes the same', () => {
     const opacity = ['case', ['>', ['global-state', 'o'], 0], 0.2, 0.8];
-    const to = styleOf({paint: {'fill-opacity': opacity}});
-    const transitions = startTransition(styleOf({paint: {'fill-opacity': 0}}), to);
-    transitions.apply(to, 10, 1150, {o: Infinity});
-    const changed = transitions.apply(to, 10, 1150, {o: -Infinity}).layers[0].paint?.['fill-opacity'];
-    expect(changed).toBeCloseTo(0.4);
+    const {apply} = createStateStyle(styleOf({paint: {'fill-opacity': opacity}}));
+    apply({o: Infinity}, 0);
+    apply({o: -Infinity}, 1000);
+    expect(apply({o: -Infinity}, 1150).layers[0].paint?.['fill-opacity']).toBeCloseTo(0.5);
   });
 });

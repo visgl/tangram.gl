@@ -54,7 +54,15 @@ export type CompiledStyleProperty = {
    * as well as `zoom`. Colors are returned as in `evaluate`.
    */
   evaluateWithGlobals: (globals: Record<string, unknown>, feature?: StyleFeature) => unknown;
+  /**
+   * Evaluates the property at a zoom, without a feature, for a transition: as `evaluate`, but a
+   * transparent color keeps its RGB, as the colors that MapLibre GL JS interpolates keep it.
+   */
+  evaluateForTransition: (zoom: number) => unknown;
 };
+
+/** The objects of a style that have expressions, other than its layers. */
+export type StyleRootName = 'light' | 'sky';
 
 type StyleLayerLike = {
   paint?: Record<string, unknown>;
@@ -85,7 +93,7 @@ const compiledFilterCache = new WeakMap<
   {snapshot: string; compiled: StyleFilter; evaluator: StyleFilterEvaluator}
 >();
 const warnedValues = new Set<string>();
-/** The global state that `["global-state", ...]` reads, per style layer or filter array. */
+/** The global state that `["global-state", ...]` reads (see `bindStyleGlobalState`), per object. */
 const boundGlobalStates = new WeakMap<object, Readonly<Record<string, unknown>>>();
 /** A number per bound global state object, which changes with each new state (see `bindStyleGlobalState`). */
 const boundGlobalStateIds = new WeakMap<object, number>();
@@ -121,10 +129,12 @@ function warnInvalidValue(propertyName: string, value: unknown, error: unknown):
 }
 
 /**
- * Gives `globalState` to the expressions of a style layer object or of a filter array: the compiled
- * properties of the layer (see `getCompiledStyleProperty`) and the compiled filter (see
- * `compileStyleFilter`) read `["global-state", key]` from it. Bind a new object for each new state:
- * the compiled expressions are cached per object.
+ * Gives `globalState` to the expressions of a style layer object, of a filter array, or of a `light`
+ * or `sky` object: the compiled properties of the layer (see `getCompiledStyleProperty`), the
+ * compiled filter (see `compileStyleFilter`), `evaluateStyleLight` and `evaluateStyleSky` read
+ * `["global-state", key]` from it. The expression array of one property of a style layer can have
+ * its own state, in place of the one of the layer. Bind a new object for each new state: the
+ * compiled expressions are cached per object.
  */
 export function bindStyleGlobalState(
   target: object,
@@ -155,9 +165,15 @@ export function getStylePropertyType(propertyName: string): 'layout' | 'paint' {
   return Reference.layout.some((group: string) => Reference[group]?.[propertyName]) ? 'layout' : 'paint';
 }
 
-/** Resolves the style-spec reference metadata for a layout or paint property name. */
-export function getStylePropertyReference(propertyName: string): PropertyReference {
-  for (const group of [...Reference.layout, ...Reference.paint]) {
+/**
+ * Resolves the style-spec reference metadata for a property name: a layout or paint property, or
+ * with `root` a property of the style's `light` or `sky`.
+ */
+export function getStylePropertyReference(
+  propertyName: string,
+  root?: StyleRootName
+): PropertyReference {
+  for (const group of root ? [root] : [...Reference.layout, ...Reference.paint]) {
     const reference = Reference[group]?.[propertyName];
     if (reference) {
       return reference as PropertyReference;
@@ -216,17 +232,22 @@ function toEvaluationFeature(feature?: StyleFeature) {
  * premultiplied components; its `rgb` getter returns them un-premultiplied in 0-1.
  */
 export function colorToArray(color: Color): [number, number, number, number] {
+  return color.a === 0 ? [0, 0, 0, 0] : colorToTransitionArray(color);
+}
+
+/** As `colorToArray`, but a transparent color keeps the RGB that the style gives it. */
+function colorToTransitionArray(color: Color): [number, number, number, number] {
   const [r, g, b, a] = color.rgb;
-  return a === 0 ? [0, 0, 0, 0] : [r * 255, g * 255, b * 255, a];
+  return [r * 255, g * 255, b * 255, a];
 }
 
 /**
- * Returns the style specification's default for a property, in the shape `evaluate` returns:
- * colors as `[r, g, b, a]`, paddings as `[top, right, bottom, left]`. Undefined for a property
- * without a default.
+ * Returns the style specification's default for a property (see `getStylePropertyReference`), in the
+ * shape `evaluate` returns: colors as `[r, g, b, a]`, paddings as `[top, right, bottom, left]`.
+ * Undefined for a property without a default.
  */
-export function getStylePropertyDefault(propertyName: string): unknown {
-  const reference = getStylePropertyReference(propertyName);
+export function getStylePropertyDefault(propertyName: string, root?: StyleRootName): unknown {
+  const reference = getStylePropertyReference(propertyName, root);
   const value = reference?.default;
   if (reference?.type === 'color' && typeof value === 'string') {
     const color = Color.parse(value);
@@ -262,6 +283,14 @@ function toPlainValue(value: any): unknown {
   return value instanceof Color ? colorToArray(value) : value;
 }
 
+/** As `toPlainValue`, but a transparent color keeps the RGB that the style gives it. */
+function toTransitionValue(value: any): unknown {
+  if (value instanceof ColorArray) {
+    return value.values.map(colorToTransitionArray);
+  }
+  return value instanceof Color ? colorToTransitionArray(value) : toPlainValue(value);
+}
+
 /** A direct get reads a named property of the current feature. */
 function getFeatureKey(value: unknown): string | undefined {
   return Array.isArray(value) &&
@@ -292,16 +321,17 @@ function getRequiredComparisonKey(value: unknown): string | undefined {
 }
 
 /**
- * Compiles a single property value against its style-spec reference. Returns `null` and logs a
- * warning once for a value the style spec rejects, so the property is treated as unset, as
- * MapLibre skips invalid properties.
+ * Compiles a single property value against its style-spec reference (see
+ * `getStylePropertyReference`). Returns `null` and logs a warning once for a value the style spec
+ * rejects, so the property is treated as unset, as MapLibre skips invalid properties.
  */
 export function compileStylePropertyValue(
   propertyName: string,
   value: unknown,
-  globalState?: Readonly<Record<string, unknown>>
+  globalState?: Readonly<Record<string, unknown>>,
+  root?: StyleRootName
 ): CompiledStyleProperty | null {
-  const reference = getStylePropertyReference(propertyName);
+  const reference = getStylePropertyReference(propertyName, root);
   let compiled: any;
   try {
     // An array whose first element is not a known operator is read as a literal. That is only
@@ -335,7 +365,7 @@ export function compileStylePropertyValue(
       globalState as Record<string, unknown> | undefined
     );
   } catch (error) {
-    warnInvalidValue(propertyName, value, error);
+    warnInvalidValue(root ? `${root}.${propertyName}` : propertyName, value, error);
     return null;
   }
   const kind: string = compiled.kind;
@@ -364,7 +394,8 @@ export function compileStylePropertyValue(
         )
       ),
     evaluateWithGlobals: (globals, feature) =>
-      toPlainValue(compiled.evaluate(globals as any, toEvaluationFeature(feature) as any))
+      toPlainValue(compiled.evaluate(globals as any, toEvaluationFeature(feature) as any)),
+    evaluateForTransition: zoom => toTransitionValue(compiled.evaluate({zoom}))
   };
 }
 
@@ -388,8 +419,8 @@ export function getZoomInterpolationFactor(
  * Returns a compiled `paint` or `layout` property of a style layer, or `null` when the layer
  * does not set it. Compilation is cached per style layer object and property; the cached entry is
  * reused only while the layer still holds the same value, so editing a property in place
- * recompiles it. `["global-state", ...]` reads the state bound to the layer object (see
- * `bindStyleGlobalState`), or `null` without one.
+ * recompiles it. `["global-state", ...]` reads the state bound to the value or to the layer object
+ * (see `bindStyleGlobalState`), or `null` without one.
  */
 export function getCompiledStyleProperty(
   styleLayer: StyleLayerLike,
@@ -411,7 +442,11 @@ export function getCompiledStyleProperty(
       compiled:
         value === undefined
           ? null
-          : compileStylePropertyValue(propertyName, value, boundGlobalStates.get(styleLayer))
+          : compileStylePropertyValue(
+              propertyName,
+              value,
+              getBoundGlobalState(value) ?? getBoundGlobalState(styleLayer)
+            )
     };
     layerCache.set(propertyName, entry);
   }
@@ -653,43 +688,45 @@ export type EvaluatedStyleLight = {
 
 const LIGHT_PROPERTIES = ['anchor', 'position', 'color', 'intensity'] as const;
 
-/** The compiled properties per `light` object, `null` where it does not set a valid value. */
-const compiledLightCache = new WeakMap<
-  object,
-  Map<string, {evaluate: (globals: any) => any} | null>
->();
+/** The compiled properties per `light` or `sky` object, `null` where it does not set a valid value. */
+const compiledRootCache = new WeakMap<object, Map<string, CompiledStyleProperty | null>>();
 
 /**
- * Evaluates a style's `light` at a zoom, property by property. A property the style does not set,
+ * Evaluates a property of a style's `light` or `sky` at a zoom. A property the style does not set,
  * or sets to a value the style spec rejects (logged once), takes the spec's default.
+ * `["global-state", ...]` reads the state bound to the object (see `bindStyleGlobalState`).
  */
-export function evaluateStyleLight(light: unknown, zoom: number): EvaluatedStyleLight {
-  const values = (light && typeof light === 'object' ? light : {}) as Record<string, unknown>;
-  let compiled = compiledLightCache.get(values);
+function evaluateRootProperty(
+  root: StyleRootName,
+  values: unknown,
+  name: string,
+  zoom: number
+): unknown {
+  if (!values || typeof values !== 'object') {
+    return getStylePropertyDefault(name, root);
+  }
+  let compiled = compiledRootCache.get(values);
   if (!compiled) {
     compiled = new Map();
-    for (const name of LIGHT_PROPERTIES) {
-      let property: {evaluate: (globals: any) => any} | null = null;
-      if (values[name] !== undefined) {
-        try {
-          property = expression.normalizePropertyExpression(
-            values[name] as any,
-            (Reference as any).light[name]
-          ) as any;
-        } catch (error) {
-          warnInvalidValue(`light.${name}`, values[name], error);
-        }
-      }
-      compiled.set(name, property);
-    }
-    compiledLightCache.set(values, compiled);
+    compiledRootCache.set(values, compiled);
   }
+  let property = compiled.get(name);
+  if (property === undefined) {
+    const value = (values as Record<string, unknown>)[name];
+    property =
+      value === undefined
+        ? null
+        : compileStylePropertyValue(name, value, getBoundGlobalState(values), root);
+    compiled.set(name, property);
+  }
+  return property?.evaluate(zoom) ?? getStylePropertyDefault(name, root);
+}
+
+/** Evaluates a style's `light` at a zoom, property by property (see `evaluateRootProperty`). */
+export function evaluateStyleLight(light: unknown, zoom: number): EvaluatedStyleLight {
   const evaluated = {} as EvaluatedStyleLight;
   for (const name of LIGHT_PROPERTIES) {
-    const property = compiled.get(name);
-    const value = property ? property.evaluate({zoom}) : (Reference as any).light[name].default;
-    evaluated[name] = typeof value === 'string' && name === 'color' ? Color.parse(value) : value;
-    evaluated[name] = toPlainValue(evaluated[name]);
+    evaluated[name] = evaluateRootProperty('light', light, name, zoom);
   }
   return evaluated;
 }
@@ -718,51 +755,23 @@ const SKY_PROPERTIES = [
   'atmosphere-blend'
 ] as const;
 
-/** The compiled properties per `sky` object, `null` where it does not set a valid value. */
-const compiledSkyCache = new WeakMap<object, Map<string, {evaluate: (globals: any) => any} | null>>();
-
 /**
- * Evaluates a style's `sky` at a zoom, property by property, as MapLibre GL JS evaluates it. A
- * property the style does not set, or sets to a value the style spec rejects (logged once), takes
- * the spec's default. A value of the wrong type also takes the default, and blends are clamped to
- * 0-1.
+ * Evaluates a style's `sky` at a zoom, property by property (see `evaluateRootProperty`), as
+ * MapLibre GL JS evaluates it. A value of the wrong type also takes the default, and blends are
+ * clamped to 0-1.
  */
 export function evaluateStyleSky(sky: unknown, zoom: number): EvaluatedStyleSky {
-  const values = (sky && typeof sky === 'object' ? sky : {}) as Record<string, unknown>;
-  let compiled = compiledSkyCache.get(values);
-  if (!compiled) {
-    compiled = new Map();
-    for (const name of SKY_PROPERTIES) {
-      let property: {evaluate: (globals: any) => any} | null = null;
-      if (values[name] !== undefined) {
-        try {
-          property = expression.normalizePropertyExpression(
-            values[name] as any,
-            (Reference as any).sky[name]
-          ) as any;
-        } catch (error) {
-          warnInvalidValue(`sky.${name}`, values[name], error);
-        }
-      }
-      compiled.set(name, property);
-    }
-    compiledSkyCache.set(values, compiled);
-  }
   const evaluated = {} as Record<string, unknown>;
   for (const name of SKY_PROPERTIES) {
-    const specification = (Reference as any).sky[name];
-    const getDefault = () =>
-      specification.type === 'color'
-        ? colorToArray(Color.parse(specification.default)!)
-        : specification.default;
-    const property = compiled.get(name);
-    let value = property ? toPlainValue(property.evaluate({zoom})) : getDefault();
-    if (specification.type === 'color') {
-      value = Array.isArray(value) && value.length === 4 ? value : getDefault();
+    const value = evaluateRootProperty('sky', sky, name, zoom);
+    const defaultValue = getStylePropertyDefault(name, 'sky');
+    if (Array.isArray(defaultValue)) {
+      evaluated[name] = Array.isArray(value) && value.length === 4 ? value : defaultValue;
     } else {
-      value = Number.isFinite(value) ? Math.min(Math.max(value as number, 0), 1) : getDefault();
+      evaluated[name] = Number.isFinite(value)
+        ? Math.min(Math.max(value as number, 0), 1)
+        : defaultValue;
     }
-    evaluated[name] = value;
   }
   return evaluated as EvaluatedStyleSky;
 }

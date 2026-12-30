@@ -30,6 +30,21 @@ All notable changes to the Tangram layers packages are documented here.
 - Fix the polygon outlines of `BasemapLayer` in map views on WebGPU. New tiles
   could need more space than the buffer had, and WebGPU rejected the data. This
   fault was new in 10.0.0-beta.2.
+- Change the `light` and the `sky` of a `BasemapLayer` style over the style's
+  `transition`, as MapLibre GL JS does, and read `["global-state"]` in them.
+  Before, a new `light` or `sky` applied at once, and the two did not read the
+  `globalState` prop.
+- Change the paint values that read the `globalState` prop of `BasemapLayer` over
+  the style's `transition` (300 ms by default), as MapLibre GL JS does. Before,
+  they changed at once. For a change at once, set `"transition": {"duration": 0}`
+  in the style, without a `<property>-transition`. Data-driven values, and
+  properties without a transition in the style specification, still change at
+  once.
+- Correct the paint transitions of `BasemapLayer` as in MapLibre GL JS. The
+  hillshade colors interpolate, and a transparent color keeps its RGB. When a new
+  style removes a `fill-outline-color` that is not data-driven, the outline takes
+  the color of the fill at once. A style layer with another `source` or
+  `source-layer` also draws at once.
 - Draw every line of a `BasemapLayer` on WebGPU with a deck.gl `MaskExtension`,
   a `TerrainExtension` or shadows. Before, a dashed line with an offset or a gap
   used more vertex outputs than WebGPU permits, and the frame was empty.

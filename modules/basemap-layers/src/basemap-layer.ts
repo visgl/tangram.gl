@@ -79,7 +79,7 @@ import {type DemTileHeader, getDemUnpackVector} from './hillshade-layer';
 import {addTerrainExtension, getStyleTerrain, TerrainTileLayer} from './terrain-layer';
 import {getTileLoadOptions} from './pmtiles-source';
 import {getStyleZoomKey} from './style-accessor';
-import {PaintTransitions} from './style-transition';
+import {StyleTransitions} from './style-transition';
 import {getStyleProjection} from './style-view';
 import {getResolvedBasemapStyleBaseUrl, isResolvedBasemapStyle} from './style-resolver';
 import type {
@@ -221,9 +221,11 @@ export type BasemapLayerProps = {
   featureState?: BasemapFeatureState | null;
   /**
    * Values of the global state, by name, which `["global-state", name]` reads in paint, layout and
-   * filter expressions, as MapLibre GL JS's `setGlobalStateProperty(name, value)` sets them. They
-   * replace the defaults of the style's `state`; a `null` or `undefined` value gives the default.
-   * Only the style layers that read a changed value update, and the tiles do not load again.
+   * filter expressions and in the style's `light` and `sky`, as MapLibre GL JS's
+   * `setGlobalStateProperty(name, value)` sets them. They replace the defaults of the style's
+   * `state`; a `null` or `undefined` value gives the default. Only the style layers that read a
+   * changed value update, and the tiles do not load again. A paint, `light` or `sky` value that
+   * changes takes the time of its transition (300 ms by default).
    */
   globalState?: BasemapGlobalState | null;
   /**
@@ -515,8 +517,8 @@ type BasemapLayerState = {
   reportedErrors: WeakSet<Error>;
   /** The `transformRequest` the current source caches request tiles with. */
   tileTransformRequest: BasemapTransformRequest | null;
-  /** The paint transitions of the last style change by diff (see `updateStyleByDiff`). */
-  paintTransitions: PaintTransitions;
+  /** The transitions of the style since it loaded (see `StyleTransitions`). */
+  styleTransitions: StyleTransitions;
   /** The config `getStyleConfig` last returned, kept while its inputs do not change. */
   styleConfig: {
     labels: unknown;
@@ -634,7 +636,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       insertedLayers: new Set(),
       insertionError: null,
       reportedErrors: new WeakSet(),
-      paintTransitions: new PaintTransitions(),
+      styleTransitions: new StyleTransitions(),
       styleConfig: null
     };
   }
@@ -653,8 +655,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     if (resolvedStyle && (!spriteAtlases || renderedStyle !== resolvedStyle)) {
       return false;
     }
-    // As MapLibre GL JS's `loaded()`, false while a paint transition runs.
-    if (state.paintTransitions.isActive) {
+    // As MapLibre GL JS's `loaded()`, false while a transition of the style runs.
+    if (state.styleTransitions.isActive) {
       return false;
     }
     return super.isLoaded;
@@ -959,7 +961,6 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       return false;
     }
     logBasemapLayerEvent('Updated basemap style', {commands: commands.length});
-    this.state.paintTransitions.update(resolvedStyle, updatedStyle, this.getTransitionTime());
     this.setState({resolvedStyle: updatedStyle, styleInput: style, styleSnapshot: snapshot});
     return true;
   }
@@ -970,12 +971,12 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
   }
 
   /**
-   * True while a paint transition runs (see `PaintTransitions`): deck.gl then updates the layer at
-   * each frame, as it does for its own uniform transitions, and `renderLayers` draws the paint
+   * True while a transition of the style runs (see `StyleTransitions`): deck.gl then updates the
+   * layer at each frame, as it does for its own uniform transitions, and `renderLayers` draws the
    * values of the frame. Without a transition, no frame updates the layer.
    */
   hasUniformTransition(): boolean {
-    return super.hasUniformTransition() || Boolean(this.state?.paintTransitions.isActive);
+    return super.hasUniformTransition() || Boolean(this.state?.styleTransitions.isActive);
   }
 
   /**
@@ -999,7 +1000,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       // A transition of the cleared style does not run on: `renderLayers` does not draw it.
       this.setState({
         resolvedStyle: null,
-        paintTransitions: new PaintTransitions(),
+        styleTransitions: new StyleTransitions(),
         styleInput: null,
         styleSnapshot: null,
         loadError: null,
@@ -1062,7 +1063,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
           this.clearSourceTilesets();
           this.setState({
             resolvedStyle: null,
-            paintTransitions: new PaintTransitions(),
+            styleTransitions: new StyleTransitions(),
             styleInput: null,
             styleSnapshot: null,
             loadError: error,
@@ -1098,6 +1099,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       sameOptions && glyphs?.url === this.state.glyphs?.url && !this.state.glyphs?.failed;
     this.setState({
       resolvedStyle,
+      // A style that loads draws at once, without a transition from the style before it.
+      styleTransitions: new StyleTransitions(),
       styleInput: style,
       styleSnapshot: hasFailedSource(styleSnapshot, resolvedStyle) ? null : styleSnapshot,
       loadError: null,
@@ -1565,20 +1568,16 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       return insertLayers.map(insertion => insertion.layers);
     }
     const styleWithSourceData = this.getStyleWithSourceData(baseStyle);
-    // The paint values of this frame of the paint transitions, then the global state. The
-    // transitions run first: they follow the style layers of `resolvedStyle` by their objects,
-    // and a style layer that reads the global state is a copy (see `getStyleWithGlobalState`).
-    // A transition step that reads the global state is evaluated with it.
-    const globalStateValues = getGlobalStateValues(styleWithSourceData, this.props.globalState);
-    const resolvedStyle = getStyleWithGlobalState(
-      this.state.paintTransitions.apply(
+    // The global state, then the values of this frame of the transitions: a value that reads a
+    // state that changed goes to its new value over a transition too.
+    const resolvedStyle = this.state.styleTransitions.apply(
+      getStyleWithGlobalState(
         styleWithSourceData,
-        zoom,
-        this.getTransitionTime(),
-        globalStateValues
+        this.props.globalState,
+        this.state.globalStateCache
       ),
-      this.props.globalState,
-      this.state.globalStateCache
+      zoom,
+      this.getTransitionTime()
     );
     // A `visibility` that reads the global state is evaluated in `resolvedStyle`.
     this.updateAttributions(resolvedStyle, zoom);
@@ -1763,9 +1762,16 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
   }
 }
 
+/** The last map that `getDrawnStyleLayerProps` made for each drawn style, from `props`. */
+const drawnStyleLayerProps = new WeakMap<
+  ResolvedBasemapStyle,
+  {props: StyleLayerPropsMap; drawnProps: StyleLayerPropsMap}
+>();
+
 /**
- * The extra sublayer props of the layers of `drawnStyle`, from those of `style`: a layer that a
- * paint transition draws in place of a layer of `style` takes the props of that layer.
+ * The extra sublayer props of the layers of `drawnStyle`, from those of `style`: a layer that the
+ * global state or a transition draws in place of a layer of `style` takes the props of that layer.
+ * The map stays the same object while the drawn style does, because a new one updates all tiles.
  */
 function getDrawnStyleLayerProps(
   props: StyleLayerPropsMap | null,
@@ -1775,6 +1781,10 @@ function getDrawnStyleLayerProps(
   if (!props || drawnStyle === style) {
     return props;
   }
+  const cached = drawnStyleLayerProps.get(drawnStyle);
+  if (cached?.props === props) {
+    return cached.drawnProps;
+  }
   const drawnProps = new Map(props);
   style.layers.forEach((layer, index) => {
     const layerProps = props.get(layer);
@@ -1782,6 +1792,7 @@ function getDrawnStyleLayerProps(
       drawnProps.set(drawnStyle.layers[index], layerProps);
     }
   });
+  drawnStyleLayerProps.set(drawnStyle, {props, drawnProps});
   return drawnProps;
 }
 
