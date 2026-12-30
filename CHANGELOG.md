@@ -62,6 +62,8 @@ All notable changes to the Tangram layers packages are documented here.
   vertex attributes.
 - Order the circles of all tiles of a `BasemapLayer` by `circle-sort-key`, as
   MapLibre does. Before, the key ordered the circles within a tile only.
+- Fix labels of `BasemapLayer` that stayed hidden. This occurred when the zoom
+  left a text or a font before its glyphs loaded.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
 - Read `text-writing-mode` in `BasemapLayer`: labels at points in Chinese,

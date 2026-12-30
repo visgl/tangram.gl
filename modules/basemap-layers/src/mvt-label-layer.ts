@@ -411,6 +411,8 @@ type TileRows = {
   rows: LabelRow[];
   /** The font stacks of the rows' text, which the layer retains in its glyph store. */
   fontStacks: ReadonlySet<string>;
+  /** Whether the tile drew no rows at the last update, because glyphs of its text had not loaded. */
+  hidden?: boolean;
   /**
    * The glyph store's `generation` when it refused to retain a font stack of the tile's text, whose
    * labels are then left out of the rows; the rows are placed again once it has changed.
@@ -5322,25 +5324,32 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           (cached.refusedGeneration === undefined || cached.refusedGeneration === generation)
         ) {
           refusedAny ||= cached.refusedGeneration !== undefined;
-          if (cached.glyphKey === glyphKey) {
+          if (cached.glyphKey === glyphKey && !cached.hidden) {
             next.set(tileKey, cached);
             return cached.rows;
           }
           // The same anchors, with text or a font whose glyphs may not have loaded. The rows are
           // kept, but the tile draws none until they have: they would draw the new text without
-          // its glyphs. The layer updates again once they have loaded.
+          // its glyphs. The layer updates again once they have loaded. Rows that were hidden so
+          // are drawn again when their own text returns, if the store still has its glyphs.
           changed = true;
           const fontStacks = new Set<string>();
           const refused = new Set<string>();
           if (!this.hasLabelGlyphs(tile.features, fontStacks, refused)) {
             fontStacks.forEach(fontStack => waiting.add(fontStack));
-            next.set(tileKey, cached);
+            next.set(tileKey, cached.hidden ? cached : {...cached, hidden: true});
             return [];
           }
           // Unless a font stack is refused, or was when the rows were placed: they are placed again,
           // to leave out the labels of a refused font stack, and to place those of the others.
           if (!refused.size && cached.refusedGeneration === undefined) {
-            const entry = {...cached, glyphKey, fontStacks, refusedGeneration: undefined};
+            const entry = {
+              ...cached,
+              glyphKey,
+              fontStacks,
+              refusedGeneration: undefined,
+              hidden: false
+            };
             next.set(tileKey, entry);
             return entry.rows;
           }
@@ -5352,12 +5361,15 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           fontStacks.forEach(fontStack => waiting.add(fontStack));
           // Placed once the glyphs have loaded, when the layer updates again; until then the tile
           // keeps the rows it had, if any. It draws them only while their text is the same: rows
-          // kept across a change of text or font would draw the new text without its glyphs.
+          // kept across a change of text or font would draw the new text without its glyphs. Hidden
+          // rows stay hidden: the store can have dropped their glyphs.
           if (cached) {
-            next.set(tileKey, cached);
-            const sameGlyphs =
-              cached.glyphKey === glyphKey && cached.labelBlock?.metricVersion === metricVersion;
-            return sameGlyphs ? cached.rows : [];
+            const hidden =
+              cached.hidden ||
+              cached.glyphKey !== glyphKey ||
+              cached.labelBlock?.metricVersion !== metricVersion;
+            next.set(tileKey, cached.hidden === hidden ? cached : {...cached, hidden});
+            return hidden ? [] : cached.rows;
           }
           return [];
         }
