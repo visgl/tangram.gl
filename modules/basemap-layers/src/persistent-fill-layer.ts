@@ -114,6 +114,8 @@ type Props = {
   styleLayerIds: string[];
   styleLayerIndex: number;
   shadowEnabled?: boolean;
+  /** Whether the fill has an opacity of 0 in all tiles: only a pick draws it. */
+  isInvisible?: boolean;
   zoomPaint?: ZoomPaint;
   zoomPaintBucket?: number;
   zoomPaintGeneration?: {zoom: number};
@@ -171,6 +173,7 @@ export class PersistentFillLayer extends Layer<Props> {
   draw(options: LayerDrawOptions): void {
     const {model, ranges} = this.state;
     if (!ranges.indexCount) return;
+    if (this.props.isInvisible && !options.shaderModuleProps?.picking?.isActive) return;
     const {zoomPaint, zoomPaintBucket, zoomPaintGeneration} = this.props;
     const values = zoomPaint?.getValues(
       getZoomPaintZoom(getStyleZoom(this.context.viewport), zoomPaintGeneration?.zoom), zoomPaintBucket
