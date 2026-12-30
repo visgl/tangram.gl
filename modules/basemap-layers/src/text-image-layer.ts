@@ -104,7 +104,7 @@ const IMAGE_COLOR_WGSL: [RegExp, string][] = [
 ];
 
 /** Draws images in the places of characters. */
-class TextImageLayer extends LabelCharactersLayer {
+export class TextImageLayer extends LabelCharactersLayer {
   static layerName = 'TextImageLayer';
 
   getShaders(): any {
