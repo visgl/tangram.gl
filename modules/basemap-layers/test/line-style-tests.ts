@@ -389,7 +389,11 @@ export function defineLineStyleTests(options: BackendPaintTestOptions): void {
 
     test.each<PaintCase>([
       ['a width by zoom', {'line-width': ['interpolate', ['linear'], ['zoom'], 9, 10, 11, 14]}],
-      ['an offset', OFFSET]
+      ['an offset', OFFSET],
+      [
+        'an offset, and a width by zoom and by feature,',
+        {...OFFSET, 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 4, 11, ['abs', ['get', 'blur']]]}
+      ]
     ])('draw dashes and %s with a filter of the application', async (_name, properties) => {
       const [above, below] = [28, -28].map(up => ({path: PATH.map(([x, y]) => [x, y + up]), blur: up}));
       const props = {
@@ -427,6 +431,18 @@ export function defineLineStyleTests(options: BackendPaintTestOptions): void {
       const image = await drawLines([line], paint, {}, {extensions, getOffset: 1});
       expect(countDifferences(image, expected.data)).toBeLessThan(30);
     });
+
+    test.each<PaintCase>([['no offset', {}], ['an offset', OFFSET]])(
+      'draw the color and the least width that the application gives, with %s',
+      async (_name, properties) => {
+        const line = {path: PATH};
+        const paint = {...properties, 'line-width': 2, 'line-color': '#ff0000'};
+        const expected = await drawLines([line], {...paint, 'line-width': 9, 'line-color': '#0000ff'});
+        const image = await drawLines([line], paint, {}, {getLineColor: [0, 0, 255], lineWidthMinPixels: 9});
+        expect(countDifferences(expected, new Uint8Array(4 * SIZE * SIZE).fill(255))).toBeGreaterThan(1000);
+        expect(countDifferences(image, expected.data)).toBe(0);
+      }
+    );
 
     test('draw a pattern and an offset with a filter of the application', async () => {
       const [above, below] = [28, -28].map(up => ({path: PATH.map(([x, y]) => [x, y + up]), blur: up}));
@@ -474,6 +490,96 @@ export function defineLineStyleTests(options: BackendPaintTestOptions): void {
       expect(countDifferences(getColumns(image, west[0], west[1]), white)).toBe(0);
       const masked = getColumns(image, east[0], east[1]);
       expect(countDifferences(masked, getColumns(plain, east[0], east[1]).data)).toBe(0);
+    });
+  });
+
+  describe.each(VIEWS)(`${deviceType}: line paint between the steps of the style zoom on $name`, viewCase => {
+    const {mode, zoom, view} = viewCase;
+    /** A value that changes with the zoom, and how much of the change is at the zoom of the view. */
+    const byZoom = (from: unknown, to: unknown) =>
+      ['interpolate', ['linear'], ['zoom'], zoom, from, zoom + 1, to];
+    const SHARE = 0.2;
+    const at = (from: number, to: number) => from + SHARE * (to - from);
+
+    /** Draws two lines, of which the second one has other data. */
+    const drawAtZoom = (paint: Record<string, unknown>, props: Record<string, unknown> | null = null) => {
+      const lines = [28, -28].map(up => ({path: PATH.map(([x, y]) => [x, y + up]), blur: up / 28 + 3}));
+      const viewState = {longitude: 0, latitude: 0, zoom: zoom + SHARE};
+      const sources = createSources(zoom + SHARE, [0, 0], ...lines);
+      return render([createLine(paint, mode, sources, {}, props)], {view: view(), viewState});
+    };
+    /** A value that is `from` and `to` times 4 and 2 for the two lines. */
+    const byZoomAndData = (from: number, to: number) =>
+      byZoom(['*', from, ['get', 'blur']], ['*', to, ['get', 'blur']]);
+    const byData = (value: number) => ['*', value, ['get', 'blur']];
+
+    const cases: [name: string, paint: Record<string, unknown>, atZoom: Record<string, unknown>][] = [
+      ['a gap', {'line-width': 6, 'line-gap-width': byZoom(4, 34)}, {'line-width': 6, 'line-gap-width': at(4, 34)}],
+      ['the width beside a gap', {'line-width': byZoom(2, 32), 'line-gap-width': 8}, {'line-width': at(2, 32), 'line-gap-width': 8}],
+      ['an offset', {'line-offset': byZoom(0, 30)}, {'line-offset': at(0, 30)}],
+      ['a blur', {'line-blur': byZoom(0, 30)}, {'line-blur': at(0, 30)}],
+      ['the blur of an offset line', {...OFFSET, 'line-blur': byZoom(0, 30)}, {...OFFSET, 'line-blur': at(0, 30)}],
+      [
+        'the width and the opacity of a blurred line',
+        {'line-blur': 3, 'line-width': byZoom(6, 46), 'line-opacity': byZoom(0.2, 1)},
+        {'line-blur': 3, 'line-width': at(6, 46), 'line-opacity': at(0.2, 1)}
+      ],
+      [
+        'the translation and the width of a line',
+        {'line-translate': byZoom(['literal', [0, 0]], ['literal', [40, -30]]), 'line-width': byZoom(6, 46)},
+        {'line-translate': [at(0, 40), at(0, -30)], 'line-width': at(6, 46)}
+      ],
+      [
+        'the width and the opacity of a gradient',
+        {...GRADIENT, 'line-width': byZoom(6, 46), 'line-opacity': byZoom(0.2, 1)},
+        {...GRADIENT, 'line-width': at(6, 46), 'line-opacity': at(0.2, 1)}
+      ],
+      [
+        'the gap and the opacity of a pattern',
+        {...PATTERN, 'line-width': 8, 'line-gap-width': byZoom(4, 34), 'line-opacity': byZoom(0.2, 1)},
+        {...PATTERN, 'line-width': 8, 'line-gap-width': at(4, 34), 'line-opacity': at(0.2, 1)}
+      ],
+      [
+        'the offset of a dashed gradient',
+        {...DASHES, ...GRADIENT, 'line-offset': byZoom(0, 30)},
+        {...DASHES, ...GRADIENT, 'line-offset': at(0, 30)}
+      ],
+      [
+        'values of each feature',
+        {
+          'line-width': byZoomAndData(1, 6),
+          'line-gap-width': byZoomAndData(1, 6),
+          'line-offset': byZoomAndData(-1, 4),
+          'line-blur': byZoomAndData(0, 5),
+          'line-opacity': byZoomAndData(0.1, 0.25)
+        },
+        {
+          'line-width': byData(at(1, 6)),
+          'line-gap-width': byData(at(1, 6)),
+          'line-offset': byData(at(-1, 4)),
+          'line-blur': byData(at(0, 5)),
+          'line-opacity': byData(at(0.1, 0.25))
+        }
+      ],
+      [
+        'the width and the blur of each feature',
+        {'line-width': byZoomAndData(2, 12), 'line-blur': byZoomAndData(0, 5)},
+        {'line-width': byData(at(2, 12)), 'line-blur': byData(at(0, 5))}
+      ]
+    ];
+
+    test.each(cases)('draws %s at the zoom of the view', async (_name, paint, atZoom) => {
+      const expected = await drawAtZoom(atZoom);
+      const image = await drawAtZoom(paint);
+      expect(countDifferences(expected, new Uint8Array(4 * SIZE * SIZE).fill(255))).toBeGreaterThan(1000);
+      expect(countDifferences(image, expected.data)).toBe(0);
+    });
+
+    test('draws the width of each feature at the scale that the application gives', async () => {
+      const expected = await drawAtZoom({'line-width': byData(2 * at(1, 6))});
+      const image = await drawAtZoom({'line-width': byZoomAndData(1, 6)}, {lineWidthScale: 2});
+      expect(countDifferences(expected, new Uint8Array(4 * SIZE * SIZE).fill(255))).toBeGreaterThan(1000);
+      expect(countDifferences(image, expected.data)).toBe(0);
     });
   });
 

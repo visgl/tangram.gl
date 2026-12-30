@@ -23,6 +23,11 @@ out vec2 lineOffset_beyond;
 out vec2 lineOffset_turn;
 out vec2 lineOffset_gapAndBlur;
 
+// The offset, the gap and the blur of the line, in pixels.
+vec3 lineOffset_pixels;
+// The width of the gap, in widths of the stroke.
+float lineOffset_gap;
+
 /** The tangent of half the turn between two segments, positive to the left, and lineOffset_turn. */
 vec2 lineOffset_getTurn(
   vec2 before, vec2 after, bool isCap, bool isRoundCap, bool isRoundJoin, float miterLimit
@@ -46,11 +51,27 @@ vec2 lineOffset_getTurn(
 }
 `;
 
+/**
+ * Widens a line to the stroke that draws it: the gap and the two lines at its sides. A line without
+ * width draws no gap. PathStyleExtension takes the offset in widths of the stroke.
+ */
+const VS_SIZE = /* glsl */ `
+  {
+    float lineWidth = 2.0 * (path.billboard ? size.x : size.x * project.scale);
+    float gap = max(lineOffset_pixels.y, 0.0);
+    float strokeWidth = gap > 0.0 ? gap + 2.0 * lineWidth : lineWidth;
+    bool hasStroke = lineWidth > 0.0;
+    size *= hasStroke ? strokeWidth / lineWidth : 0.0;
+    instanceOffsets = hasStroke ? lineOffset_pixels.x / strokeWidth : 0.0;
+    lineOffset_gap = hasStroke ? gap / strokeWidth : 0.0;
+  }
+`;
+
 const VS_MAIN = /* glsl */ `
   lineOffset_beyond = vec2(-1.0);
   lineOffset_turn = vec2(0.0);
   lineOffset_gapAndBlur = vec2(
-    instanceOffsetGapBlur.y, instanceOffsetGapBlur.z * project.devicePixelRatio
+    lineOffset_gap, max(lineOffset_pixels.z, 0.0) * project.devicePixelRatio
   );
   if (!path.billboard) {
     bool endVertex = positions.x > 0.0;
@@ -217,6 +238,10 @@ const LINE_OFFSET_PLUGIN = createShaderInjectionPlugin({
   vs: VS,
   fs: FS,
   inject: {
+    'vs:#main-start': 'lineOffset_pixels = instanceOffsetGapBlur;',
+    // After ZoomPaintExtension sets the width of the line, and before PathStyleExtension widens the
+    // stroke by the offset.
+    'vs:DECKGL_FILTER_SIZE': {order: -1, injection: VS_SIZE},
     // After PathStyleExtension maps the coordinates of the wide stroke to the line.
     'vs:#main-end': {order: 1, injection: VS_MAIN},
     // Before any fragment of the quad is discarded.
@@ -340,8 +365,40 @@ const lineOffsetWGSL: ShaderPlugin = {
     lineOffset_gapAndBlur: {type: 'vec2<f32>'}
   },
   injections: [
-    {stage: 'vertex', target: '#decl', wgsl: 'var<private> lineOffset_input: Attributes;'},
-    {stage: 'vertex', target: '#main-start', wgsl: 'lineOffset_input = attributes;'},
+    {
+      stage: 'vertex',
+      target: '#decl',
+      wgsl: /* wgsl */ `
+var<private> lineOffset_input: Attributes;
+var<private> lineOffset_pixels: vec3<f32>;
+var<private> lineOffset_gap: f32;
+`
+    },
+    {
+      stage: 'vertex',
+      target: '#main-start',
+      wgsl: 'lineOffset_input = attributes; lineOffset_pixels = instanceOffsetGapBlur;'
+    },
+    {
+      stage: 'vertex',
+      target: 'DECKGL_FILTER_SIZE',
+      order: -1,
+      wgsl: /* wgsl */ `
+{
+  // The hook has half the width in pixels.
+  let lineWidth = 2.0 * (*size).x;
+  let gap = max(lineOffset_pixels.y, 0.0);
+  let strokeWidth = select(lineWidth, gap + 2.0 * lineWidth, gap > 0.0);
+  instanceOffsets = 0.0;
+  lineOffset_gap = 0.0;
+  if (lineWidth > 0.0) {
+    *size *= strokeWidth / lineWidth;
+    instanceOffsets = lineOffset_pixels.x / strokeWidth;
+    lineOffset_gap = gap / strokeWidth;
+  }
+}
+`
+    },
     {
       stage: 'vertex',
       target: 'DECKGL_PATH_STYLE_COORDINATES',
@@ -352,7 +409,7 @@ const lineOffsetWGSL: ShaderPlugin = {
   lineOffset_beyond = vec2<f32>(-1.0);
   lineOffset_turn = vec2<f32>(0.0);
   lineOffset_gapAndBlur = vec2<f32>(
-    instanceOffsetGapBlur.y, instanceOffsetGapBlur.z * project.devicePixelRatio
+    lineOffset_gap, max(lineOffset_pixels.z, 0.0) * project.devicePixelRatio
   );
   if (path.billboard == 0) {
     let points = lineOffset_projectPoints(p, 4u);
@@ -403,7 +460,7 @@ if (picking.isActive <= 0.5) { (*color).a *= lineOffset_fade / max(pathCoverage,
   ]
 };
 
-/** The offset of a line, with its gap and its blur (see `LineOffsetExtension`). */
+/** The offset, the gap and the blur of a line, in pixels (see `LineOffsetExtension`). */
 const OFFSET_WITH_GAP_AND_BLUR: PackedPathAttribute = {
   name: 'instanceOffsets',
   input: 'instanceOffsetGapBlur',
@@ -415,14 +472,20 @@ const OFFSET_WITH_GAP_AND_BLUR: PackedPathAttribute = {
  * Draws the lines of a `PathLayer` with a `line-offset`, a `line-gap-width` and a `line-blur`, as
  * MapLibre GL JS draws them (see `LINE_OFFSET_PLUGIN`).
  *
- * `getLineWidth` is the width of the stroke: that of the gap and of the two lines at its sides.
- * `getOffset` gives three values for each path: the offset and the gap in widths of the stroke, and
- * the blur in pixels (see `getLineOffset`). They share one vertex attribute, as a line with an offset,
- * dashes and a gradient has no other one left. The layer must have `antialiasing`, and must not also
- * have `LineBlurExtension`.
+ * `getOffset` gives three values for each path, in pixels: the offset, which is positive to the right
+ * of the direction of the line, the gap and the blur. They share one vertex attribute, as a line with
+ * an offset, dashes and a gradient has no other one left. The vertex shader makes the stroke: it is as
+ * wide as the gap and the two lines at its sides. So `ZoomPaintExtension` can change the width of
+ * the line and the three values at each frame (`lineOffset_pixels`). The layer must have
+ * `antialiasing`, and must not also have `LineBlurExtension`.
  */
 export class LineOffsetExtension extends LinePathStyleExtension {
   static extensionName = 'LineOffsetExtension';
+  static defaultProps = {
+    ...LinePathStyleExtension.defaultProps,
+    // `PathStyleExtension` has one value.
+    getOffset: {type: 'accessor', value: [0, 0, 0] as any}
+  };
 
   /** The offset carries the gap and the blur of its path. */
   getPackedAttributes(): PackedPathAttribute[] {

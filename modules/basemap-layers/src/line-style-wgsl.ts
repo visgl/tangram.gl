@@ -145,8 +145,11 @@ struct LineBlurUniforms { blur: f32 };
     interStageVariables: perFeature ? {lineBlur_blur: {type: 'f32'}} : {},
     injections: {
       ...(perFeature && {
+        // `ZoomPaintExtension` blends this value between two zoom steps.
+        'wgsl:vs:#decl': 'var<private> lineBlur_pixels: f32;',
+        'wgsl:vs:#main-start': 'lineBlur_pixels = instanceLineBlur;',
         'wgsl:vs:DECKGL_PATH_STYLE_COORDINATES':
-          'lineBlur_blur = instanceLineBlur * project.devicePixelRatio;'
+          'lineBlur_blur = lineBlur_pixels * project.devicePixelRatio;'
       }),
       'wgsl:fs:#decl': 'var<private> lineBlur_edge: f32;' +
         (perFeature ? '' : ' var<private> lineBlur_blur: f32;'),

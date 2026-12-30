@@ -4218,7 +4218,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * The style offset and anchor for the text or icon at the stepped zoom. The
    * offset is independent of feature data. A missing offset returns `null`.
    */
-  getSymbolTranslate(part: 'text' | 'icon'): Required<FillTranslateExtensionProps> | null {
+  getSymbolTranslate(
+    part: 'text' | 'icon'
+  ): Required<Omit<FillTranslateExtensionProps, 'fillTranslateAtZoom'>> | null {
     const translate = this.getStyleProperty(`${part}-translate`);
     if (!translate) {
       return null;

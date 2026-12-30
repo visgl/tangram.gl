@@ -8,12 +8,18 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {LayerExtension} from '@deck.gl/core';
-import {describe, expect, test} from 'vitest';
+import {describe, expect, test, vi} from 'vitest';
 import {getBasemapLayers} from '../src/globe-layers';
 import {LineBlurExtension} from '../src/line-blur-extension';
 import {LineDashExtension} from '../src/line-dash-extension';
 import {LineOffsetExtension} from '../src/line-offset-extension';
 import {LineShapeExtension} from '../src/line-shape-extension';
+import {
+  createZoomPaintValues,
+  getZoomPaintOffset,
+  ZOOM_PAINT_WIDTH_ROW,
+  ZoomPaint
+} from '../src/zoom-paint-extension';
 
 function line(properties: Record<string, unknown> = {}) {
   return {
@@ -175,8 +181,8 @@ describe('line-blur', () => {
       {'line-width': 4, 'line-gap-width': ['get', 'gap'], 'line-blur': 2, 'line-offset': 1},
       features
     );
-    expect(evaluate(layer, 'getLineWidth', features)).toEqual([4, 16]);
-    expect(evaluate(layer, 'getOffset', features)).toEqual([[1 / 4, 0, 2], [1 / 16, 0.5, 2]]);
+    expect(evaluate(layer, 'getLineWidth', features)).toEqual([4, 4]);
+    expect(evaluate(layer, 'getOffset', features)).toEqual([[1, 0, 2], [1, 8, 2]]);
   });
 
   test('blurred lines keep their style layer index and depth after an extrusion', () => {
@@ -273,16 +279,41 @@ describe('line-blur', () => {
     }
   });
 
-  test('sets the uniforms from the props', () => {
+  test('sets the uniform at a draw when the blur or the model changes', () => {
     const extension = new LineBlurExtension();
-    const props: Record<string, unknown> = {};
-    const path = {
-      ...fakeLayer({pathTesselator: {}}),
-      props: {getBlur: 3},
-      setShaderModuleProps: (moduleProps: Record<string, unknown>) =>
-        Object.assign(props, moduleProps)
+    const setShaderModuleProps = vi.fn();
+    const layer = {...fakeLayer({pathTesselator: {}}), setShaderModuleProps};
+    layer.context.viewport = {zoom: 12.1};
+    let models: object[] = [{}];
+    layer.getModels = () => models;
+    const draw = (props: Record<string, unknown>, drawn = extension) => {
+      setShaderModuleProps.mockClear();
+      layer.props = props;
+      drawn.draw.call(layer, {}, drawn);
+      return setShaderModuleProps.mock.calls.map(([{lineBlur}]) => lineBlur.blur);
     };
-    extension.updateState.call(path, {changeFlags: {}} as any, extension);
-    expect(props.lineBlur).toEqual({blur: 3});
+    expect(draw({getBlur: 3})).toEqual([3]);
+    expect(draw({getBlur: 3})).toEqual([]);
+    expect(draw({getBlur: -1})).toEqual([0]);
+    models = [{}];
+    expect(draw({getBlur: 0})).toEqual([0]);
+
+    // The zoom paint has the blur of the zoom of the view.
+    const values = createZoomPaintValues();
+    const zoomPaint = new ZoomPaint(zoom => {
+      values[getZoomPaintOffset(ZOOM_PAINT_WIDTH_ROW, 0) + 3] = zoom - 10;
+      return values;
+    }, 1);
+    expect(draw({getBlur: 0, zoomPaint})[0]).toBeCloseTo(2.1, 5);
+    layer.context.viewport = {zoom: 12.2};
+    expect(draw({getBlur: 0, zoomPaint})[0]).toBeCloseTo(2.2, 5);
+
+    // The attribute has the blur of each feature.
+    models = [{}];
+    expect(draw({getBlur: () => 5}, new LineBlurExtension({perFeature: true}))).toEqual([0]);
+
+    layer.state = {};
+    models = [{}];
+    expect(draw({getBlur: 7})).toEqual([]);
   });
 });

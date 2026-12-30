@@ -21,6 +21,7 @@ import {
 } from '@deck.gl/extensions';
 import {SolidPolygonLayer} from '@deck.gl/layers';
 import {describe, expect, test} from 'vitest';
+import {BasemapLayer} from '../src/basemap-layer';
 import {getPatternAtlas} from '../src/fill-pattern';
 import {getBasemapLayers} from '../src/index';
 import type {SpriteAtlas} from '../src/sprite';
@@ -1059,6 +1060,56 @@ export function defineFillStyleTests(options: BackendPaintTestOptions): void {
         view
       );
       expect(Math.abs(topEdge(translated) - (plainTop + 10))).toBeLessThanOrEqual(1);
+    });
+
+    test.each([
+      ['map', 'the style'],
+      ['globe', 'the style'],
+      ['map', 'the data'],
+      ['globe', 'the data']
+    ] as const)('follows the zoom on a %s, with the colors of %s', async (mode, source) => {
+      const zoom = 4;
+      const byZoom = (from: unknown, to: unknown) =>
+        ['interpolate', ['linear'], ['zoom'], zoom, from, zoom + 1, to];
+      const colors = {green: 'rgb(0, 255, 0)', red: 'rgb(255, 0, 0)'};
+      const getColor = (name: keyof typeof colors) =>
+        source === 'the data' ? ['to-color', ['get', name]] : colors[name];
+      const view = mode === 'globe' ? new GlobeView({resolution: 36}) : new MapView();
+      /** Draws a square between two steps of the style zoom. */
+      const renderFill = (paint: Record<string, unknown>) =>
+        render(
+          new BasemapLayer({
+            id: 'basemap',
+            mode,
+            style: {
+              version: 8,
+              sources: {
+                area: {type: 'geojson', data: {...box(-1.5, -1.5, 1.5, 1.5), properties: colors}}
+              },
+              layers: [
+                {id: 'background', type: 'background', paint: {'background-color': '#ffffff'}},
+                {id: 'fill', type: 'fill', source: 'area', paint}
+              ]
+            } as any
+          }),
+          {zoom: zoom + 0.2},
+          view
+        );
+      const expected = await renderFill({
+        'fill-color': 'rgb(0, 204, 0)',
+        'fill-opacity': 0.4,
+        'fill-outline-color': 'rgb(204, 0, 0)',
+        'fill-translate': [10, -5]
+      });
+      const image = await renderFill({
+        'fill-color': byZoom(getColor('green'), 'rgb(0, 0, 0)'),
+        'fill-opacity': byZoom(0.25, 1),
+        'fill-outline-color': byZoom(getColor('red'), 'rgb(0, 0, 0)'),
+        'fill-translate': byZoom(['literal', [0, 0]], ['literal', [50, -25]])
+      });
+      const count = (test: (value: number, index: number) => boolean) => image.data.filter(test).length;
+      expect(count(value => value !== 255)).toBeGreaterThan(1000);
+      expect(count((value, index) => Math.abs(value - expected.data[index]) > 3)).toBe(0);
     });
 
     test('moves the pattern with the fill on a map', async () => {

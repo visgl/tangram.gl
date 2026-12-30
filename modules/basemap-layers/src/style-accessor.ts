@@ -25,8 +25,8 @@ export const STYLE_ZOOM_STEP = 0.25;
  * Zoom at which stepped paint and layout values are evaluated: the zoom rounded down to a
  * `STYLE_ZOOM_STEP`.
  *
- * On WebGL, supported composite paint blends attributes evaluated at the enclosing style zoom
- * steps on the GPU. Stepping keeps every tile on the same evaluation zoom, so neighbouring
+ * Composite paint of fills, lines and circles blends attributes evaluated at the enclosing style
+ * zoom steps on the GPU. Stepping keeps every tile on the same evaluation zoom, so neighbouring
  * tiles agree at their seams.
  */
 export function getZoomBucket(zoom: number): number {

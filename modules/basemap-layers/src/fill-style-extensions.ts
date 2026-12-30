@@ -25,6 +25,7 @@ import {
 import {createOutlineCoordinatesPlugin} from './fill-outline-layer';
 import {SDF_ICON_EDGE} from './sdf-icon-extension';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
+import {getLayerPaintZoom, type ZoomPaintExtensionProps} from './zoom-paint-extension';
 
 /** Whether a layer's device runs the GLSL injections of these extensions. */
 function isGLSLDevice(layer: Layer): boolean {
@@ -126,6 +127,8 @@ export type FillTranslateAnchor = 'map' | 'viewport';
 export type FillTranslateExtensionProps = {
   /** `fill-translate`: the offset in pixels, x right and y down. */
   fillTranslate?: [number, number];
+  /** Gives the offset at the zoom of each frame, in place of `fillTranslate`. */
+  fillTranslateAtZoom?: ((zoom: number) => [number, number]) | null;
   /** `fill-translate-anchor`: `'map'` turns the offset with the map, `'viewport'` keeps it on screen. */
   fillTranslateAnchor?: FillTranslateAnchor;
 };
@@ -160,6 +163,7 @@ export class FillTranslateExtension extends LayerExtension {
   static extensionName = 'FillTranslateExtension';
   static defaultProps = {
     fillTranslate: {type: 'array', value: [0, 0], compare: true},
+    fillTranslateAtZoom: {type: 'function', value: null, compare: true, optional: true},
     fillTranslateAnchor: 'map'
   };
 
@@ -167,8 +171,10 @@ export class FillTranslateExtension extends LayerExtension {
     return {plugins: [isGLSLDevice(this) ? fillTranslateModule : fillTranslatePluginWGSL]};
   }
 
-  draw(this: Layer<FillTranslateExtensionProps>) {
-    const {fillTranslate = [0, 0], fillTranslateAnchor = 'map'} = this.props;
+  draw(this: Layer<FillTranslateExtensionProps & ZoomPaintExtensionProps>) {
+    const {fillTranslateAtZoom, fillTranslateAnchor = 'map'} = this.props;
+    const fillTranslate =
+      fillTranslateAtZoom?.(getLayerPaintZoom(this)[0]) ?? this.props.fillTranslate ?? [0, 0];
     const bearing = (this.context.viewport as {bearing?: number}).bearing || 0;
     this.setShaderModuleProps({
       fillTranslate: {

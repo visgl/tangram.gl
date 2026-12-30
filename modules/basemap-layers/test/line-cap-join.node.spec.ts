@@ -168,15 +168,17 @@ describe('line-cap and line-join', () => {
               const {size, value} = attributes[name];
               return Array.from(value?.slice(segment * size, (segment + 1) * size) ?? []);
             };
-            // The stroke is the gap and the two lines at its sides.
-            expect(getValues('instanceStrokeWidths', first)).toEqual([14]);
-            expect(getValues('instanceStrokeWidths', second)).toEqual([2]);
-            expect(getValues('instanceOffsets', first)).toEqual([3 / 14, 10 / 14, 4].map(Math.fround));
-            expect(getValues('instanceOffsets', second)).toEqual([3 / 2, 0, 4]);
+            // The shader makes the stroke: the gap and the two lines at its sides.
+            expect(getValues('instanceOffsets', first)).toEqual([3, 10, 4]);
+            expect(getValues('instanceOffsets', second)).toEqual([3, 0, 4]);
             const [model] = subLayer?.getModels() ?? [];
             expect(model.vs).toContain('in vec3 instanceOffsetGapBlur;');
-            expect(model.vs).toContain('#define instanceOffsets instanceOffsetGapBlur.x');
+            expect(model.vs).toContain('\nfloat instanceOffsets;');
             expect(model.vs).not.toContain('in float instanceOffsets;');
+            // Before PathStyleExtension widens the stroke by the offset.
+            expect(model.vs.indexOf('instanceOffsets = ')).toBeLessThan(
+              model.vs.indexOf('float offsetWidth = abs(instanceOffsets')
+            );
             // From the coordinates that PathStyleExtension maps to the line.
             expect(model.vs.indexOf('lineOffset_beyond = vec2(-vPathPosition.y')).toBeGreaterThan(
               model.vs.indexOf('vPathPosition.x = (vPathPosition.x + offsetDir) * offsetWidth')

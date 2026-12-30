@@ -34,7 +34,7 @@ import {
   type _ConstructorOf,
   type Color,
   type Layer,
-  type LayerExtension,
+  LayerExtension,
   type LayerProps,
   type LayersList,
   type UpdateParameters,
@@ -90,7 +90,8 @@ import {
 import {
   FillPatternExtension,
   FillTranslateExtension,
-  type FillTranslateAnchor
+  type FillTranslateAnchor,
+  type FillTranslateExtensionProps
 } from './fill-style-extensions';
 import {DrapedPathLayer, DrapedPolygonLayer} from './draped-geometry';
 import {FillOutlineLayer} from './fill-outline-layer';
@@ -155,9 +156,11 @@ import {
 } from './fill-extrusion-pattern-extension';
 import {
   MAX_ZOOM_PAINT_PARTS,
+  packNextLinePaint,
   ZOOM_PAINT_FILL_COLOR_ROW,
   ZOOM_PAINT_INTERPOLATION_ROW,
   ZOOM_PAINT_LINE_COLOR_ROW,
+  ZOOM_PAINT_LINE_INTERPOLATION_ROW,
   ZOOM_PAINT_WIDTH_ROW,
   ZoomPaint,
   ZoomPaintExtension,
@@ -165,7 +168,7 @@ import {
   type ZoomPaintValues,
   createZoomPaintValues,
   getZoomPaintOffset,
-  packZoomPaintColor
+  ZoomStepCache
 } from './zoom-paint-extension';
 import type {BasemapGlobeConfig, BasemapInsertion, BasemapLayerProps} from './basemap-layer';
 import {type RejectRasterTile, getRasterTileLoader} from './raster-tile-loader';
@@ -692,6 +695,21 @@ const ZOOM_PAINT_CONTEXT = 'zoomPaintContext';
  */
 const WEBGPU_DEVICE = 'webgpuDevice';
 
+/**
+ * The prop that tells a tile's sublayer how many vertex attributes the extensions of the application
+ * can need (see `countExtensionAttributes`).
+ */
+const APPLICATION_ATTRIBUTES = 'applicationAttributes';
+
+/**
+ * The props of `getStyleLayerProps` that `ZoomPaintExtension` would replace with the paint of the
+ * style, and the limits of a width, which deck.gl applies before that extension sets the width. A
+ * sublayer with one of them takes its paint from its attributes.
+ */
+const ATTRIBUTE_PAINT_PROPS = [
+  'getFillColor', 'getLineColor', 'getLineWidth', 'lineWidthMinPixels', 'lineWidthMaxPixels'
+];
+
 /** Shared by every fill and line sublayer, so deck.gl does not see their extensions change. */
 const ZOOM_PAINT_EXTENSION = new ZoomPaintExtension();
 
@@ -706,11 +724,8 @@ const ZOOM_PAINT_TILE_OUTLINE = {...TILE_OUTLINE, extensions: [pathRangeClip, ZO
 
 /** Shared by sublayers that blend two sets of composite paint attributes. */
 const COMPOSITE_ZOOM_PAINT_EXTENSION = new ZoomPaintExtension({composite: true});
-/** Shared by dashed sublayers that pack composite paint into one vertex input. */
-const DASHED_COMPOSITE_ZOOM_PAINT_EXTENSION = new ZoomPaintExtension({
-  composite: true,
-  packedPath: true
-});
+/** Shared by the lines that draw alone, whose other extensions can take all vertex attributes. */
+const SINGLE_STYLE_ZOOM_PAINT_EXTENSION = new ZoomPaintExtension({singleStyle: true});
 
 /** The paint properties `getGeometryPaint` reads. */
 const GEOMETRY_PAINT_PROPERTIES = [
@@ -721,7 +736,20 @@ const GEOMETRY_PAINT_PROPERTIES = [
   'fill-antialias',
   'line-color',
   'line-opacity',
-  'line-width'
+  'line-width',
+  'line-offset',
+  'line-gap-width',
+  'line-blur'
+];
+
+/**
+ * The values of `LineOffsetExtension`'s `getOffset`, in its order and in pixels: the offset, which is
+ * positive to the right of the direction of a line, the gap and the blur.
+ */
+const LINE_OFFSET_PROPERTIES: PaintProperty<number>[] = [
+  {names: ['line-offset'], combine: ([offset]) => Number(offset) || 0},
+  {names: ['line-gap-width'], combine: ([gap]) => Math.max(0, Number(gap) || 0)},
+  {names: ['line-blur'], combine: ([blur]) => Math.max(0, Number(blur) || 0)}
 ];
 
 /**
@@ -758,39 +786,57 @@ function toUnorm8(value: number): number {
   return unorm8[0];
 }
 
-/** Compiles the texture paint of one fill or line style layer. */
-function compileGeometryZoomPaint(styleLayer: BasemapStyleLayer) {
-  const {lineWidth, lineColor, fillColor} = getGeometryPaintProperties(styleLayer);
+/** Compiles the texture paint of one fill or line style layer (see `getGeometryPaintProperties`). */
+function compileGeometryZoomPaint(styleLayer: BasemapStyleLayer, hasImageColors: boolean) {
+  const properties = getGeometryPaintProperties(styleLayer, hasImageColors);
   const antialias = getCompiledStyleProperty(styleLayer, 'fill-antialias');
+  const compile = <T>(property: PaintProperty<T>) => compileZoomPaintProperty(styleLayer, property);
+  const width = properties.lineWidth ? compile(properties.lineWidth) : null;
+  const offsets = properties.lineWidth ? LINE_OFFSET_PROPERTIES.map(compile) : [];
+  const lineColor = compile(properties.lineColor);
+  const fillColor = compile(properties.fillColor);
   return {
-    width: lineWidth ? compileZoomPaintProperty(styleLayer, lineWidth) : null,
-    lineColor: compileZoomPaintProperty(styleLayer, lineColor),
-    fillColor: compileZoomPaintProperty(styleLayer, fillColor),
+    width,
+    offsets,
+    lineColor,
+    fillColor,
     outline: (bucket: number) => shouldDrawFillOutline(styleLayer, antialias?.evaluate(bucket)),
-    antialiasChangesWithZoom: antialias?.isZoomDependent
+    isZoomDependent: [width, ...offsets, lineColor, fillColor, antialias].some(
+      property => property?.isZoomDependent
+    )
   };
 }
 
+type CompiledZoomPaint = ReturnType<typeof compileGeometryZoomPaint>;
+
 /** Writes the layer-wide paint and the composite blend factors of one sublayer into texels. */
 function evaluateZoomPaint(
-  paints: ReturnType<typeof compileGeometryZoomPaint>[],
+  paints: CompiledZoomPaint[],
   zoom: number,
   bucket: number
 ): ZoomPaintValues {
   const values = createZoomPaintValues();
   const lineColors: (number[] | undefined)[] = [];
   const fillColors: (number[] | undefined)[] = [];
-  paints.forEach(({width, lineColor, fillColor, outline}, part) => {
-    values[getZoomPaintOffset(ZOOM_PAINT_WIDTH_ROW, part)] = width
-      ? width.evaluate(zoom) ?? 1
-      : Number(outline(bucket));
+  const getFactor = (property: Pick<CompiledZoomPaint['lineColor'], 'interpolation'> | null) =>
+    getZoomInterpolationFactor(
+      property?.interpolation ?? null, zoom, bucket, bucket + STYLE_ZOOM_STEP
+    );
+  paints.forEach(({width, offsets, lineColor, fillColor, outline}, part) => {
+    const lineValues = offsets.map(property => property.evaluate(zoom) ?? 0);
+    values.set(
+      [width ? width.evaluate(zoom) ?? 1 : Number(outline(bucket)), ...lineValues],
+      getZoomPaintOffset(ZOOM_PAINT_WIDTH_ROW, part)
+    );
     lineColors.push(lineColor.evaluate(zoom));
     fillColors.push(fillColor.evaluate(zoom));
-    const offset = getZoomPaintOffset(ZOOM_PAINT_INTERPOLATION_ROW, part);
-    const next = bucket + STYLE_ZOOM_STEP;
-    values[offset] = getZoomInterpolationFactor(width?.interpolation ?? null, zoom, bucket, next);
-    values[offset + 1] = getZoomInterpolationFactor(lineColor.interpolation, zoom, bucket, next);
-    values[offset + 2] = getZoomInterpolationFactor(fillColor.interpolation, zoom, bucket, next);
+    values.set(
+      [width, lineColor, fillColor].map(getFactor),
+      getZoomPaintOffset(ZOOM_PAINT_INTERPOLATION_ROW, part)
+    );
+    values.set(
+      offsets.map(getFactor), getZoomPaintOffset(ZOOM_PAINT_LINE_INTERPOLATION_ROW, part)
+    );
   });
   setZoomPaintColors(values, ZOOM_PAINT_LINE_COLOR_ROW, lineColors);
   setZoomPaintColors(values, ZOOM_PAINT_FILL_COLOR_ROW, fillColors);
@@ -799,12 +845,14 @@ function evaluateZoomPaint(
 
 /**
  * Evaluates the paint of style layers drawn by one sublayer for `ZoomPaintExtension`: a style
- * layer's width, or 1 where it is per feature, and its colors in 0-1, or an alpha of -1 where they
- * are per feature. Layer-wide paint is evaluated at the supplied zoom, which also determines
+ * layer's width, or 1 where it is per feature, its colors in 0-1, or an alpha of -1 where they
+ * are per feature, and the offset, the gap and the blur of a line in pixels, or 0 where they are per
+ * feature. Layer-wide paint is evaluated at the supplied zoom, which also determines
  * the blend factors for composite paint between the two enclosing style zoom steps.
  */
 export function getZoomPaintValues(styleLayers: BasemapStyleLayer[], zoom: number): ZoomPaintValues {
-  return evaluateZoomPaint(styleLayers.map(compileGeometryZoomPaint), zoom, getZoomBucket(zoom));
+  const paints = styleLayers.map(styleLayer => compileGeometryZoomPaint(styleLayer, false));
+  return evaluateZoomPaint(paints, zoom, getZoomBucket(zoom));
 }
 
 /**
@@ -842,9 +890,10 @@ export class ZoomPaintContext {
    * The `ZoomPaint` of style layers drawn by one sublayer. Its zoom-dependent values are evaluated
    * at the viewport zoom, with blend factors relative to the sublayer's attribute zoom. Values
    * are shared across draws at the same zooms and evaluated again when a paint property is replaced.
+   * `hasImageColors` is that of `getGeometryPaintProperties`.
    */
-  get(styleLayers: BasemapStyleLayer[]): ZoomPaint {
-    const key = JSON.stringify(styleLayers.map(layer => layer.id));
+  get(styleLayers: BasemapStyleLayer[], hasImageColors = false): ZoomPaint {
+    const key = JSON.stringify([hasImageColors, ...styleLayers.map(layer => layer.id)]);
     this.unused.delete(key);
     const cached = this.zoomPaints.get(key);
     if (
@@ -874,25 +923,22 @@ export class ZoomPaintContext {
       }
       return changed;
     };
-    let paints: ReturnType<typeof compileGeometryZoomPaint>[] = [];
+    let paints: CompiledZoomPaint[] = [];
     let isZoomDependent = false;
-    let last: {zoom: number; bucket: number; values: ZoomPaintValues} | null = null;
+    /** The last values of each zoom step. Paint that does not depend on the zoom has one entry. */
+    let last = new ZoomStepCache<{zoom: number; values: ZoomPaintValues}>();
     const zoomPaint = new ZoomPaint((zoom, bucket) => {
-      if (inputsChanged() || !last) {
-        paints = styleLayers.map(compileGeometryZoomPaint);
-        isZoomDependent = paints.some(
-          paint =>
-            paint.width?.isZoomDependent ||
-            paint.lineColor.isZoomDependent ||
-            paint.fillColor.isZoomDependent ||
-            paint.antialiasChangesWithZoom
-        );
-        last = null;
+      if (inputsChanged() || !paints.length) {
+        paints = styleLayers.map(layer => compileGeometryZoomPaint(layer, hasImageColors));
+        isZoomDependent = paints.some(paint => paint.isZoomDependent);
+        last = new ZoomStepCache();
       }
-      if (!last || (isZoomDependent && (last.zoom !== zoom || last.bucket !== bucket))) {
-        last = {zoom, bucket, values: evaluateZoomPaint(paints, zoom, bucket)};
+      const evaluate = () => ({zoom, values: evaluateZoomPaint(paints, zoom, bucket)});
+      const entry = last.get(isZoomDependent ? bucket : 0, evaluate);
+      if (isZoomDependent && entry.zoom !== zoom) {
+        Object.assign(entry, evaluate());
       }
-      return last.values;
+      return entry.values;
     }, styleLayers.length);
     this.zoomPaints.set(key, {styleLayers: [...styleLayers], zoomPaint});
     return zoomPaint;
@@ -3621,6 +3667,14 @@ function createVectorLayerGroup({
       const zoomPaintContext = styleProps[ZOOM_PAINT_CONTEXT];
       /** Whether WebGPU batches are split by support for paint from the zoom paint texture. */
       const webgpuZoomPaint = Boolean(styleProps[WEBGPU_DEVICE] && zoomPaintContext);
+      const sharedAttributes = countExtensionAttributes(props.extensions);
+      /** The props that select where a sublayer whose style layer has the props `ownProps` takes its paint. */
+      const getPaintSourceProps = (ownProps?: StyleLayerSubLayerProps) => ({
+        [ZOOM_PAINT_CONTEXT]: ATTRIBUTE_PAINT_PROPS.some(name => ownProps?.[name] !== undefined)
+          ? null
+          : zoomPaintContext,
+        [APPLICATION_ATTRIBUTES]: sharedAttributes + countExtensionAttributes(ownProps?.extensions)
+      });
       // Consecutive fills and lines that can share a sublayer (see `getBatchKey`), and the index
       // of the first, which places the batch among all tiles' sublayers (`sortTileSubLayers`).
       let batch: GeometryStyle[] = [];
@@ -3637,7 +3691,7 @@ function createVectorLayerGroup({
                   ...props,
                   [STYLE_LAYER_INDEX]: batchIndex,
                   mapFills: ownProps ? undefined : styleProps.mapFills,
-                  [ZOOM_PAINT_CONTEXT]: styleProps[WEBGPU_DEVICE] && ownProps ? null : zoomPaintContext
+                  ...getPaintSourceProps(ownProps)
                 },
                 styles: batch,
                 mode
@@ -3701,8 +3755,11 @@ function createVectorLayerGroup({
           // from `ZoomPaintExtension`, is batched as at a step that gives it a width: its sublayer
           // and batch stay the same across the step, and are not made again (see
           // `createGeometrySubLayer`, which hides a sublayer that draws nothing).
-          if (zoomPaintContext && !(styleProps[WEBGPU_DEVICE] && styleLayerProps?.has(styleLayer)) &&
-            canUseZoomPaint(style, styleProps[WEBGPU_DEVICE])) {
+          const source = getPaintSourceProps(styleLayerProps?.get(styleLayer));
+          if (
+            source[ZOOM_PAINT_CONTEXT] &&
+            canUseZoomPaint(style, styleProps[WEBGPU_DEVICE], source[APPLICATION_ATTRIBUTES])
+          ) {
             keepGeometryPaint(style);
           }
           if (style.drawsFill || style.drawsLines || style.deferredPaint) {
@@ -3716,6 +3773,7 @@ function createVectorLayerGroup({
             // A style layer with extra props draws in a sublayer of its own, which takes them.
             const key =
               !isCutAtTileEdges(props, styleLayer) || highlights || styleLayerProps?.has(styleLayer) ||
+              !hasFreeAttribute(style, source[APPLICATION_ATTRIBUTES]) ||
               (styleProps.mapFills && style.isFill && !style.hasFillStyle)
                 ? null
                 : getBatchKey(style, webgpuZoomPaint);
@@ -3758,7 +3816,11 @@ function createVectorLayerGroup({
           sourceId,
           styleLayer,
           features: layerFeatures,
-          props: {...props, [STYLE_LAYER_INDEX]: styleLayerIndex},
+          props: {
+            ...props,
+            [STYLE_LAYER_INDEX]: styleLayerIndex,
+            ...getPaintSourceProps(extraProps)
+          },
           zoom,
           config,
           mode,
@@ -4078,33 +4140,6 @@ export function getLineDashAccessor(
   return {value: typeof value === 'function' ? getDash : getDash(), updateTrigger};
 }
 
-/**
- * The width of the stroke that draws a line, in pixels: its `line-width`, or the width of the gap and
- * of the two lines at its sides. A line without width draws no gap.
- */
-export function getStrokeWidth(width: number, gapWidth: number): number {
-  return width > 0 && gapWidth > 0 ? gapWidth + 2 * width : width;
-}
-
-/**
- * Converts `line-offset`, `line-gap-width` and `line-blur` into the `getOffset` of
- * `LineOffsetExtension`: the offset and the gap in widths of the stroke (see `getStrokeWidth`), and
- * the blur in pixels. A positive offset is to the right of the line's direction. Dividing by the
- * width assumes that deck.gl draws the stroke with it, that is, no
- * `lineWidthMinPixels`/`lineWidthMaxPixels` clamp applies.
- */
-export function getLineOffset(
-  offset: number,
-  gapWidth: number,
-  width: number,
-  blur = 0
-): [number, number, number] {
-  const strokeWidth = getStrokeWidth(width, gapWidth);
-  return strokeWidth > 0
-    ? [offset / strokeWidth, Math.max(0, gapWidth) / strokeWidth, blur]
-    : [0, 0, blur];
-}
-
 /** deck.gl path props for a line's `line-cap`, `line-join` and `line-miter-limit`. */
 export type LineShape = {
   lineCapRounded: boolean;
@@ -4303,33 +4338,40 @@ function getLineShapeGroups(
 
 /**
  * The props of `FillTranslateExtension` from a style layer's `<prefix>-translate` and
- * `<prefix>-translate-anchor` (`fill`, `line`, `circle` or `fill-extrusion`), evaluated at the
- * stepped zoom: the style specification does not let them depend on feature data.
+ * `<prefix>-translate-anchor` (`fill`, `line`, `circle` or `fill-extrusion`): the style
+ * specification does not let them depend on feature data. The offset is evaluated at the stepped
+ * zoom or, for a sublayer with zoom paint, at the zoom of each frame.
  */
 function getTranslateProps(
   styleLayer: BasemapStyleLayer,
   zoom: number,
-  prefix: 'fill' | 'line' | 'circle' | 'fill-extrusion'
-): {fillTranslate: [number, number]; fillTranslateAnchor: FillTranslateAnchor} {
+  prefix: 'fill' | 'line' | 'circle' | 'fill-extrusion',
+  hasZoomPaint = false
+): Pick<FillTranslateExtensionProps, 'fillTranslate' | 'fillTranslateAtZoom'> & {
+  fillTranslateAnchor: FillTranslateAnchor;
+} {
   const paint = getPaint(styleLayer, zoom);
   const translate = `${prefix}-translate`;
   const anchor = `${prefix}-translate-anchor`;
+  const property = hasZoomPaint ? getCompiledStyleProperty(styleLayer, translate) : null;
   return {
-    fillTranslate: paint[translate] ?? getStylePropertyDefault(translate),
+    ...(property?.isZoomDependent
+      ? {fillTranslateAtZoom: property.evaluate as (zoom: number) => [number, number]}
+      : {fillTranslate: paint[translate] ?? getStylePropertyDefault(translate)}),
     fillTranslateAnchor: paint[anchor] ?? getStylePropertyDefault(anchor)
   };
 }
 
 /**
  * The extensions and props of `fill-pattern` (with the features' images) and `fill-translate`
- * (when the layer sets it). `fill-translate` is evaluated at the stepped zoom; it cannot depend on
- * feature data.
+ * (when the layer sets it, see `getTranslateProps`).
  */
 function getFillStyleProps(
   styleLayer: BasemapStyleLayer,
   zoom: number,
   extensions: any[] | undefined,
-  pattern: FillPatternGroup | undefined
+  pattern: FillPatternGroup | undefined,
+  hasZoomPaint: boolean
 ) {
   const hasTranslate = styleLayer.paint?.['fill-translate'] !== undefined;
   if (!pattern && !hasTranslate) {
@@ -4344,7 +4386,7 @@ function getFillStyleProps(
       ...(hasTranslate ? [FILL_TRANSLATE_EXTENSION] : [])
     ],
     ...(pattern ? getFillPatternProps(pattern, zoom) : {}),
-    ...(hasTranslate ? getTranslateProps(styleLayer, zoom, 'fill') : {})
+    ...(hasTranslate ? getTranslateProps(styleLayer, zoom, 'fill', hasZoomPaint) : {})
   };
 }
 
@@ -4367,12 +4409,11 @@ type GeometryStyle = {
   featureState?: FeatureStateLookup;
   fillColor: StyleAccessor<number[]>;
   lineColor: StyleAccessor<number[]>;
-  /** The width of a line's stroke, with its `line-gap-width` (see `getStrokeWidth`). */
   lineWidth: StyleAccessor<number>;
   lineDash: StyleAccessor<LineDash> | null;
-  /** The offset, the gap and the blur of a line that has an offset or a gap: see `getLineOffset`. */
-  lineOffset: StyleAccessor<[number, number, number]> | null;
-  /** The blur of a line. One with a `lineOffset` has it there too. */
+  /** The offset, the gap and the blur of a line with an offset or a gap: see `LINE_OFFSET_PROPERTIES`. */
+  lineOffset: StyleAccessor<number[]> | null;
+  /** The blur of a line without a `lineOffset`, or null without a blur. */
   lineBlur: StyleAccessor<number> | null;
   /** Whether the fill sets `fill-pattern` or `fill-translate`, which take their own extensions. */
   hasFillStyle: boolean;
@@ -4411,8 +4452,11 @@ function hasOutlineColor(styleLayer: BasemapStyleLayer): boolean {
 /** The fill color used when the style leaves it unset. */
 const DEFAULT_FILL_COLOR = getStylePropertyDefault('fill-color') as number[];
 
-/** Describes the widths and colors shared by attributes and texture paint. */
-function getGeometryPaintProperties(styleLayer: BasemapStyleLayer) {
+/**
+ * Describes the widths and colors shared by attributes and texture paint. With `hasImageColors`, a
+ * gradient or a pattern gives a line its colors, and `line-opacity` the opacity.
+ */
+function getGeometryPaintProperties(styleLayer: BasemapStyleLayer, hasImageColors = false) {
   const isLine = styleLayer.type === 'line';
   const ownOutline = hasOutlineColor(styleLayer);
   const lineWidth: PaintProperty<number> | null = isLine
@@ -4422,16 +4466,21 @@ function getGeometryPaintProperties(styleLayer: BasemapStyleLayer) {
     names: ['fill-color', 'fill-opacity'],
     combine: ([color, opacity]) => withOpacity(color ?? DEFAULT_FILL_COLOR, opacity ?? 1)
   };
-  const lineColor: PaintProperty<number[]> = {
-    names: isLine
-      ? ['line-color', 'line-opacity']
-      : [ownOutline ? 'fill-outline-color' : 'fill-color', 'fill-opacity'],
-    combine: ([color, opacity]) =>
-      withOpacity(
-        color ?? (isLine ? DEFAULT_COLOR : ownOutline ? undefined : DEFAULT_FILL_COLOR),
-        opacity ?? 1
-      )
-  };
+  const lineColor: PaintProperty<number[]> = hasImageColors
+    ? {
+        names: ['line-opacity'],
+        combine: ([opacity]) => withOpacity([255, 255, 255, 1], opacity ?? 1)
+      }
+    : {
+        names: isLine
+          ? ['line-color', 'line-opacity']
+          : [ownOutline ? 'fill-outline-color' : 'fill-color', 'fill-opacity'],
+        combine: ([color, opacity]) =>
+          withOpacity(
+            color ?? (isLine ? DEFAULT_COLOR : ownOutline ? undefined : DEFAULT_FILL_COLOR),
+            opacity ?? 1
+          )
+      };
   return {lineWidth, lineColor, fillColor};
 }
 
@@ -4452,9 +4501,10 @@ function getGeometryPaint(
   styleLayer: BasemapStyleLayer,
   zoom: number,
   pattern?: FillPatternGroup,
-  featureState?: FeatureStateLookup
+  featureState?: FeatureStateLookup,
+  hasImageColors = false
 ): GeometryPaint {
-  const properties = getGeometryPaintProperties(styleLayer);
+  const properties = getGeometryPaintProperties(styleLayer, hasImageColors);
   /** Builds the lower endpoint attribute for a width or color. */
   const accessor = <T>(property: PaintProperty<T>) =>
     getStyleAccessor(styleLayer, property.names, zoom, property.combine, featureState);
@@ -4492,14 +4542,21 @@ function getGeometryPaint(
   };
 }
 
+/** Whether a gradient or a pattern gives a line its colors (see `getGeometryPaintProperties`). */
+function hasLineImage({isLine, lineGradient, pattern}: GeometryStyle): boolean {
+  return isLine && Boolean(lineGradient || pattern);
+}
+
 /** Builds attributes at the next style zoom for paint that depends on both features and zoom. */
 function getNextGeometryPaint(
   style: GeometryStyle
-): Partial<Pick<GeometryPaint, 'lineWidth' | 'lineColor' | 'fillColor'>> {
-  const {styleLayer, zoom, featureState} = style;
-  const properties = getGeometryPaintProperties(styleLayer);
+): Partial<Pick<GeometryPaint, 'lineWidth' | 'lineColor' | 'fillColor'>> & {
+  lineOffset?: StyleAccessor<number[]>;
+} {
+  const {styleLayer, zoom, featureState, lineOffset, lineBlur} = style;
+  const properties = getGeometryPaintProperties(styleLayer, hasLineImage(style));
   /** Samples the upper endpoint when the combined paint depends on both feature and zoom. */
-  const next = <T>(property: PaintProperty<T> | null, current: StyleAccessor<T>) => {
+  const next = <T>(property: PaintProperty<T> | null, current: StyleAccessor<unknown>) => {
     if (!property) {
       return undefined;
     }
@@ -4521,13 +4578,38 @@ function getNextGeometryPaint(
     }
     return undefined;
   };
+  const offsets = lineOffset ?? lineBlur;
+  const nextOffsets = offsets
+    ? LINE_OFFSET_PROPERTIES.map(property => next(property, offsets)?.value)
+    : [];
   return {
     lineWidth: next(properties.lineWidth, style.lineWidth),
-    lineColor: style.drawsLines || style.deferredPaint?.line
+    // `canUseZoomPaint` asks for a line before `keepGeometryPaint` tests its visibility.
+    lineColor: style.isLine || style.drawsLines || style.deferredPaint?.line
       ? next(properties.lineColor, style.lineColor)
       : undefined,
-    fillColor: style.isFill ? next(properties.fillColor, style.fillColor) : undefined
+    fillColor: style.isFill ? next(properties.fillColor, style.fillColor) : undefined,
+    // A value that does not blend has the blend factor 0.
+    lineOffset: nextOffsets.some(value => value !== undefined)
+      ? {
+          value: feature =>
+            nextOffsets.map(value => (typeof value === 'function' ? value(feature) : 0)),
+          updateTrigger: offsets?.updateTrigger
+        }
+      : undefined
   };
+}
+
+/**
+ * Whether a line sets a property of `LINE_OFFSET_PROPERTIES` that can differ from 0. A line with a
+ * constant 0 draws as one without the property.
+ */
+function hasLineValue(styleLayer: BasemapStyleLayer, name: string): boolean {
+  const property = getCompiledStyleProperty(styleLayer, name);
+  return Boolean(
+    property &&
+      (property.isZoomDependent || property.isFeatureDependent || Number(property.evaluate(0)))
+  );
 }
 
 function getGeometryStyle({
@@ -4553,27 +4635,14 @@ function getGeometryStyle({
   const isLine = styleLayer.type === 'line';
   const isFill = styleLayer.type === 'fill';
 
-  const paint = getGeometryPaint(styleLayer, zoom, pattern, featureState);
-  const {fillColor, hasOutline} = paint;
-  const hasOffset =
-    isLine &&
-    (styleLayer.paint?.['line-offset'] !== undefined ||
-      styleLayer.paint?.['line-gap-width'] !== undefined);
   // As in MapLibre GL JS, a pattern replaces a gradient, and both replace `line-color`: the image
   // or the ramp gives the colors, `line-opacity` the opacity.
   const linePattern = isLine ? pattern : undefined;
   const lineGradient =
     isLine && !linePattern ? getLineGradient(styleLayer, lineMetrics) : null;
-  const lineColor =
-    lineGradient || linePattern
-    ? getStyleAccessor(
-        styleLayer,
-        ['line-opacity'],
-        zoom,
-        ([opacity]) => withOpacity([255, 255, 255, 1], opacity ?? 1),
-        featureState
-      )
-    : paint.lineColor;
+  const {fillColor, lineColor, lineWidth, hasOutline} = getGeometryPaint(
+    styleLayer, zoom, pattern, featureState, Boolean(lineGradient || linePattern)
+  );
   // Dashes, offsets, a gradient, a pattern and a per-feature blur each take vertex attributes, of
   // which WebGL2 guarantees room for three besides PathLayer's own (see
   // `createSegmentAttributeUpdate`): each takes one. Offsets carry the gap and the blur of each
@@ -4581,42 +4650,24 @@ function getGeometryStyle({
   // dashes, as in MapLibre.
   const hasDashes =
     isLine && styleLayer.paint?.['line-dasharray'] !== undefined && !linePattern;
-  const lineBlur =
-    isLine && styleLayer.paint?.['line-blur'] !== undefined
-      ? getStyleAccessor(
-          styleLayer,
-          ['line-blur'],
-          zoom,
-          ([blur]) => Math.max(0, Number(blur) || 0),
-          featureState
-        )
-      : null;
-  const lineWidth =
-    isLine && styleLayer.paint?.['line-gap-width'] !== undefined
-      ? getStyleAccessor(
-          styleLayer,
-          ['line-width', 'line-gap-width'],
-          zoom,
-          ([width, gap]) => getStrokeWidth(Math.max(0, Number(width ?? 1)), Number(gap ?? 0)),
-          featureState
-        )
-      : paint.lineWidth;
   const lineDash = hasDashes ? getLineDashAccessor(styleLayer, zoom, featureState) : null;
+  const hasOffset =
+    isLine &&
+    (hasLineValue(styleLayer, 'line-offset') || hasLineValue(styleLayer, 'line-gap-width'));
   const lineOffset = hasOffset
     ? getStyleAccessor(
         styleLayer,
-        ['line-offset', 'line-gap-width', 'line-width', 'line-blur'],
+        LINE_OFFSET_PROPERTIES.flatMap(({names}) => names),
         zoom,
-        ([offset, gap, width, blur]) =>
-          getLineOffset(
-            Number(offset ?? 0),
-            Number(gap ?? 0),
-            Math.max(0, Number(width ?? 1)),
-            Math.max(0, Number(blur) || 0)
-          ),
+        values => LINE_OFFSET_PROPERTIES.map(({combine}, index) => combine([values[index]])),
         featureState
       )
     : null;
+  const blur = LINE_OFFSET_PROPERTIES[2];
+  const lineBlur =
+    isLine && !hasOffset && hasLineValue(styleLayer, 'line-blur')
+      ? getStyleAccessor(styleLayer, blur.names, zoom, blur.combine, featureState)
+      : null;
   const hasFillStyle =
     isFill &&
     (styleLayer.paint?.['fill-pattern'] !== undefined ||
@@ -4665,7 +4716,8 @@ function getGeometryStyle({
 /**
  * How far a line reaches from its path, in pixels at the integer zoom. The vertices near its
  * corners stay the same up to the next integer zoom, and its width can grow faster than the map:
- * the largest reach of the zoom steps counts.
+ * the largest reach of the zoom steps counts. A gap can open between two steps. The line then draws
+ * its width at both sides of the gap, not half of it at both sides of the path.
  */
 function getLineReach(
   styleLayer: GeometryStyle['styleLayer'],
@@ -4673,15 +4725,16 @@ function getLineReach(
   featureState?: FeatureStateLookup
 ): StyleAccessor<number> {
   const names = ['line-width', 'line-gap-width', 'line-offset'];
-  const isZoomDependent = names.some(name => getCompiledStyleProperty(styleLayer, name)?.isZoomDependent);
-  const reaches = (isZoomDependent ? [0, 0.25, 0.5, 0.75] : [0]).map(step =>
+  const zoomDependent = names.filter(name => getCompiledStyleProperty(styleLayer, name)?.isZoomDependent);
+  const canGapOpen = zoomDependent.includes('line-gap-width');
+  const reaches = (zoomDependent.length ? [0, 0.25, 0.5, 0.75, 1] : [0]).map(step =>
     getStyleAccessor(
       styleLayer,
       names,
       Math.floor(zoom) + step,
       ([lineWidth, gap, offset]) => {
         const width = Math.max(0, Number(lineWidth ?? 1));
-        const halfWidth = gap > 0 ? Number(gap) / 2 + width : width / 2;
+        const halfWidth = gap > 0 || canGapOpen ? Number(gap ?? 0) / 2 + width : width / 2;
         return (halfWidth + Math.abs(Number(offset ?? 0))) / 2 ** step;
       },
       featureState
@@ -4691,6 +4744,30 @@ function getLineReach(
   const getLargest = (feature?: any) =>
     Math.max(...reaches.map(reach => (typeof reach.value === 'function' ? reach.value(feature) : reach.value)));
   return {value: typeof value === 'function' ? getLargest : getLargest(), updateTrigger};
+}
+
+/**
+ * The `getOffset` of `LineOffsetExtension`. With `hasZoomPaint`, it is 0 for a value that is the same
+ * for all features, which `ZoomPaintExtension` adds.
+ */
+function getLineOffsetAccessor(
+  {styleLayer, lineOffset}: GeometryStyle,
+  hasZoomPaint: boolean
+): StyleAccessor<number[]> | null {
+  if (!lineOffset || !hasZoomPaint) {
+    return lineOffset;
+  }
+  const {value, updateTrigger} = lineOffset;
+  if (typeof value !== 'function') {
+    return {value: [0, 0, 0]};
+  }
+  const isPerFeature = LINE_OFFSET_PROPERTIES.map(
+    ({names: [name]}) => getCompiledStyleProperty(styleLayer, name)?.isFeatureDependent
+  );
+  return {
+    value: feature => value(feature).map((pixels, index) => (isPerFeature[index] ? pixels : 0)),
+    updateTrigger
+  };
 }
 
 /**
@@ -4718,28 +4795,77 @@ function getLineGradient(
   return getLineGradientRamp(styleLayer);
 }
 
-/** Whether a fill or line needs paint at the viewport zoom. */
+/** Whether a fill or line needs paint, or its translation, at the viewport zoom. */
 function hasZoomPaint(styleLayer: GeometryStyle['styleLayer']): boolean {
-  return GEOMETRY_PAINT_PROPERTIES.some(name => styleLayer.paint?.[name] !== undefined &&
-    getCompiledStyleProperty(styleLayer, name)?.isZoomDependent);
+  const isZoomDependent = (name: string) =>
+    styleLayer.paint?.[name] !== undefined &&
+    getCompiledStyleProperty(styleLayer, name)?.isZoomDependent;
+  return (
+    GEOMETRY_PAINT_PROPERTIES.some(isZoomDependent) ||
+    Boolean(isZoomDependent(`${styleLayer.type}-translate`))
+  );
 }
 
-/** Whether a geometry style can use paint from the texture. */
-function canUseZoomPaint(style: GeometryStyle, webgpu = false): boolean {
-  // Keep translated lines and static attribute batches on their existing WebGPU path.
-  if (webgpu && (style.hasLineTranslate ||
-    ((style.lineDash || typeof style.lineWidth.value === 'function' ||
-      typeof style.lineColor.value === 'function' || typeof style.fillColor.value === 'function') &&
-      !hasZoomPaint(style.styleLayer)))) {
+/** How many vertex attributes the extensions of deck.gl with an `initializeState` add to a line. */
+const EXTENSION_ATTRIBUTES: Record<string, (options: any) => number> = {
+  BrushingExtension: () => 1,
+  CollisionFilterExtension: () => 1,
+  DataFilterExtension: ({filterSize, categorySize, fp64}) =>
+    (filterSize ? (fp64 ? 2 : 1) : 0) + (categorySize ? 1 : 0),
+  FillStyleExtension: () => 0,
+  MaskExtension: () => 0,
+  PathStyleExtension: ({dash, highPrecisionDash, offset}) =>
+    [dash, highPrecisionDash, offset].filter(Boolean).length
+};
+
+/**
+ * The number of vertex attributes that the extensions of the application add to a line. An extension
+ * adds them in its `initializeState`. One that is not from deck.gl counts as two if it has this method.
+ */
+export function countExtensionAttributes(extensions: LayerExtension[] = []): number {
+  return extensions.reduce((count, extension) => {
+    if (extension.initializeState === LayerExtension.prototype.initializeState) {
+      return count;
+    }
+    const {extensionName} = extension.constructor as typeof LayerExtension;
+    return count + (EXTENSION_ATTRIBUTES[extensionName]?.(extension.opts) ?? 2);
+  }, 0);
+}
+
+/**
+ * Whether a line has a free vertex attribute. `PathLayer` leaves three. The offset or the blur of each
+ * feature, the dashes, and the gradient or the pattern take one each, and the extensions of the
+ * application can take the others. The free one is for paint that depends on both the features and the
+ * zoom, and for the style layer of each feature: a line without it draws alone.
+ */
+function hasFreeAttribute(style: GeometryStyle, applicationAttributes = 0): boolean {
+  const {lineOffset, lineBlur, lineDash, lineGradient, pattern} = style;
+  const used = [lineOffset || typeof lineBlur?.value === 'function', lineDash, lineGradient || pattern];
+  return !style.isLine || used.filter(Boolean).length + applicationAttributes < 3;
+}
+
+/**
+ * Whether a geometry style can use paint from the texture. A line that has no free vertex attribute
+ * for paint that depends on both the features and the zoom takes the paint of the zoom step.
+ */
+function canUseZoomPaint(
+  style: GeometryStyle,
+  webgpu = false,
+  applicationAttributes = 0
+): boolean {
+  // Keep static attribute batches on their existing WebGPU path.
+  if (webgpu && (style.lineDash || typeof style.lineWidth.value === 'function' ||
+    typeof style.lineColor.value === 'function' || typeof style.fillColor.value === 'function') &&
+    !hasZoomPaint(style.styleLayer)) {
     return false;
   }
-  const paint = style.styleLayer.paint;
-  return !(
-    style.lineOffset ||
-    style.hasFillStyle ||
-    paint?.['line-blur'] !== undefined ||
-    paint?.['line-gradient'] !== undefined ||
-    paint?.['line-pattern'] !== undefined
+  // The colors of a patterned fill are those of its images.
+  if (style.isFill && style.styleLayer.paint?.['fill-pattern'] !== undefined) {
+    return false;
+  }
+  return (
+    hasFreeAttribute(style, applicationAttributes) ||
+    !Object.values(getNextGeometryPaint(style)).some(Boolean)
   );
 }
 
@@ -4747,8 +4873,7 @@ function canUseZoomPaint(style: GeometryStyle, webgpu = false): boolean {
  * Keeps otherwise invisible geometry if its paint can appear before the next step. A line whose
  * width is 0 at this zoom step, and which draws at the next step or the previous one, is kept for
  * that step (see `renderSubLayers`). One that draws at neither, as many lines do below the zoom
- * where their width starts, is left out. Lines with an offset or a blur take their width in
- * attributes and do not need this test.
+ * where their width starts, is left out.
  */
 function keepGeometryPaint(style: GeometryStyle): void {
   if (style.deferredPaint !== undefined) {
@@ -4762,7 +4887,9 @@ function keepGeometryPaint(style: GeometryStyle): void {
   }
   /** Evaluates an adjacent step with the same style and feature state as this one. */
   const paintAt = (step: number) =>
-    getGeometryPaint(style.styleLayer, step, undefined, style.featureState);
+    getGeometryPaint(
+      style.styleLayer, step, undefined, style.featureState, hasLineImage(style)
+    );
   const bucket = getZoomBucket(style.zoom);
   const next = paintAt(bucket + STYLE_ZOOM_STEP);
   const fill = testFill && !isTransparent(next.fillColor);
@@ -4787,8 +4914,9 @@ function keepGeometryPaint(style: GeometryStyle): void {
  * outline draws alone, its fill and then its outline: a batch would draw all of its fills before
  * or after all of its outlines, and then hide a later layer's outline below an earlier layer's fill,
  * or draw an earlier layer's outline over a later layer's fill. Solid and dashed
- * lines share a sublayer: the solid ones draw with the dashes of `SOLID_DASH`. Lines with an
- * offset, a gap or a blur, and fills with a pattern or a translation, draw alone.
+ * lines share a sublayer: the solid ones draw with the dashes of `SOLID_DASH`. So do lines with the
+ * same blur, which is a uniform. Lines with an offset, a gap or a blur of each feature, and fills with
+ * a pattern or a translation, draw alone.
  */
 function getBatchKey(style: GeometryStyle, webgpuZoomPaint = false): string | null {
   const key = getBatchShapeKey(style);
@@ -4804,7 +4932,7 @@ function getBatchShapeKey(style: GeometryStyle): string | null {
   }
   if (
     style.lineOffset ||
-    style.lineBlur ||
+    typeof style.lineBlur?.value === 'function' ||
     style.lineGradient ||
     style.pattern ||
     style.hasLineTranslate ||
@@ -4812,7 +4940,10 @@ function getBatchShapeKey(style: GeometryStyle): string | null {
   ) {
     return null;
   }
-  return `line-${getLineShapeKey(style.lineShape)}`;
+  // The style value of the blur, as two blurs that are the same at one zoom can differ at the next.
+  const blur =
+    style.lineBlur === null ? '' : `-blur-${JSON.stringify(style.styleLayer.paint?.['line-blur'])}`;
+  return `line-${getLineShapeKey(style.lineShape)}${blur}`;
 }
 
 function getLineShapeKey({
@@ -4850,7 +4981,8 @@ function getGeometryKinds(features: any[]): {polygons: boolean; lines: boolean} 
  * Whether `style` can draw in the same sublayer as `batch`, after it. A sublayer draws its
  * features in order, so a batch draws each style layer's features after the previous one's, as
  * MapLibre draws the style layers in turn. The exception is a line sublayer, which draws polygon
- * outlines before line strings: a style layer's polygons cannot follow an earlier one's lines.
+ * outlines before line strings: a style layer's polygons cannot follow an earlier one's lines. A
+ * batch has no more style layers than `ZoomPaintExtension` can give their paint.
  */
 function canBatch(
   batch: GeometryStyle[],
@@ -4858,7 +4990,12 @@ function canBatch(
   key: string | null,
   webgpuZoomPaint = false
 ): boolean {
-  if (batch.length === 0 || key === null || getBatchKey(batch[0], webgpuZoomPaint) !== key) {
+  if (
+    batch.length === 0 ||
+    batch.length === MAX_ZOOM_PAINT_PARTS ||
+    key === null ||
+    getBatchKey(batch[0], webgpuZoomPaint) !== key
+  ) {
     return false;
   }
   return !(
@@ -4972,14 +5109,14 @@ function createGeometrySubLayer({
 }) {
   // Paint that is the same for all features of a style layer is taken from a texture (see
   // `ZoomPaintExtension`). Composite paint blends two attributes using factors from that texture.
-  // Lines with an offset compute it from the width on the CPU. They keep their paint in attributes,
-  // as do blurred, gradient and patterned lines and patterned or translated fills.
+  // Patterned fills keep their paint in attributes.
   const zoomPaintContext = props[ZOOM_PAINT_CONTEXT] as ZoomPaintContext | null | undefined;
   const useZoomPaint = Boolean(
-    zoomPaintContext && allStyles.length <= MAX_ZOOM_PAINT_PARTS &&
+    zoomPaintContext &&
     (props[WEBGPU_DEVICE]
-      ? allStyles.every(style => canUseZoomPaint(style, true)) && allStyles.some(({styleLayer}) => hasZoomPaint(styleLayer))
-      : canUseZoomPaint(allStyles[0]))
+      ? allStyles.every(style => canUseZoomPaint(style, true, props[APPLICATION_ATTRIBUTES])) &&
+        allStyles.some(({styleLayer}) => hasZoomPaint(styleLayer))
+      : canUseZoomPaint(allStyles[0], false, props[APPLICATION_ATTRIBUTES]))
   );
   if (useZoomPaint) {
     allStyles.forEach(keepGeometryPaint);
@@ -5041,7 +5178,7 @@ function createGeometrySubLayer({
     mergeStyleAccessors(styles.map(get), partIndices);
   const zoomPaint =
     zoomPaintContext && useZoomPaint
-      ? zoomPaintContext.get(styles.map(style => style.styleLayer))
+      ? zoomPaintContext.get(styles.map(style => style.styleLayer), hasLineImage(first))
       : null;
   const perFeature = <T>(accessor: StyleAccessor<T>, constant: T): StyleAccessor<T> =>
     zoomPaint && typeof accessor.value !== 'function' ? {value: constant} : accessor;
@@ -5053,7 +5190,7 @@ function createGeometrySubLayer({
   const nextPaint = zoomPaint
     ? styles.map(getNextGeometryPaint)
     : [];
-  const hasComposite = nextPaint.some(paint => paint.lineWidth || paint.lineColor || paint.fillColor);
+  const hasComposite = nextPaint.some(paint => Object.values(paint).some(Boolean));
   /** Merges upper endpoint attributes with the current value for parts that do not blend. */
   const mergeNext = <T>(
     next: (paint: (typeof nextPaint)[number]) => StyleAccessor<T> | undefined,
@@ -5061,45 +5198,48 @@ function createGeometrySubLayer({
     constant: T
   ) =>
     mergeStyleAccessors(
-      styles.map((style, index) => next(nextPaint[index]) ?? perFeature(current(style), constant)),
+      styles.map(
+        (style, index) =>
+          (nextPaint[index] && next(nextPaint[index])) ?? perFeature(current(style), constant)
+      ),
       partIndices
     );
-  const nextLineWidth = hasComposite
-    ? mergeNext(paint => paint.lineWidth, style => style.lineWidth, 1)
-    : undefined;
-  const nextLineColor = hasComposite
-    ? mergeNext(paint => paint.lineColor, style => style.lineColor, TRANSPARENT_COLOR)
-    : undefined;
+  const nextLineWidth = mergeNext(paint => paint.lineWidth, style => style.lineWidth, 1);
+  const nextLineColor =
+    mergeNext(paint => paint.lineColor, style => style.lineColor, TRANSPARENT_COLOR);
   const nextFillColor = hasComposite && isFill
     ? mergeNext(paint => paint.fillColor, style => style.fillColor, TRANSPARENT_COLOR)
     : undefined;
+  // A line with an offset draws alone.
+  const nextLineOffset = nextPaint[0]?.lineOffset ?? {value: [0, 0, 0]};
+  /** Packs each feature's style part and the paint of its lines at the next zoom step. */
+  const getNextLinePaint = (feature: any, info: {index: number}) => {
+    const get = <T>(value: T | ((feature: any, info: {index: number}) => T)) =>
+      typeof value === 'function' ? (value as (feature: any, info: {index: number}) => T)(feature, info) : value;
+    return packNextLinePaint(
+      partIndices[info.index] ?? 0,
+      get(nextLineWidth.value),
+      get(nextLineOffset.value),
+      get(nextLineColor.value)
+    );
+  };
   const lineDash = styles.some(style => style.lineDash)
     ? merge(style => style.lineDash ?? SOLID_DASH)
     : null;
-
-  const packPath = Boolean(lineDash && hasComposite);
-  const zoomPaintExtension = packPath
-    ? DASHED_COMPOSITE_ZOOM_PAINT_EXTENSION
-    : hasComposite
-      ? COMPOSITE_ZOOM_PAINT_EXTENSION
+  const hasFeatureBlur = typeof lineBlur?.value === 'function';
+  const drawsAlone = lineOffset || hasFeatureBlur || lineGradient || linePattern ||
+    !hasFreeAttribute(first, props[APPLICATION_ATTRIBUTES]);
+  const zoomPaintExtension = hasComposite
+    ? COMPOSITE_ZOOM_PAINT_EXTENSION
+    : drawsAlone
+      ? SINGLE_STYLE_ZOOM_PAINT_EXTENSION
       : ZOOM_PAINT_EXTENSION;
-  /** Packs each dashed feature's style part, upper width and upper color into one attribute. */
-  const getNextDashedPaint = packPath && nextLineWidth && nextLineColor
-    ? (feature: any, info: {index: number}) => {
-        const width = nextLineWidth.value;
-        const color = nextLineColor.value;
-        return [
-          partIndices[info.index] ?? 0,
-          typeof width === 'function' ? width(feature, info) : width,
-          ...packZoomPaintColor(typeof color === 'function' ? color(feature, info) : color)
-        ];
-      }
-    : undefined;
 
-  const offsetValue = lineOffset?.value;
+  // The texture has the values that are the same for all features: the attribute is 0 for them.
+  const getOffset = getLineOffsetAccessor(first, Boolean(zoomPaint));
   // MapLibre fades a line's edges, over its blur and a device pixel, from half a device pixel past
   // the line: a line narrower than a pixel still draws, fainter. `LineBlurExtension` draws that
-  // fade, without a blur too, and `LineOffsetExtension` that of a line with an offset or a gap;
+  // fade, without a blur too, and `LineOffsetExtension` that of a line with a `lineOffset`;
   // deck.gl draws lines without antialiasing aliased, and drops most of a line narrower than a
   // pixel. A fill's outline is MapLibre's aliased 1 device pixel line, drawn as a line primitive by
   // `FillOutlineLayer`.
@@ -5130,11 +5270,7 @@ function createGeometrySubLayer({
           // Before the fade, which widens the stroke once its width is final.
           ...(zoomPaint ? [zoomPaintExtension] : []),
           ...(fadesLines && !lineOffset
-            ? [
-                typeof lineBlur?.value === 'function'
-                  ? LINE_BLUR_PER_FEATURE_EXTENSION
-                  : LINE_BLUR_EXTENSION
-              ]
+            ? [hasFeatureBlur ? LINE_BLUR_PER_FEATURE_EXTENSION : LINE_BLUR_EXTENSION]
             : []),
           ...(needsLineShape ? [LINE_SHAPE_EXTENSION] : []),
           ...(lineGradient ? [LINE_GRADIENT_EXTENSION] : []),
@@ -5150,7 +5286,8 @@ function createGeometrySubLayer({
           first.styleLayer,
           zoom,
           geometryExtensions ?? tileExtensions,
-          pattern
+          pattern,
+          Boolean(zoomPaint)
         )
       : {};
 
@@ -5195,10 +5332,8 @@ function createGeometrySubLayer({
           ...(hasComposite
             ? {
                 zoomPaintBucket: getZoomBucket(zoom),
-                getNextLineWidth: nextLineWidth?.value,
-                getNextLineColor: nextLineColor?.value,
-                ...(nextFillColor ? {getNextFillColor: nextFillColor.value} : {}),
-                ...(getNextDashedPaint ? {getNextDashedPaint} : {})
+                getNextLinePaint,
+                ...(nextFillColor ? {getNextFillColor: nextFillColor.value} : {})
               }
             : {}),
           getStylePart:
@@ -5208,7 +5343,10 @@ function createGeometrySubLayer({
         }
       : {}),
     lineAntialiasing: fadesLines,
-    ...(fadesLines && !lineOffset ? {getBlur: lineBlur ? lineBlur.value : 0} : {}),
+    // `LineBlurExtension` takes the blur that is the same for all features from the texture too.
+    ...(fadesLines && !lineOffset
+      ? {getBlur: lineBlur ? perFeature(lineBlur, 0).value : 0}
+      : {}),
     ...fillStyleProps,
     ...(lineGradient
       ? {
@@ -5231,10 +5369,10 @@ function createGeometrySubLayer({
           getLinePatternWidth: linePatternWidth.value
         }
       : {}),
-    ...(translatesLine ? getTranslateProps(first.styleLayer, zoom, 'line') : {}),
-    ...(offsetValue
-      ? {getOffset: typeof offsetValue === 'function' ? offsetValue : () => offsetValue}
+    ...(translatesLine
+      ? getTranslateProps(first.styleLayer, zoom, 'line', Boolean(zoomPaint))
       : {}),
+    ...(getOffset ? {getOffset: getOffset.value} : {}),
     ...(lineDash
       ? {getLineDash: lineDash.value as any, lineDashZoom: Math.floor(zoom)}
       : {}),
@@ -5246,27 +5384,15 @@ function createGeometrySubLayer({
       getLineWidth: lineWidth.updateTrigger,
       ...(hasComposite
         ? {
-            getNextLineWidth: nextLineWidth?.updateTrigger,
-            getNextLineColor: nextLineColor?.updateTrigger,
-            getNextFillColor: nextFillColor?.updateTrigger,
-            ...(packPath
-              ? {
-                  getNextDashedPaint: [
-                    nextLineWidth?.updateTrigger,
-                    nextLineColor?.updateTrigger,
-                    ...styles.flatMap(({styleLayer: {paint}}) => [
-                      paint?.['line-width'],
-                      paint?.['line-color'],
-                      paint?.['line-opacity']
-                    ])
-                  ]
-                }
-              : {})
+            getNextLinePaint: [nextLineWidth, nextLineColor, nextLineOffset].map(
+              accessor => accessor.updateTrigger
+            ),
+            getNextFillColor: nextFillColor?.updateTrigger
           }
         : {}),
       getLineDash: lineDash?.updateTrigger,
-      getOffset: typeof offsetValue === 'function' ? lineOffset?.updateTrigger : offsetValue,
-      getBlur: lineOffset ? undefined : lineBlur?.updateTrigger,
+      getOffset: getOffset?.updateTrigger,
+      getBlur: lineBlur?.updateTrigger,
       getLinePattern: linePattern ? Math.floor(zoom) : undefined,
       getLinePatternWidth: linePatternWidth?.updateTrigger,
       getLineReach: lineReach?.updateTrigger

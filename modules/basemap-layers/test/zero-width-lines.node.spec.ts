@@ -192,6 +192,32 @@ describe('a line at width 0 for one zoom step', () => {
     expect(idsOf(renderTile(style, 5, {mode: 'globe'}))).toEqual(['["casing","road"]']);
   });
 
+  test.each([
+    ['an offset', {'line-offset': 2}],
+    ['a gap', {'line-gap-width': 2}],
+    ['a blur', {'line-blur': 1}]
+  ])('with %s, draws alone and hidden', (_, paint) => {
+    const style = [
+      line('a', {'line-width': 3}),
+      line('road', {'line-width': STARTS_AT_5, ...paint}),
+      line('c', {'line-width': 3})
+    ];
+    expect(idsOf(renderTile(style, 5))).toEqual(['"a"', 'hidden:"road"', '"c"']);
+    expect(idsOf(renderTile(style, 5.25))).toEqual(['"a"', '"road"', '"c"']);
+  });
+
+  test('stays in its batch, also with more style layers than one texture holds', () => {
+    const style = [
+      ...Array.from({length: 64}, (_, i) => line(`l${i}`, {'line-width': 1})),
+      line('kept', {'line-width': STARTS_AT_5}),
+      line('last', {'line-width': 1})
+    ];
+    const batches = renderTile(style, 5);
+    expect(batches.map(({props}) => props.styleLayerIds.length)).toEqual([64, 2]);
+    expect(idsOf(batches)[1]).toBe('["kept","last"]');
+    expect(widthOf(batches[1], 0, 5.1)).toBeCloseTo(0.2, 6);
+  });
+
   test('with highlighting, draws alone and hidden', () => {
     const style = [line('casing', {'line-width': 3}), line('road', {'line-width': STARTS_AT_5})];
     const highlighted = renderTile(style, 5, {tileProps: {highlightedFeatureId: 1}});
@@ -213,30 +239,6 @@ describe('a line that draws nothing is left out, as before', () => {
       line('c', {'line-width': 3}, {'line-cap': 'round'})
     ];
     expect(idsOf(renderTile(style, 5, {webgl: false}))).toEqual(['["a","c"]']);
-  });
-
-  test('in a batch of more style layers than the texture holds', () => {
-    const style = [
-      ...Array.from({length: 65}, (_, i) => line(`l${i}`, {'line-width': 1})),
-      line('kept', {'line-width': STARTS_AT_5})
-    ];
-    const [batch] = renderTile(style, 5);
-    expect(batch.props.zoomPaint).toBeUndefined();
-    expect(JSON.parse(batch.id.replace(/^tile-/, ''))).not.toContain('kept');
-  });
-
-  test.each([
-    ['an offset', {'line-offset': 2}],
-    ['a gap', {'line-gap-width': 2}],
-    ['a blur', {'line-blur': 1}]
-  ])('with %s, which takes its width in attributes, and does not separate its neighbours', (_, paint) => {
-    expect(renderTile([line('road', {'line-width': STARTS_AT_5, ...paint})], 5)).toEqual([]);
-    const style = [
-      line('a', {'line-width': 3}),
-      line('road', {'line-width': STARTS_AT_5, ...paint}),
-      line('c', {'line-width': 3})
-    ];
-    expect(idsOf(renderTile(style, 5))).toEqual(['["a","c"]']);
   });
 
   test('when it stays transparent, while keeping a line whose opacity rises', () => {

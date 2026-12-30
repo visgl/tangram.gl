@@ -7,10 +7,12 @@
 // Copyright (c) vis.gl contributors
 
 import {LayerExtension} from '@deck.gl/core';
-import type {Layer, UpdateParameters} from '@deck.gl/core';
+import type {Accessor, Layer} from '@deck.gl/core';
 import {isPathLayer} from './line-path-style-extension';
 import {getLineBlurWGSL} from './line-style-wgsl';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
+import {getLayerPaintZoom} from './zoom-paint-extension';
+import type {ZoomPaintExtensionProps} from './zoom-paint-extension';
 
 export type LineBlurExtensionOptions = {
   /**
@@ -23,6 +25,9 @@ export type LineBlurExtensionOptions = {
 type LineBlurProps = {
   blur: number;
 };
+
+/** The blur last handed to each model's shaders. */
+const drawnBlurs = new WeakMap<object, number>();
 
 const UNIFORMS = `\
 layout(std140) uniform lineBlurUniforms {
@@ -40,6 +45,9 @@ layout(std140) uniform lineBlurUniforms {
  * drawn half a device pixel wider on each side, and faded from their own edge. The fade follows round
  * caps and joins, as in MapLibre. Other sublayers, and layers drawn without `antialiasing`, are left
  * unchanged. `LineOffsetExtension` fades the lines with a `line-offset` or a `line-gap-width`.
+ *
+ * A layer with a `zoomPaint` (see `ZoomPaintExtension`) takes the blur that is the same for all paths
+ * from there at each draw, and blends a blur of each path between two zoom steps.
  */
 export class LineBlurExtension extends LayerExtension<LineBlurExtensionOptions> {
   static extensionName = 'LineBlurExtension';
@@ -59,22 +67,35 @@ export class LineBlurExtension extends LayerExtension<LineBlurExtensionOptions> 
     }
   }
 
-  updateState(this: Layer<any>, params: UpdateParameters<Layer<any>>, extension: this) {
+  draw(
+    this: Layer<ZoomPaintExtensionProps & {getBlur?: Accessor<any, number>}>,
+    params: unknown,
+    extension: this
+  ) {
     if (!isPathLayer(this)) {
       return;
     }
-    const lineBlur: LineBlurProps = {
-      blur: extension.opts.perFeature ? 0 : Math.max(0, Number(this.props.getBlur) || 0)
-    };
-    this.setShaderModuleProps({lineBlur});
+    const {zoomPaint, getBlur} = this.props;
+    const constant = zoomPaint ? zoomPaint.getBlur(...getLayerPaintZoom(this)) : Number(getBlur);
+    const blur = extension.opts.perFeature ? 0 : Math.max(0, constant || 0);
+    const models = this.getModels();
+    if (models.some(model => drawnBlurs.get(model) !== blur)) {
+      const lineBlur: LineBlurProps = {blur};
+      this.setShaderModuleProps({lineBlur});
+      for (const model of models) {
+        drawnBlurs.set(model, blur);
+      }
+    }
   }
 
   getShaders(this: Layer, extension: this) {
     if (!isPathLayer(this)) {
       return {};
     }
+    const {perFeature} = extension.opts;
+    const defines = {LINE_BLUR_ENABLED: true, LINE_BLUR_PER_FEATURE: perFeature};
     if (this.context.device.type === 'webgpu') {
-      return {plugins: [getLineBlurWGSL(extension.opts.perFeature)]};
+      return {plugins: [getLineBlurWGSL(perFeature)], defines};
     }
     // deck.gl appends these to the layer's and other extensions' code for the same hooks.
     // `edgePixels` is PathLayer's signed distance to the stroke's edge in device pixels, and
@@ -92,9 +113,16 @@ export class LineBlurExtension extends LayerExtension<LineBlurExtensionOptions> 
         'vs:#decl': `${UNIFORMS}
 #ifdef LINE_BLUR_PER_FEATURE
 in float instanceLineBlur;
+// \`ZoomPaintExtension\` blends this value between two zoom steps.
+float lineBlur_pixels;
 #endif
 out float lineBlur_blur;
 out float lineBlur_padPixels;
+`,
+        'vs:#main-start': `
+#ifdef LINE_BLUR_PER_FEATURE
+  lineBlur_pixels = instanceLineBlur;
+#endif
 `,
         // MapLibre's fade reaches half a device pixel past the line. The stroke is drawn that much
         // wider on each side, and the fade measured from the line's own edge, so that a line
@@ -114,7 +142,7 @@ out float lineBlur_padPixels;
 `,
         'vs:#main-end': `
 #ifdef LINE_BLUR_PER_FEATURE
-  lineBlur_blur = instanceLineBlur;
+  lineBlur_blur = lineBlur_pixels;
 #else
   lineBlur_blur = lineBlur.blur;
 #endif
@@ -166,9 +194,6 @@ in float lineBlur_padPixels;
       },
       uniformTypes: {blur: 'f32'}
     });
-    return {
-      plugins: [lineBlur],
-      defines: {LINE_BLUR_ENABLED: true, LINE_BLUR_PER_FEATURE: extension.opts.perFeature}
-    };
+    return {plugins: [lineBlur], defines};
   }
 }

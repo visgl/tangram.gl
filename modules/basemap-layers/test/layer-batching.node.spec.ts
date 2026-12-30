@@ -191,6 +191,44 @@ describe('consecutive style layers share a sublayer', () => {
     expect(valuesOf(layers[0], 'getLineDash')).toEqual([[0, 0], getLineDash(1, [0.5, 4]), [0, 0]]);
   });
 
+  test.each(['line-offset', 'line-gap-width', 'line-blur'])(
+    'a line with a constant %s of 0 shares a sublayer with lines without it',
+    name => {
+      const road = feature('LineString');
+      for (const value of [0, ['literal', 0], ['*', 2, 0]]) {
+        const layers = renderTile([line('a', {}), line('b', {[name]: value}), line('c', {})], [road]);
+        expect(idsOf(layers)).toEqual([['a', 'b', 'c']]);
+        expect(layers[0].props.extensions).toEqual(renderTile([line('a', {})], [road])[0].props.extensions);
+      }
+    }
+  );
+
+  test('lines with the same blur share a sublayer; a different blur starts another one', () => {
+    const rising = ['interpolate', ['linear'], ['zoom'], 10, 0, 14, 4];
+    const layers = renderTile(
+      [
+        line('casing', {'line-blur': 0.5, 'line-width': 3}),
+        line('road', {'line-blur': 0.5, 'line-dasharray': [2, 1]}),
+        line('river', {'line-blur': 2}),
+        // Both are 2 at this zoom, and differ at other zooms.
+        line('glow', {'line-blur': rising}),
+        line('edge', {'line-blur': [...rising]})
+      ],
+      [feature('LineString')]
+    );
+    expect(idsOf(layers)).toEqual([['casing', 'road'], 'river', ['glow', 'edge']]);
+    expect(layers.map(layer => layer.props.getBlur)).toEqual([0.5, 2, 2]);
+  });
+
+  test('no more style layers than the zoom paint can hold share a sublayer', () => {
+    const styleLayers = Array.from({length: 65}, (_, index) => line(`line${index}`, {'line-width': index}));
+    const layers = renderTile(styleLayers, [feature('LineString')]);
+    // The first line has no width.
+    expect(idsOf(layers)).toEqual([styleLayers.slice(1).map(({id}) => id)]);
+    const [first, second] = renderTile([...styleLayers, line('last', {})], [feature('LineString')]);
+    expect([first, second].map(layer => layer.props.styleLayerIds.length)).toEqual([64, 1]);
+  });
+
   test('fills with their antialiasing outline draw alone, each fill before its outline', () => {
     // Land, then a river over it. MapLibre draws the land's fill, the land's outline, the river's
     // fill and the river's outline. A river narrower than a pixel draws only as its outline, which
@@ -387,11 +425,17 @@ describe('style layers that draw alone', () => {
     expect(idsOf(layers)).toEqual(['a', 'b']);
   });
 
-  test('a line with a blur', () => {
+  test('a line with a blur, beside a line without one', () => {
     const layers = renderTile(
       [line('a', {'line-blur': 2}), line('b', {})],
       [feature('LineString')]
     );
+    expect(idsOf(layers)).toEqual(['a', 'b']);
+  });
+
+  test('a line whose features have their own blur', () => {
+    const blur = {'line-blur': ['get', 'blur']};
+    const layers = renderTile([line('a', blur), line('b', blur)], [feature('LineString')]);
     expect(idsOf(layers)).toEqual(['a', 'b']);
   });
 

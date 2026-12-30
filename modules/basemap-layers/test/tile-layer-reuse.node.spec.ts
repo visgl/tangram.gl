@@ -63,7 +63,12 @@ const STYLE_LAYERS = [
     type: 'line',
     source: 'tiles',
     'source-layer': 'road',
-    paint: {'line-width': 2, 'line-gap-width': 1}
+    paint: {
+      'line-width': 2,
+      'line-gap-width': ['interpolate', ['linear'], ['zoom'], 8, 1, 10, 3],
+      'line-offset': ['interpolate', ['linear'], ['zoom'], 8, 1, 10, 5],
+      'line-blur': ['interpolate', ['linear'], ['zoom'], 8, 0, 10, 1]
+    }
   }
 ];
 
@@ -123,14 +128,14 @@ describe('tile sublayers across a zoom step', () => {
   });
 
   test('are new when a zoom-dependent value changes, where it is a prop', () => {
-    // Offset lines evaluate width into attributes because it also sets the offset geometry.
+    // A width that also depends on the features is an attribute, for the two steps around the zoom.
+    const width = ['interpolate', ['linear'], ['zoom'], 8, ['get', 'width'], 10, 3];
     const styles = STYLE_LAYERS.map(style => style.id === 'road'
-      ? {...style, paint: {...style.paint, 'line-offset': 2}}
+      ? {...style, paint: {'line-width': width}}
       : style);
     const first = renderAt(8.1, undefined, styles);
     const second = renderAt(8.3, first.state, styles);
     for (const [id, layer] of second.layers) {
-      // Only the zoom-dependent road width changes from 8 to 8.25.
       expect(layer === first.layers.get(id), id).toBe(!id.includes('"road"'));
     }
   });
