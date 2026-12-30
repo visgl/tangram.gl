@@ -809,7 +809,7 @@ describe('shader injection targets in the installed deck.gl', () => {
     });
     const main = getMainBody(vs)!;
     const statements = vs.slice(main.start, main.end).trimEnd().split('\n');
-    expect(statements.at(-1)).toContain('globeTileClip_position = vec4(gl_Position.xyw');
+    expect(statements.at(-1)).toContain('globeTileClip_position = vec4(globeTileClip_getPosition(gl_Position)');
     const [first] = getHookBody(fs, 'DECKGL_FILTER_COLOR').trim().split('\n');
     expect(first).toContain('globeTileClip_isInTile(');
   });

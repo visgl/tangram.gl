@@ -622,7 +622,8 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   }
 #ifdef GLOBE_TILE_CLIP_ENABLED
   // The position hook runs before the strip gets its width.
-  globeTileClip_position = vec4<f32>(varyings.position.xyw, geometry.worldPosition.x);
+  globeTileClip_position =
+    vec4<f32>(globeTileClip_getPosition(varyings.position), geometry.worldPosition.x);
 #endif
   return varyings;
 }

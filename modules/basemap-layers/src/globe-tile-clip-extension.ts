@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {LayerExtension} from '@deck.gl/core';
+import {LayerExtension, project} from '@deck.gl/core';
 import type {DefaultProps, Layer, Viewport} from '@deck.gl/core';
 import {PathLayer} from '@deck.gl/layers';
 import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
@@ -37,11 +37,25 @@ const UNIFORMS = {
   edges: 'vec4<f32>',
   // On a globe: the heights of the south and north edges, the limit of the east edge, and the radius
   limits: 'vec4<f32>',
-  // On a globe: the greatest w of the near side at the start of a ray, and its step along the ray
+  // On a globe: the greatest depth of the near side at the start of a ray, and its step along the ray
   depths: 'vec2<f32>',
   // 1 for the tile of level 0 on a globe, which is the whole world
-  isWorld: 'f32'
+  isWorld: 'f32',
+  // 1 for an orthographic camera
+  isOrthographic: 'f32'
 } as const;
+
+const VERTEX_GLSL = /* glsl */ `\
+/**
+ * The x, the y and the depth of a clip space position. The depth is w. An orthographic camera has the
+ * same w at each distance: there, the depth is z.
+ */
+vec3 globeTileClip_getPosition(vec4 position) {
+  mat4 matrix = project.viewProjectionMatrix;
+  bool isOrthographic = vec3(matrix[0][3], matrix[1][3], matrix[2][3]) == vec3(0.0);
+  return isOrthographic ? position.xyz : position.xyw;
+}
+`;
 
 const FRAGMENT_GLSL = /* glsl */ `\
 layout(std140) uniform globeTileClipUniforms {
@@ -56,14 +70,16 @@ layout(std140) uniform globeTileClipUniforms {
   vec4 limits;
   vec2 depths;
   float isWorld;
+  float isOrthographic;
 } globeTileClip;
 
-/** Whether the pixel at a clip space position (x, y and w) shows a point in the tile. */
+/** Whether the pixel at a position (see \`globeTileClip_getPosition\`) shows a point in the tile. */
 bool globeTileClip_isInTile(vec3 position, float longitude) {
   // The center of the pixel, without the rounding errors of the position: the same in each tile.
   vec2 center = globeTileClip.viewport.xy;
   vec2 size = globeTileClip.viewport.zw;
-  vec2 pixel = floor(position.xy / position.z * size + center) + 0.5;
+  float w = globeTileClip.isOrthographic > 0.0 ? 1.0 : position.z;
+  vec2 pixel = floor(position.xy / w * size + center) + 0.5;
   vec2 screen = (pixel - center) / size;
   vec3 origin = globeTileClip.origin + globeTileClip.originX * screen.x + globeTileClip.originY * screen.y;
   vec4 edges = globeTileClip.edges;
@@ -81,9 +97,10 @@ bool globeTileClip_isInTile(vec3 position, float longitude) {
   float discriminant = b * b - a * c;
   // The point of the ray nearest to the center of the globe is between the near and the far side.
   float middle = -b / a;
-  // A thin triangle of a polygon, between an arc and its chord, stands upright on the sphere: the
-  // culling of back faces can keep it on the far side.
-  if (position.z > globeTileClip.depths.x + globeTileClip.depths.y * middle) {
+  // The culling of back faces can keep triangles of the far side. A thin one of a polygon, between an
+  // arc and its chord, stands upright on the sphere. The joins of a line turn triangles over where its
+  // segments are shorter than the stroke is wide.
+  if (discriminant > 0.0 && position.z > globeTileClip.depths.x + globeTileClip.depths.y * middle) {
     return false;
   }
   // A stroke at the limb goes on past the sphere: there, take the point of the ray nearest to it.
@@ -113,15 +130,23 @@ struct GlobeTileClipUniforms {
   limits: vec4<f32>,
   depths: vec2<f32>,
   isWorld: f32,
+  isOrthographic: f32,
 };
 
 @group(0) @binding(auto) var<uniform> globeTileClip: GlobeTileClipUniforms;
 
-// The same test as in the GLSL shader.
+// The same functions as in the GLSL shaders. The z of WebGPU starts at 0, not at -w.
+fn globeTileClip_getPosition(position: vec4<f32>) -> vec3<f32> {
+  let matrix = project.viewProjectionMatrix;
+  let isOrthographic = all(vec3<f32>(matrix[0][3], matrix[1][3], matrix[2][3]) == vec3<f32>(0.0));
+  return vec3<f32>(position.xy, select(position.w, 2.0 * position.z - position.w, isOrthographic));
+}
+
 fn globeTileClip_isInTile(position: vec3<f32>, longitude: f32) -> bool {
   let center = globeTileClip.viewport.xy;
   let size = globeTileClip.viewport.zw;
-  let pixel = floor(position.xy / position.z * size + center) + 0.5;
+  let w = select(position.z, 1.0, globeTileClip.isOrthographic > 0.0);
+  let pixel = floor(position.xy / w * size + center) + 0.5;
   let screen = (pixel - center) / size;
   var origin = globeTileClip.origin + globeTileClip.originX * screen.x + globeTileClip.originY * screen.y;
   let edges = globeTileClip.edges;
@@ -137,7 +162,7 @@ fn globeTileClip_isInTile(position: vec3<f32>, longitude: f32) -> bool {
   let c = dot(origin, origin) - radius * radius;
   let discriminant = b * b - a * c;
   let middle = -b / a;
-  if (position.z > globeTileClip.depths.x + globeTileClip.depths.y * middle) {
+  if (discriminant > 0.0 && position.z > globeTileClip.depths.x + globeTileClip.depths.y * middle) {
     return false;
   }
   let point = origin + ray *
@@ -153,6 +178,8 @@ fn globeTileClip_isInTile(position: vec3<f32>, longitude: f32) -> bool {
 
 const globeTileClipModule: ShaderModule = {
   name: 'globeTileClip',
+  dependencies: [project],
+  vs: VERTEX_GLSL,
   fs: FRAGMENT_GLSL,
   source: WGSL,
   uniformTypes: UNIFORMS
@@ -170,20 +197,20 @@ const globeTileClipPlugin: ShaderPlugin = {
   module: globeTileClipModule,
   // `FillOutlineLayer` moves its vertices after the position hook, and sets the variable itself.
   defines: {GLOBE_TILE_CLIP_ENABLED: true},
-  // The position in clip space (x, y and w), and the longitude of the feature
+  // The position (see `globeTileClip_getPosition`), and the longitude of the feature
   interStageVariables: {globeTileClip_position: {type: 'vec4<f32>'}},
   injections: [
     {
       stage: 'vertex',
       target: '#main-end',
       order: POSITION_ORDER,
-      glsl: 'globeTileClip_position = vec4(gl_Position.xyw, geometry.worldPosition.x);'
+      glsl: 'globeTileClip_position = vec4(globeTileClip_getPosition(gl_Position), geometry.worldPosition.x);'
     },
     {
       stage: 'vertex',
       target: 'DECKGL_FILTER_GL_POSITION',
       order: POSITION_ORDER,
-      wgsl: 'globeTileClip_position = vec4<f32>((*position).xyw, geometry.worldPosition.x);'
+      wgsl: 'globeTileClip_position = vec4<f32>(globeTileClip_getPosition(*position), geometry.worldPosition.x);'
     },
     {
       stage: 'fragment',
@@ -201,7 +228,7 @@ export type GlobeTile = readonly [x: number, y: number, z: number];
 type Vector3 = [number, number, number];
 type Vector4 = [number, number, number, number];
 
-/** The rays of the pixels of a view, in its common space, and the w along them. See `UNIFORMS`. */
+/** The rays of the pixels of a view, in its common space, and the depths along them. See `UNIFORMS`. */
 type ScreenRays = {
   origin: Vector3;
   originX: Vector3;
@@ -210,6 +237,7 @@ type ScreenRays = {
   rayX: Vector3;
   rayY: Vector3;
   depths: [number, number];
+  isOrthographic: number;
 };
 
 /** The uniforms of the tile's edges. See `UNIFORMS`. */
@@ -242,8 +270,10 @@ function getScreenRays(viewport: Viewport): ScreenRays {
     const [ray, rayX, rayY] = far.map((point, index) =>
       point.map((value, axis) => (value - near[index][axis]) / length) as Vector3
     );
-    const nearW = getW(-1);
-    const step = (getW(1) - nearW) / length;
+    // The w of an orthographic camera does not change with the depth.
+    const isOrthographic = matrix[11] === 0;
+    /** What `globeTileClip_getPosition` returns for the depth at the near or the far plane. */
+    const getDepth = (depth: number) => (isOrthographic ? depth : getW(depth));
     rays = {
       origin: near[0],
       originX: near[1],
@@ -251,8 +281,8 @@ function getScreenRays(viewport: Viewport): ScreenRays {
       ray,
       rayX,
       rayY,
-      // An orthographic camera has the same w at each depth, which cannot show the far side.
-      depths: step > 1e-6 ? [nearW, step] : [2 * nearW, 0]
+      depths: [getDepth(-1), (getDepth(1) - getDepth(-1)) / length],
+      isOrthographic: isOrthographic ? 1 : 0
     };
     screenRays.set(viewport, rays);
   }
@@ -336,12 +366,9 @@ function getLimbReach([, , z]: GlobeTile, cellSize: number): number {
   return (Math.SQRT1_2 * (cellSize || (3 * 360) / 2 ** z) * Math.PI) / 180;
 }
 
-/** The depths of strokes. Their triangles do not stand upright: back-face culling hides the far side. */
-const UNLIMITED_DEPTHS: [number, number] = [1e30, 0];
-
 /**
  * Returns the uniforms for a tile in a view. With `isCut: false`, the tile is not cut at its edges. With
- * `isStroke: true`, the layer draws strokes, which can go on past the limb of the globe.
+ * `isStroke: true`, the layer draws strokes: on the near side, none goes on past the middle of the globe.
  */
 export function getGlobeTileClipUniforms({
   tile,
@@ -368,9 +395,7 @@ export function getGlobeTileClipUniforms({
     ...rays,
     ...(radius ? getGlobeEdges(cutTile, radius) : getFlatEdges(cutTile)),
     viewport: getViewportPixels(viewport, pixelRatio, isWebGPU),
-    depths: isStroke
-      ? UNLIMITED_DEPTHS
-      : [startDepth + depthStep * radius * getLimbReach(tile, cellSize), depthStep],
+    depths: [startDepth + (isStroke ? 0 : depthStep * radius * getLimbReach(tile, cellSize)), depthStep],
     isWorld: isCut && tile[2] === 0 ? 1 : 0
   };
 }
@@ -389,7 +414,18 @@ export type GlobeTileClipExtensionProps = {
 };
 
 type DrawOptions = {
-  shaderModuleProps?: {project?: {viewport?: Viewport; devicePixelRatio?: number}};
+  shaderModuleProps?: {
+    project?: {viewport?: Viewport; devicePixelRatio?: number};
+    deckShadowMap?: {caster?: number};
+  };
+};
+
+/** Uniforms that keep each pixel. */
+const NO_LIMITS: Partial<GlobeTileClipUniforms> = {
+  edges: [0, 0, 0, 0],
+  limits: [-1e30, 1e30, 1, 1],
+  depths: [1e30, 0],
+  isWorld: 0
 };
 
 /**
@@ -415,16 +451,21 @@ export class GlobeTileClipExtension extends LayerExtension {
     const {globeTile, globeCellSize, hasGlobeTileBuffer} = this.props;
     // The view of the pass: the cover of a terrain has a flat one.
     const {viewport: passViewport = viewport, devicePixelRatio} = shaderModuleProps?.project ?? {};
+    // A shadow map shows the layer from a light, not along the rays of the view.
+    const isShadowMap = Boolean(shaderModuleProps?.deckShadowMap?.caster);
     this.setShaderModuleProps({
-      globeTileClip: getGlobeTileClipUniforms({
-        tile: globeTile,
-        isCut: hasGlobeTileBuffer,
-        isStroke: (this as Layer) instanceof PathLayer,
-        cellSize: globeCellSize,
-        viewport: passViewport,
-        pixelRatio: devicePixelRatio,
-        isWebGPU: device.type === 'webgpu'
-      })
+      globeTileClip: {
+        ...getGlobeTileClipUniforms({
+          tile: globeTile,
+          isCut: hasGlobeTileBuffer,
+          isStroke: (this as Layer) instanceof PathLayer,
+          cellSize: globeCellSize,
+          viewport: passViewport,
+          pixelRatio: devicePixelRatio,
+          isWebGPU: device.type === 'webgpu'
+        }),
+        ...(isShadowMap && NO_LIMITS)
+      }
     });
   }
 }

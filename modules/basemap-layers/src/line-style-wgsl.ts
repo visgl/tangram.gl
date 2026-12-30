@@ -110,7 +110,9 @@ ${projectPointsWGSL('lineShape_projectPoints')}
       if (instanceOffsetAndCap.y != 0.0) { reach = project_pixel_size_float(abs(instanceOffsetAndCap.y)); }
 #endif
       let extension = local * vec3<f32>(normalize(segment) * select(-reach, reach, atEnd), 0.0);
-      *position += project.viewProjectionMatrix * vec4<f32>(extension, 0.0);
+      let clip = project.viewProjectionMatrix * vec4<f32>(extension, 0.0);
+      // The depth of WebGPU, as in \`project_common_position_to_clipspace\`.
+      *position += vec4<f32>(clip.xy, (clip.z + clip.w) * 0.5, clip.w);
     }
 #ifndef PATH_STYLE_OFFSET
     let left = points[2];
