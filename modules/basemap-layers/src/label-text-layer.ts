@@ -21,6 +21,7 @@ import {buildBrowserFontAtlas, MAX_CANVAS_WIDTH} from '@luma.gl/engine/text/font
 import type {Texture} from '@luma.gl/core';
 import {LabelBackgroundLayer, withGlobeHorizonWGSL} from './globe-horizon-extension';
 import {getLabelFontRenderer} from './label-font-renderer';
+import {destroyHaloTable, hasHaloTable} from './label-halo-extension';
 import {SharedTextureSet} from './shared-texture';
 import {withShadowEnabled} from './shadow-props';
 import {
@@ -90,6 +91,9 @@ const HIDE_CHARACTER_BEFORE = 'vTextureCoords = mix(';
 
 /** The output of the text fragment shader, declared after its inputs. */
 const FRAGMENT_OUTPUT = 'out vec4 fragColor;';
+
+/** Where the shaders read the color of the halo. A layer with a halo table replaces it. */
+const HALO_COLOR = 'sdf.outlineColor';
 
 export type LabelTextLayerProps<DataT = unknown> = _LabelTextLayerProps<DataT> &
   TextLayerProps<DataT>;
@@ -346,7 +350,7 @@ if (sdf.enabled) {
         float labelHaloGamma = min(labelEdgeGamma, max(sdf.gamma, labelHaloEdge - 4.0 / 255.0));
         float inBorder =
           smoothstep(labelHaloEdge - labelHaloGamma, labelHaloEdge + labelHaloGamma, distance);
-        color = sdf.outlineColor;
+        color = ${HALO_COLOR};
         float haloGamma = labelHaloGamma;
         alpha = inBorder;
         // The ring's inner edge, inside the glyph, fading over the halo's own width.
@@ -371,7 +375,7 @@ if (sdf.enabled != 0) {
       if (labelEdge.blurCapped > 0.5) {
         gamma = max(edge, min(gamma, limit));
       }
-      color = sdf.outlineColor;
+      color = ${HALO_COLOR};
       let outer = smoothstep(haloEdge - gamma, haloEdge + gamma, distance);
       alpha = min(outer, 1.0 - smoothstep(sdf.buffer, sdf.buffer + 2.0 * gamma, distance));
     }
@@ -417,6 +421,7 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
   getShaders(): any {
     const iconShaders = super.getShaders();
     const hasPerspective = hasSymbolPerspective(this);
+    const hasTable = hasHaloTable(this);
     const lineScale = hasPerspective ? ` * ${SYMBOL_LINE_SCALE}` : '';
     if (this.context.device.type === 'webgpu') {
       const {source} = iconShaders;
@@ -446,14 +451,32 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
     ${turn}
   }`)
           .replace(position, `outp.position = select(pos, vec4<f32>(0.0, 0.0, 2.0, 1.0), inp.instanceLineGlyphs.w < -0.5);
+  let haloSize = ${
+    hasTable
+      ? 'labelHaloTable_getValue(2u * inp.rowIndexes + 1u).xy'
+      : 'vec2<f32>(sdf.buffer - sdf.outlineBuffer, labelEdge.blur)'
+  };
   let haloScale = ${hasPerspective ? SYMBOL_HALO_SCALE : 'vec2<f32>(1.0)'};
-  outp.labelHalo = vec2<f32>(
-    max(sdf.gamma, sdf.buffer - (sdf.buffer - sdf.outlineBuffer) * haloScale.x),
-    labelEdge.blur * haloScale.y
-  );`)
+  outp.labelHalo =
+    vec2<f32>(max(sdf.gamma, sdf.buffer - haloSize.x * haloScale.x), haloSize.y * haloScale.y);${
+      hasTable
+        ? `
+  outp.labelHaloColor = labelHaloTable_getValue(2u * inp.rowIndexes);
+  if (outp.labelHaloColor.a <= 0.0 && sdf.outlineBuffer < sdf.buffer) {
+    outp.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+  }`
+        : ''
+    }`)
           .replace(varying, `${varying}
-  @location(5) @interpolate(flat) labelHalo: vec2<f32>,`)
-          .replace(SDF_EDGES_WGSL, LABEL_SDF_EDGES_WGSL)
+  @location(5) @interpolate(flat) labelHalo: vec2<f32>,${
+    hasTable ? '\n  @location(6) @interpolate(flat) labelHaloColor: vec4<f32>,' : ''
+  }`)
+          .replace(
+            SDF_EDGES_WGSL,
+            hasTable
+              ? LABEL_SDF_EDGES_WGSL.replace(HALO_COLOR, 'inp.labelHaloColor')
+              : LABEL_SDF_EDGES_WGSL
+          )
       };
     }
     if (!SDF_EDGES.test(iconShaders.fs)) {
@@ -463,8 +486,16 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
       ...iconShaders,
       modules: [...iconShaders.modules, labelEdgeUniforms],
       fs: iconShaders.fs
-        .replace(SDF_EDGES, LABEL_SDF_EDGES)
-        .replace(FRAGMENT_OUTPUT, `flat in vec2 labelHalo;\n${FRAGMENT_OUTPUT}`)
+        .replace(
+          SDF_EDGES,
+          hasTable ? LABEL_SDF_EDGES.replace(HALO_COLOR, 'labelHaloColor') : LABEL_SDF_EDGES
+        )
+        .replace(
+          FRAGMENT_OUTPUT,
+          `flat in vec2 labelHalo;\n${
+            hasTable ? 'flat in vec4 labelHaloColor;\n' : ''
+          }${FRAGMENT_OUTPUT}`
+        )
     };
     const {vs, fs} = shaders;
     if (
@@ -483,7 +514,7 @@ export class LabelCharactersLayer extends MultiIconLayer<any> {
 in vec4 instanceLineGlyphs;
 in float instanceGlyphCenters;
 // The halo's outer edge and the width of its blur, in units of the distance field.
-flat out vec2 labelHalo;`
+flat out vec2 labelHalo;${hasTable ? '\nflat out vec4 labelHaloColor;' : ''}`
         )
         .replace(
           TURN_CHARACTER,
@@ -500,11 +531,22 @@ ${TURN_CHARACTER}
           `if (instanceLineGlyphs.w < -0.5) {
   gl_Position = vec4(0.0);
 }
+vec2 haloSize = ${
+            hasTable
+              ? 'labelHaloTable_getValue(2 * int(rowIndexes + 0.5) + 1).xy'
+              : 'vec2(sdf.buffer - sdf.outlineBuffer, labelEdge.blur)'
+          };
 vec2 haloScale = ${hasPerspective ? SYMBOL_HALO_SCALE : 'vec2(1.0)'};
-labelHalo = vec2(
-  max(sdf.gamma, sdf.buffer - (sdf.buffer - sdf.outlineBuffer) * haloScale.x),
-  labelEdge.blur * haloScale.y
-);
+labelHalo = vec2(max(sdf.gamma, sdf.buffer - haloSize.x * haloScale.x), haloSize.y * haloScale.y);${
+            hasTable
+              ? `
+labelHaloColor = labelHaloTable_getValue(2 * int(rowIndexes + 0.5));
+if (labelHaloColor.a <= 0.0 && sdf.outlineBuffer < sdf.buffer) {
+  // The label has no halo: the pass of the halos does not draw it.
+  gl_Position = vec4(0.0);
+}`
+              : ''
+          }
 ${HIDE_CHARACTER_BEFORE}`
         )
     };
@@ -683,6 +725,7 @@ ${HIDE_CHARACTER_BEFORE}`
   finalizeState(context: any): void {
     super.finalizeState(context);
     this.forgetViewLineGlyphs();
+    destroyHaloTable(this);
   }
 
   /** Releases the glyphs along lines kept for views other than the attribute's. */

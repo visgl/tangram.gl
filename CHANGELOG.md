@@ -51,6 +51,12 @@ All notable changes to the Tangram layers packages are documented here.
   at the place where it is drawn, as MapLibre GL JS does. Before, a symbol that was
   moved beyond the horizon of a globe was drawn past the edge of the globe, and it
   could hide other labels. Text that turns with the map could have a wrong angle.
+- Draw each label of a `BasemapLayer` with its own `text-halo-color`,
+  `text-halo-width` and `text-halo-blur`, without a limit. Before, a tile drew at
+  most 8 different halos for each style layer, and it drew the other labels with
+  the most common halo. One text sublayer now draws all the labels of a style
+  layer, so labels with different halos overlap in the same order as labels with
+  the same halo.
 - Add the `stableLineLabels` prop to `BasemapLayer`. With `true`, labels along
   lines keep their places at the zooms past the last zoom of the source, and new
   labels appear between them. Before, each integer zoom moved them.

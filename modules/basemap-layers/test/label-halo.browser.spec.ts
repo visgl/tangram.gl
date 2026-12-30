@@ -1,0 +1,8 @@
+// tangram-layers
+// SPDX-License-Identifier: MIT
+// Copyright (c) vis.gl contributors
+
+import {webgl2Adapter} from '@luma.gl/core/webgl';
+import {defineLabelHaloTests} from './label-halo-tests';
+
+defineLabelHaloTests({deviceType: 'webgl', adapters: [webgl2Adapter]});
