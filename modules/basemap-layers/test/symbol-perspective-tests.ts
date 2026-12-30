@@ -26,22 +26,24 @@ const COLORS = ['#ff0000', '#00ff00', '#0000ff'];
 const MAP: Camera = {longitude: 9.9756, latitude: 40, zoom: 12, pitch: 60};
 const GLOBE: Camera = {longitude: 11.25, latitude: 1, zoom: 3, pitch: 50};
 
-const mapViewport = new WebMercatorViewport({...MAP, width: SIZE, height: SIZE});
 const PLACES = {
   map: {
     camera: MAP,
-    points: [45, SIZE / 2, SIZE - 45].map(y => mapViewport.unproject([SIZE / 2, y])),
+    getPoints: (bearing: number) => {
+      const viewport = new WebMercatorViewport({...MAP, bearing, width: SIZE, height: SIZE});
+      return [45, SIZE / 2, SIZE - 45].map(y => viewport.unproject([SIZE / 2, y]));
+    },
     // Half the length of the lines, in degrees.
-    reach: 0.03
+    reach: 0.03,
+    // How far up the symbols are translated: they stay in the view.
+    up: 100
   },
   globe: {
     camera: GLOBE,
-    points: [
-      [11.25, 30],
-      [11.25, 1],
-      [11.25, -7]
-    ],
-    reach: 8
+    getPoints: (bearing: number) =>
+      [29, 0, -8].map(angle => (bearing ? [11.25 + angle, 1] : [11.25, 1 + angle])),
+    reach: 8,
+    up: -100
   }
 };
 type Place = keyof typeof PLACES;
@@ -51,8 +53,12 @@ type SymbolCase = {
   layout: Record<string, unknown>;
   paint?: Record<string, unknown>;
   line?: boolean;
+  /** Whether `text-translate` and `icon-translate` move the symbols (see `PLACES`). */
+  isTranslated?: boolean;
   /** Whether the symbols keep their size at every depth, with an `icon-offset`. */
   isConstant?: boolean;
+  /** 0, or 90 for a view to the east. */
+  bearing?: 0 | 90;
 };
 
 const TEXT = {'text-field': 'HHHHHH', 'text-size': 24};
@@ -67,8 +73,34 @@ const CASES: SymbolCase[] = [
     name: 'text of a layer with an icon-offset',
     layout: {...TEXT, 'icon-offset': [1, 0]},
     isConstant: true
-  }
+  },
+  {name: 'translated text', layout: TEXT, isTranslated: true},
+  {
+    name: 'translated text on the ground',
+    layout: {...TEXT, 'text-rotation-alignment': 'map'},
+    isTranslated: true
+  },
+  {
+    name: 'translated text along a line',
+    layout: {...TEXT, 'symbol-placement': 'line-center'},
+    line: true,
+    isTranslated: true
+  },
+  {name: 'a translated icon', layout: ICON, isTranslated: true}
 ];
+
+/** Text that faces the viewer and points to the east of the map. */
+const TURNED_TEXT: SymbolCase = {
+  name: 'translated text turned with the map',
+  layout: {
+    'text-field': 'HHHHH',
+    'text-size': 16,
+    'text-rotation-alignment': 'map',
+    'text-pitch-alignment': 'viewport'
+  },
+  isTranslated: true,
+  bearing: 90
+};
 
 /** Symbols with a halo of `HALO_WIDTH` pixels, in the color of the symbol. */
 const HALO_CASES: SymbolCase[] = [
@@ -82,8 +114,11 @@ const HALO_CASES: SymbolCase[] = [
 const HALO_WIDTH = 8;
 const HALO_COLOR = {'text-halo-color': ['get', 'color'], 'icon-halo-color': ['get', 'color']};
 
-function getStyle({layout, paint, line}: SymbolCase, place: Place): any {
-  const {points, reach} = PLACES[place];
+function getStyle(
+  {layout, paint, line, isTranslated, bearing = 0}: SymbolCase,
+  place: Place
+): any {
+  const {getPoints, reach, up} = PLACES[place];
   return {
     version: 8,
     sprite: toFixtureUrl('https://sprites/sdf-disc'),
@@ -92,7 +127,7 @@ function getStyle({layout, paint, line}: SymbolCase, place: Place): any {
         type: 'geojson',
         data: {
           type: 'FeatureCollection',
-          features: points.map(([x, y], i) => ({
+          features: getPoints(bearing).map(([x, y], i) => ({
             type: 'Feature',
             properties: {color: COLORS[i]},
             geometry: line
@@ -115,7 +150,12 @@ function getStyle({layout, paint, line}: SymbolCase, place: Place): any {
         type: 'symbol',
         source: 'symbols',
         layout: {'text-allow-overlap': true, 'icon-allow-overlap': true, ...layout},
-        paint: {'text-color': ['get', 'color'], 'icon-color': ['get', 'color'], ...paint}
+        paint: {
+          'text-color': ['get', 'color'],
+          'icon-color': ['get', 'color'],
+          ...(isTranslated && {'text-translate': [0, -up], 'icon-translate': [0, -up]}),
+          ...paint
+        }
       }
     ]
   };
@@ -141,6 +181,15 @@ function width(box: number[]): number {
   return box[2] - box[0];
 }
 
+function height(box: number[]): number {
+  return box[3] - box[1];
+}
+
+/** How far the middle of a box is to the right of that of another box, and how far below it. */
+function getOffset(box: number[], other: number[]): [number, number] {
+  return [0, 1].map(k => (box[k] + box[k + 2] - other[k] - other[k + 2]) / 2) as [number, number];
+}
+
 /** The box around a placement shape, on the screen. */
 function getShapeBox({box, circles = []}: PlacementShape): number[] {
   const bounds = box?.slice() ?? [Infinity, Infinity, -Infinity, -Infinity];
@@ -164,6 +213,8 @@ export function defineSymbolPerspectiveTests({
   let deck: Deck<any> | null = null;
   let parent: HTMLDivElement | null = null;
   let savedFrames = 0;
+  /** The width of a symbol at the depth of the center, by place and layout. */
+  const centerWidths = new Map<string, number>();
 
   function removeDeck(): void {
     deck?.finalize();
@@ -173,8 +224,9 @@ export function defineSymbolPerspectiveTests({
   }
   afterEach(removeDeck);
 
-  /** Draws a style and waits until all three symbols are drawn the same in two frames. */
-  async function draw(style: any, place: Place): Promise<ImageData> {
+  /** Draws symbols and waits until all three are drawn the same in two frames. */
+  async function draw(symbolCase: SymbolCase, place: Place): Promise<ImageData> {
+    const style = getStyle(symbolCase, place);
     removeDeck();
     parent = document.createElement('div');
     document.body.append(parent);
@@ -188,7 +240,7 @@ export function defineSymbolPerspectiveTests({
       deviceProps: {type: deviceType, adapters},
       onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       views: place === 'globe' ? new GlobeView({resolution: 5}) : new MapView(),
-      initialViewState: PLACES[place].camera,
+      initialViewState: {...PLACES[place].camera, bearing: symbolCase.bearing ?? 0},
       layers: [new BasemapLayer({id: 'basemap', mode: place, style, labelPlacementInterval: 0})],
       onError: error => {
         errors.push(error);
@@ -243,48 +295,86 @@ export function defineSymbolPerspectiveTests({
     return [...boxes.values()].sort((a, b) => a[1] - b[1]);
   }
 
-  /** The distances of the symbols to the camera plane, far, middle and near. */
-  function getDepths(place: Place): number[] {
+  /** The distances of the symbols to the camera plane, far, middle and near, moved `up` pixels. */
+  function getDepths(place: Place, up = 0): number[] {
     const viewport: any = deck!.getViewports()[0];
     const m = viewport.pixelProjectionMatrix;
-    return PLACES[place].points.map(([x, y]) => {
+    return PLACES[place].getPoints(0).map(([x, y]) => {
       const point = viewport.projectPosition([x, y, 0]);
-      return m[3] * point[0] + m[7] * point[1] + m[11] * point[2] + m[15];
+      const next = viewport.projectPosition([x, y + 1e-3, 0]);
+      const north = next.map((value: number, k: number) => value - point[k]);
+      const step = up / viewport.scale / Math.hypot(...north);
+      const [px, py, pz] = point.map((value: number, k: number) => value + north[k] * step);
+      return m[3] * px + m[7] * py + m[11] * pz + m[15];
     });
   }
 
   describe.each(['map', 'globe'] as const)(`${deviceType}: symbols on a pitched %s`, place => {
     test.each(CASES)('$name', async symbolCase => {
-      const frame = await draw(getStyle(symbolCase, place), place);
+      const {layout, isTranslated} = symbolCase;
+      const key = JSON.stringify([place, layout]);
+      if (isTranslated && !centerWidths.has(key)) {
+        const untranslated = await draw({...symbolCase, isTranslated: false}, place);
+        centerWidths.set(key, width(getColorBox(untranslated, 1)!));
+      }
+      const frame = await draw(symbolCase, place);
       const [far, middle, near] = COLORS.map((_, k) => getColorBox(frame, k)!);
-      const [farDepth, middleDepth, nearDepth] = getDepths(place);
+      if (!isTranslated) {
+        centerWidths.set(key, width(middle));
+      }
+      const [, centerDepth] = getDepths(place);
+      const up = isTranslated ? PLACES[place].up : 0;
+      const [farDepth, middleDepth, nearDepth] = getDepths(place, up);
       // MapLibre GL JS's `perspective_ratio`.
       const getRatio = (depth: number) => {
-        const perspective = symbolCase.isConstant ? 1 : 0.5 + (0.5 * middleDepth) / depth;
+        const perspective = symbolCase.isConstant ? 1 : 0.5 + (0.5 * centerDepth) / depth;
         // The distances between glyphs along a line change by this on a map, where they lie on it.
         return symbolCase.line && place === 'map' ? 2 - 1 / perspective : perspective;
       };
       expect(farDepth / middleDepth).toBeGreaterThan(1.2);
       expect(nearDepth / middleDepth).toBeLessThan(0.95);
-      const message = JSON.stringify({far, middle, near, ratios: [farDepth, nearDepth].map(getRatio)});
-      expect(Math.abs(width(far) - getRatio(farDepth) * width(middle)), message).toBeLessThan(2.5);
-      expect(Math.abs(width(near) - getRatio(nearDepth) * width(middle)), message).toBeLessThan(2.5);
+      const ratios = [farDepth, middleDepth, nearDepth].map(getRatio);
+      const message = JSON.stringify({far, middle, near, ratios});
+      const size = centerWidths.get(key)!;
+      [far, middle, near].forEach((box, k) => {
+        expect(Math.abs(width(box) - ratios[k] * size), message).toBeLessThan(2.5);
+      });
 
       if (!symbolCase.isConstant) {
         // Each symbol is drawn in the middle of its own box or circles, and the space around it
         // changes with it.
         const placed = getPlacedBoxes();
         expect(placed).toHaveLength(3);
-        const space = width(placed[1]) - width(middle);
+        const space = (width(placed[1]) - width(middle)) / ratios[1];
         expect(space).toBeGreaterThan(0);
         [far, middle, near].forEach((drawn, k) => {
           const boxes = `${message} ${JSON.stringify(placed)}`;
           const depth = [farDepth, middleDepth, nearDepth][k];
           const expected = width(drawn) + getRatio(depth) * space;
-          expect(Math.abs(drawn[0] + drawn[2] - placed[k][0] - placed[k][2]), boxes).toBeLessThan(4);
+          const [right, down] = getOffset(drawn, placed[k]);
+          expect(Math.abs(right), boxes).toBeLessThan(2);
+          expect(Math.abs(down), boxes).toBeLessThan(5);
           expect(Math.abs(width(placed[k]) - expected), boxes).toBeLessThan(3.5);
         });
       }
+    });
+
+    test(TURNED_TEXT.name, async () => {
+      const frame = await draw(TURNED_TEXT, place);
+      const placed = getPlacedBoxes();
+      expect(placed).toHaveLength(3);
+      placed.forEach((box, k) => {
+        const drawn = getColorBox(frame, k)!;
+        const boxes = JSON.stringify({drawn, box});
+        // The text has the direction of its box: the space around it is narrow on each side.
+        for (const space of [width(box) - width(drawn), height(box) - height(drawn)]) {
+          expect(space, boxes).toBeGreaterThan(0);
+          expect(space, boxes).toBeLessThan(18);
+        }
+        for (const offset of getOffset(drawn, box)) {
+          expect(Math.abs(offset), boxes).toBeLessThan(5);
+        }
+      });
     });
 
     test.each(HALO_CASES)('the halo of $name', async symbolCase => {
@@ -295,7 +385,7 @@ export function defineSymbolPerspectiveTests({
           'text-halo-width': haloWidth,
           'icon-halo-width': haloWidth
         };
-        const frame = await draw(getStyle({...symbolCase, paint}, place), place);
+        const frame = await draw({...symbolCase, paint}, place);
         widths.push(COLORS.map((_, k) => width(getColorBox(frame, k)!)));
       }
       const [farDepth, middleDepth, nearDepth] = getDepths(place);

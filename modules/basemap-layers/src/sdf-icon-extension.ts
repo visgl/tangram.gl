@@ -4,18 +4,8 @@
 
 import {LayerExtension} from '@deck.gl/core';
 import type {Accessor, Layer} from '@deck.gl/core';
+import {SDF_ICON_EDGE, SDF_ICON_PIXELS} from './sdf-image';
 import {hasSymbolPerspective, SYMBOL_HALO_SCALE} from './symbol-perspective-extension';
-
-/**
- * The sprite SDF convention of the style specification, as MapLibre GL JS reads it: the image's
- * alpha channel holds the signed distance to the shape's edge, with the edge at
- * `SDF_ICON_EDGE` (192 / 256), and the distance falls by `1 / SDF_ICON_PIXELS` per pixel of the
- * image drawn at `icon-size` 1.
- */
-export const SDF_ICON_EDGE = 0.75;
-
-/** Image pixels of distance per unit of the alpha channel, see {@link SDF_ICON_EDGE}. */
-export const SDF_ICON_PIXELS = 8;
 
 /**
  * Widest `icon-halo-width`, in pixels at `icon-size` 1, that the distance field holds: a wider

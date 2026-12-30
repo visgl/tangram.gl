@@ -222,8 +222,7 @@ describe('text-translate and icon-translate', () => {
       };
       const expected = getTextBox([0, 0], getMovedAnchor(zoom, [60, 0]));
       getTextBox([60, 0], [0, 0]).forEach((value, index) => {
-        // The text has the size of its place before the translation.
-        expect(value).toBeCloseTo(expected[index], 0);
+        expect(value).toBeCloseTo(expected[index], 2);
       });
     });
 
@@ -235,7 +234,7 @@ describe('text-translate and icon-translate', () => {
         const layer = symbolLayer(paint, zoom, viewport as any);
         const out: PlacementSymbol[] = [];
         layer.getPlacementSymbols(viewport, 0, out);
-        return [out[0].textOccluded, out[0].iconOccluded];
+        return [out[0].text, out[0].icon].map(shape => Boolean(shape!.occluded));
       };
       expect(getOccluded(70, {})).toEqual([false, false]);
       expect(getOccluded(95, {})).toEqual([true, true]);

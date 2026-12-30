@@ -186,6 +186,57 @@ describe('placement on a pitched map', () => {
     });
   });
 
+  test.each<[string, Record<string, unknown>]>([
+    ['text', {'text-field': 'Road'}],
+    ['text on the ground', {'text-field': 'Road', 'text-rotation-alignment': 'map'}],
+    [
+      'text turned with the map',
+      {
+        'text-field': 'Road',
+        'text-rotation-alignment': 'map',
+        'text-pitch-alignment': 'viewport'
+      }
+    ],
+    ['text along a line', {'text-field': 'Main Street', 'symbol-placement': 'line'}],
+    ['an icon', {'icon-image': 'square'}],
+    ['an icon on the ground', {'icon-image': 'square', 'icon-rotation-alignment': 'map'}]
+  ])('the box of translated %s is that of a symbol there', (_, layout) => {
+    const translate = [30, -80];
+    const paint = {'text-translate': translate, 'icon-translate': translate};
+    const turned = pitched(60, {bearing: 40});
+    const positions = [60, 200, 360].map(y => turned.unproject([200, y]).slice(0, 2));
+    const moved = positions.map(position => {
+      const [x, y] = turned.projectPosition([...position, 0]);
+      const {scale} = turned;
+      return turned.unprojectPosition([x + translate[0] / scale, y - translate[1] / scale, 0]);
+    });
+    const getShapes = (layer: any) =>
+      getSymbols(layer, turned).map(({text, icon}) => {
+        const {box, circles} = (text ?? icon)!;
+        return (box ?? circles)!.map(value => expect.closeTo(value, 2));
+      });
+    const translated = createLayer(layout, positions, turned, {styleLayer: {layout, paint}});
+    expect(getSymbols(translated, turned)).toHaveLength(3);
+    expect(getSymbols(translated, turned).map(({text, icon}) => (text ?? icon)!)).toEqual(
+      getShapes(createLayer(layout, moved, turned)).map(shape =>
+        expect.objectContaining(layout['symbol-placement'] ? {circles: shape} : {box: shape})
+      )
+    );
+  });
+
+  test('text along a line has circles in the view only', () => {
+    const layout = {'text-field': 'Main Street', 'symbol-placement': 'line-center'};
+    const view = pitched(30, {height: 100});
+    const getCircles = (y: number) => {
+      const styleLayer = {layout, paint: {'text-translate': [0, y]}};
+      return getSymbols(createLayer(layout, [[0, 0]], view, {styleLayer}), view)[0].text!.circles!;
+    };
+    // The camera is above the ground 300 pixels south of the middle of this view.
+    expect(getCircles(0).length).toBeGreaterThan(0);
+    expect(getCircles(299.999).length).toBeLessThan(300);
+    expect(getCircles(300.001)).toEqual([]);
+  });
+
   test('a symbol near the horizon is not placed, unless it may overlap', () => {
     const steep = pitched(80);
     const horizon = [0, 0.4];

@@ -5,6 +5,11 @@
 import {LayerExtension, project32} from '@deck.gl/core';
 import type {FirstPersonViewport, Layer} from '@deck.gl/core';
 import type {ShaderPlugin} from '@luma.gl/shaders';
+import {
+  fillTranslateModule,
+  fillTranslateModuleWGSL,
+  hasSymbolTranslate
+} from './fill-style-extensions';
 import {isGeographicFirstPersonViewport} from './projected-background-layer';
 import {getVertexInputName} from './shader-injection-plugin';
 
@@ -80,16 +85,21 @@ export function hasSymbolPerspective(layer: Layer): boolean {
   return layer.props.extensions.some(extension => extension instanceof SymbolPerspectiveExtension);
 }
 
+/** Takes the anchor of a symbol to where `SymbolTranslateExtension` draws it. */
+const TRANSLATE_ANCHOR = 'position = fillTranslate_getPosition(position);';
+
 /**
+ * `isTranslated`: whether the layer has a `SymbolTranslateExtension` (see `hasSymbolTranslate`).
+ *
  * The shader projects the anchor in one place only, at its start. `project_position` has many
  * branches, and a compiler can put a copy of it at each call: with a call at each use of the depth,
  * the text shaders took five times as long to compile on WebGPU.
  */
-const perspectiveGLSL: ShaderPlugin = {
+const getPerspectiveGLSL = (isTranslated: boolean): ShaderPlugin => ({
   name: 'symbolPerspective',
   module: {
     name: 'symbolPerspective',
-    dependencies: [project32],
+    dependencies: isTranslated ? [project32, fillTranslateModule.module!] : [project32],
     vs: /* glsl */ `
 layout(std140) uniform symbolPerspectiveUniforms {
   float referenceDepth;
@@ -102,6 +112,7 @@ float symbolPerspective_depth;
 
 void symbolPerspective_setDepth(vec3 anchor, vec3 anchor64Low) {
   vec4 position = vec4(project_position(anchor, anchor64Low), 1.0);
+  ${isTranslated ? TRANSLATE_ANCHOR : ''}
   symbolPerspective_depth =
     max(0.0, project_common_position_to_clipspace(position).w) / symbolPerspective.referenceDepth;
 }
@@ -168,13 +179,14 @@ float symbolPerspective_getLineScale() {
 `
     }
   ]
-};
+});
 
-/** The WGSL of `perspectiveGLSL`. `input`: the name of the input of the vertex shader. */
-const getPerspectiveWGSL = (input: string): ShaderPlugin => ({
+/** The WGSL of `getPerspectiveGLSL`. `input`: the name of the input of the vertex shader. */
+const getPerspectiveWGSL = (isTranslated: boolean, input: string): ShaderPlugin => ({
   name: 'symbolPerspective',
   module: {
     name: 'symbolPerspective',
+    dependencies: isTranslated ? [fillTranslateModuleWGSL] : [],
     source: /* wgsl */ `
 struct SymbolPerspectiveUniforms {
   referenceDepth: f32,
@@ -187,7 +199,8 @@ struct SymbolPerspectiveUniforms {
 var<private> symbolPerspective_depth: f32;
 
 fn symbolPerspective_setDepth(anchor: vec3<f32>, anchor64Low: vec3<f32>) {
-  let position = vec4<f32>(project_position_vec3_f64(anchor, anchor64Low), 1.0);
+  var position = vec4<f32>(project_position_vec3_f64(anchor, anchor64Low), 1.0);
+  ${isTranslated ? TRANSLATE_ANCHOR : ''}
   symbolPerspective_depth =
     max(0.0, project_common_position_to_clipspace(position).w) / symbolPerspective.referenceDepth;
 }
@@ -283,8 +296,12 @@ export class SymbolPerspectiveExtension extends LayerExtension<SymbolPerspective
   }
 
   getShaders(this: Layer) {
-    const isWebGPU = this.context.device.type === 'webgpu';
-    return {plugins: [isWebGPU ? getPerspectiveWGSL(getVertexInputName(this)) : perspectiveGLSL]};
+    const isTranslated = hasSymbolTranslate(this);
+    const plugin =
+      this.context.device.type === 'webgpu'
+        ? getPerspectiveWGSL(isTranslated, getVertexInputName(this))
+        : getPerspectiveGLSL(isTranslated);
+    return {plugins: [plugin]};
   }
 
   draw(this: Layer, _: unknown, extension: SymbolPerspectiveExtension) {
