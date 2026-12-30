@@ -3605,7 +3605,8 @@ function createStyledVectorSubLayer({
       fontFamily,
       glyphs,
       labelPlacement,
-      stableLineLabels
+      stableLineLabels,
+      featureState
     });
   }
 
@@ -3901,7 +3902,8 @@ function createVectorLayerGroup({
           fontFamily,
           glyphs,
           labelPlacement,
-          stableLineLabels
+          stableLineLabels,
+          featureState: featureStates[styleLayerIndex]
         });
         return withStyleLayerProps(labelLayer, styleLayerProps?.get(styleLayer));
       })) as RenderLabelLayers,
@@ -4305,6 +4307,7 @@ function createSymbolSubLayer({
   glyphs,
   labelPlacement,
   stableLineLabels,
+  featureState,
   tiles
 }: {
   props: any;
@@ -4327,6 +4330,8 @@ function createSymbolSubLayer({
   labelPlacement?: LabelPlacement | null;
   /** Keeps line labels in place past the source `maxzoom` (see `BasemapLayerProps`). */
   stableLineLabels?: boolean;
+  /** The states that `["feature-state", ...]` reads in the paint. */
+  featureState?: FeatureStateLookup;
 }) {
   return new MVTLabelLayer({
     ...getSubLayerBaseProps(props),
@@ -4344,6 +4349,7 @@ function createSymbolSubLayer({
     labelPlacement,
     stableLineLabels,
     tileFeatures: props.data ?? null,
+    featureState,
     // Polygon labels outside the tile's own extent are left to the neighbouring tile.
     tileBoundingBox: props.tile?.bbox ?? null,
     // The source limit and tile zoom are both in tile-index zoom.

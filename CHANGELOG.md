@@ -224,6 +224,9 @@ All notable changes to the Tangram layers packages are documented here.
   host drew no vector tiles there.
 - Draw an SDF image of a `fill-pattern` in the `fill-color` of `BasemapLayer`, as
   in MapLibre. Before, the fill showed the colors of the image.
+- Read `["feature-state"]` from the `featureState` prop of `BasemapLayer` in the
+  colors, opacities and halos of `symbol` layers too, as MapLibre does. Before,
+  each state was empty there.
 - Draw the outline of a `BasemapLayer` fill with its `fill-pattern` when the style
   has no `fill-outline-color`, as MapLibre does. Before, such a fill had no outline.
 - Start the images of a `fill-pattern` of `BasemapLayer` at the north edge of the

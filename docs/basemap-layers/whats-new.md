@@ -10,6 +10,7 @@ Copyright (c) vis.gl contributors
 
 - `circle` and `heatmap` layers draw at each vertex of the lines and polygons of their source, as MapLibre GL JS does. Before, they drew only points. If a layer must draw only points, give it the filter `["match", ["geometry-type"], ["Point", "MultiPoint"], true, false]`.
 - `heatmap` layers move to the height of the style's `terrain`. Before, they drew at sea level, away from their points in a pitched view. `heatmap-radius` and `heatmap-weight` read `["feature-state", key]` from the `featureState` prop.
+- `symbol` layers read `["feature-state", key]` from the `featureState` prop in their colors, opacities and halos, as MapLibre GL JS does. An application can highlight the label or the icon under the pointer. Before, each state was empty there. See [`featureState`](./api-reference/basemap-layer.md#featurestate).
 - On a globe, `heatmap` layers do not show the points behind the globe, and their kernels follow the sphere, as in MapLibre GL JS.
 - On a globe, the lines of the far side do not show, as in MapLibre GL JS. Before, parts of coasts and of other lines with short segments showed through the globe, most of all wide lines. A line that goes past the horizon ends at the edge of the globe. On WebGL and WebGPU.
 - On a globe and in a projected view (`_CustomProjectionView`), `heatmap` layers draw the points on the west and north edges of tiles that have no buffer, for example with `buffer: 0` of a `geojson` source, as on a map. Before, some of these points were not there.

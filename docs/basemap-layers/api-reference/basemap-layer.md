@@ -158,10 +158,10 @@ new BasemapLayer({
 
 Pass a new object to change a state: the prop is compared by identity, as deck.gl compares `data`.
 Only the style layers whose paint reads a changed state update, and only their paint attributes:
-the tiles are not loaded again, and their polygons and lines are not tessellated again. The states
-are read in the paint of `fill`, `line`, `circle`, `fill-extrusion` and `heatmap` layers. In `symbol`
-layers they are empty. A `fill-extrusion-height` or `fill-extrusion-base` that reads a state rebuilds the
-extrusions of the style layer when the state changes.
+the tiles are not loaded again, their polygons and lines are not tessellated again, and their text is
+not laid out again. The states are read in the paint of `fill`, `line`, `circle`, `symbol`,
+`fill-extrusion` and `heatmap` layers. A `fill-extrusion-height` or `fill-extrusion-base` that reads a
+state rebuilds the extrusions of the style layer when the state changes.
 
 ### `globalState`
 
