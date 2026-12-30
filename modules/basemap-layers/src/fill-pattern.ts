@@ -581,16 +581,48 @@ export function getFeaturesWithoutPattern(features: any[], groups: FillPatternGr
   return result;
 }
 
+/** A value of a pattern for every feature, or per feature. */
+type PatternValue<ValueT> = ValueT | ((feature: StyleFeature) => ValueT);
+
+/** Combines values of a pattern: a constant where all of them are constants, else per feature. */
+function combinePatternValues<ValuesT extends unknown[], ResultT>(
+  values: {[Index in keyof ValuesT]: PatternValue<ValuesT[Index]>},
+  combine: (...values: ValuesT) => ResultT
+): PatternValue<ResultT> {
+  const getResult = (feature?: StyleFeature) =>
+    combine(
+      ...(values.map(value => (typeof value === 'function' ? value(feature) : value)) as ValuesT)
+    );
+  return values.some(value => typeof value === 'function') ? getResult : getResult();
+}
+
+/**
+ * The vertical offset, in its own repeats, that places the rows of an image as MapLibre GL JS
+ * places them: from the top of the world, in pixels at the integer zoom. deck.gl places the rows
+ * from the bottom of the world, which is a fraction of a repeat away unless the image height
+ * divides the world height. The image has `pixelRatio` of its pixels in a CSS pixel.
+ */
+function getPatternRowOffset(
+  {atlas}: FillPatternGroup,
+  name: string,
+  pixelRatio: number,
+  zoom: number
+): number {
+  const repeats = (512 * 2 ** Math.floor(zoom) * pixelRatio) / atlas.mapping[name].height;
+  return repeats - Math.floor(repeats);
+}
+
 /**
  * `FillPatternExtension` props for a group: the sprite atlas and mapping, and each image repeated
  * at its CSS-pixel size at the integer zoom, as MapLibre GL JS sizes patterns. Between integer
  * zooms the pattern scales with the map, and it steps back at the next integer zoom, where
- * `FillPatternExtension` cross-fades it with the "from" images of the group. The image supplies
- * the colors, so the fill color is only the opacity. The fill color colors a distance field.
+ * `FillPatternExtension` cross-fades it with the "from" images of the group: at twice (zooming in)
+ * or half (zooming out) their size. The image supplies the colors, so the fill color is only the
+ * opacity. The fill color colors a distance field.
  */
 export function getFillPatternProps(group: FillPatternGroup, zoom: number) {
   const unitScale = 2 ** -Math.floor(zoom);
-  const {getPixelRatio} = group;
+  const {getFillPattern, getPixelRatio, getFillPatternFade: fade} = group;
   // Kept on the group: a tile's groups, and so their atlases, are released with its features.
   // A layer turns the atlas image into its own texture and keeps the image as a prop, so no live
   // layer loses its texture when an atlas is released.
@@ -605,30 +637,45 @@ export function getFillPatternProps(group: FillPatternGroup, zoom: number) {
     // exceeds the screen's.
     textureParameters: PATTERN_TEXTURE_PARAMETERS,
     fillPatternSizeUnits: 'common' as const,
-    getFillPattern: group.getFillPattern,
-    getFillPatternScale:
-      typeof getPixelRatio === 'function'
-        ? (feature: StyleFeature) => unitScale / getPixelRatio(feature)
-        : unitScale / getPixelRatio,
-    getFillPatternFadeIn: group.getFillPatternFade.zoomIn,
-    getFillPatternFadeOut: group.getFillPatternFade.zoomOut,
-    getFillPatternFadeTransform: getFadeTransform(group.getFillPatternFade.scales, [0, 0])
+    getFillPattern,
+    getFillPatternScale: combinePatternValues(
+      [getPixelRatio],
+      (pixelRatio: number) => unitScale / pixelRatio
+    ),
+    getFillPatternOffset: combinePatternValues(
+      [getFillPattern, getPixelRatio],
+      (name: string, pixelRatio: number): [number, number] => [
+        0,
+        getPatternRowOffset(group, name, pixelRatio, zoom)
+      ]
+    ),
+    getFillPatternFadeIn: fade.zoomIn,
+    getFillPatternFadeOut: fade.zoomOut,
+    getFillPatternFadeTransform: combinePatternValues(
+      [fade.zoomIn, fade.zoomOut, fade.scales, getPixelRatio],
+      (
+        zoomIn: string,
+        zoomOut: string,
+        [scaleIn, scaleOut]: [number, number],
+        pixelRatio: number
+      ): [number, number, number, number] => [
+        scaleIn,
+        scaleOut,
+        getPatternRowOffset(group, zoomIn, pixelRatio / scaleIn / 2, zoom),
+        getPatternRowOffset(group, zoomOut, (pixelRatio / scaleOut) * 2, zoom)
+      ]
+    )
   };
 }
 
-/**
- * `FillPatternExtension`'s `getFillPatternFadeTransform` from a group's cross-fade scales and the
- * vertical offsets of its "from" images, `[zoomIn, zoomOut]`, in their own repeats.
- */
-export function getFadeTransform(
-  scales: PatternFadeAccessors['scales'],
-  offsets: [number, number]
-):
-  | [number, number, number, number]
-  | ((feature: StyleFeature) => [number, number, number, number]) {
-  return typeof scales === 'function'
-    ? (feature: StyleFeature) => [...scales(feature), ...offsets]
-    : [...scales, ...offsets];
+/** The update triggers of the accessors of `getFillPatternProps` that depend on the zoom. */
+export function getFillPatternUpdateTriggers(zoom: number) {
+  const patternZoom = Math.floor(zoom);
+  return {
+    getFillPatternScale: patternZoom,
+    getFillPatternOffset: patternZoom,
+    getFillPatternFadeTransform: patternZoom
+  };
 }
 
 /**

@@ -70,7 +70,7 @@ type Harness = {
   deck: Deck<CustomProjectionView>;
   canvas: HTMLCanvasElement;
   errors: string[];
-  view: {center: number[]; zoom: number; width: number; height: number};
+  view: {center: number[]; zoom: number; pitch: number; width: number; height: number};
   setView: (view: {center?: number[]; zoom?: number}) => void;
   render: () => Promise<ImageData>;
   /** The frame `render` last read, as a PNG data URL. */
@@ -108,7 +108,8 @@ function createHarness(
   projection: Projection,
   style: Record<string, unknown>,
   zoom: number,
-  center: number[] = projection.center
+  center: number[] = projection.center,
+  pitch = 0
 ): Harness {
   // The tiles are cut in the page, so that a frame does not wait for a worker.
   setGeoJsonWorkerEnabled(false);
@@ -117,7 +118,7 @@ function createHarness(
   canvas.style.cssText = `position: absolute; left: 0; top: 0; width: ${WIDTH}px; height: ${HEIGHT}px;`;
   document.body.append(canvas);
   const errors: string[] = [];
-  const view = {center: [...center], zoom, width: WIDTH, height: HEIGHT};
+  const view = {center: [...center], zoom, pitch, width: WIDTH, height: HEIGHT};
   let capture: ((image: string) => void) | null = null;
   let lastFrame: string | null = null;
   /** Frames drawn, and the count at which the last view change has been drawn. */
@@ -125,7 +126,8 @@ function createHarness(
   let viewFrame = 1;
   const getViewState = () => ({
     center: [view.center[0], view.center[1], 0] as [number, number, number],
-    zoom: view.zoom
+    zoom: view.zoom,
+    pitch: view.pitch
   });
   const deck = new Deck<CustomProjectionView>({
     canvas,
@@ -642,6 +644,161 @@ for (const projection of PROJECTIONS) {
     expect(Math.abs(icon.center[0] - (from[0] + to[0]) / 2)).toBeLessThan(2);
     expect(Math.abs(icon.center[1] - (from[1] + to[1]) / 2)).toBeLessThan(2);
   });
+}
+
+/** Serves a sprite of two images, 16 pixels wide and high: red and green columns, and rows. */
+function serveStripes(): void {
+  serveFiles(path => {
+    if (path.startsWith('sprite') && path.endsWith('.json')) {
+      const size = {y: 0, width: 16, height: 16, pixelRatio: 1};
+      return Response.json({columns: {x: 0, ...size}, rows: {x: 16, ...size}});
+    }
+    if (path.startsWith('sprite') && path.endsWith('.png')) {
+      const sprite = new OffscreenCanvas(32, 16);
+      const context = sprite.getContext('2d')!;
+      context.fillStyle = '#ff0000';
+      context.fillRect(0, 0, 32, 16);
+      context.fillStyle = '#00ff00';
+      context.fillRect(8, 0, 8, 16);
+      context.fillRect(16, 8, 16, 8);
+      return toPngResponse(sprite);
+    }
+    return null;
+  });
+}
+
+/**
+ * The distances from one pixel at which red stripes start on the way to another pixel, after at least
+ * 3 pixels of green: a line shows one pixel of the next repeat at each end of its image.
+ */
+function findRedStripes(image: ImageData, from: number[], to: number[]): number[] {
+  const length = Math.hypot(to[0] - from[0], to[1] - from[1]);
+  const starts: number[] = [];
+  let greenLength = 0;
+  for (let distance = 0; distance <= length; distance += 0.25) {
+    const [x, y] = from.map((start, axis) => start + ((to[axis] - start) * distance) / length);
+    const [red, green] = getPixel(image, x - 0.5, y - 0.5);
+    if (red > green && greenLength >= 3) {
+      starts.push(distance);
+    }
+    greenLength = red > green ? 0 : greenLength + 0.25;
+  }
+  return starts;
+}
+
+/** The length of one repeat of a pattern, in pixels, from the starts of its red stripes. */
+function getRepeatLength(starts: number[]): number {
+  return (starts[starts.length - 1] - starts[0]) / (starts.length - 1);
+}
+
+for (const projection of PROJECTIONS) {
+  const [lng, lat] = projection.center;
+  /** A polygon that fills the view at zoom 12.5. */
+  const area = {
+    type: 'Polygon',
+    coordinates: [[[lng - 0.2, lat - 0.2], [lng + 0.2, lat - 0.2], [lng + 0.2, lat + 0.2],
+      [lng - 0.2, lat + 0.2], [lng - 0.2, lat - 0.2]]]
+  };
+  const road = {type: 'LineString', coordinates: [[lng - 0.03, lat], [lng + 0.03, lat]]};
+  // At 48 degrees, a Web Mercator map of the scale of zoom 12.5 has the zoom 12.5 + log2(cos(48)) = 11.92.
+  const mercatorZoom = 12.5 + Math.log2(Math.cos((lat * Math.PI) / 180));
+  const repeatLength = 16 * 2 ** (mercatorZoom - Math.floor(mercatorZoom));
+
+  // The pattern of a line starts at the line, and the others start at the origin of the projection: their
+  // size changes in steps, so that they do not slide over the map.
+  test.each([
+    {title: 'a background', type: 'background', geometry: area, paint: {'background-pattern': 'columns'}, tolerance: 0.055},
+    {title: 'a fill', type: 'fill', geometry: area, paint: {'fill-pattern': 'columns'}, tolerance: 0.055},
+    {
+      title: 'a roof', type: 'fill-extrusion', geometry: area,
+      paint: {'fill-extrusion-pattern': 'columns', 'fill-extrusion-height': 1}, tolerance: 0.055
+    },
+    {title: 'a line', type: 'line', geometry: road, paint: {'line-pattern': 'columns', 'line-width': 16}, tolerance: 0.015}
+  ])(
+    `${DEVICE_TYPE}: ${projection.name} draws the pattern of $title in the size of the Web Mercator map of the same scale`,
+    async ({type, geometry, paint, tolerance}) => {
+      serveStripes();
+      harness = createHarness(projection, {
+        ...createVectorStyle(
+          [{type: 'Feature', properties: {}, geometry}],
+          [{id: 'pattern', type, ...(type === 'background' ? {} : {source: 'shapes'}), paint}]
+        ),
+        sprite: `${TILE_URL}sprite`
+      }, 12.5);
+      const image = await harness.render();
+      const [from, to] = type === 'line'
+        ? [[lng - 0.028, lat], [lng + 0.028, lat]].map(point => getProjectedPixel(projection.project, point, harness!.view))
+        : [[4, HEIGHT / 2], [WIDTH - 4, HEIGHT / 2]];
+      const starts = findRedStripes(image, from, to);
+      expect(starts.length).toBeGreaterThan(6);
+      expect(Math.abs(getRepeatLength(starts) / repeatLength - 1)).toBeLessThan(tolerance);
+    }
+  );
+
+  test.each(['background', 'fill'])(
+    `${DEVICE_TYPE}: ${projection.name} keeps the pattern of a %s at its place while the map moves`,
+    async type => {
+      serveStripes();
+      harness = createHarness(projection, {
+        ...createVectorStyle(
+          [{type: 'Feature', properties: {}, geometry: area}],
+          [{id: 'pattern', type, ...(type === 'background' ? {} : {source: 'shapes'}), paint: {[`${type}-pattern`]: 'rows'}}]
+        ),
+        sprite: `${TILE_URL}sprite`
+      }, 12.5);
+      /** The distance of the center of the first view from the row above it, in repeats. */
+      const getPhase = async () => {
+        const image = await harness!.render();
+        const [x, y] = getProjectedPixel(projection.project, projection.center, harness!.view);
+        const starts = findRedStripes(image, [x, 4], [x, HEIGHT - 4]);
+        const phase = (y - 4 - starts[0]) / getRepeatLength(starts);
+        return phase - Math.floor(phase);
+      };
+      const phase = await getPhase();
+      for (const move of [0.002, 0.005]) {
+        harness.setView({center: [lng, lat + move]});
+        const change = (await getPhase()) - phase;
+        expect(Math.abs(change - Math.round(change)), `${move} degrees to the north`).toBeLessThan(0.05);
+      }
+    }
+  );
+
+  test.each(['columns', 'rows'])(
+    `${DEVICE_TYPE}: ${projection.name} draws the pattern of a wall in the size of the Web Mercator map of the same scale: %s`,
+    async pattern => {
+      const worldSize = 512 * 2 ** Math.floor(mercatorZoom);
+      // MapLibre GL JS draws a wall of 65,536 / 2^z meters one pixel high: this one has 4 repeats.
+      const height = (4 * 16 * 65536) / 2 ** Math.floor(mercatorZoom);
+      // Inside one tile, in its middle: the pattern starts again in each tile.
+      const tileWidth = 360 / 2 ** Math.floor(mercatorZoom);
+      const middle = (Math.floor((lng + 180) / tileWidth) + 0.5) * tileWidth - 180;
+      const [west, east, north] = [middle - 0.035, middle + 0.035, lat + 0.001];
+      const wall = {
+        type: 'Polygon',
+        coordinates: [[[west, lat], [east, lat], [east, north], [west, north], [west, lat]]]
+      };
+      const style = createVectorStyle(
+        [{type: 'Feature', properties: {}, geometry: wall}],
+        [{id: 'pattern', type: 'fill-extrusion', source: 'shapes',
+          paint: {'fill-extrusion-pattern': pattern, 'fill-extrusion-height': height}}]
+      );
+      Object.assign(style.sources.shapes, {buffer: 0});
+      serveStripes();
+      harness = createHarness(projection, {...style, sprite: `${TILE_URL}sprite`}, 12.5, [middle, lat], 60);
+      const image = await harness.render();
+      const [viewport] = harness.deck.getViewports();
+      if (pattern === 'rows') {
+        const [base, top] = [0, height].map(elevation => viewport.project([middle, lat, elevation]));
+        expect(findRedStripes(image, base, top)).toHaveLength(4);
+      } else {
+        const ends = [middle - 0.03, middle + 0.03].map(x => viewport.project([x, lat, height / 2]));
+        const starts = findRedStripes(image, ends[0], ends[1]);
+        const length = Math.hypot(ends[1][0] - ends[0][0], ends[1][1] - ends[0][1]);
+        const repeats = ((0.06 / 360) * worldSize) / 16;
+        expect(Math.abs(length / getRepeatLength(starts) / repeats - 1)).toBeLessThan(0.055);
+      }
+    }
+  );
 }
 
 test(`${DEVICE_TYPE}: UTM zone 32N shows style layers by the zoom of the Web Mercator map of the same scale`, async () => {

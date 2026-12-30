@@ -13,6 +13,7 @@
 
 import {describe, expect, test} from 'vitest';
 import {writeComparison} from './comparison-output';
+import {createGlobeRenderer} from './globe-renderer';
 import {renderBasemapLayer, renderMapLibre} from './renderers';
 import type {ReferenceScene} from './scenes';
 
@@ -64,9 +65,13 @@ const DATA = {
   ]
 };
 
+const renderGlobe = createGlobeRenderer();
+
 type GradientCase = {
   id: string;
   paint: Record<string, unknown>;
+  /** Draws this line on a globe, not `DATA` on a map. */
+  globeLine?: number[][];
   /**
    * Dashed: the dashes fall where `BasemapLayer` draws them without a gradient, which is not
    * exactly where MapLibre draws them (0.63 of the drawn pixels overlap either way). The colors of
@@ -87,16 +92,16 @@ const RAINBOW = [
   '#ff3020'
 ];
 
+const STEPS = ['step', ['line-progress'], '#2040ff', 0.3, '#20e040', 0.7, '#ff3020'];
+
 const CASES: GradientCase[] = [
   {id: 'interpolated', paint: {'line-gradient': RAINBOW}},
   {id: 'interpolated, half opacity', paint: {'line-gradient': RAINBOW, 'line-opacity': 0.5}},
   {id: 'dashed', paint: {'line-gradient': RAINBOW, 'line-dasharray': [3, 1]}, dashed: true},
-  {
-    id: 'step',
-    paint: {
-      'line-gradient': ['step', ['line-progress'], '#2040ff', 0.3, '#20e040', 0.7, '#ff3020']
-    }
-  }
+  {id: 'step', paint: {'line-gradient': STEPS}},
+  // `line-progress` is a share of the length on the Web Mercator map of the tiles, where a degree of
+  // latitude is longer in the north.
+  {id: 'step on a globe', paint: {'line-gradient': STEPS}, globeLine: [[6, 33], [14, 57]]}
 ];
 
 /**
@@ -114,10 +119,10 @@ const P95_PIXEL_TOLERANCE = 40;
 /** The least share of the pixels either renderer draws on that both draw on. Measured: 0.99. */
 const MIN_OVERLAP = 0.9;
 
-function getStyle(paint: Record<string, unknown>): any {
+function getStyle(paint: Record<string, unknown>, data: any = DATA): any {
   return {
     version: 8,
-    sources: {routes: {type: 'geojson', data: DATA, lineMetrics: true}},
+    sources: {routes: {type: 'geojson', data, lineMetrics: true}},
     layers: [
       {id: 'background', type: 'background', paint: {'background-color': '#000000'}},
       {
@@ -163,13 +168,19 @@ function compareDrawnPixels(reference: Uint8ClampedArray, candidate: Uint8Clampe
 }
 
 describe('line-gradient', () => {
-  test.each(CASES)('$id', async ({id, paint, dashed}) => {
-    const style = getStyle(paint);
+  test.each(CASES)('$id', async ({id, paint, dashed, globeLine}) => {
+    const [longitude, latitude] = SCENE.center;
+    const draw = async (drawnStyle: any) =>
+      globeLine
+        ? {pixels: await renderGlobe(drawnStyle, {longitude, latitude, zoom: SCENE.zoom}), problems: []}
+        : renderBasemapLayer(drawnStyle, SCENE);
+    const style = getStyle(paint, globeLine && {type: 'LineString', coordinates: globeLine});
+    if (globeLine) style.projection = {type: 'globe'};
     const reference = await renderMapLibre(structuredClone(style), SCENE);
-    const candidate = await renderBasemapLayer(structuredClone(style), SCENE);
+    const candidate = await draw(structuredClone(style));
     const plainStyle = structuredClone(style);
     delete plainStyle.layers[1].paint['line-gradient'];
-    const plain = await renderBasemapLayer(plainStyle, SCENE);
+    const plain = await draw(plainStyle);
     expect(reference.problems).toEqual([]);
     expect(candidate.problems).toEqual([]);
 
@@ -182,7 +193,7 @@ describe('line-gradient', () => {
         {gradient, control}
       );
     }
-    expect(gradient.either, 'pixels either renderer draws').toBeGreaterThan(10_000);
+    expect(gradient.either, 'pixels either renderer draws').toBeGreaterThan(globeLine ? 4_000 : 10_000);
     expect(gradient.medianDifference).toBeLessThanOrEqual(MEDIAN_PIXEL_TOLERANCE);
     if (dashed) {
       expect(Math.abs(gradient.overlap - control.overlap), 'dashes moved').toBeLessThan(0.02);

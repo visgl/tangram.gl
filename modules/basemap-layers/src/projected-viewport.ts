@@ -187,6 +187,30 @@ export function getStyleZoom(viewport: unknown): number {
     : (viewport as {zoom?: number}).zoom || 0;
 }
 
+/**
+ * The common units of a view per common unit of the Web Mercator map that has the same scale at the
+ * center of the view: 1 in a view that is not projected.
+ */
+export function getCommonUnitScale(viewport: unknown): number {
+  return isProjectedViewport(viewport)
+    ? 2 ** (getStyleZoom(viewport) - (viewport as ProjectedViewportLike).zoom)
+    : 1;
+}
+
+/** The steps of `getPatternUnitScale` in each doubling. */
+const PATTERN_UNIT_SCALE_STEPS = 8;
+
+/**
+ * `getCommonUnitScale` for the size of a pattern, in steps of 9%, so at most 4.5% from the exact
+ * value. The exact value changes with the center of the view. But the repeats of a pattern start at the
+ * origin of the common space, which can be a million repeats away: with the exact value, the pattern
+ * would slide over the map while the map moves.
+ */
+export function getPatternUnitScale(viewport: unknown): number {
+  const steps = Math.log2(getCommonUnitScale(viewport)) * PATTERN_UNIT_SCALE_STEPS;
+  return 2 ** (Math.round(steps) / PATTERN_UNIT_SCALE_STEPS);
+}
+
 /** The longitude step, in degrees, that measures a direction in a projected view. */
 const ANGLE_SAMPLE_DEGREES = 1e-4;
 

@@ -79,12 +79,12 @@ import {
 } from './geojson-source';
 import {
   type FillPatternGroup,
-  getFadeTransform,
   getFeaturesWithoutPattern,
   getFillPatternGroups,
   getPatternRuns,
   getLinePatternProps,
   getFillPatternProps,
+  getFillPatternUpdateTriggers,
   setPatternFeatureSource
 } from './fill-pattern';
 import {
@@ -152,10 +152,7 @@ import {
   type FillExtrusionLight,
   FillExtrusionLightingExtension
 } from './fill-extrusion-lighting-extension';
-import {
-  FillExtrusionPatternExtension,
-  getPatternRowOffset
-} from './fill-extrusion-pattern-extension';
+import {FillExtrusionPatternExtension} from './fill-extrusion-pattern-extension';
 import {
   MAX_ZOOM_PAINT_PARTS,
   ZOOM_PAINT_FILL_COLOR_ROW,
@@ -979,52 +976,6 @@ function getConfig(
   return {...DEFAULT_CONFIG, ...globe?.config, poleColor};
 }
 
-/**
- * The vertical offset, in repeats, that places a background pattern's rows as MapLibre GL JS
- * places them: from the top of the world, in pixels at the integer zoom. deck.gl places the rows
- * from the bottom of the world, which is a fraction of a repeat away unless the image height
- * divides the world height.
- */
-function getBackgroundPatternOffset(pattern: FillPatternGroup, zoom: number): [number, number] {
-  const name = pattern.getFillPattern as string;
-  const pixelRatio = pattern.getPixelRatio as number;
-  return [0, getBackgroundRowOffset(pattern, name, pixelRatio, zoom)];
-}
-
-/**
- * The vertical offset, in its own repeats, of a background image drawn at `scale` times its size
- * at the integer zoom (see `getBackgroundPatternOffset`).
- */
-function getBackgroundRowOffset(
-  pattern: FillPatternGroup,
-  name: string,
-  pixelRatio: number,
-  zoom: number,
-  scale = 1
-): number {
-  const repeats =
-    (512 * 2 ** Math.floor(zoom) * pixelRatio) / (pattern.atlas.mapping[name].height * scale);
-  return repeats - Math.floor(repeats);
-}
-
-/**
- * `FillPatternExtension`'s `getFillPatternFadeTransform` for a background: the cross-fade's
- * "from" images are placed from the top of the world as the "to" image is, at twice (zooming in)
- * or half (zooming out) their size.
- */
-function getBackgroundPatternFadeTransform(
-  pattern: FillPatternGroup,
-  zoom: number
-): [number, number, number, number] {
-  const pixelRatio = pattern.getPixelRatio as number;
-  const {zoomIn, zoomOut, scales} = pattern.getFillPatternFade;
-  const [scaleIn, scaleOut] = scales as [number, number];
-  return getFadeTransform(scales, [
-    getBackgroundRowOffset(pattern, zoomIn as string, pixelRatio / scaleIn, zoom, 2),
-    getBackgroundRowOffset(pattern, zoomOut as string, pixelRatio / scaleOut, zoom, 0.5)
-  ]) as [number, number, number, number];
-}
-
 function createBackgroundLayer({
   idPrefix,
   layer,
@@ -1075,14 +1026,9 @@ function createBackgroundLayer({
   if (pattern) {
     // Placed in common space, so the pattern stays anchored to the map, and sized at the integer
     // zoom, as in MapLibre GL JS (see `getFillPatternProps`).
-    const {getFillPatternScale, ...fillPatternProps} = getFillPatternProps(pattern, zoom);
     const patternProps = {
       extensions: [FILL_PATTERN_EXTENSION],
-      ...fillPatternProps,
-      // `background-pattern` does not depend on feature data: its image, and so its scale, is one.
-      getFillPatternScale: getFillPatternScale as number,
-      getFillPatternOffset: getBackgroundPatternOffset(pattern, zoom),
-      getFillPatternFadeTransform: getBackgroundPatternFadeTransform(pattern, zoom),
+      ...getFillPatternProps(pattern, zoom),
       getFillColor: getFillColor as Color,
       parameters
     };
@@ -5294,7 +5240,7 @@ function createGeometrySubLayer({
     updateTriggers: {
       getFillColor: isFill ? fillColor.updateTrigger : undefined,
       // The group's accessors change with its features, which are new data in that case.
-      getFillPatternScale: pattern ? Math.floor(zoom) : undefined,
+      ...(pattern ? getFillPatternUpdateTriggers(zoom) : {}),
       getLineColor: lineColor.updateTrigger,
       getLineWidth: lineWidth.updateTrigger,
       ...(hasComposite
@@ -5644,9 +5590,7 @@ function createExtrusionSubLayer(
         styleLayer.paint?.['fill-extrusion-height'],
         styleLayer.paint?.['fill-extrusion-base']
       ],
-      ...(pattern
-        ? {getFillPatternScale: Math.floor(zoom), getFillPatternOffset: Math.floor(zoom)}
-        : {})
+      ...(pattern ? getFillPatternUpdateTriggers(zoom) : {})
     },
     getPointRadius: 0,
     pointRadiusMinPixels: 0,
@@ -5661,12 +5605,7 @@ function createExtrusionSubLayer(
       ...(pattern ? [FILL_EXTRUSION_PATTERN_EXTENSION] : []),
       ...(translates ? [FILL_TRANSLATE_EXTENSION] : [])
     ],
-    ...(pattern
-      ? {
-          ...getFillPatternProps(pattern, zoom),
-          getFillPatternOffset: getPatternRowOffset(pattern, zoom)
-        }
-      : {}),
+    ...(pattern ? getFillPatternProps(pattern, zoom) : {}),
     ...(translates ? getTranslateProps(styleLayer, zoom, 'fill-extrusion') : {}),
     ...(styleLighting
       ? {

@@ -24,7 +24,7 @@ import {
   getPatternZoomHistory
 } from './pattern-crossfade';
 import {createOutlineCoordinatesPlugin} from './fill-outline-layer';
-import {getStyleZoom} from './projected-viewport';
+import {getPatternUnitScale, getStyleZoom} from './projected-viewport';
 import {SDF_ICON_EDGE} from './sdf-icon-extension';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
@@ -389,6 +389,36 @@ function omitBackgroundColor(plugin: ShaderPlugin): ShaderPlugin {
   };
 }
 
+/**
+ * Draws the pattern in a projected view in the size that it has on the Web Mercator map of the same
+ * scale. The layers of the basemap give the size in common units of that map. The common units of a
+ * projected view have another size.
+ */
+function scaleInProjectedViews(plugin: ShaderPlugin): ShaderPlugin {
+  const {module} = plugin;
+  const getUniforms = module?.getUniforms as ((props?: any, uniforms?: any) => any) | undefined;
+  if (!module || !getUniforms) {
+    return plugin;
+  }
+  return {
+    ...plugin,
+    module: {
+      ...module,
+      getUniforms: (props?: any, previousUniforms?: any) => {
+        const scale = props?.project ? getPatternUnitScale(props.project.viewport) : 1;
+        if (scale === 1) {
+          return getUniforms(props, previousUniforms);
+        }
+        // The size that the origin is reduced by changes in the same way.
+        const frame = props.fillPatternCommonFrame as [number, number] | null;
+        const fillPatternCommonFrame = frame && frame.map(size => size * scale);
+        const uniforms = getUniforms({...props, fillPatternCommonFrame}, previousUniforms);
+        return {...uniforms, patternUnitScale: uniforms.patternUnitScale * scale};
+      }
+    }
+  };
+}
+
 const imagePatternPlugins = new WeakMap<ShaderPlugin, ShaderPlugin>();
 
 /**
@@ -399,8 +429,9 @@ const imagePatternPlugins = new WeakMap<ShaderPlugin, ShaderPlugin>();
 function getImagePatternPlugin(plugin: ShaderPlugin): ShaderPlugin {
   let result = imagePatternPlugins.get(plugin);
   if (!result) {
-    result = omitInterStageVariables(omitBackgroundColor(fixFlatPosition(plugin)), name =>
-      UNUSED_PATTERN_VARIABLES.has(name)
+    result = omitInterStageVariables(
+      omitBackgroundColor(scaleInProjectedViews(fixFlatPosition(plugin))),
+      name => UNUSED_PATTERN_VARIABLES.has(name)
     );
     imagePatternPlugins.set(plugin, result);
   }
