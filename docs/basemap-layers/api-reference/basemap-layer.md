@@ -131,7 +131,7 @@ Selects whether the sublayers draw as a flat map or on a globe. Defaults to `'au
 
 This matches MapLibre GL JS, where the projection of the map selects how the style draws. Here, the deck.gl view is the projection, so most apps do not set `mode`.
 
-On a globe, `circle-translate` hides a circle when the globe occludes either its original center or its translated center. This applies on WebGL and WebGPU.
+On a globe, the `*-translate` properties move a feature on the sphere, as MapLibre GL JS does: a pixel of the offset is a pixel of a map at the same zoom. The globe hides a circle, a text or an icon by its moved place. This applies on WebGL and WebGPU.
 
 With `'auto'`, the layer logs one warning if the style declares a projection that differs from the view. Use [`getStyleView`](#getstyleviewstyle) to choose a matching view.
 

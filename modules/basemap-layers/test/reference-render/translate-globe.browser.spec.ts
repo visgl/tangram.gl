@@ -65,6 +65,16 @@ const LAYERS: {id: string; type: string; layout?: object; paint?: object}[] = [
     id: 'icon',
     type: 'symbol',
     layout: {'icon-image': 'plain', 'icon-size': 2, 'icon-allow-overlap': true}
+  },
+  {
+    id: 'circle',
+    type: 'circle',
+    paint: {'circle-color': '#203080', 'circle-radius': 20}
+  },
+  {
+    id: 'flat circle',
+    type: 'circle',
+    paint: {'circle-color': '#602080', 'circle-radius': 20, 'circle-pitch-alignment': 'map'}
   }
 ];
 
@@ -75,7 +85,7 @@ function getPrefix({id, type}: (typeof LAYERS)[number]): string {
 
 /** A feature for a layer: a point, a line or a square around a place on the globe. */
 function getGeometry(type: string, [longitude, latitude]: number[], zoom: number): object {
-  if (type === 'symbol') {
+  if (type === 'circle' || type === 'symbol') {
     return {type: 'Point', coordinates: [longitude, latitude]};
   }
   const worldSize = 512 * 2 ** zoom;

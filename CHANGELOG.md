@@ -381,13 +381,14 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw a `raster` source of a `BasemapLayer` from the zoom at which its tiles have
   the `minzoom` of the source, as MapLibre does. Before, nothing drew until the
   view had that zoom: on a map, 1.5 zooms too late for tiles of 256 pixels.
-- Move features on a globe as far as MapLibre GL JS does for the properties
-  `fill-translate`, `line-translate`, `fill-extrusion-translate`,
-  `text-translate` and `icon-translate` of `BasemapLayer`, and keep them on the
-  sphere. Before, they were at the wrong place far from the center of the view.
-- Move texts and icons of `BasemapLayer` on a terrain with WebGL by
-  `text-translate` and `icon-translate`. Before, these properties had no effect
-  there.
+- Move features on a globe as far as MapLibre GL JS does for the `*-translate`
+  properties of `BasemapLayer`, and keep them on the sphere. Before, they were at
+  the wrong place far from the center of the view.
+- Keep the size of a `BasemapLayer` circle that `circle-translate` moves on a
+  globe, and hide it by its moved place only.
+- Move texts, icons and circles of `BasemapLayer` on a terrain with WebGL by
+  `text-translate`, `icon-translate` and `circle-translate`. Before, these
+  properties had no effect there.
 - Draw the lines and fills of `BasemapLayer` on a globe only inside the edges of
   their tiles, as MapLibre GL JS does. Before, all fills were opaque, translucent
   lines were darker near the edges of tiles, and an outline of a polygon followed

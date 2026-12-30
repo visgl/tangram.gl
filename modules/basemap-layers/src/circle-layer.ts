@@ -895,27 +895,49 @@ function getCircleSizeAndBlur(
 }
 
 /**
- * Checks globe visibility and applies deck.gl's billboard depth adjustment at the translated
- * center. ScatterplotLayer still checks visibility at the original center.
+ * After `fillTranslateModule` (both `order: -1`, in that order). On a globe, a circle that faces the
+ * viewer gets the depth adjustment of deck.gl's billboards at the moved center, and that center decides if
+ * the globe hides it. The square of a circle on the ground turns with the ground from the old center to the
+ * new one, so it keeps its size: a corner that moves alone gets the scale of a Web Mercator map at its
+ * latitude. The injections after it get the moved position: on a terrain, deck.gl calculates the
+ * clip-space position again, from `geometry.position`.
  */
 const circleTranslateGlobeModule = createShaderInjectionPlugin({
   name: 'circleTranslateGlobe',
   dependencies: [project],
   inject: {
-    'vs:DECKGL_FILTER_GL_POSITION': /* glsl */ `
-  if (fillTranslate.offset != vec2(0.0) && scatterplot.billboard) {
-    vec4 moved = fillTranslate_getPosition(geometry.position);
-    if (project_globe_is_occluded(moved.xyz)) {
-      position = vec4(0.0, 0.0, 2.0, 1.0);
+    'vs:#decl': /* glsl */ `
+vec4 circleTranslate_getCorner(vec4 corner, vec3 worldPosition) {
+  vec3 center = project_position(worldPosition);
+  vec3 moved = fillTranslate_getPosition(vec4(center, 1.0)).xyz;
+  return vec4(moved + fillTranslate_turn(corner.xyz - center, center, moved), corner.w);
+}
+bool circleTranslate_isOccluded(vec3 center) {
+  return project_globe_is_occluded(fillTranslate_getPosition(vec4(center, 1.0)).xyz);
+}
+// ScatterplotLayer tests the center of a circle that faces the viewer after the position hook.
+#define project_globe_is_occluded circleTranslate_isOccluded
+`,
+    'vs:DECKGL_FILTER_GL_POSITION': {
+      order: -1,
+      injection: /* glsl */ `
+  if (fillTranslate.offset != vec2(0.0)) {
+    if (project.projectionMode == PROJECTION_MODE_GLOBE && !scatterplot.billboard) {
+      geometry.position = circleTranslate_getCorner(geometry.position, geometry.worldPosition);
+      position = project_common_position_to_clipspace(geometry.position);
     } else {
-      position = project_globe_billboard_clipspace(position, moved.xyz);
+      geometry.position = fillTranslate_getPosition(geometry.position);
+      if (scatterplot.billboard) {
+        position = project_globe_billboard_clipspace(position, geometry.position.xyz);
+      }
     }
   }
 `
+    }
   }
 });
 
-/** Translates the billboard center while preserving ScatterplotLayer's clip-space corner offset. */
+/** The WGSL of `fillTranslateModule` and `circleTranslateGlobeModule` for a circle. */
 const circleTranslatePluginWGSL: ShaderPlugin = {
   name: 'circleTranslate',
   module: {
@@ -923,15 +945,28 @@ const circleTranslatePluginWGSL: ShaderPlugin = {
     dependencies: [fillTranslateModuleWGSL],
     source: /* wgsl */ `
 var<private> circleTranslate_center: vec4<f32>;
+var<private> circleTranslate_offset: vec2<f32>;
+
+fn circleTranslate_getCorner(corner: vec4<f32>, worldPosition: vec3<f32>) -> vec4<f32> {
+  if (project.projectionMode != PROJECTION_MODE_GLOBE) {
+    return fillTranslate_getPosition(corner);
+  }
+  let center = project_position_vec3_f32(worldPosition);
+  let moved = fillTranslate_getPosition(vec4<f32>(center, 1.0)).xyz;
+  return vec4<f32>(moved + fillTranslate_turn(corner.xyz - center, center, moved), corner.w);
+}
 `
   },
   injections: [
     {
       stage: 'vertex',
       target: 'DECKGL_FILTER_SIZE',
+      // After the extensions that change the size.
+      order: 200,
       wgsl: /* wgsl */ `
-  // Scatterplot's billboard geometry still holds the center at this hook.
+  // For a circle that faces the viewer, the geometry holds the center only at this hook.
   circleTranslate_center = geometry.position;
+  circleTranslate_offset = (*size).xy;
 `
     },
     {
@@ -941,21 +976,18 @@ var<private> circleTranslate_center: vec4<f32>;
       wgsl: /* wgsl */ `
   if (any(fillTranslate.offset != vec2<f32>(0.0))) {
     if (scatterplot.billboard == 0) {
-      *position = project_common_position_to_clipspace(fillTranslate_getPosition(geometry.position));
-    } else if (!project_globe_is_occluded(circleTranslate_center.xyz)) {
-      let center = circleTranslate_center;
-      let moved = fillTranslate_getPosition(center);
-      if (project_globe_is_occluded(moved.xyz)) {
-        *position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
-      } else {
-        let centerClip = project_globe_billboard_clipspace(
-          project_common_position_to_clipspace(center), center.xyz
-        );
-        let corner = *position - centerClip;
-        *position = project_globe_billboard_clipspace(
-          project_common_position_to_clipspace(moved), moved.xyz
-        ) + corner;
-      }
+      *position = project_common_position_to_clipspace(
+        circleTranslate_getCorner(geometry.position, geometry.worldPosition)
+      );
+    } else {
+      // The shader hid the circle if the globe hides its old center: make the position again.
+      let moved = fillTranslate_getPosition(circleTranslate_center);
+      let corner = vec4<f32>(project_pixel_size_to_clipspace(circleTranslate_offset), 0.0, 0.0);
+      *position = select(
+        project_globe_billboard_clipspace(project_common_position_to_clipspace(moved), moved.xyz) + corner,
+        vec4<f32>(0.0, 0.0, 2.0, 1.0),
+        project_globe_is_occluded(moved.xyz)
+      );
     }
   }
 `
@@ -1484,10 +1516,8 @@ export function createCircleSubLayer({
   const pitchScale = getStyleAccessor(styleLayer, ['circle-pitch-scale'], zoom, ([v]) => v);
   const billboard = (styleProps?.billboard as boolean | undefined) ?? alignment.value !== 'map';
   const isOnGlobe = isGlobe && !billboard;
-  // Back-face culling hides the circles past the horizon. But near a pole, a translation can turn such a
-  // circle to the viewer, so the depth test must hide it.
-  const isMoved = Boolean(translate?.fillTranslate?.some(offset => offset !== 0));
-  const parameters = getParameters(depthTested || (isOnGlobe && isMoved));
+  // Back-face culling hides the circles on the ground past the horizon.
+  const parameters = getParameters(depthTested);
   const {depthCompare} = (styleProps?.parameters as typeof parameters | undefined) ?? parameters;
 
   return new ZoomPaintScatterplotLayer({

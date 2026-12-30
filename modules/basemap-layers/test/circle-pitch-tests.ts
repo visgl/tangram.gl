@@ -200,16 +200,5 @@ export function defineCirclePitchTests(options: BackendPaintTestOptions): void {
       expect(drawnRadius).toBeLessThan(radius);
       expect(size.area).toBeGreaterThan(0.89 * Math.PI * drawnRadius ** 2);
     });
-
-    test('on a globe, a circle that a translation moves over a pole stays behind the ground', async () => {
-      // The circle is behind the horizon, 10 degrees from the pole. The translation is 35 degrees north.
-      const paint = {
-        'circle-pitch-alignment': 'map',
-        'circle-radius': 6,
-        'circle-translate': [0, -50]
-      };
-      const {area} = await renderOnGround([0, 80], paint, {longitude: 0, latitude: -45, zoom: 0});
-      expect(area).toBe(0);
-    });
   });
 }

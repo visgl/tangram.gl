@@ -727,27 +727,9 @@ describe('circle layers', () => {
     const [plugin] = plugins;
     expect(plugin.module?.dependencies?.map(module => module.name)).toEqual(['fillTranslate']);
     expect(plugin.injections).toMatchObject([
-      {stage: 'vertex', target: 'DECKGL_FILTER_SIZE', wgsl: expect.any(String)},
+      {stage: 'vertex', target: 'DECKGL_FILTER_SIZE', order: 200, wgsl: expect.any(String)},
       {stage: 'vertex', target: 'DECKGL_FILTER_GL_POSITION', order: -1, wgsl: expect.any(String)}
     ]);
-  });
-
-  test.each([
-    ['webgl', 'circleTranslateGlobe', 'glsl'],
-    ['webgpu', 'circleTranslate', 'wgsl']
-  ] as const)('circle translation clips an occluded moved billboard on %s', (type, name, language) => {
-    const extension = new CircleTranslateExtension();
-    const layer: any = {context: {device: {type}}};
-    const {plugins} = extension.getShaders.call(layer);
-    const plugin = plugins.find(candidate => candidate.name === name);
-    expect(plugin?.injections).toContainEqual(
-      expect.objectContaining({
-        target: 'DECKGL_FILTER_GL_POSITION',
-        [language]: expect.stringMatching(
-          /if \(project_globe_is_occluded\(moved\.xyz\)\)\s*\{\s*\*?position = vec4(?:<f32>)?\(0\.0, 0\.0, 2\.0, 1\.0\);/
-        )
-      })
-    );
   });
 
   test('circles are depth-tested, but not after an extrusion, and on a globe only on a terrain', () => {
@@ -778,17 +760,12 @@ describe('circle layers', () => {
     }
   });
 
-  test('on a globe, a translated circle on the sphere is depth-tested', () => {
-    const getDepthCompare = (paint: Record<string, unknown>, styleProps?: Record<string, unknown>) =>
-      render([circle(paint)], [point()], 12, {mode: 'globe', styleProps})[0].props.parameters.depthCompare;
-    const translate = {'circle-translate': [0, -50]};
-    // The shader hides a circle past the horizon that faces the viewer. For one on the sphere, back-face
-    // culling does it, but a translation can turn the circle to the viewer.
-    expect(getDepthCompare(translate)).toBe('always');
-    expect(getDepthCompare(translate, {billboard: false})).toBe('less-equal');
-    const onMap = {'circle-pitch-alignment': 'map'};
-    expect(getDepthCompare({...onMap, ...translate})).toBe('less-equal');
-    expect(getDepthCompare({...onMap, 'circle-translate': [0, 0]})).toBe('always');
+  test('on a globe, a translated circle on the ground follows the sphere, as one without a translation', () => {
+    const paint = {'circle-pitch-alignment': 'map', 'circle-translate': [0, -50]};
+    const {followsGlobe, parameters} = render([circle(paint)], [point()], 12, {mode: 'globe'})[0].props;
+    expect(followsGlobe).toBe(true);
+    // The center of a moved circle stays on the sphere, so back-face culling hides it past the horizon.
+    expect(parameters).toMatchObject({depthCompare: 'always', cullMode: 'back'});
   });
 
   test('on a globe, circles lie on the sphere with a map pitch alignment', () => {

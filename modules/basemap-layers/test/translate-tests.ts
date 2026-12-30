@@ -323,8 +323,18 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
         {view, viewState}
       );
 
-    test('a fill and a circle move on the sphere, and a fill moves over the horizon and back', async () => {
+    test('fills and circles move on the sphere, over the horizon and back', async () => {
       const offset = getPixels(BACK - FRONT, FAR_CAMERA.zoom);
+      const getCircle = (color: Color, place: number[], x: number, alignment: string) => ({
+        type: 'circle',
+        paint: {
+          'circle-color': color,
+          'circle-radius': 5,
+          'circle-pitch-alignment': alignment,
+          'circle-translate': [x, 0]
+        },
+        geometry: {type: 'Point', coordinates: place}
+      });
       const getFill = (color: Color, longitude: number, x: number) => ({
         type: 'fill',
         paint: {'fill-color': color, 'fill-translate': [x, 0]},
@@ -339,6 +349,10 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
         [
           getFill('red', FRONT, offset),
           getFill('lime', BACK, -offset),
+          getCircle('red', [FRONT, -25], offset, 'viewport'),
+          getCircle('red', [FRONT, 0], offset, 'map'),
+          getCircle('lime', [BACK, -25], -offset, 'viewport'),
+          getCircle('lime', [BACK, 0], -offset, 'map'),
           {
             type: 'circle',
             paint: {'circle-color': 'lime', 'circle-radius': 3, 'circle-translate': [0, 40]},
@@ -350,6 +364,10 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
       expect(getColorCenter(image, 'red', [CENTER, CENTER], SIZE).coverage, 'behind the horizon').toBe(0);
       const fill = getColorOffset(image, 'lime', project([FRONT, 25], FAR_CAMERA));
       expect(Math.hypot(...fill), `offset of the fill ${fill}`).toBeLessThan(1);
+      for (const latitude of [-25, 0]) {
+        const moved = getColorOffset(image, 'lime', project([FRONT, latitude], FAR_CAMERA), 7);
+        expect(Math.hypot(...moved), `offset of the circle at ${latitude}: ${moved}`).toBeLessThan(1);
+      }
       const circlePlace = getMovedPlace([0, 0], [0, 40], FAR_CAMERA.zoom);
       const circle = getColorOffset(image, 'lime', project(circlePlace, FAR_CAMERA));
       // The ground can hide the inner half of a circle.
@@ -425,6 +443,34 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
       expect(difference, `offsets of the texts ${text}; ${reference}`).toBeLessThan(1);
     });
 
+    test('a circle on the ground keeps its size when it moves to the north', async () => {
+      const camera = {longitude: 0, latitude: 58, zoom: 2};
+      const offset = [0, -80];
+      const getCircle = (color: Color, coordinates: number[], translate: number[]) => ({
+        type: 'circle',
+        paint: {
+          'circle-color': color,
+          'circle-radius': 14,
+          'circle-pitch-alignment': 'map',
+          'circle-translate': translate
+        },
+        geometry: {type: 'Point', coordinates}
+      });
+      const image = await drawOnGlobe(
+        [
+          getCircle('red', [-6, 50], offset),
+          getCircle('lime', getMovedPlace([6, 50], offset, camera.zoom), [0, 0])
+        ],
+        camera
+      );
+      const [moved, reference] = (['red', 'lime'] as const).map(
+        color => getColorCenter(image, color, [CENTER, CENTER], SIZE).coverage
+      );
+      // The two places are on a circle of latitude. A shape of the map has 0.68 times its area there.
+      expect(moved / reference, `areas ${moved}; ${reference}`).toBeGreaterThan(0.97);
+      expect(moved / reference, `areas ${moved}; ${reference}`).toBeLessThan(1.03);
+    });
+
     test('just below zoom 12, a circle moves exactly', async () => {
       // A pixel is 1.6e-6 radii of the globe here, and a 32-bit number of the size 1 has steps of 6e-8. On a
       // software renderer, the errors of the sine and the cosine move all features by more than 10 pixels. So the
@@ -454,8 +500,8 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
       expect(difference, `offsets ${ring}; ${reference}`).toBeLessThan(0.25);
     });
 
-    // On WebGL, deck.gl calculates the position of a symbol on a terrain a second time.
-    test.skipIf(deviceType === 'webgpu')('a terrain keeps the translation of a text', async () => {
+    // On WebGL, deck.gl calculates the position of a circle or a symbol on a terrain a second time.
+    test.skipIf(deviceType === 'webgpu')('a terrain keeps the translation of a text and of a circle', async () => {
       const camera = {longitude: 45, latitude: 52, zoom: 1};
       const offset = [0, 40];
       const canvas = new OffscreenCanvas(32, 32);
@@ -471,6 +517,11 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
             paint: {'text-color': 'red', 'text-translate': offset},
             layout: {'text-field': 'X', 'text-size': 14, 'text-allow-overlap': true},
             geometry: {type: 'Point', coordinates: [45, 52]}
+          },
+          {
+            type: 'circle',
+            paint: {'circle-color': 'lime', 'circle-radius': 5, 'circle-translate': offset},
+            geometry: {type: 'Point', coordinates: [30, 52]}
           }
         ],
         camera,
@@ -483,9 +534,13 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
           }
         }
       );
-      const place = project(getMovedPlace([45, 52], offset, camera.zoom), camera);
-      const text = getColorOffset(image, 'red', place, SIZE);
+      const [textPlace, circlePlace] = [45, 30].map(longitude =>
+        project(getMovedPlace([longitude, 52], offset, camera.zoom), camera)
+      );
+      const text = getColorOffset(image, 'red', textPlace, SIZE);
       expect(Math.hypot(...text), `offset of the text ${text}`).toBeLessThan(3);
+      const circle = getColorOffset(image, 'lime', circlePlace, SIZE);
+      expect(Math.hypot(...circle), `offset of the circle ${circle}`).toBeLessThan(2);
     });
   });
 }
