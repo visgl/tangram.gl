@@ -231,7 +231,7 @@ export type RenderView = {
 
 /** The state that the clean-up of one backend paint test reads. */
 export type BackendTestResult = {
-  /** The errors that deck.gl reported while the test drew. */
+  /** The errors that deck.gl and the GPU device reported while the test drew. */
   errors: string[];
   /** The last frame that the test drew, a PNG data URL, or null. */
   frame: string | null;
@@ -245,8 +245,8 @@ export type BackendTestResult = {
 
 /**
  * Ends one backend paint test: keeps its last frame, releases what it has drawn, and then fails
- * if deck.gl reported errors. A failed save does not skip the release, and it does not hide the
- * error assertion.
+ * if there were errors. A failed save does not skip the release, and it does not hide the error
+ * assertion.
  */
 export async function finishBackendTest({
   errors,
@@ -273,7 +273,7 @@ export async function finishBackendTest({
 
 /**
  * Returns a function that draws layers on the backend of `options`, and registers the clean-up
- * of each test: the frame's errors must be empty, and the last frame is kept.
+ * of each test: the last frame is kept, and an error of deck.gl or of the GPU device fails the test.
  *
  * One Deck draws the frames of all tests. A new Deck compiles its shaders again, and the software
  * GPU of the test lanes needs some seconds for them, for a terrain more than ten. On WebGPU, its
@@ -302,6 +302,13 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
    * gives the state of a layer to a new layer with its id.
    */
   const releaseLayers = () => (deck as any)?.layerManager?.setLayers([]);
+
+  /** Keeps an error of the current test one time. A draw that fails has the same error in each frame. */
+  const addError = (message: string) => {
+    if (!errors.includes(message)) {
+      errors.push(message);
+    }
+  };
 
   afterEach(async ({task}) => {
     const frame = lastFrame;
@@ -333,10 +340,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       const drawn = ((current as any).layerManager?.getLayers() ?? []) as Layer[];
       const pipelines = drawn.flatMap(layer => layer.getModels().map(model => model.pipeline));
       for (const pipeline of pipelines.filter(candidate => candidate?.isErrored)) {
-        const message = `Pipeline ${pipeline.id} failed`;
-        if (!errors.includes(message)) {
-          errors.push(message);
-        }
+        addError(`Pipeline ${pipeline.id} failed`);
       }
       return (
         frames > 0 &&
@@ -393,12 +397,12 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
         type: deviceType,
         adapters,
         webgl: {preserveDrawingBuffer: true},
-        requiredLimits: {maxVertexAttributes: 16, maxInterStageShaderVariables: 16}
+        requiredLimits: {maxVertexAttributes: 16, maxInterStageShaderVariables: 16},
+        // WebGPU reports a draw that it does not accept only here. The frame then misses this draw.
+        onError: ({message}: Error) => addError(message)
       } as any,
       onDeviceInitialized: device => expect(device.type).toBe(deviceType),
-      onError: error => {
-        errors.push(String(error?.message ?? error));
-      },
+      onError: error => addError(String(error?.message ?? error)),
       onAfterRender: () => {
         frames++;
         if (capture) {

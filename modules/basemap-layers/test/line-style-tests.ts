@@ -460,6 +460,9 @@ export function defineLineStyleTests(options: BackendPaintTestOptions): void {
       const shadows = new LightingEffect({
         light: new DirectionalLight({direction: [0, 0, -1], castShadows: true})
       });
+      // Only the plugin of the shadows, and not their pass: on WebGPU, deck.gl does not bind the
+      // textures of masks and terrains there, and the device reports an error.
+      shadows.preRender = () => {};
       const props = {extensions: [new MaskExtension()], maskId: 'mask'};
       const line = {path: PATH};
       const all = {...paint, ...OFFSET, ...FEATURE_BLUR};

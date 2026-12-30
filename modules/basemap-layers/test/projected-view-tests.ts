@@ -136,6 +136,12 @@ function createHarness(
   /** Frames drawn, and the count at which the last view change has been drawn. */
   let frames = 0;
   let viewFrame = 1;
+  /** Keeps an error one time. A draw that fails has the same error in each frame. */
+  const addError = (message: string) => {
+    if (!errors.includes(message)) {
+      errors.push(message);
+    }
+  };
   const getViewState = () => ({
     center: [view.center[0], view.center[1], 0] as [number, number, number],
     zoom: view.zoom,
@@ -147,12 +153,13 @@ function createHarness(
     width: WIDTH,
     height: HEIGHT,
     useDevicePixels: pixelRatio,
-    deviceProps: {type: DEVICE_TYPE, adapters},
+    // WebGPU reports a draw that it does not accept only to the `onError` of the device.
+    deviceProps: {type: DEVICE_TYPE, adapters, onError: ({message}) => addError(message)},
     onDeviceInitialized: device => expect(device.type).toBe(DEVICE_TYPE),
     views: new CustomProjectionView({id: 'projected', crs: projection.crs, x: left, y: top, ...size}),
     viewState: getViewState(),
     layers: [new BasemapLayer({id: 'basemap', style: style as any, labelPlacementInterval: 0})],
-    onError: error => errors.push(String(error?.message ?? error)),
+    onError: error => addError(String(error?.message ?? error)),
     onAfterRender: () => {
       frames++;
       if (capture) {
@@ -189,10 +196,7 @@ function createHarness(
         drawn => drawn.getModels().map(model => model.pipeline)
       );
       for (const pipeline of pipelines.filter(candidate => candidate.isErrored)) {
-        const message = `Pipeline ${pipeline.id} failed`;
-        if (!errors.includes(message)) {
-          errors.push(message);
-        }
+        addError(`Pipeline ${pipeline.id} failed`);
       }
       // WebGL links a pipeline when it is first drawn, and does not report it as pending.
       const isCompiled =
