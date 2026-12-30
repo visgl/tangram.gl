@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {MERCATOR_WORLD_SIZE, mercatorWorldToLngLat} from './projected-viewport';
+import {setLocalTileFeatures} from './tile-geometry';
 
 type TileIndex = {x: number; y: number; z: number};
 
@@ -546,6 +547,8 @@ export function getTileFeaturesInLngLat(
       });
     }
     convertedTiles.set(converted, {features, index});
+    // The expressions that read the geometry take that of the tile (see `bindTileGeometry`).
+    setLocalTileFeatures(converted, features);
     cache.set(key, converted);
   }
   return converted;

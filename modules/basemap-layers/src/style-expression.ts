@@ -17,6 +17,7 @@ import {
   featureFilter,
   latest as Reference
 } from '@maplibre/maplibre-gl-style-spec';
+import {getTileGeometry, isReadingGeometry, type TileGeometry} from './tile-geometry';
 
 /** A feature as seen by style expressions: a GeoJSON feature or a numeric-typed tile feature. */
 export type StyleFeature = {
@@ -106,7 +107,13 @@ export type StyleFilterCondition = {
 /** A compiled filter for features made by `toStyleEvaluationFeature` (see `compileStyleFilterEvaluator`). */
 export type StyleFilterEvaluator = {
   /** Whether the filter selects the feature. */
-  evaluate: (globalProperties: Record<string, unknown>, feature: StyleEvaluationFeature) => boolean;
+  evaluate: (
+    globalProperties: Record<string, unknown>,
+    feature: StyleEvaluationFeature,
+    geometry?: TileGeometry
+  ) => boolean;
+  /** Whether the filter reads the geometry (see `getTileGeometry`), which `evaluate` then takes. */
+  readsGeometry: boolean;
   /** Conditions that each selected feature meets (see `StyleFilterCondition`). Can be empty. */
   conditions: readonly StyleFilterCondition[];
 };
@@ -195,6 +202,14 @@ export function toStyleEvaluationFeature(feature: StyleFeature): StyleEvaluation
     id: feature.id,
     properties: feature.properties || {}
   };
+}
+
+/** `feature` with its geometry, for an expression that reads it (see `isReadingGeometry`). */
+function addEvaluationGeometry(
+  feature: StyleEvaluationFeature | undefined,
+  geometry: TileGeometry | undefined
+) {
+  return feature && geometry ? {...feature, geometry: geometry.getPoints()} : feature;
 }
 
 /**
@@ -338,6 +353,7 @@ export function compileStylePropertyValue(
     warnInvalidValue(propertyName, value, error);
     return null;
   }
+  const readsGeometry = isReadingGeometry(value);
   const kind: string = compiled.kind;
   let zoomInterpolation: InterpolationType | null = compiled.interpolationType ?? null;
   if (kind === 'composite' && value && typeof value === 'object' && 'stops' in value) {
@@ -353,16 +369,19 @@ export function compileStylePropertyValue(
     isStateDependent: Boolean(compiled.isStateDependent),
     isGlobalStateDependent: Boolean(compiled.globalStateRefs?.size),
     zoomInterpolation,
-    evaluate: (zoom, feature, availableImages, featureState) =>
-      toPlainValue(
+    evaluate: (zoom, feature, availableImages, featureState) => {
+      const evaluationFeature = toEvaluationFeature(feature);
+      const geometry = readsGeometry && feature ? getTileGeometry(feature) : undefined;
+      return toPlainValue(
         compiled.evaluate(
           {zoom},
-          toEvaluationFeature(feature) as any,
+          addEvaluationGeometry(evaluationFeature, geometry) as any,
           featureState as any,
-          undefined,
+          geometry?.index,
           availableImages
         )
-      ),
+      );
+    },
     evaluateWithGlobals: (globals, feature) =>
       toPlainValue(compiled.evaluate(globals as any, toEvaluationFeature(feature) as any))
   };
@@ -496,25 +515,39 @@ function getCompiledFilter(
   let evaluator: StyleFilterEvaluator;
   try {
     const globalState = isCacheable ? boundGlobalStates.get(filter as object) : undefined;
-    const filterFn = featureFilter(filter as any, globalState as Record<string, unknown>).filter;
+    const {filter: filterFn, needGeometry} = featureFilter(
+      filter as any,
+      globalState as Record<string, unknown>
+    );
     const isExpression = expression.isExpressionFilter(filter);
     const key = isExpression ? getRequiredComparisonKey(filter) : undefined;
     // A failed type assertion rejects the entire filter, even inside a negation.
     const evaluate = (
       globalProperties: Record<string, unknown>,
-      feature: StyleEvaluationFeature
+      feature: StyleEvaluationFeature,
+      geometry?: TileGeometry
     ): boolean =>
       (key === undefined || feature.properties[key] != null) &&
-      filterFn(globalProperties as any, feature as any);
+      (needGeometry
+        ? filterFn(
+            globalProperties as any,
+            addEvaluationGeometry(feature, geometry) as any,
+            geometry?.index as any
+          )
+        : filterFn(globalProperties as any, feature as any));
     compiled = (globalProperties, feature) =>
-      evaluate(globalProperties, toStyleEvaluationFeature(feature));
+      evaluate(
+        globalProperties,
+        toStyleEvaluationFeature(feature),
+        needGeometry ? getTileGeometry(feature) : undefined
+      );
     const conditions: StyleFilterCondition[] = [];
     collectFilterConditions(filter, isExpression, conditions);
-    evaluator = {evaluate, conditions};
+    evaluator = {evaluate, conditions, readsGeometry: needGeometry};
   } catch (error) {
     warnInvalidValue('filter', filter, error);
     compiled = () => false;
-    evaluator = {evaluate: () => false, conditions: []};
+    evaluator = {evaluate: () => false, conditions: [], readsGeometry: false};
   }
 
   const entry = {snapshot, compiled, evaluator};

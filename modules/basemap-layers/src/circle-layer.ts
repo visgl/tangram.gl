@@ -31,6 +31,7 @@ import {
 } from './style-accessor';
 import {getStylePropertyDefault, getZoomInterpolationFactor} from './style-expression';
 import type {ResolvedBasemapStyleLayer as BasemapStyleLayer} from './style-resolver';
+import {setFeatureOrigin} from './tile-geometry';
 
 const DEFAULT_RADIUS = getStylePropertyDefault('circle-radius') as number;
 const DEFAULT_COLOR = getStylePropertyDefault('circle-color') as number[];
@@ -772,7 +773,9 @@ function getPointFeatures(features: any[], tileFeatures: object): any[] {
           feature.geometry?.type === 'MultiPoint'
             ? feature.geometry.coordinates
             : getVerticesInTile(feature, tileFeatures);
-        return positions.map(position => ({...feature, position, [SOURCE_FEATURE]: feature}));
+        return positions.map(position =>
+          setFeatureOrigin({...feature, position, [SOURCE_FEATURE]: feature}, feature)
+        );
       });
   pointFeatureCache.set(features, points);
   return points;

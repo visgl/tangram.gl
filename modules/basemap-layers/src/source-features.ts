@@ -5,6 +5,7 @@
 import {compileStyleFilter} from './style-expression';
 import type {BasemapSource} from './style-resolver';
 import {getAllTileFeatures} from './tile-features';
+import {bindTileGeometry, isReadingGeometry, setFeatureOrigin} from './tile-geometry';
 
 /** The parameters of {@link BasemapLayer.querySourceFeatures}, as MapLibre GL JS's. */
 export type QuerySourceFeaturesOptions = {
@@ -66,6 +67,11 @@ export function querySourceFeaturesInTiles(
     return [];
   }
   const filter = options.filter ? compileStyleFilter(options.filter) : null;
+  const readsGeometry = isReadingGeometry(options.filter);
+  const getFiltered = (feature: any, properties: Record<string, unknown>) => {
+    const filtered = {...feature, properties};
+    return readsGeometry ? setFeatureOrigin(filtered, feature) : filtered;
+  };
 
   const tilesByKey = new Map<string, {index: QueriedTile['index']; features: any[]}>();
   for (const tile of tiles) {
@@ -87,6 +93,9 @@ export function querySourceFeaturesInTiles(
   const result: BasemapSourceFeature[] = [];
   for (const {index, features} of sortedTiles) {
     const globals = {zoom: index.z};
+    if (readsGeometry) {
+      bindTileGeometry(features, index);
+    }
     for (const feature of features) {
       if (!feature?.geometry) {
         continue;
@@ -99,7 +108,7 @@ export function querySourceFeaturesInTiles(
         // The decoder records the source layer of each feature in its properties.
         delete properties.layerName;
       }
-      if (filter && !filter(globals, {...feature, properties})) {
+      if (filter && !filter(globals, getFiltered(feature, properties))) {
         continue;
       }
       const sourceFeature: BasemapSourceFeature = {

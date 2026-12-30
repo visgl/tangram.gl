@@ -81,6 +81,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the circles and heatmaps of a `BasemapLayer` at the vertices of lines and
   polygons too, as in MapLibre. Before, these layers drew only points. If a layer
   must draw only points, filter its features by `["geometry-type"]`.
+- Read the geometry of the features in the `within` and `distance` expressions of
+  `BasemapLayer`, in filters, paint and layout, as in MapLibre. Before, `within`
+  was always false, and `distance` gave no number.
 - Move the heatmaps of a `BasemapLayer` to the height of the style's `terrain`, and
   read `["feature-state"]` in `heatmap-radius` and `heatmap-weight`.
 - Hide the heatmap points behind the globe. Before, they were visible through it.
