@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {getVitestConfig} from '@vis.gl/dev-tools';
+import {OFFLINE_BROWSER_ARGUMENTS} from './test/browser-arguments.js';
 import {startRenderingDiagnostics, renderingDiagnostics, dragRenderingCanvas, dragMapLibreComparison, panRenderingCanvas,
   pinchRenderingCanvas, walkRenderingCanvas, saveRenderingArtifact} from './test/rendering/commands.ts';
 
@@ -17,6 +18,7 @@ export default getVitestConfig({
     // Vulkan compositor and Xvfb display are required for WebGPU canvas capture;
     // the ANGLE flags remain enabled so the WebGL lane stays pixel-stable.
     args: [
+      ...OFFLINE_BROWSER_ARGUMENTS,
       '--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--enable-gpu',
       '--enable-features=Vulkan', '--use-vulkan=swiftshader',
       '--enable-unsafe-swiftshader', '--use-angle=swiftshader'

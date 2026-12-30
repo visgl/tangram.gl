@@ -118,6 +118,9 @@ function getPixel(image: ImageData, longitude: number, latitude: number): number
   return [...image.data.slice(i, i + 3)];
 }
 
+/** Decodes tiles on the main thread. Its default is a worker that loaders.gl loads from a CDN. */
+const MAIN_THREAD_DECODER = {loadOptions: {core: {worker: false}}};
+
 describe('vector tiles of a map view in the tile worker', () => {
   test('draw, pick and query as tiles decoded on the main thread', async () => {
     const worker = await drawBasemap();
@@ -132,7 +135,7 @@ describe('vector tiles of a map view in the tile worker', () => {
     unregisterBasemapProtocol('tiletask');
 
     setFillWorkerEnabled(false);
-    const mainThread = await drawBasemap();
+    const mainThread = await drawBasemap(MAIN_THREAD_DECODER);
     expect(Array.isArray(mainThread.contents[0])).toBe(true);
     // The same pixels, picked feature and query result.
     const changed = worker.image.data.filter((value, i) => value !== mainThread.image.data[i]).length;
@@ -143,7 +146,10 @@ describe('vector tiles of a map view in the tile worker', () => {
 
   test('give arrays of features to an app that reads tile content', async () => {
     const loaded: unknown[] = [];
-    const {contents, image} = await drawBasemap({onTileLoad: (tile: any) => loaded.push(tile.content)});
+    const {contents, image} = await drawBasemap({
+      ...MAIN_THREAD_DECODER,
+      onTileLoad: (tile: any) => loaded.push(tile.content)
+    });
     expect(Array.isArray(contents[0])).toBe(true);
     expect(loaded.length).toBeGreaterThan(0);
     expect(loaded.every(content => Array.isArray(content))).toBe(true);

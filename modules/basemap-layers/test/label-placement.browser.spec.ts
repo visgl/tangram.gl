@@ -79,7 +79,8 @@ function settledFrame(): Promise<ImageData> {
   return stableFrames.waitForStableFrame({
     frames: 10,
     isSame: (a, b) => countDifferent(a, b) === 0,
-    timeout: 30_000
+    // The coverage build in CI drew 3 frames in 30 s one time.
+    timeout: 60_000
   });
 }
 

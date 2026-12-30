@@ -5,6 +5,7 @@
 import {getVitestConfig} from '@vis.gl/dev-tools';
 import {fileURLToPath} from 'node:url';
 import {COVERAGE_MODULES} from './scripts/coverage-modules.mjs';
+import {OFFLINE_BROWSER_ARGUMENTS} from './test/browser-arguments.js';
 
 const GENERATED_OR_EXTERNAL_COVERAGE_PATHS = [
   '**/build/**',
@@ -15,6 +16,7 @@ const GENERATED_OR_EXTERNAL_COVERAGE_PATHS = [
 ];
 
 const config = getVitestConfig({
+  launchOptions: {args: OFFLINE_BROWSER_ARGUMENTS},
   overrides: {
     resolve: {
       // Unit tests exercise authored source; artifact smoke tests separately verify dist.

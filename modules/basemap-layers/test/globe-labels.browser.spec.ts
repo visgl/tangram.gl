@@ -356,7 +356,10 @@ describe.skipIf(typeof __TEST_DEVICE__ !== 'undefined')('vector tiles across a s
       requests.set(url, (requests.get(url) || 0) + 1);
       const response = new Response(tileBytes.slice().buffer, {status: 200});
       decodes++;
-      return parse(await response.arrayBuffer(), MVTLoader, {...loadOptions, worker: false});
+      return parse(await response.arrayBuffer(), MVTLoader, {
+        ...loadOptions,
+        core: {...loadOptions?.core, worker: false}
+      });
     };
     const style = {
       version: 8,

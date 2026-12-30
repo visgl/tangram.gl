@@ -76,7 +76,10 @@ function getVectorLayers(): any[] {
   const tileBytes = encodeBoxTile([-180, -85, 180, 85]);
   // Decodes on the main thread with the options the tile cache passes.
   const fetchTile = async (_url: string, {loadOptions}: any) =>
-    parse(tileBytes.slice().buffer, MVTLoader, {...loadOptions, worker: false});
+    parse(tileBytes.slice().buffer, MVTLoader, {
+      ...loadOptions,
+      core: {...loadOptions?.core, worker: false}
+    });
   const style = {
     version: 8,
     sources: {shapes: {type: 'vector', tiles: ['https://tiles.test/{z}/{x}/{y}.mvt'], maxzoom: 0}},
