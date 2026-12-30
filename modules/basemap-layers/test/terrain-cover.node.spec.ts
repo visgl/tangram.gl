@@ -325,19 +325,46 @@ describe('TerrainCoverUpdater', () => {
     expect(zooms).toEqual([[12.51, 12.51], [12.3, 12.3]]);
   });
 
-  // One vector tile can cover the view. It gets the paint of a zoom step in a later frame.
-  test('covers whose layer changes its paint after a zoom step take turns too', async () => {
-    const sublayer = createLayer('drape', undefined, 'sublayer');
-    const tileLayer = {isComposite: true, context, getSubLayers: () => [sublayer, layers[1]]} as any;
-    covers.push(createCover(2));
-    covers.forEach((cover, index) => cover.layers.push(...(index === 1 ? [] : ['sublayer'])));
-    await drawFrame();
-    takeFrames();
-    redrawCovers(tileLayer);
-    expect(isUpdateNeeded).toBe(false);
-    await Promise.resolve();
-    await drawNextFrames();
-    expect(takeFrames()).toEqual([['0/0'], ['2/0']]);
+  describe('a layer that changes its paint after a zoom step', () => {
+    // One vector tile can cover the view.
+    const index = {x: 4323, y: 2946, z: 13};
+    let tileLayer: any;
+
+    beforeEach(() => {
+      const sublayers = [createLayer('drape', undefined, 'sublayer'), layers[1]];
+      tileLayer = {isComposite: true, context, getSubLayers: () => sublayers};
+    });
+
+    test('draws its covers in turns', async () => {
+      covers.push(createCover(-1));
+      covers.forEach((cover, index) => cover.layers.push(...(index === 1 ? [] : ['sublayer'])));
+      await drawFrame();
+      takeFrames();
+      redrawCovers(tileLayer, index);
+      expect(isUpdateNeeded).toBe(false);
+      await Promise.resolve();
+      await drawNextFrames();
+      expect(takeFrames()).toEqual([['0/0'], ['-1/0']]);
+    });
+
+    // The layer gets its paint in a later frame than its covers get their zoom.
+    test('also draws a cover that left the view, when it shows again', async () => {
+      covers.forEach(cover => cover.layers.push('sublayer'));
+      await drawFrame();
+      await drawFrame(getView(12.51));
+      await drawNextFrames();
+      takeFrames();
+      const [cover] = covers.splice(0, 1);
+      await drawFrame();
+      redrawCovers(tileLayer, index);
+      await Promise.resolve();
+      await drawNextFrames();
+      expect(takeFrames()).toEqual([[]]);
+      covers.push(cover);
+      await drawFrame();
+      await drawNextFrames();
+      expect(takeFrames()).toEqual([[], ['0/0']]);
+    });
   });
 
   test('a fade in a cover asks for frames until it is complete', async () => {
@@ -365,6 +392,13 @@ describe('TerrainCoverUpdater', () => {
     updater.finalize();
     await wait(1000);
     expect(getCoverZoom()).toBe(15);
+  });
+
+  test('the last frame before the terrain is gone asks for no other frame', async () => {
+    const frame = drawFrame(viewport, new Set(['0/0']));
+    updater.finalize();
+    await frame;
+    expect(isUpdateNeeded).toBe(false);
   });
 
   test('a basemap that replaces another one keeps the view of the covers', async () => {

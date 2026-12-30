@@ -1238,6 +1238,19 @@ describe('the flat tiles around the DEM tiles', () => {
       expect(getDrawnLayers(view).map(layer => meshes.indexOf((layer.props as any).mesh))).toEqual([0, 1, 2, 3]);
     });
 
+    // A DEM tile stays while the view moves over thousands of its parts.
+    test('the parts that a view left do not keep their meshes', async () => {
+      const [view, farView] = [getView(5, {longitude: 20}), getView(5, {longitude: 90})];
+      const getMeshes = async (viewport: Viewport) => {
+        await getDrawnTiles(viewport, props);
+        return getDrawnLayers(viewport).map(layer => (layer.props as any).mesh);
+      };
+      const meshes = await getMeshes(view);
+      expect((await getMeshes(getView(5, {longitude: 20.1}))).map(mesh => meshes.indexOf(mesh))).toEqual([0, 1, 2, 3]);
+      await getMeshes(farView);
+      expect((await getMeshes(view)).map(mesh => meshes.indexOf(mesh))).toEqual([-1, -1, -1, -1]);
+    });
+
     describe('a view that zooms to the next level', () => {
       const size = {width: 1024, height: 1024, longitude: 8, latitude: -4};
 
