@@ -545,46 +545,62 @@ describe('shader injection targets in the installed deck.gl', () => {
     expect(vs.indexOf('lineOffset_beyond = vec2(-vPathPosition.y')).toBeGreaterThan(mapped);
   });
 
+  test('the offset, the gap and the blur of the zoom paint come before the width of the stroke', () => {
+    const [{vs}] = getModelShaders(PathLayer, {
+      antialiasing: true,
+      getPath: (datum: typeof POINT) => datum.path,
+      // The order of the extensions is not the order of the hooks.
+      extensions: [new LineOffsetExtension({offset: true}), new ZoomPaintExtension({composite: true})]
+    });
+    const hook = getHookBody(vs, 'DECKGL_FILTER_SIZE');
+    const steps = [
+      'lineOffset_pixels = mix(',
+      'lineOffset_pixels += linePaint.gba;',
+      'instanceOffsets = ',
+      // PathStyleExtension widens the stroke by the offset.
+      'float offsetWidth = '
+    ].map(code => hook.indexOf(code));
+    expect(steps[0]).toBeGreaterThanOrEqual(0);
+    expect(steps).toEqual([...steps].sort((a, b) => a - b));
+    // The define that the zoom paint tests, and the attribute, are set before.
+    expect(vs.indexOf('#define LINE_OFFSET_ENABLED')).toBeGreaterThanOrEqual(0);
+    expect(vs.indexOf('lineOffset_pixels = instanceOffsetGapBlur;')).toBeGreaterThanOrEqual(0);
+  });
+
   test('applies zoom-dependent line width before adding the antialiasing padding', () => {
     const [shaders] = getModelShaders(PathLayer, {
       antialiasing: true,
       getPath: (datum: typeof POINT) => datum.path,
       extensions: [new ZoomPaintExtension(), new LineBlurExtension()]
     });
-    const width = shaders.vs.indexOf('size *= zoomPaint_get(');
+    const width = shaders.vs.indexOf('size *= linePaint.r;');
     const padding = shaders.vs.indexOf('size.xy += path.billboard ? lineBlur_pad');
     expect(width).toBeGreaterThanOrEqual(0);
     expect(padding).toBeGreaterThan(width);
   });
 
-  test.each([false, true])(
-    'initializes composite path width before the size hook (packed: %s)',
-    packedPath => {
-      const [shaders] = getModelShaders(PathLayer, {
-        getPath: (datum: typeof POINT) => datum.path,
-        extensions: [
-          ...(packedPath ? [new PathStyleExtension({dash: true, dashMode: 'path'})] : []),
-          new ZoomPaintExtension({composite: true, packedPath})
-        ]
-      });
-      const sizeHook = getHookBody(shaders.vs, 'DECKGL_FILTER_SIZE');
-      expect(sizeHook).toContain('float currentWidth = zoomPaint_currentWidth;');
-      expect(sizeHook).toContain('project_size_to_pixel(width * path.widthScale, path.widthUnits)');
-      const declared = shaders.vs.indexOf('in float instanceStrokeWidths;');
-      const assigned = shaders.vs.indexOf('zoomPaint_currentWidth = instanceStrokeWidths;');
-      const used = shaders.vs.indexOf('DECKGL_FILTER_SIZE(width, geometry);');
-      expect(declared).toBeGreaterThanOrEqual(0);
-      expect(assigned).toBeGreaterThan(declared);
-      expect(used).toBeGreaterThan(assigned);
-      expect(shaders.vs.includes('in float instanceNextLineWidths;')).toBe(!packedPath);
-      expect(shaders.vs.includes('in vec4 instanceNextDashedPaint;')).toBe(packedPath);
-    }
-  );
+  test('initializes composite path width before the size hook', () => {
+    const [shaders] = getModelShaders(PathLayer, {
+      getPath: (datum: typeof POINT) => datum.path,
+      extensions: [new ZoomPaintExtension({composite: true})]
+    });
+    const sizeHook = getHookBody(shaders.vs, 'DECKGL_FILTER_SIZE');
+    expect(sizeHook).toContain('float currentWidth = zoomPaint_currentWidth;');
+    expect(sizeHook).toContain('project_size_to_pixel(width * path.widthScale, path.widthUnits)');
+    const declared = shaders.vs.indexOf('in float instanceStrokeWidths;');
+    const assigned = shaders.vs.indexOf('zoomPaint_currentWidth = instanceStrokeWidths;');
+    const used = shaders.vs.indexOf('DECKGL_FILTER_SIZE(width, geometry);');
+    expect(declared).toBeGreaterThanOrEqual(0);
+    expect(assigned).toBeGreaterThan(declared);
+    expect(used).toBeGreaterThan(assigned);
+    expect(shaders.vs).toContain('in uvec4 instanceNextLinePaint;');
+    expect(shaders.vs).not.toContain('instanceStyleParts');
+  });
 
   test.each([false, true])(
     'ZoomPaintExtension: the size, color and main hooks of FillOutlineLayer (composite: %s)',
     composite => {
-      const extension = new ZoomPaintExtension({composite, packedPath: false});
+      const extension = new ZoomPaintExtension({composite});
       const props = {getPath: (datum: typeof POINT) => datum.path};
       const shaderSets = getModelShaders(FillOutlineLayer, {...props, extensions: [extension]}, extension);
       for (const shaders of shaderSets) {

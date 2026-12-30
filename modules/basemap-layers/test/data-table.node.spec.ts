@@ -43,7 +43,7 @@ test('the WebGPU shader code of the data tables uses no texture', () => {
   const context = {device: {type: 'webgpu'}};
   const sources: string[] = [JSON.stringify(createLineDashWGSL(17, 4096))];
   for (const state of [{pathTesselator: {}}, {polygonTesselator: {}}]) {
-    for (const options of [{}, {composite: true}, {composite: true, packedPath: true}]) {
+    for (const options of [{}, {composite: true}, {singleStyle: true}]) {
       const extension = new ZoomPaintExtension(options);
       sources.push(JSON.stringify(extension.getShaders.call({state, context, props: {}} as any, extension)));
     }

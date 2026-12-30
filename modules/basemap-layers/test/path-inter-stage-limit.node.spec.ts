@@ -2,11 +2,21 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {DirectionalLight, getShaderAssembler, LayerManager, LightingEffect} from '@deck.gl/core';
-import type {LayerExtension} from '@deck.gl/core';
 import {
+  DirectionalLight,
+  getShaderAssembler,
+  LayerExtension,
+  LayerManager,
+  LightingEffect
+} from '@deck.gl/core';
+import {
+  BrushingExtension,
+  ClipExtension,
+  CollisionFilterExtension,
   DataFilterExtension,
+  FillStyleExtension,
   MaskExtension,
+  PathStyleExtension,
   _TerrainExtension as TerrainExtension
 } from '@deck.gl/extensions';
 import {NullDevice} from '@luma.gl/core/test-utils';
@@ -14,6 +24,12 @@ import {resolveShaderPlugins} from '@luma.gl/shaders';
 import type {ShaderPlugin} from '@luma.gl/shaders';
 import {describe, expect, test} from 'vitest';
 import {DrapedPathLayer} from '../src/draped-geometry';
+import {
+  countExtensionAttributes,
+  getBasemapLayers,
+  getStyleLayerPropsMap,
+  ZoomPaintContext
+} from '../src/globe-layers';
 import {GlobeTileClipExtension} from '../src/globe-tile-clip-extension';
 import {LineBlurExtension} from '../src/line-blur-extension';
 import {LineDashExtension} from '../src/line-dash-extension';
@@ -134,8 +150,8 @@ const ZOOM_PAINTS: Record<string, [LayerExtension[], Record<string, unknown>]> =
   none: [[], {}],
   base: [[new ZoomPaintExtension()], {}],
   tile: [[new ZoomPaintExtension()], {getPathTile: [0, 0, 0, 1]}],
-  composite: [[new ZoomPaintExtension({composite: true})], {}],
-  packed: [[new ZoomPaintExtension({composite: true, packedPath: true})], {}]
+  single: [[new ZoomPaintExtension({singleStyle: true})], {}],
+  composite: [[new ZoomPaintExtension({composite: true})], {}]
 };
 /** The fade of a line without an offset. The offset carries the blur of the other lines. */
 const BLURS: Record<string, LayerExtension> = {
@@ -161,8 +177,70 @@ const TERRAIN = (new TerrainExtension().getShaders as () => {plugins: ShaderPlug
 const SHADOWS = getShadowPlugins();
 /** An application can also filter the features of the basemap. */
 const FILTER = new DataFilterExtension({filterSize: 1});
+const CATEGORY_FILTER = new DataFilterExtension({filterSize: 1, categorySize: 1});
+const DOUBLE_FILTER = new DataFilterExtension({filterSize: 1, categorySize: 1, fp64: true});
 
-type Case = {name: string; extensions: LayerExtension[]; props: Record<string, unknown>};
+/** An extension of an application, with two vertex attributes. */
+class PairExtension extends LayerExtension {
+  static extensionName = 'PairExtension';
+
+  initializeState() {}
+
+  getShaders() {
+    return {plugins: [{name: 'pair', vertexInputs: {first: 'f32' as const, second: 'f32' as const}}]};
+  }
+}
+
+/** An extension of an application that only changes the shader. */
+class TintExtension extends LayerExtension {
+  static extensionName = 'TintExtension';
+}
+
+type Case = {
+  name: string;
+  extensions: LayerExtension[];
+  props: Record<string, unknown>;
+  /** The number of vertex attributes besides those of `PathLayer`. */
+  attributes: number;
+};
+
+type LinePaint = Record<string, unknown>;
+
+/** The WGSL of each path layer that `getBasemapLayers` makes for the lines of a tile. */
+function getTileShaders(
+  paints: LinePaint[],
+  webgpuDevice: boolean,
+  {shared = [], own}: {shared?: LayerExtension[]; own?: LayerExtension[]}
+): string[] {
+  const styleDefinition: any = {
+    version: 8,
+    sources: {
+      lines: {type: 'geojson', lineMetrics: true, data: {type: 'FeatureCollection', features: []}}
+    },
+    layers: paints.map((paint, index) => ({id: `line-${index}`, type: 'line', source: 'lines', paint}))
+  };
+  const tileLayer: any = getBasemapLayers({
+    idPrefix: 'test',
+    zoom: 12,
+    styleDefinition,
+    spriteAtlases: [{
+      id: 'default',
+      image: {name: 'image'} as any,
+      mapping: {arrow: {x: 0, y: 0, width: 16, height: 8, mask: false, pixelRatio: 1}}
+    }],
+    styleLayerProps: own && getStyleLayerPropsMap(styleDefinition, () => ({extensions: own}))
+  }).find(layer => layer.id === 'test-lines');
+  const geometry = {type: 'LineString', coordinates: [[0, 0], [1, 1]]};
+  const sublayers: any[] = tileLayer.props.renderSubLayers({
+    id: 'tile',
+    data: [{type: 'Feature', geometry, properties: {value: 1}}],
+    tile: {index: {x: 0, y: 0, z: 12}},
+    zoomPaintContext: new ZoomPaintContext(),
+    webgpuDevice,
+    extensions: [new ClipExtension(), ...shared]
+  }).flat().filter(Boolean);
+  return sublayers.map(({props}) => assembleWGSL(props.extensions));
+}
 
 /** Orders the extensions as `getBasemapLayers` does. */
 function getCases(
@@ -180,12 +258,16 @@ function getCases(
     const offset = styleName.includes('offset');
     for (const [clipName, clip] of Object.entries(clips)) {
       for (const [paintName, [zoomPaint, props]] of Object.entries(zoomPaints)) {
-        if (paintName === 'packed' && !dashed) continue;
         // `MapPathBatches` takes only solid and dashed lines with layer-constant paint and blur.
         const batch = clipName === 'range-clip';
-        if ((paintName === 'tile') !== batch || (batch && !['plain', 'dash'].includes(styleName))) continue;
+        if ((paintName === 'tile') !== batch) continue;
         for (const [blurName, blur] of Object.entries(blurs)) {
-          if ((batch || offset) && blurName !== 'blur') continue;
+          if (offset && blurName !== 'blur') continue;
+          const featureBlur = blurName === 'feature-blur';
+          const single = offset || gradient || pattern || featureBlur;
+          if (batch && single) continue;
+          // A line that draws alone needs no style part.
+          if (paintName === (single ? 'base' : 'single')) continue;
           for (const shape of [false, true]) {
             // A line with an offset has the round limit in its own shader.
             const roundLimit = shape && !styleName.includes('offset');
@@ -202,7 +284,11 @@ function getCases(
                 ...(gradient ? [new LineGradientExtension()] : []),
                 ...(pattern ? [new LinePatternExtension()] : [])
               ],
-              props
+              props,
+              attributes: [
+                dashed, offset || featureBlur, gradient || pattern,
+                ['base', 'tile', 'composite'].includes(paintName)
+              ].filter(Boolean).length
             });
           }
         }
@@ -239,38 +325,94 @@ describe('basemap path WGSL locations', () => {
     expect(getOverflows(getCases(), getVertexOutputs, MAX_INTER_STAGE_LOCATIONS)).toEqual([]);
   });
 
-  test('every line style combination stays within the vertex attribute limit', () => {
-    // `getBasemapLayers` gives `ZoomPaintExtension` only to solid and dashed lines without a blur,
-    // and packs the zoom paint of the dashed ones.
-    const {none, composite: _composite, ...dashedZoomPaints} = ZOOM_PAINTS;
-    const {blur} = BLURS;
-    const cases = [
-      ...getCases(LINE_STYLES, BLURS, {none}),
-      ...getCases({plain: LINE_STYLES.plain}, {blur}),
-      ...getCases({dash: LINE_STYLES.dash}, {blur}, dashedZoomPaints)
-    ];
+  test('every line style combination has a known number of vertex attributes', () => {
+    const base = getVertexInputs(assembleWGSL([], {})).length;
+    for (const {name, extensions, props, attributes} of getCases()) {
+      expect(getVertexInputs(assembleWGSL(extensions, props)), name).toHaveLength(base + attributes);
+    }
+  });
+
+  test.each<[string, LayerExtension[], number]>([
+    ['the vertex attribute limit', [], 3],
+    ['this limit with a filter of the application', [FILTER], 2],
+    ['this limit with a filter that has values and categories', [CATEGORY_FILTER], 1]
+  ])('the line style combinations stay within %s', (_name, extensions, attributes) => {
+    // `getBasemapLayers` gives a line the paint of one step if its paint of two steps does not fit.
+    const cases = getCases().filter(line => line.attributes <= attributes);
+    for (const line of cases) line.extensions.push(...extensions);
     expect(getOverflows(cases, getVertexInputs, MAX_VERTEX_ATTRIBUTES)).toEqual([]);
   });
 
-  test('a line with a pattern leaves a vertex attribute for the filter of an application', () => {
-    const {pattern, 'pattern+offset': offsetPattern} = LINE_STYLES;
-    const cases = getCases({pattern, 'pattern+offset': offsetPattern}, BLURS, {none: ZOOM_PAINTS.none});
-    for (const line of cases) line.extensions.push(FILTER);
-    expect(getOverflows(cases, getVertexInputs, MAX_VERTEX_ATTRIBUTES)).toEqual([]);
+  test.each<[string, LayerExtension[], number]>([
+    ['no extension', [], 0],
+    ['a filter', [FILTER], 1],
+    ['a filter that has values and categories', [CATEGORY_FILTER], 2],
+    ['a filter that has 64-bit values and categories', [DOUBLE_FILTER], 3],
+    ['an extension of the application', [new PairExtension()], 2]
+  ])('the lines of a tile stay within the vertex attribute limit with %s', (_name, extensions, needed) => {
+    const byZoom = (value: unknown) => ['interpolate', ['linear'], ['zoom'], 10, 1, 14, value];
+    const value = ['get', 'value'];
+    /** The values that take a vertex attribute of a line, each with the number that it takes. */
+    const sides: [LinePaint, number][] = [
+      [{}, 0], [{'line-blur': 1}, 0], [{'line-blur': value}, 1], [{'line-offset': byZoom(value)}, 1]
+    ];
+    const images: [LinePaint, number][] = [
+      [{}, 0],
+      [{'line-gradient': ['interpolate', ['linear'], ['line-progress'], 0, '#f00', 1, '#00f']}, 1],
+      [{'line-pattern': 'arrow'}, 1]
+    ];
+    const dashes: [LinePaint, number][] = [[{}, 0], [{'line-dasharray': [2, 1]}, 1]];
+    const lines = sides.flatMap(([side, sideCount]) =>
+      images.flatMap(([image, imageCount]) =>
+        dashes.flatMap(([dash, dashCount]) =>
+          [2, byZoom(4), value, byZoom(value)].map(width => ({
+            paint: {'line-width': width, ...side, ...image, ...dash},
+            // A pattern draws without dashes.
+            count: sideCount + imageCount + (image['line-pattern'] ? 0 : dashCount)
+          }))
+        )
+      )
+    ).filter(({count}) => count + needed <= 3);
+    const failures: string[] = [];
+    const solid = {'line-width': byZoom(4)};
+    for (const {paint} of lines) {
+      for (const webgpu of [false, true]) {
+        for (const paints of [[paint], [paint, solid], [solid, paint], [paint, paint]]) {
+          for (const place of needed ? ['shared', 'own'] : ['shared']) {
+            for (const shader of getTileShaders(paints, webgpu, {[place]: extensions})) {
+              const count = getVertexInputs(shader).length;
+              if (count > MAX_VERTEX_ATTRIBUTES) {
+                failures.push(`${count}: ${JSON.stringify(paints)}, ${place}, webgpu: ${webgpu}`);
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(lines.length).toBeGreaterThan(0);
+    expect(failures).toEqual([]);
   });
 
-  test('dashed lines leave a vertex attribute for a filter of the application', () => {
-    // A gradient takes it if the line also has an offset, a gap or the blur of each feature.
-    const {dash, 'dash+offset': offset, 'gradient+dash': gradient} = LINE_STYLES;
-    const {none, packed, tile} = ZOOM_PAINTS;
-    const {blur} = BLURS;
-    const cases = [
-      ...getCases({dash, 'dash+offset': offset}, BLURS, {none}),
-      ...getCases({'gradient+dash': gradient}, {blur}, {none}),
-      ...getCases({dash}, {blur}, {packed, tile})
-    ];
-    for (const line of cases) line.extensions.push(FILTER);
-    expect(getOverflows(cases, getVertexInputs, MAX_VERTEX_ATTRIBUTES)).toEqual([]);
+  test.each<[string, LayerExtension]>([
+    ['a clip', new ClipExtension()],
+    ['a mask', MASK],
+    ['a terrain', new TerrainExtension()],
+    ['a brush', new BrushingExtension()],
+    ['a collision filter', new CollisionFilterExtension()],
+    ['the patterns of fills', new FillStyleExtension({pattern: true})],
+    ['a filter', FILTER],
+    ['a filter of categories', new DataFilterExtension({filterSize: 0, categorySize: 1})],
+    ['a filter of 64-bit values and categories', DOUBLE_FILTER],
+    ['a filter that counts', new DataFilterExtension({filterSize: 1, countItems: true})],
+    ['dashes', new PathStyleExtension({dash: true})],
+    ['dashes along the path, and an offset', new PathStyleExtension({highPrecisionDash: true, offset: true})],
+    ['an extension with a state', new PairExtension()],
+    ['an extension without a state', new TintExtension()]
+  ])('counts the vertex attributes of %s', (_name, extension) => {
+    const [base, count] = [[], [extension]].map(
+      extensions => getVertexInputs(assembleWGSL(extensions)).length
+    );
+    expect(countExtensionAttributes([extension])).toBe(count - base);
   });
 
   test.each<[string, LayerExtension[], ShaderPlugin[]]>([

@@ -432,7 +432,8 @@ Limits:
 - `MaskExtension` masks a label by its anchor.
 - Of the extensions in this prop, a `heatmap` layer gets only the `_TerrainExtension`.
 - In deck.gl 10.0.0-alpha.1, `MaskExtension` draws its mask in Web Mercator. It does not mask a basemap in a `_CustomProjectionView`.
-- WebGL 2 and WebGPU guarantee 16 vertex attributes for each layer. `DataFilterExtension` needs one for its values (two with `fp64`) and one for its categories. A line has one to three free attributes. But two kinds of lines have none: most lines without a `line-dasharray` whose width, color or opacity depends on both the zoom and the feature, and lines with a `line-gradient`, a `line-dasharray`, and a `line-offset`, a `line-gap-width` or a per-feature `line-blur`. A line without enough free attributes does not draw, and the layer logs a warning. Give the extension to the other style layers only, with [`getStyleLayerProps`](#getstylelayerprops).
+- WebGL 2 and WebGPU guarantee 16 vertex attributes for each layer. `DataFilterExtension` needs one for its values (two with `fp64`) and one for its categories. A line has one to three free attributes. But a line with a `line-gradient`, a `line-dasharray`, and a `line-offset`, a `line-gap-width` or a per-feature `line-blur` has none. A line without enough free attributes does not draw, and the layer logs a warning. Give the extension to the other style layers only, with [`getStyleLayerProps`](#getstylelayerprops).
+- The paint of a line that depends on both the zoom and the features also needs a vertex attribute. Without a free one, all paint of this line changes in steps of 0.25 zoom. In this count, an extension of your own with an `initializeState` method needs two.
 - WebGPU guarantees 12 uniform buffers for each layer. In a `GlobeView`, a line with a `line-dasharray` or a `line-pattern`, but without a `line-offset` or a `line-gap-width`, needs 13 with a mask, a `terrain`, the shadows of a light and a `DataFilterExtension` together. Such a line does not draw on a device with 12.
 
 ### `labels`
@@ -679,7 +680,7 @@ The layer calls the function one time for each style layer when the style or the
 - `extensions` are added after the sublayer's own extensions.
 - `updateTriggers` are merged with the sublayer's own triggers.
 - `id` and `data` are ignored.
-- Other props replace the sublayer's own value.
+- Other props replace the sublayer's own value. A fill or line style layer with `getFillColor`, `getLineColor`, `getLineWidth`, `lineWidthMinPixels` or `lineWidthMaxPixels` takes its paint at steps of 0.25 zoom, not at each frame. A style layer that draws nothing, for example a line with a `line-width` of 0, has no sublayer.
 
 The props go to the fill, line, circle, extrusion and label sublayers of each tile, and to the layer of a background, raster or hillshade style layer. A fill or line style layer with extra props draws in a sublayer of its own: it does not share a sublayer with its neighbors in the style. A style layer that the function gives props for can thus cost one more draw call for each tile.
 
@@ -894,7 +895,7 @@ Returns the zoom at which a Web Mercator map has the scale of a projected viewpo
 
 Generates the deck.gl sublayers for an already-resolved style definition. Use this when you want the sublayers without creating a `BasemapLayer` instance.
 
-The `zoom` option defaults to 0 and controls style evaluation. Supported WebGL fill, line and circle paint follows the viewport zoom within the same 0.25 zoom step as the supplied zoom. Outside that step, the paint uses the supplied zoom. The color, the opacity and the halo of text and icons are those at the viewport zoom when they depend on the zoom only. Text and icons have their size at the viewport zoom while it is in the same integer zoom level as the supplied zoom.
+The `zoom` option defaults to 0 and controls style evaluation. Supported fill, line and circle paint follows the viewport zoom within the same 0.25 zoom step as the supplied zoom. Outside that step, the paint uses the supplied zoom. The color, the opacity and the halo of text and icons are those at the viewport zoom when they depend on the zoom only. Text and icons have their size at the viewport zoom while it is in the same integer zoom level as the supplied zoom.
 
 The `poleColor` option sets the north-pole cap color in globe mode and takes the same values as the [`poleColor` prop](#polecolor).
 

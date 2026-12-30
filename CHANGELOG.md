@@ -155,6 +155,15 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw a line of `BasemapLayer` with `line-gap-width` as one stroke with a hole,
   as MapLibre does. Before, the outer line had a break at `round` and `bevel`
   joins, and each of the two lines had its own `line-pattern` image.
+- Draw `line-offset`, `line-gap-width`, `line-blur`, `line-translate` and
+  `fill-translate` of `BasemapLayer` at the zoom of each frame, as MapLibre does,
+  with the widths, colors and opacities of these lines and fills. Before, they
+  changed in steps of 0.25 zoom, and a casing with `line-gap-width` did not fit
+  its road between two steps. Style layers with the same `line-blur` now draw
+  together, so a style with many of them draws faster.
+- Draw the colors and the widths that `getStyleLayerProps` of `BasemapLayer` gives
+  to a fill or a line. Before, WebGL drew the color of the style, and multiplied
+  `lineWidthMinPixels` by the width of the line.
 - Cross-fade the dashes of a `BasemapLayer` line between integer zooms, and scale
   them with the map between integer zooms, as MapLibre does. Before, the dashes
   kept their size on the screen and changed at once at an integer zoom. The ends

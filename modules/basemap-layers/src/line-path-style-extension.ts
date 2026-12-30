@@ -14,9 +14,12 @@ import type {ShaderPlugin} from '@luma.gl/shaders';
  * gradient uses all of them. The value of another line property then takes a component of the offset.
  */
 export type PackedPathAttribute = {
-  /** The attribute's name in `PathStyleExtension`. */
+  /**
+   * The attribute's name in `PathStyleExtension`. In the shader it is a global variable. The
+   * extension that packs the attribute sets it from the values, before `PathStyleExtension` reads it.
+   */
   name: 'instanceOffsets';
-  /** The shader input that holds all the values: first that of `PathStyleExtension`. */
+  /** The shader input that holds all the values. */
   input: string;
   /** The number of values. */
   size: 3 | 4;
@@ -47,7 +50,7 @@ export class LinePathStyleExtension extends PathStyleExtension {
     super.initializeState.call(this, context, extension);
   }
 
-  /** Let the shader of `PathStyleExtension` read its values from the packed inputs. */
+  /** Give the shader of `PathStyleExtension` variables in place of its attributes. */
   getShaders(this: Layer<PathStyleExtensionProps>, extension: this) {
     const shaders = super.getShaders.call(this, extension);
     const packed = isPathLayer(this) ? extension.getPackedAttributes() : [];
@@ -61,7 +64,7 @@ export class LinePathStyleExtension extends PathStyleExtension {
       ...shaders,
       plugins:
         this.context.device.type === 'webgpu'
-          ? [...plugins, ...packed.map(createUnpackPluginWGSL)]
+          ? [...plugins, ...packed.map(createVariablePluginWGSL)]
           : plugins
     };
   }
@@ -72,7 +75,7 @@ export function isPathLayer(layer: Layer): boolean {
   return 'pathTesselator' in (layer.state || {});
 }
 
-/** Declares a packed input in place of the attribute of `PathStyleExtension`. */
+/** Declares a packed input and a variable in place of the attribute of `PathStyleExtension`. */
 function replaceVertexInput(
   plugin: ShaderPlugin,
   {name, input, size}: PackedPathAttribute
@@ -84,18 +87,15 @@ function replaceVertexInput(
     module: {
       ...plugin.module,
       name: plugin.name,
-      vs: `${plugin.module?.vs ?? ''}\n#define ${name} ${input}.x\n`
+      vs: `${plugin.module?.vs ?? ''}\nfloat ${name};\n`
     }
   };
 }
 
-/** The attribute of `PathStyleExtension` as a variable: WGSL has no macros. */
-function createUnpackPluginWGSL({name, input}: PackedPathAttribute): ShaderPlugin {
+/** The attribute of `PathStyleExtension` as a variable, for WebGPU. */
+function createVariablePluginWGSL({name, input}: PackedPathAttribute): ShaderPlugin {
   return {
     name: `${input}Values`,
-    injections: {
-      'wgsl:vs:#decl': `var<private> ${name}: f32;`,
-      'wgsl:vs:#main-start': `${name} = ${input}.x;`
-    }
+    injections: {'wgsl:vs:#decl': `var<private> ${name}: f32;`}
   };
 }

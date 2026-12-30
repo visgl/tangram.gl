@@ -217,15 +217,16 @@ The module evaluates styles with [`@maplibre/maplibre-gl-style-spec`][maplibre-s
 
 Tile sublayers are made again at each 0.25 zoom step (`STYLE_ZOOM_STEP`), and every visible
 tile uses the same step, so tiles agree at their seams. Between steps, the widths, colors and
-opacities of `fill`, `line` and `circle` layers follow the zoom continuously, as in MapLibre:
-paint that depends only on the zoom is evaluated at the exact zoom of each frame and sent to the
-GPU in a small table or in uniforms, and paint that also depends on the feature is evaluated at
-the two steps around the zoom into vertex attributes and interpolated on the GPU. Zooming within
-a step writes no attributes and makes no sublayers. The size of text and icons follows the zoom
-continuously too: the shaders scale the symbols. Their color, opacity and halo do the same when
-they depend only on the zoom: the shaders take these values from uniforms. Other paint uses the
-zoom rounded down to the step. Filters and all other layout use the integer zoom, as the style
-spec specifies, and layer visibility uses the exact zoom.
+opacities of `fill`, `line` and `circle` layers, the offsets, gaps and blurs of lines, and the
+translations of fills and lines follow the zoom continuously, as in MapLibre: paint that depends
+only on the zoom is evaluated at the exact zoom of each frame and sent to the GPU in a small table
+or in uniforms, and paint that also depends on the feature is evaluated at the two steps around
+the zoom into vertex attributes and interpolated on the GPU. Zooming within a step writes no
+attributes and makes no sublayers. The size of text and icons follows the zoom continuously too:
+the shaders scale the symbols. Their color, opacity and halo do the same when they depend only on
+the zoom: the shaders take these values from uniforms. Other paint uses the zoom rounded down to
+the step. Filters and all other layout use the integer zoom, as the style spec specifies, and
+layer visibility uses the exact zoom.
 
 ### Label fonts
 

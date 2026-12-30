@@ -16,6 +16,7 @@ import {afterAll, afterEach, describe, expect, test, vi} from 'vitest';
 import {CollisionFilterExtension, DataFilterExtension} from '@deck.gl/extensions';
 import {SolidPolygonLayer} from '@deck.gl/layers';
 import {BasemapLayer} from '../src/basemap-layer';
+import {ZoomPaintContext} from '../src/globe-layers';
 import {getBasemapLayers} from '../src/index';
 import {
   DEFAULT_FILL_EXTRUSION_LIGHT,
@@ -578,6 +579,49 @@ export function defineBackendPaintTests(options: BackendPaintTestOptions): void 
       expect(Math.abs(start - 4)).toBeLessThan(1);
       expect(Math.abs(end - 14)).toBeLessThan(1);
       expect(Math.abs(inside - 8)).toBeLessThan(1);
+    });
+
+    test('draws the tiles of two zoom steps in one frame, each with its own paint', async () => {
+      // A tile can wait some frames for the sublayers of a new step (see `ZoomStepBudget`). This view
+      // has another zoom than the tiles: each tile draws at the zoom of its sublayers.
+      const zoomPaintContext = new ZoomPaintContext();
+      const styleDefinition = {
+        version: 8,
+        sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+        layers: [{
+          id: 'line',
+          type: 'line',
+          source: 'tiles',
+          paint: {
+            'line-color': '#000000',
+            'line-width': ['interpolate', ['linear'], ['zoom'], 15, 4, 16, ['get', 'width']]
+          }
+        }]
+      } as any;
+      const createTile = (zoom: number, y: number): any[] => {
+        const tileLayer: any = getBasemapLayers({idPrefix: 'test', mode: 'map', zoom, styleDefinition})
+          .find(({id}) => id === 'test-tiles');
+        const geometry = {type: 'LineString', coordinates: [[-50, y], [50, y]]};
+        return tileLayer.props.renderSubLayers({
+          ...TILE_PROPS,
+          id: `tile-${zoom}`,
+          data: [{type: 'Feature', properties: {width: 44}, geometry}],
+          tile: {index: {x: 0, y: 0, z: 5}},
+          zoomPaintContext,
+          webgpuDevice: deviceType === 'webgpu'
+        }).map((layer: Layer) => layer.clone({zoomPaintGeneration: {zoom}} as object));
+      };
+      const image = await render([
+        fullCanvasPolygon([255, 255, 255]),
+        ...createTile(15.05, -SIZE / 4),
+        ...createTile(15.45, SIZE / 4)
+      ]);
+      const widths = [0, SIZE / 2].map(top =>
+        Array.from({length: SIZE / 2}, (_, y) => 1 - pixel(image, SIZE / 2, top + y)[0] / 255)
+          .reduce((sum, coverage) => sum + coverage)
+      );
+      expect(Math.abs(Math.min(...widths) - 6)).toBeLessThan(1);
+      expect(Math.abs(Math.max(...widths) - 22)).toBeLessThan(1);
     });
 
     test('interpolates fill color and opacity at the viewport zoom', async () => {

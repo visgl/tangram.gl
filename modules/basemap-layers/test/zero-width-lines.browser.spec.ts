@@ -204,10 +204,10 @@ describe('lines kept at width 0', () => {
   test('draw the same pixels as without them, batched, dashed or alone', async () => {
     const without = await render(style(false));
     const batched = await render(style(true));
-    // The kept line shares the roads' batch; the dashed one too; the blurred one is left out.
+    // The kept line shares the roads' batch; the dashed one too; the blurred one draws alone, hidden.
     expect(batched.sublayers.some(id => id.includes('"zero"'))).toBe(true);
     expect(batched.sublayers.some(id => id.includes('"dashed"'))).toBe(true);
-    expect(batched.sublayers.some(id => id.includes('"blurred"'))).toBe(false);
+    expect(batched.sublayers.some(id => id === 'hidden:"blurred"')).toBe(true);
     expect(countDifferent(batched.image, without.image)).toBe(0);
 
     // A kept line that cannot join the roads' batch draws alone, hidden.
