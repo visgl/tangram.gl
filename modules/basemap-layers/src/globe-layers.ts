@@ -214,6 +214,7 @@ import {type ZoomStepBudget, getZoomStepBudget} from './zoom-step-budget';
 import type {SpriteAtlas} from './sprite';
 import {getSymbolHeightRange} from './symbol-height';
 import type {LabelFontFamily} from './text-font';
+import {WorldBackgroundLayer} from './world-background-layer';
 import type {
   BasemapLoadOptions,
   BasemapSource,
@@ -1164,7 +1165,7 @@ function createBackgroundLayer({
       parameters
     });
   }
-  return new DrapedPolygonLayer({
+  return new WorldBackgroundLayer({
     id,
     data,
     getPolygon: d => d,

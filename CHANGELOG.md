@@ -10,6 +10,9 @@ All notable changes to the Tangram layers packages are documented here.
 
 ## Unreleased
 
+- Draw the `background` of a `BasemapLayer` map in the complete view at a high zoom
+  with a pitch. Before, some GPUs did not draw it at the top of the view: for
+  example, 19 of 512 rows were empty at zoom 17.3 on an NVIDIA GPU with WebGL.
 - Draw the fills and lines of a `BasemapLayer` without a line at longitude 180 in a
   `MapView` with `repeat: true`, as MapLibre does. Before, on WebGL, the background
   was visible between the two copies of the world.
