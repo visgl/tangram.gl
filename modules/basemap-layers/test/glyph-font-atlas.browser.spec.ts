@@ -15,7 +15,11 @@ import FontAtlasManager from '../../../node_modules/@deck.gl/layers/dist/text-la
 import {getGlyphFontRenderer, getStyleGlyph} from '../src/glyph-font-renderer';
 import type {Glyph} from '../src/glyph-pbf';
 import {GlyphStore} from '../src/glyph-store';
-import {MAX_LOCAL_GLYPH_FONTS, MAX_LOCAL_GLYPHS_PER_FONT} from '../src/local-glyphs';
+import {
+  MAX_LOCAL_GLYPH_FONTS,
+  MAX_LOCAL_GLYPHS,
+  MAX_LOCAL_GLYPHS_PER_FONT
+} from '../src/local-glyphs';
 import {MVTLabelLayer} from '../src/mvt-label-layer';
 
 const URL_TEMPLATE = 'https://glyphs.example/{fontstack}/{range}.pbf';
@@ -192,5 +196,31 @@ describe("glyphs of the browser's fonts", () => {
     }
     expect(getGlyph(0)).toBe(first);
     expect(getGlyph(1)).not.toBe(second);
+  });
+
+  test('are kept up to a limit for all fonts, those used last', () => {
+    const empty = {glyphWidth: 0, glyphHeight: 0, glyphLeft: 0, glyphTop: 0, glyphAdvance: 24};
+    const draw = vi.spyOn(TinySDF.prototype, 'draw').mockReturnValue(empty as any);
+    try {
+      const store = new GlyphStore({url: URL_TEMPLATE});
+      const getGlyph = (font: number, index: number) =>
+        getStyleGlyph(store, `Total ${font} Regular`, String.fromCodePoint(0x4e00 + index));
+      const first = getGlyph(0, 0);
+      for (let font = 1; font <= MAX_LOCAL_GLYPHS / MAX_LOCAL_GLYPHS_PER_FONT; font++) {
+        expect(getGlyph(0, 0)).toBe(first);
+        for (let index = 0; index < MAX_LOCAL_GLYPHS_PER_FONT; index++) {
+          getGlyph(font, index);
+        }
+      }
+      const second = getGlyph(2, 0);
+      expect(getGlyph(0, 0)).toBe(first);
+      expect(getGlyph(2, 0)).toBe(second);
+      // The font used longest ago went.
+      draw.mockClear();
+      getGlyph(1, 0);
+      expect(draw).toHaveBeenCalledTimes(1);
+    } finally {
+      draw.mockRestore();
+    }
   });
 });

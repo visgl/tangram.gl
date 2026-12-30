@@ -264,7 +264,7 @@ The function receives the absolute URL, after relative URLs are resolved and aft
 | The style, when `style` is a URL | `'Style'` |
 | The TileJSON of a source `url`, and the `data` URL of a `geojson` source | `'Source'` |
 | Vector, raster and raster-dem tiles | `'Tile'` |
-| Glyph ranges of `glyphs` | `'Glyphs'` |
+| Glyph ranges of `glyphs`, and font files of `font-faces` | `'Glyphs'` |
 | The sprite index and the sprite image | `'SpriteJSON'`, `'SpriteImage'` |
 
 It returns the request to send: `url`, and optionally `headers`, `credentials`, `method`, `body` and `cache`. Return `undefined` or `null` to send the request as it is. `type` and `collectResourceTiming` are accepted, for MapLibre GL JS compatibility, and not used.
@@ -285,9 +285,9 @@ URLs with a custom scheme load with a registered handler instead (see [Custom pr
 
 Type: `string | ((fontStack: string[]) => string | Partial<LabelFont> | null) | null`
 
-Draws labels with the browser's fonts instead of the style's `glyphs`. By default, labels are
-drawn with the style's glyphs, and a style without `glyphs` maps each symbol layer's `text-font`
-to a CSS font (see [Label fonts](https://vis.gl/tangram.gl/docs/basemap-layers#label-fonts)). Defaults to `null`.
+Draws labels with the browser's fonts instead of the style's `glyphs` and `font-faces`. By default,
+labels are drawn with these, and a style without them maps each symbol layer's `text-font` to a CSS
+font (see [Label fonts](https://vis.gl/tangram.gl/docs/basemap-layers#label-fonts)). Defaults to `null`.
 
 - A string replaces the CSS family list for every label. The weight and style still come from
   `text-font`. `'Monaco, monospace'` restores the font used before `text-font` was read.
@@ -371,14 +371,14 @@ The `onError` prop of every deck.gl layer. `BasemapLayer` calls it once for each
 
 A `BasemapLoadError` is an `Error` with these fields, which match those of the `error` event of MapLibre GL JS:
 
-- `kind`: what failed: `'style'`, `'source'` (a TileJSON or the GeoJSON `data` of a source), `'tile'`, `'sprite'`, `'glyphs'` (one glyph range), or `'image'` (an image source)
+- `kind`: what failed: `'style'`, `'source'` (a TileJSON or the GeoJSON `data` of a source), `'tile'`, `'sprite'`, `'glyphs'` (one glyph range, or one font file of `font-faces`), or `'image'` (an image source)
 - `sourceId`: the id of the style source, for a `source`, `tile` or `image`
 - `url`: the URL that failed, when it is known
 - `status`: the HTTP status of the response, when the server answered
 - `tile`: the `{x, y, z}` index of the tile, for a `tile`
 - `cause`: the error the load failed with. For a `raster-dem` tile, this can be a `DemPixelReadError` when the browser changes canvas reads and `VideoFrame` is missing or also changes the pixels. Import `DemPixelReadError` from `@tangram.gl/basemap-layers` to identify this case.
 
-The layer draws what it can without the failed resource: a source that fails has no layers, a tile that fails is not drawn, the icons of a sprite that fails are skipped, and the browser's fonts draw the characters of a glyph range that fails.
+The layer draws what it can without the failed resource: a source that fails has no layers, a tile that fails is not drawn, the icons of a sprite that fails are skipped, a font file that fails is skipped, and the browser's fonts draw the characters of a glyph range that fails.
 
 ```ts
 import {BasemapLayer, BasemapLoadError} from '@tangram.gl/basemap-layers';
@@ -942,11 +942,11 @@ Queries a caller-owned displayed terrain surface. See [Terrain queries](#terrain
 
 ### `getLabelFont(fontStack)`
 
-Returns the CSS font (`fontFamily`, `fontWeight` and `fontStyle`) that a `text-font` stack maps to, when the style has no `glyphs` (see [Label fonts](https://vis.gl/tangram.gl/docs/basemap-layers#label-fonts)).
+Returns the CSS font (`fontFamily`, `fontWeight` and `fontStyle`) that a `text-font` stack maps to, when the style has no `glyphs` and no `font-faces` (see [Label fonts](https://vis.gl/tangram.gl/docs/basemap-layers#label-fonts)).
 
 ### `GlyphStore`
 
-The glyphs of a style's `glyphs` URL, loaded per font stack and range as labels need them, as MapLibre GL JS loads them. `new GlyphStore({url, baseUrl?, fetch?, fetchOptions?})`. `BasemapLayer` creates one for each style. Pass one as the `glyphs` option of `getBasemapLayers` to draw labels with the style's glyphs.
+The glyphs of a style's `glyphs` URL, loaded per font stack and range as labels need them, as MapLibre GL JS loads them. `new GlyphStore({url, baseUrl?, fetch?, fetchOptions?})`. `BasemapLayer` creates one for each style, which also draws with the style's `font-faces`. Pass one as the `glyphs` option of `getBasemapLayers` to draw labels with the style's glyphs.
 
 ### `loadSpriteAtlases(sprite, options?)`
 

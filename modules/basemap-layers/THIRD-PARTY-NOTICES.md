@@ -16,7 +16,7 @@ built `dist` files.
 
 | Upstream | License | Files in this package |
 | --- | --- | --- |
-| [MapLibre GL JS](https://github.com/maplibre/maplibre-gl-js) v6.13.0, which contains code from mapbox-gl-js v1.13 and earlier | BSD-3-Clause | Bundled from `map-utils/src/text/bidi.ts` and `map-utils/src/text/arabic-shaping.ts`; also `src/hillshade-layer.ts`, `src/image-source-layer.ts`, `src/color-relief-layer.ts`, `src/raster-color-extension.ts`, `src/text-layout.ts`, `src/text-sections.ts`, `src/local-glyphs.ts`, `src/graphemes.ts` |
+| [MapLibre GL JS](https://github.com/maplibre/maplibre-gl-js) v6.13.0, which contains code from mapbox-gl-js v1.13 and earlier | BSD-3-Clause | Bundled from `map-utils/src/text/bidi.ts` and `map-utils/src/text/arabic-shaping.ts`; also `src/hillshade-layer.ts`, `src/image-source-layer.ts`, `src/color-relief-layer.ts`, `src/raster-color-extension.ts`, `src/text-layout.ts`, `src/text-sections.ts`, `src/local-glyphs.ts`, `src/graphemes.ts`, `src/font-faces.ts` |
 | [Unicode Character Database](https://www.unicode.org/ucd/) 17.0.0 | Unicode-3.0 | Bundled from `map-utils/src/text/arabic-shaping.ts` |
 
 ## MapLibre GL JS
@@ -40,6 +40,7 @@ Source: <https://github.com/maplibre/maplibre-gl-js/blob/v6.13.0/LICENSE.txt>
   the browser, and copies a regular expression of `src/util/unicode_properties.g.ts`.
 - `src/graphemes.ts` adapts `src/util/graphemes.ts`, and copies regular expressions of
   `src/util/unicode_properties.g.ts`.
+- `src/font-faces.ts` adapts `src/render/font_face_manager.ts`.
 
 MapLibre GL JS's license file follows in full. Its glfx.js and d3-color sections apply to other
 parts of MapLibre GL JS and are kept here unedited.

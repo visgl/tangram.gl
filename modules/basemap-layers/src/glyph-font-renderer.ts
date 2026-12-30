@@ -38,10 +38,10 @@ export const GLYPH_FONT_SETTINGS = {
 const LINE_GLYPH_OFFSET = 17;
 
 /**
- * The glyph a character of `fontStack` is drawn with, as in MapLibre GL JS: from the store's ranges,
- * or with the browser's fonts for the characters of `isLocalGlyph`, those whose range failed to
- * load and grapheme clusters, which the ranges do not have. Null while its range loads, and when the
- * range has none: the character is then not drawn.
+ * The glyph a character of `fontStack` is drawn with, as in MapLibre GL JS: with a font file of the
+ * style, from the store's ranges, or with the browser's fonts for the characters of `isLocalGlyph`,
+ * those whose range failed to load and grapheme clusters, which the ranges do not have. Null while
+ * its file or range loads, and when the range has none: the character is then not drawn.
  */
 export function getStyleGlyph(
   store: GlyphStore,
@@ -53,6 +53,10 @@ export function getStyleGlyph(
   const codePoint = source.character.codePointAt(0);
   if (codePoint === undefined) {
     return null;
+  }
+  const fontFamily = store.getFontFamily?.(source.fontStack, codePoint);
+  if (fontFamily) {
+    return getLocalGlyph(fontFamily, source.character);
   }
   if (!isCluster(source.character) && !isLocalGlyph(codePoint)) {
     const glyph = store.getGlyph(source.fontStack, codePoint);

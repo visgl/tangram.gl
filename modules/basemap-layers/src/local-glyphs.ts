@@ -145,10 +145,15 @@ export function getMaxGlyphSize(sdf: TinySDF): number {
   return maxGlyphDim ?? size - buffer;
 }
 
-/** The most fonts whose local glyphs are kept. */
-export const MAX_LOCAL_GLYPH_FONTS = 8;
+/**
+ * The most fonts whose local glyphs are kept. A style can have a font file for each script of each of
+ * its fonts.
+ */
+export const MAX_LOCAL_GLYPH_FONTS = 32;
 /** The most local glyphs kept for one font. */
 export const MAX_LOCAL_GLYPHS_PER_FONT = 4096;
+/** The most local glyphs kept for all fonts. */
+export const MAX_LOCAL_GLYPHS = 8 * MAX_LOCAL_GLYPHS_PER_FONT;
 
 /** The glyphs drawn with a font, and what draws them: characters, and clusters of them. */
 type LocalGlyphs = {
@@ -165,6 +170,21 @@ type LocalGlyphs = {
  */
 const LOCAL_GLYPH_FONTS = new Map<string, LocalGlyphs>();
 let watchesFontLoads = false;
+
+/** Drops the fonts used longest ago, while the fonts have too many glyphs together. */
+function limitLocalGlyphs(): void {
+  let count = 0;
+  for (const {glyphs} of LOCAL_GLYPH_FONTS.values()) {
+    count += glyphs.size;
+  }
+  for (const [font, {glyphs}] of LOCAL_GLYPH_FONTS) {
+    if (count <= MAX_LOCAL_GLYPHS) {
+      return;
+    }
+    LOCAL_GLYPH_FONTS.delete(font);
+    count -= glyphs.size;
+  }
+}
 
 /**
  * Drops the local glyphs when the document has loaded a font: a glyph drawn before with a
@@ -265,6 +285,7 @@ export function getLocalGlyph(fontStack: string, grapheme: string): Glyph | null
   };
   if (glyphs.size < MAX_LOCAL_GLYPHS_PER_FONT) {
     glyphs.set(grapheme, glyph);
+    limitLocalGlyphs();
   } else if (++entry.overflow > MAX_LOCAL_GLYPHS_PER_FONT) {
     // The text is other text now. Until then the first glyphs stay: an atlas measures all its
     // characters and then draws them in the same order, so to drop the oldest glyph for each new

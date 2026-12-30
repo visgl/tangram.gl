@@ -6,6 +6,7 @@
 // the ink of a label. The recorded fixtures have no file for some of the ranges and fonts below, and
 // a glyph range has no grapheme clusters. The page has the fonts of the scripts.
 
+import montserratFile from '@fontsource/montserrat/files/montserrat-latin-400-normal.woff2?url';
 import {afterAll, beforeAll, describe, expect, test} from 'vitest';
 import {addPageFonts} from '../page-fonts';
 import {loadReferenceStyle} from './fixtures';
@@ -26,8 +27,17 @@ const REGULAR = {'text-font': ['Noto Sans Regular']};
 const BOLD = {'text-font': ['Noto Sans Bold']};
 const LINE = {'symbol-placement': 'line-center'};
 
-/** The text of each label, and its layout. */
-const CASES: Record<string, [text: string, layout: Record<string, unknown>]> = {
+/** Font files of a style. The first one has only Latin letters, which are wider than those of Noto Sans. */
+const [MONTSERRAT, MISSING] = [montserratFile, '/missing.woff2'].map(
+  file => new URL(file, location.href).href
+);
+const LATIN = {url: MONTSERRAT, 'unicode-range': ['U+0-FF']};
+
+/** The text of each label, its layout, and root properties of the style. */
+const CASES: Record<
+  string,
+  [text: string, layout: Record<string, unknown>, root?: Record<string, unknown>]
+> = {
   'an emoji': ['Park 🙂 Zoo', REGULAR],
   'a range without a file': ['กทม ขอนแกน', REGULAR],
   'a font without files': ['Hamburg', {'text-font': ['Georgia Bold Italic']}],
@@ -42,7 +52,27 @@ const CASES: Record<string, [text: string, layout: Record<string, unknown>]> = {
   ],
   'Burmese on more lines': ['ဗိုလ်ချုပ်အောင်ဆန်းဈေး', {...REGULAR, 'text-max-width': 5}],
   'Khmer on more lines': ['ព្រះបរមរាជវាំងរាជធានីភ្នំពេញ', {...REGULAR, 'text-max-width': 5}],
-  'Thai on more lines': ['สถานีรถไฟหัวลำโพงกรุงเทพมหานคร', {...REGULAR, 'text-max-width': 5}]
+  'Thai on more lines': ['สถานีรถไฟหัวลำโพงกรุงเทพมหานคร', {...REGULAR, 'text-max-width': 5}],
+  'a font file': [
+    'Hamburg',
+    {'text-font': ['Montserrat']},
+    {'font-faces': {Montserrat: MONTSERRAT}}
+  ],
+  'a font file for one script': [
+    'Paris दिल्ली',
+    REGULAR,
+    {'font-faces': {'Noto Sans Regular': [LATIN]}}
+  ],
+  'a font file that fails to load': [
+    'Hamburg',
+    REGULAR,
+    {'font-faces': {'Noto Sans Regular': MISSING}}
+  ],
+  'a font file in a style without glyphs': [
+    'Hamburg 東京',
+    {'text-font': ['Montserrat']},
+    {glyphs: null, 'font-faces': {Montserrat: [LATIN]}}
+  ]
 };
 
 /** The bounds and the area of the ink. */
@@ -68,20 +98,27 @@ describe("glyphs of the browser's fonts", () => {
   let removeFonts: () => void;
 
   beforeAll(async () => {
-    removeFonts = await addPageFonts(['Noto Sans Regular', 'Noto Sans Bold', 'Open Sans Regular']);
+    removeFonts = await addPageFonts([
+      'Noto Sans Regular',
+      'Noto Sans Bold',
+      'Open Sans Regular',
+      'Montserrat'
+    ]);
   });
 
   afterAll(() => removeFonts());
 
-  test.each(Object.entries(CASES))('draw %s as MapLibre', async (_, [text, layout]) => {
+  test.each(Object.entries(CASES))('draw %s as MapLibre', async (_, [text, layout, root]) => {
     const reference = await loadReferenceStyle(SCENE.style);
+    const {glyphs, ...properties} = {glyphs: reference.glyphs, ...root};
     const [longitude, latitude] = SCENE.center;
     const geometry = layout['symbol-placement']
       ? {type: 'LineString', coordinates: [-0.02, 0.02].map(x => [longitude + x, latitude])}
       : {type: 'Point', coordinates: SCENE.center};
     const style: any = {
       version: 8,
-      glyphs: reference.glyphs,
+      ...(glyphs && {glyphs}),
+      ...properties,
       sources: {label: {type: 'geojson', data: {type: 'Feature', properties: {}, geometry}}},
       layers: [
         {id: 'background', type: 'background', paint: {'background-color': '#000000'}},
