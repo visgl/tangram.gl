@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {describe, expect, test, vi} from 'vitest';
+import {afterEach, describe, expect, test, vi} from 'vitest';
 import {_CustomProjectionViewport as CustomProjectionViewport, WebMercatorViewport} from '@deck.gl/core';
 import {RequestScheduler} from '@loaders.gl/core/loader-utils';
 import {projectionEngine} from '@math.gl/geospatial/projection';
@@ -122,7 +122,13 @@ function settle() {
 }
 
 describe('BasemapLayer zoomLoadDelay', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   test('a tile that a view still selects when the zoom comes to rest loads after the delay', async () => {
+    // The test controls the clock: on a computer with much work, the delay can end before `settle`.
+    vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']});
     const {basemap, fetch, tileset} = createBasemap(60);
     const view = Symbol('view');
     tileset.attachConsumer(view);
@@ -131,7 +137,7 @@ describe('BasemapLayer zoomLoadDelay', () => {
     zoom(tileset);
     const tile = tileset.getTile({x: 1, y: 1, z: 2}, true);
     tileset.updateConsumer(view, [tile], [tile]);
-    await settle();
+    await vi.advanceTimersByTimeAsync(20);
     expect(fetch).toHaveBeenCalledTimes(loads);
     await vi.waitFor(() => expect(tile.contentReady).toBe(true));
     expect(fetch).toHaveBeenCalledTimes(loads + 1);
