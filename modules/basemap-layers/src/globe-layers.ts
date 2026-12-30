@@ -56,7 +56,15 @@ import {
 } from './image-source-layer';
 import {BasemapSkyLayer, type BasemapSkyLayerProps} from './atmosphere-layer';
 import {isCircleTileInCullRect} from './circle-culling';
-import {createCircleSubLayer, getCircleFeature, isCircleSubLayer} from './circle-layer';
+import {
+  canMergeCircles,
+  createCircleSubLayer,
+  getCircleFeature,
+  isCircleSubLayer,
+  isSortedCircleLayer,
+  type MergedCircles,
+  mergeCircleSubLayers
+} from './circle-layer';
 import {
   createHeatmapSubLayer,
   getHeatmapPoints,
@@ -1571,6 +1579,14 @@ type SourceTilesetOwner = {tileset: VectorTileset; consumers: Set<StyledMVTLayer
 type VectorTile = Tile2D<any[]>;
 
 /**
+ * The order in which MapLibre GL JS draws the tiles of a layer (the reverse of `compareTileId`): the
+ * highest zoom level first, then from north to south, then from west to east.
+ */
+function compareTileOrder({index: a}: VectorTile, {index: b}: VectorTile): number {
+  return b.z - a.z || a.y - b.y || a.x - b.x;
+}
+
+/**
  * The id of the style layer a tile or label sublayer drew its feature `index` with: the sublayer's
  * one style layer, or, in a sublayer of several, the style layer of that feature.
  */
@@ -1659,6 +1675,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     projectionMode?: number;
     hoveredFeatureId?: string | number | null;
     hoveredFeatureLayerName?: string | null;
+    hoveredTile?: VectorTile;
     highlightColor?: number[];
     sourceTilesetOwner?: SourceTilesetOwner;
     /** The sublayers last generated for each tile, by tile id. */
@@ -1706,6 +1723,10 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     >;
     /** The label layers last rendered, by view and style layer index. */
     labelLayers?: Map<string, Map<number, RenderedLabelLayers>>;
+    /** The layers of a tile with circles that have a `circle-sort-key`, by tile id (see `renderSortedCircles`). */
+    tileSortedCircles?: Map<string, Layer[]>;
+    /** The layers last rendered for the sorted circles of all tiles, by id. */
+    sortedCircles?: Map<string, MergedCircles>;
   };
 
   updateState(params: UpdateParameters<this>): void {
@@ -1739,6 +1760,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       this.state.zoomStep = undefined;
       this.state.tileLabelFeatures?.clear();
       this.state.tileHeatmapPoints?.clear();
+      this.state.tileSortedCircles?.clear();
       this.state.tileMapFills?.clear();
       this.state.mapFillLayers = undefined;
       this.state.mapPaths = undefined;
@@ -1812,7 +1834,11 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     if (!Array.isArray(layers)) {
       return layers;
     }
-    const sorted = sortTileSubLayers([this.collectMapFills(tiles), ...(layers as (Layer[] | null)[])]);
+    const sorted = sortTileSubLayers([
+      this.collectMapFills(tiles),
+      this.renderSortedCircles(tiles),
+      ...(layers as (Layer[] | null)[])
+    ]);
     const paths = useMapFills ? (this.state.mapPaths ??= new MapPathBatches()) : null;
     const geometry =
       paths && shownIds ? paths.collect(sorted, tile => shownIds.has(tile.id), isSameProps) : sorted;
@@ -2043,6 +2069,80 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
   }
 
   /**
+   * The views that have their own layers for the tiles that they draw, by key, with the test of a tile.
+   * A null key stands for the only view.
+   */
+  private getDrawnViews(): [string | null, (tile: VectorTile) => boolean][] {
+    const views = this.state.tilesetViews;
+    return !views || views.size <= 1
+      ? [[null, tile => this.isTileShown(tile)]]
+      : [...views].map(([viewKey, view]) => [viewKey, tile => view.isTileVisible(tile)]);
+  }
+
+  /**
+   * The circles of the style layers with a `circle-sort-key` from the data, one layer for each style layer
+   * and view: MapLibre GL JS sorts the circles of all tiles. As with the heatmaps, a tile does not draw
+   * its circles where its ancestor draws them.
+   */
+  private renderSortedCircles(tiles: readonly VectorTile[]): Layer[] {
+    const {tileSortedCircles, sortedCircles: previous, waitingTiles} = this.state;
+    if (!tileSortedCircles?.size) {
+      this.state.sortedCircles = undefined;
+      return [];
+    }
+    const zoom = getStyleZoom(this.context.viewport);
+    const next = new Map<string, MergedCircles>();
+    this.state.sortedCircles = next;
+    const sortedTiles = tiles
+      .filter(tile => tile.content && tileSortedCircles.has(tile.id))
+      .sort(compareTileOrder);
+    for (const [viewKey, isShown] of this.getDrawnViews()) {
+      const layersByStyleLayer = new Map<string, Map<VectorTile, Layer>>();
+      for (const tile of sortedTiles.filter(isShown)) {
+        for (const layer of tileSortedCircles.get(tile.id)!) {
+          const styleLayerId = JSON.stringify((layer.props as any)[STYLE_LAYER_IDS][0]);
+          const layers = layersByStyleLayer.get(styleLayerId) ?? new Map<VectorTile, Layer>();
+          layersByStyleLayer.set(styleLayerId, layers.set(tile, layer));
+        }
+      }
+      for (const [styleLayerId, layers] of layersByStyleLayer) {
+        const sources = getTilesWithoutDrawnAncestor([...layers.keys()]).map(tile => ({
+          tile,
+          layer: layers.get(tile)!
+        }));
+        const near = sources.filter(source => canMergeCircles(sources[0], source, zoom));
+        const far = sources.filter(source => !near.includes(source));
+        const nearId = `${this.id}-circles-${styleLayerId}${viewKey === null ? '' : `-view-${viewKey}`}`;
+        for (const [id, group] of [[nearId, near], [`${nearId}-far`, far]] as const) {
+          if (group.length === 0) continue;
+          const current = group.find(({tile}) => !waitingTiles?.has(tile.id)) ?? group[0];
+          const merged = mergeCircleSubLayers(id, group, current.layer, previous?.get(id));
+          const highlight = this.getSubLayerPropsByTile(current.tile, merged.layer);
+          const props = merged.layer.props as Record<string, unknown>;
+          if (Object.entries(highlight).some(([name, value]) => props[name] !== value)) {
+            merged.layer = merged.layer.clone(highlight as any);
+          }
+          labelLayerViews.set(merged.layer, viewKey);
+          next.set(id, merged);
+        }
+      }
+    }
+    return [...next.values()].map(({layer}) => layer);
+  }
+
+  /** Takes the sorted circles out of the new sublayers of a tile, for `renderSortedCircles`. */
+  private keepSortedCircles(tile: VectorTile, subLayers: Layer | null | LayersList): Layer | null | LayersList {
+    const circles = Array.isArray(subLayers) ? (subLayers as Layer[]).filter(isSortedCircleLayer) : [];
+    if (circles.length === 0) {
+      this.state.tileSortedCircles?.delete(tile.id);
+      return subLayers;
+    }
+    this.state.tileSortedCircles ??= new Map();
+    this.state.tileSortedCircles.set(tile.id, circles);
+    return (subLayers as Layer[]).filter(layer => !circles.includes(layer));
+  }
+
+  /**
    * The heatmaps of all drawn tiles, one layer per heatmap style layer and view: MapLibre GL JS
    * sums the kernels of all tiles into one density before it colors it. A heatmap style layer has
    * a run of its own (see `getStyleLayerRuns`), so it draws in style order. Where a drawn tile's
@@ -2054,14 +2154,9 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     if (!render) {
       return [];
     }
-    const views = this.state.tilesetViews;
-    const entries: [string | null, (tile: VectorTile) => boolean][] =
-      !views || views.size <= 1
-        ? [[null, tile => this.isTileShown(tile)]]
-        : [...views].map(([viewKey, view]) => [viewKey, tile => view.isTileVisible(tile)]);
     this.state.heatmapLayers ||= new Map();
     const layers: Layer[] = [];
-    for (const [viewKey, isShown] of entries) {
+    for (const [viewKey, isShown] of this.getDrawnViews()) {
       const drawn = tiles.filter(
         tile => tile.content && isShown(tile) && this.state.tileHeatmapPoints?.has(tile.id)
       );
@@ -2376,6 +2471,8 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     const state = this.state;
     const explicit = highlightedFeatureId !== null && highlightedFeatureId !== undefined;
     const featureId = explicit ? highlightedFeatureId : state.hoveredFeatureId;
+    /** The tile of a feature, in a layer for the circles of all tiles, which highlights one feature. */
+    const {getRowTile} = (layer?.props ?? {}) as {getRowTile?: ((index: number) => unknown) | null};
     // The content of a tile that the tile worker decoded is a `TileFeatures`, not an array.
     const getData = (): any[] =>
       Array.isArray(layer?.props.data) ? layer.props.data : getAllTileFeatures(tile.content) || [];
@@ -2383,10 +2480,12 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       featureId === null || featureId === undefined
         ? -1
         : getData().findIndex(
-            feature =>
+            (feature, index) =>
               (uniqueIdProperty ? feature.properties?.[uniqueIdProperty] : feature.id) ===
                 featureId &&
-              (explicit || feature.properties?.layerName === state.hoveredFeatureLayerName)
+              (explicit ||
+                (feature.properties?.layerName === state.hoveredFeatureLayerName &&
+                  (!getRowTile || getRowTile(index) === state.hoveredTile)))
           );
     return {
       clipBounds: CLIP_BOUNDS,
@@ -2410,6 +2509,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
           : feature.id
         : null,
       hoveredFeatureLayerName: feature?.properties?.layerName,
+      hoveredTile: (info as {sourceTile?: VectorTile}).sourceTile,
       highlightColor
     });
   }
@@ -2506,10 +2606,13 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       [AUTO_HIGHLIGHT]: Boolean(this.props.autoHighlight)
     } as typeof props;
     if (isProjectedViewport(this.context.viewport)) {
-      return this.renderProjectedSubLayers(styledProps);
+      return this.keepSortedCircles(props.tile, this.renderProjectedSubLayers(styledProps));
     }
     // A tile without content draws nothing, but it still records its map fills below.
-    const layers = props.data ? this.renderTileSubLayers(styledProps) : null;
+    const layers = this.keepSortedCircles(
+      props.tile,
+      props.data ? this.renderTileSubLayers(styledProps) : null
+    );
     if (mapFills) {
       // A parent tile can be drawn briefly at the next style zoom while its children load.
       // Retain its old fill ranges without drawing them, until reuse, style change or eviction.
@@ -2609,6 +2712,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
     this.state.staleTiles?.delete(tile.id);
     this.state.tileLabelFeatures?.delete(tile.id);
     this.state.tileHeatmapPoints?.delete(tile.id);
+    this.state.tileSortedCircles?.delete(tile.id);
     this.state.tileMapFills?.delete(tile.id);
   }
 
@@ -3271,13 +3375,15 @@ function createStyledVectorSubLayer({
 
   if (styleLayer.type === 'circle') {
     const isGlobe = mode === 'globe';
+    const isGeographic = isGlobe || props.coordinateSystem === 'lnglat';
     const isOnTerrain = [props.extensions, styleProps?.extensions].some(hasTerrainExtension);
     return createCircleSubLayer({
       baseProps: {...getSubLayerBaseProps(props), [STYLE_LAYER_IDS]: [styleLayer.id]},
       id: getStyleSubLayerId(props.id, styleLayer.id),
       styleLayer,
       isGlobe,
-      globeBounds: isGlobe ? props.tile?.bbox : undefined,
+      // On a map, the clip of the tile keeps one copy of the circles in the buffers of the tiles.
+      globeBounds: isGeographic ? props.tile?.bbox : undefined,
       wrapped,
       features,
       tileFeatures: props.data,
