@@ -264,3 +264,66 @@ test('a replaced batch does not keep its old drawing layer', async () => {
     close();
   }
 }, 120_000);
+
+// `clipByInstance` replaces the cut of `ClipExtension` for each pixel with one test for each vertex.
+test('lines and the outlines of fills draw with clipByInstance', async () => {
+  const parent = document.createElement('div');
+  document.body.append(parent);
+  let deck: Deck<MapView> | undefined;
+  const wait = createStableFrameWait({getDeck: () => deck ?? null, width: 256, minLayers: 2, background: '#ffffff'});
+  const layer = new BasemapLayer({
+    id: 'basemap',
+    mode: 'map',
+    getStyleLayerProps: () => ({clipByInstance: true}),
+    fetch: async () => [
+      {
+        type: 'Feature',
+        properties: {layerName: 'area'},
+        geometry: {type: 'Polygon', coordinates: [[[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9], [0.1, 0.1]]]}
+      },
+      ...[0.05, 0.95].map(y => ({
+        type: 'Feature',
+        properties: {layerName: 'road'},
+        geometry: {type: 'LineString', coordinates: [[0.01, y], [0.99, y]]}
+      }))
+    ],
+    style: {
+      version: 8,
+      sources: {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}},
+      layers: [
+        {id: 'area', type: 'fill', source: 'tiles', 'source-layer': 'area',
+          paint: {'fill-color': 'rgba(0, 0, 0, 0)', 'fill-outline-color': '#ff0000'}},
+        {id: 'road', type: 'line', source: 'tiles', 'source-layer': 'road',
+          paint: {'line-color': '#0000ff', 'line-width': 4}}
+      ]
+    }
+  });
+  try {
+    deck = new Deck({
+      parent, width: 256, height: 256, useDevicePixels: false,
+      deviceProps: {type: deviceType, adapters: [deviceType === 'webgpu' ? webgpuAdapter : webgl2Adapter]},
+      onDeviceInitialized: device => expect(device.type).toBe(deviceType),
+      views: new MapView({id: 'map', repeat: false}),
+      initialViewState: {longitude: 0, latitude: 0, zoom: 4},
+      layers: [layer], ...wait.deckProps, onError: error => wait.fail(error)
+    });
+    const {data} = await wait.waitForStableFrame({frames: 4, timeout: 30_000});
+    let red = 0;
+    let blue = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const [r, g, b] = data.slice(i, i + 3);
+      if (r - Math.max(g, b) > 100) red++;
+      if (b - Math.max(r, g) > 100) blue++;
+    }
+    // Each of the four tiles shows a corner of its square: two edges of 77 pixels.
+    expect(red).toBeGreaterThan(560);
+    expect(red).toBeLessThan(680);
+    // Each tile also shows 123 pixels of a line, 4 pixels wide. Its soft edges can add a row.
+    expect(blue).toBeGreaterThan(1900);
+    expect(blue).toBeLessThan(2600);
+  } finally {
+    wait.cancel();
+    deck?.finalize();
+    parent.remove();
+  }
+}, 60_000);
