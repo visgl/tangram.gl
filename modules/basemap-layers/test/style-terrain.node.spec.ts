@@ -2,15 +2,21 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {afterEach, describe, expect, test, vi} from 'vitest';
+import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest';
 import {
+  LayerManager,
   WebMercatorViewport,
   _CustomProjectionViewport as CustomProjectionViewport,
-  _GlobeViewport as GlobeViewport
+  _GlobeViewport as GlobeViewport,
+  type FilterContext,
+  type Layer,
+  type Viewport
 } from '@deck.gl/core';
+import {SimpleMeshLayer} from '@deck.gl/mesh-layers';
+import {NullDevice} from '@luma.gl/core/test-utils';
 import {projectionEngine} from '@math.gl/geospatial/projection';
 import {Tile2D, Tileset2D, type TileIndex} from '@loaders.gl/tiles/tileset-2d';
-import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
+import {MaskExtension, _TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
 import {BasemapSkyLayer} from '../src/atmosphere-layer';
 import {BasemapLayer} from '../src/basemap-layer';
 import type {DemTile} from '../src/hillshade-layer';
@@ -81,9 +87,9 @@ describe('createTerrainMesh', () => {
     const dem = demOf(4, x => x * 100);
     const mesh = createTerrainMesh(dem, box, 2);
     const positions = mesh.attributes.POSITION.value;
-    // 5 x 5 grid points and a skirt point below each of the 16 edge points.
-    expect(mesh.header.vertexCount).toBe(25 + 16);
-    expect(positions.length).toBe(41 * 3);
+    // 5 x 5 grid points, and on each side a skirt point below each of the 5 edge points.
+    expect(mesh.header.vertexCount).toBe(25 + 20);
+    expect(positions.length).toBe(45 * 3);
     // Grid point (2, 2) is between pixels 1 and 2 of each row: mean 150 m, exaggerated 300 m.
     const center = 2 * 5 + 2;
     expect(positions[center * 3]).toBeCloseTo(45);
@@ -97,7 +103,7 @@ describe('createTerrainMesh', () => {
     expect(positions[(4 * 5) * 3 + 1]).toBeCloseTo(0, 5);
     // 4 x 4 squares and 16 skirt squares, two triangles each.
     expect(mesh.indices.value.length).toBe((16 + 16) * 6);
-    expect(Math.max(...mesh.indices.value)).toBe(40);
+    expect(Math.max(...mesh.indices.value)).toBe(44);
     expect(mesh.header.boundingBox[1]).toEqual([90, box.north, 600]);
   });
 
@@ -109,6 +115,29 @@ describe('createTerrainMesh', () => {
     expect(positions[25 * 3 + 2]).toBeLessThan(positions[2] - 300);
   });
 
+  test('the surface faces up, and the skirt faces outward: a culled back face never shows', () => {
+    const mesh = createTerrainMesh(demOf(4, x => x * 100), box, 1);
+    const positions = mesh.attributes.POSITION.value;
+    const indices = mesh.indices.value;
+    const pointAt = (index: number) => [0, 1, 2].map(axis => positions[index * 3 + axis]);
+    for (let offset = 0; offset < indices.length; offset += 3) {
+      const [a, b, c] = [0, 1, 2].map(corner => pointAt(indices[offset + corner]));
+      const [u, v] = [b, c].map(point => point.map((value, axis) => value - a[axis]));
+      // Counterclockwise from the front, as in WebGL and WebGPU.
+      const normal = [0, 1, 2].map(
+        axis => u[(axis + 1) % 3] * v[(axis + 2) % 3] - u[(axis + 2) % 3] * v[(axis + 1) % 3]
+      );
+      if (offset < 16 * 6) {
+        expect(normal[2]).toBeGreaterThan(0);
+      } else {
+        const fromCenter = [(box.west + box.east) / 2, (box.south + box.north) / 2].map(
+          (value, axis) => (a[axis] + b[axis] + c[axis]) / 3 - value
+        );
+        expect(normal[0] * fromCenter[0] + normal[1] * fromCenter[1]).toBeGreaterThan(0);
+      }
+    }
+  });
+
   test('the skirt reaches a flat neighbor at sea level, and lower neighbors', () => {
     // A plateau tile of zoom 11, beside tiles without data, which are flat at 0 m.
     const size = 360 / 2 ** 11;
@@ -117,10 +146,10 @@ describe('createTerrainMesh', () => {
     const flat = createTerrainMesh(demOf(1, () => 0), zoom11, 0).attributes.POSITION.value;
     // As MapLibre GL JS: a skirt of at least a fifth of the tile width, below sea level.
     const skirtLength = (2 * Math.PI * 6378137) / 2 ** 11 / 5;
-    for (let index = 25; index < 41; index++) {
+    for (let index = 25; index < 45; index++) {
       expect(plateau[index * 3 + 2]).toBeLessThanOrEqual(-skirtLength);
     }
-    for (let index = 4; index < 8; index++) {
+    for (let index = 4; index < 12; index++) {
       expect(flat[index * 3 + 2]).toBeLessThanOrEqual(-skirtLength);
     }
   });
@@ -144,7 +173,7 @@ describe('createTerrainMesh', () => {
 
   test('a large tile has at most 128 squares on a side', () => {
     const mesh = createTerrainMesh(demOf(512, () => 0), box, 1);
-    expect(mesh.header.vertexCount).toBe(129 * 129 + 4 * 128);
+    expect(mesh.header.vertexCount).toBe(129 * 129 + 4 * 129);
   });
 
   test('positions relative to an origin keep the detail of a small tile', () => {
@@ -198,10 +227,12 @@ function terrainLayerWith(tiles: unknown[], exaggeration = 1): TerrainTileLayer 
 }
 
 describe('TerrainTileLayer meshes', () => {
-  /** The mesh layer of one tile. */
-  function renderTile(tile: ReturnType<typeof demTileAt>): any {
-    const layer = terrainLayerWith([tile]);
-    return layer.renderSubLayers({id: 'tile', data: tile.content, tile});
+  /** The mesh layer that draws the colors of one tile. */
+  function renderTile(tile: ReturnType<typeof demTileAt>, props: object = {}): any {
+    const layer = terrainLayerWith([tile]).clone(props) as TerrainTileLayer;
+    (layer as any).state = {tileset: {tiles: [tile]}};
+    // As in `TileLayer.renderLayers`, a tile gets the props of the layer.
+    return layer.renderSubLayers({...layer.props, id: 'tile', data: tile.content, tile})!.at(-1);
   }
 
   test('a tile from zoom 10 is drawn relative to its center', () => {
@@ -222,6 +253,16 @@ describe('TerrainTileLayer meshes', () => {
     expect(props.coordinateSystem).toBe('lnglat');
     expect(props.coordinateOrigin).toEqual([0, 0, 0]);
     expect(props.mesh.attributes.POSITION.value[0]).toBeCloseTo(tile.bbox.west, 5);
+  });
+
+  test('a mesh shows the draped layers only: it has no opacity, shadow or pick of its own', () => {
+    const tile = demTileAt(26, 12, 6, demOf(4, () => 100));
+    const {props} = renderTile(tile, {opacity: 0.5, pickable: true, shadowEnabled: true});
+    expect(props.operation).toBe('terrain+draw');
+    expect(props.getColor).toEqual([0, 0, 0, 0]);
+    expect(props.opacity).toBe(1);
+    expect(props.shadowEnabled).toBe(false);
+    expect(props.pickable).toBe(false);
   });
 });
 
@@ -252,10 +293,10 @@ describe('TerrainTileLayer.unprojectOnSurface', () => {
       [200, 200]
     ]) {
       const point = layer.unprojectOnSurface(pitched, pixel)!;
-      const expected = pitched.unproject(pixel, {targetZ: 1000});
-      expect(point[0]).toBeCloseTo(expected[0], 7);
-      expect(point[1]).toBeCloseTo(expected[1], 7);
       expect(point[2]).toBeCloseTo(1000, 3);
+      const [x, y] = pitched.project(point);
+      expect(x).toBeCloseTo(pixel[0], 3);
+      expect(y).toBeCloseTo(pixel[1], 3);
     }
   });
 
@@ -313,6 +354,103 @@ describe('TerrainTileLayer.unprojectOnSurface', () => {
     expect(longitude).toBeLessThan(west + 64 * cellWidth);
   });
 
+  test('meets the mesh in each copy of the world of a repeated map', () => {
+    // The first tile of the world, east of the last one.
+    const tile = demTileAt(0, 512, 10, demOf(8, () => 1000));
+    const {north, south} = tile.bbox;
+    const viewport = new WebMercatorViewport({
+      width: 512,
+      height: 512,
+      longitude: 180,
+      latitude: (north + south) / 2,
+      zoom: 10,
+      repeat: true
+    });
+    const layer = terrainLayerWith([tile]);
+    const [longitude, , elevation] = layer.unprojectOnSurface(viewport, [384, 256])!;
+    expect(longitude).toBeGreaterThan(180);
+    expect(elevation).toBeCloseTo(1000, 3);
+    expect(layer.unprojectOnSurface(viewport, [128, 256])![2]).toBeCloseTo(0, 3);
+  });
+
+  test.each([
+    ['a map', 512, {longitude: 0.17}],
+    ['a copy of the world', 0, {longitude: 180.17, repeat: true}]
+  ])('meets the near slope of a mountain above the horizon: %s', (_name, x, props) => {
+    // A wall from the DEM row 26 to 31 of a tile north of the equator.
+    const tile = demTileAt(x, 511, 10, demOf(64, (_column, row) => (row >= 26 && row < 32 ? 5000 : 0)));
+    const {north, south} = tile.bbox;
+    const latitudeAt = (row: number) => north + ((south - north) * row) / 64;
+    const viewport = new WebMercatorViewport({
+      width: 128,
+      height: 128,
+      latitude: 0.05,
+      zoom: 10,
+      pitch: 80,
+      ...props
+    });
+    const layer = terrainLayerWith([tile]);
+    let isAboveHorizon = false;
+    for (const row of [31.5, 32, 32.5]) {
+      // The slope goes down from 5000 m at the corner of row 31 to 0 at that of row 33.
+      const point = [props.longitude, latitudeAt(row), 2500 * (33 - row)];
+      const pixel = viewport.project(point).slice(0, 2);
+      isAboveHorizon ||= viewport.unproject(pixel)[1] < 0.05;
+      const [longitude, latitude, elevation] = layer.unprojectOnSurface(viewport, pixel)!;
+      expect(longitude).toBeCloseTo(point[0], 4);
+      expect(latitude).toBeCloseTo(point[1], 4);
+      expect(elevation).toBeCloseTo(point[2], -1);
+    }
+    expect(isAboveHorizon).toBe(true);
+    // The sky above the wall
+    expect(layer.unprojectOnSurface(viewport, [64, 0])).toBeNull();
+  });
+
+  test('meets the surface where it is drawn at a high latitude', () => {
+    const tiles = [54, 55, 56, 57].flatMap(y =>
+      [127, 128].map(x => demTileAt(x, y, 8, demOf(8, () => 8000)))
+    );
+    const viewport = new WebMercatorViewport({
+      width: 512,
+      height: 1024,
+      longitude: 0,
+      latitude: 70,
+      zoom: 8,
+      pitch: 60
+    });
+    const layer = terrainLayerWith(tiles);
+    for (const latitude of [69.7, 70, 71, 71.5]) {
+      const point = [0.1, latitude, 8000];
+      const [x, y] = viewport.project(point);
+      expect([y > 0, y < 1024]).toEqual([true, true]);
+      const result = layer.unprojectOnSurface(viewport, [x, y])!;
+      expect(result[0]).toBeCloseTo(point[0], 5);
+      expect(result[1]).toBeCloseTo(point[1], 5);
+      expect(result[2]).toBeCloseTo(8000, 3);
+    }
+  });
+
+  test('meets the edge of a mesh that a higher tile beside it raises', () => {
+    // The points of the common edge are at the mean height of both tiles. The view does not draw the higher one.
+    const tile = demTileAt(300, 400, 10, demOf(8, () => 0));
+    const higherTile = demTileAt(301, 400, 10, demOf(8, () => 1000));
+    const {west, east, north, south} = tile.bbox;
+    const viewport = new WebMercatorViewport({
+      id: 'main',
+      width: 256,
+      height: 256,
+      // The middle of the last of the 8 columns of the mesh
+      longitude: east - (east - west) / 16,
+      latitude: (north + south) / 2,
+      zoom: 10
+    });
+    const layer = terrainLayerWith([tile, higherTile]);
+    (layer as any).state.tilesetViews = new Map([
+      ['main', {isTileVisible: ({id}: {id: string}) => id === tile.id}]
+    ]);
+    expect(layer.unprojectOnSurface(viewport, [128, 128])?.[2]).toBeCloseTo(250, 3);
+  });
+
   test('meets only the meshes that the picked view draws', () => {
     // A coarse tile at 300 m that the view draws, and a cached finer tile at 1000 m inside it that
     // the view no longer draws, as after a zoom out.
@@ -363,17 +501,18 @@ describe('TerrainTileLayer.unprojectOnSurface', () => {
     const {west, north} = tiles[5].bbox;
     const viewport = new WebMercatorViewport({width: 256, height: 256, longitude: west, latitude: north, zoom: 10, pitch: 45});
     const point = layer.unprojectOnSurface(viewport, [128, 128])!;
-    const expected = viewport.unproject([128, 128], {targetZ: 300});
-    expect(point[0]).toBeCloseTo(expected[0], 7);
-    expect(point[1]).toBeCloseTo(expected[1], 7);
     expect(point[2]).toBeCloseTo(300, 3);
+    const [x, y] = viewport.project(point);
+    expect(x).toBeCloseTo(128, 3);
+    expect(y).toBeCloseTo(128, 3);
     // One read to list the tiles and one to look up their neighbors, not one per tile.
     expect(tilesetReads).toBe(2);
     expect(meshes.size).toBe(16);
     // A drawn tile takes the mesh of the pick: the same loaded neighbors give the same mesh.
     for (const tile of tiles) {
-      const {props} = layer.renderSubLayers({id: tile.id, data: tile.content, tile}) as any;
-      expect(props.mesh).toBe(meshes.get(tile.id));
+      const layers = layer.renderSubLayers({id: tile.id, data: tile.content, tile})!;
+      expect(layers.length).toBeGreaterThan(0);
+      for (const {props} of layers as any[]) expect(props.mesh).toBe(meshes.get(tile.id));
     }
   });
 });
@@ -437,7 +576,7 @@ describe('BasemapLayer terrain', () => {
     surface.setState = (state: object) => Object.assign(surface.state, state);
     const update = () => surface.updateState({changeFlags: {}});
     const hasFlatSurface = () => surface.renderLayers().flat().some(
-      (layer: {id: string} | undefined) => layer?.id === 'test:terrain-flat'
+      (layer: {id: string} | undefined) => layer?.id.startsWith('test:terrain-flat-')
     );
     try {
       update();
@@ -472,14 +611,11 @@ describe('BasemapLayer terrain', () => {
         expect(header.isLoaded).toBe(true);
         expect(header.content).toBe(tile.content);
         expect(surface.isLoaded).toBe(result === 'empty');
-        expect(hasFlatSurface()).toBe(result === 'populated');
+        expect(hasFlatSurface()).toBe(result === 'empty');
         const meshes = surface.state.tileLayers.get(tile.id);
-        expect(meshes).toHaveLength(1);
+        expect(meshes).toHaveLength(result === 'empty' ? 0 : 1);
         // Node has no GPU. Simulate deck.gl finishing the mesh model.
-        vi.spyOn(meshes[0], 'isLoaded', 'get').mockReturnValue(true);
-        expect(surface.isLoaded).toBe(true);
-        expect(hasFlatSurface()).toBe(false);
-        surface.state.tileLayers.set(tile.id, []);
+        for (const mesh of meshes) vi.spyOn(mesh, 'isLoaded', 'get').mockReturnValue(true);
         expect(surface.isLoaded).toBe(true);
         header.setNeedsReload();
         expect(tile.contentState).toBe('expired');
@@ -497,13 +633,37 @@ describe('BasemapLayer terrain', () => {
     const style = {...getStyle({source: 'dem'}), sky: {}};
     const {layers} = renderBasemap(style, layerViewport, {mode, atmosphere: true});
     expect(layers[0]).toBeInstanceOf(BasemapSkyLayer);
-    expect(layers[1]).toBeInstanceOf(TerrainTileLayer);
+    expect(layers.findIndex(layer => layer instanceof TerrainTileLayer)).toBe(1);
     const skyLayers = layers.filter(layer => layer instanceof BasemapSkyLayer);
     expect(skyLayers.map(layer => layer.props.pass)).toEqual(
       mode === 'globe' ? ['sky', 'atmosphere'] : ['sky']
     );
     // The atmosphere is in front of the globe.
     expect(layers.at(-1) === skyLayers.at(-1)).toBe(mode === 'globe');
+  });
+
+  test.each([
+    ['an opaque background', {}, {}, [false, false]],
+    ['a translucent color', {paint: {'background-color': 'rgba(0, 0, 0, 0.5)'}}, {}, [true, true]],
+    ['a translucent background', {paint: {'background-opacity': 0.5}}, {}, [true, true]],
+    ['a pattern without its image', {paint: {'background-pattern': 'dots'}}, {}, [true, true]],
+    // Without a background, a globe has an opaque color of its own.
+    ['a hidden background', {layout: {visibility: 'none'}}, {}, [true, false]],
+    ['a background from another zoom', {minzoom: 5}, {}, [true, false]],
+    ['an extension of the app, which can cut the background', {}, {extensions: [new MaskExtension()]}, [true, true]]
+  ])('the meshes draw their depth first where something can show through: %s', (_name, background, props, expected) => {
+    const views = [
+      ['map', viewport],
+      ['globe', new GlobeViewport({width: 128, height: 128, zoom: 2})]
+    ];
+    const translucent = views.map(([mode, layerViewport]) => {
+      const style = getStyle({source: 'dem'});
+      Object.assign(style.layers[0], background);
+      const {layers} = renderBasemap(style, layerViewport, {mode, ...props});
+      rendered?.finalizeState();
+      return layers.find(layer => layer instanceof TerrainTileLayer)!.props.translucent;
+    });
+    expect(translucent).toEqual(expected);
   });
 
   test('a basemap with its own TerrainExtension gets no second one', () => {
@@ -519,18 +679,6 @@ describe('BasemapLayer terrain', () => {
     }
   });
 
-  test('the flat surface keeps the zoom-0 tiles below zoom 0', () => {
-    const {layers} = renderBasemap(getStyle({source: 'dem'}));
-    const surface = layers[0] as TerrainTileLayer;
-    // The fallback surface under the DEM tiles, as `renderLayers` adds it while tiles load.
-    const flat = (surface as any).renderFlatSurface();
-    const globe = new GlobeViewport({longitude: 0, latitude: 80, zoom: -3, width: 512, height: 512});
-    const {tileSize, minZoom, maxZoom, extent} = flat.props;
-    const indices = flat.props.adapter.getTileIndices({viewState: globe, tileSize, minZoom, maxZoom, extent});
-    expect(indices.length).toBeGreaterThan(0);
-    expect(indices.every((index: TileIndex) => index.z === 0)).toBe(true);
-  });
-
   test('draws flat without terrain', () => {
     const {layers} = renderBasemap(getStyle(undefined));
     expect(layers.some(layer => layer instanceof TerrainTileLayer)).toBe(false);
@@ -544,5 +692,281 @@ describe('BasemapLayer terrain', () => {
     const projected = new CustomProjectionViewport({crs, center: [0, 0, 0], zoom: 2, width: 128, height: 128});
     const {layers} = renderBasemap(getStyle({source: 'dem'}), projected);
     expect(layers.some(layer => layer instanceof TerrainTileLayer)).toBe(false);
+  });
+});
+
+describe('the flat tiles around the DEM tiles', () => {
+  /** A view of the tiles around longitude and latitude 0. */
+  const getView = (zoom: number, props: object = {}) =>
+    new WebMercatorViewport({id: 'main', width: 256, height: 256, longitude: 0, latitude: 0, zoom, ...props});
+  const FOUR_TILES = ['2/1/1', '2/1/2', '2/2/1', '2/2/2'];
+
+  let manager: LayerManager;
+  let tileset: Tileset2D;
+  let getTileData: (index: TileIndex) => DemTile | null | Promise<DemTile | null>;
+
+  beforeEach(() => {
+    manager = new LayerManager(new NullDevice({}), {viewport: getView(2)});
+    getTileData = () => demOf(2, () => 100);
+    tileset = new Tileset2D({getTileData: async ({index}: any) => getTileData(index)} as any);
+  });
+
+  afterEach(() => {
+    manager.setLayers([]);
+    manager.finalize();
+  });
+
+  /** Moves the view, and gives the terrain layer its props. By default, each mesh has one layer. */
+  function updateTerrain(viewport: Viewport, props = {}): void {
+    const onTileError = () => {};
+    const id = 'terrain';
+    manager.activateViewport(viewport);
+    manager.setLayers([
+      new TerrainTileLayer({id, data: tileset, exaggeration: 1, translucent: false, onTileError, ...props} as any)
+    ]);
+    for (const layer of manager.getLayers()) layer.activateViewport(viewport);
+    while (manager.needsUpdate()) manager.updateLayers();
+  }
+
+  /** The mesh layers that a pass draws in a view, or that show in the pixels of a `cullRect`. */
+  function getDrawnLayers(viewport: Viewport, cullRect?: FilterContext['cullRect']): Layer[] {
+    const isDrawn = (layer: Layer) => {
+      for (let child = layer; child.parent; child = child.parent) {
+        const parent = child.parent as unknown as {filterSubLayer(context: FilterContext): boolean};
+        const isPicking = Boolean(cullRect);
+        const renderPass = isPicking ? 'picking' : 'screen';
+        if (!parent.filterSubLayer({layer: child, viewport, isPicking, renderPass, cullRect})) {
+          return false;
+        }
+      }
+      return true;
+    };
+    return manager.getLayers().filter(layer => layer instanceof SimpleMeshLayer && isDrawn(layer));
+  }
+
+  /** The indexes of the DEM tiles and of the flat tiles among `layers`. */
+  function getTileNames(layers: Layer[]): {dem: string[]; flat: string[]} {
+    const names = {dem: [] as string[], flat: [] as string[]};
+    for (const layer of layers) {
+      const {x, y, z} = (layer.props as any).tile.index;
+      names[layer.id.startsWith('terrain-flat-') ? 'flat' : 'dem'].push(`${z}/${x}/${y}`);
+    }
+    return {dem: names.dem.sort(), flat: names.flat.sort()};
+  }
+
+  /** The tiles that a view draws after the DEM tiles load. */
+  async function getDrawnTiles(viewport: Viewport, props = {}): Promise<{dem: string[]; flat: string[]}> {
+    updateTerrain(viewport, props);
+    for (let index = 0; index < 10; index++) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      while (manager.needsUpdate()) manager.updateLayers();
+    }
+    return getTileNames(getDrawnLayers(viewport));
+  }
+
+  test('do not draw where a DEM tile draws', async () => {
+    expect(await getDrawnTiles(getView(2))).toEqual({dem: FOUR_TILES, flat: []});
+  });
+
+  test('draw in the first frame of a view, before a DEM tile loads', async () => {
+    updateTerrain(getView(2));
+    expect(getTileNames(getDrawnLayers(getView(2)))).toEqual({dem: [], flat: FOUR_TILES});
+    await getDrawnTiles(getView(2));
+    // The view jumps to other tiles.
+    const other = getView(2, {longitude: 135});
+    updateTerrain(other);
+    expect(getTileNames(getDrawnLayers(other))).toEqual({dem: [], flat: ['2/3/1', '2/3/2']});
+  });
+
+  test('keep the zoom-0 tile below zoom 0', () => {
+    const views = [
+      getView(-3),
+      new GlobeViewport({id: 'main', longitude: 0, latitude: 80, zoom: -3, width: 512, height: 512})
+    ];
+    for (const view of views) {
+      updateTerrain(view);
+      expect(getTileNames(getDrawnLayers(view))).toEqual({dem: [], flat: ['0/0/0']});
+    }
+  });
+
+  test('stop at the maxzoom of the source, as the DEM tiles', async () => {
+    tileset = new Tileset2D({getTileData: async () => null, maxZoom: 1} as any);
+    expect(await getDrawnTiles(getView(2), {maxZoom: 1})).toEqual({
+      dem: [],
+      flat: ['1/0/0', '1/0/1', '1/1/0', '1/1/1']
+    });
+  });
+
+  test('are flat meshes with a skirt, and draw as the meshes of the DEM tiles', async () => {
+    const view = getView(2);
+    updateTerrain(view, {exaggeration: 3});
+    for (const layer of getDrawnLayers(view)) {
+      const {mesh, tile, parameters} = layer.props as any;
+      const {boundingBox} = mesh.header;
+      expect(boundingBox[1][2]).toBe(0);
+      expect(boundingBox[0][2]).toBeLessThan(-1_000_000);
+      const {west, south, east, north} = tile.bbox;
+      expect(boundingBox.map((corner: number[]) => corner.slice(0, 2))).toEqual([[west, south], [east, north]]);
+      // The bounds of deck.gl's texture of the draped layers.
+      expect(tile.boundingBox).toEqual([[west, south], [east, north]]);
+      expect(parameters.cullMode).toBe('back');
+    }
+    const [flat] = getDrawnLayers(view);
+    await getDrawnTiles(view);
+    const [dem] = getDrawnLayers(view);
+    expect(dem.id).not.toBe(flat.id);
+    expect(dem.props.parameters).toEqual(flat.props.parameters);
+  });
+
+  test.each([
+    [0, 128],
+    [2, 32],
+    [5, 16],
+    [22, 16]
+  ])('follow the curve of a globe at zoom %i with %i squares on a side', (zoom, segments) => {
+    const view = getView(zoom);
+    updateTerrain(view);
+    const [layer] = getDrawnLayers(view);
+    expect((layer.props as any).tile.index.z).toBe(zoom);
+    expect((layer.props as any).mesh.header.vertexCount).toBe((segments + 1) * (segments + 5));
+  });
+
+  test('stay the same layers while the view moves', () => {
+    updateTerrain(getView(2));
+    const layers = getDrawnLayers(getView(2));
+    expect(layers).toHaveLength(4);
+    const moved = getView(2, {longitude: 5});
+    manager.activateViewport(moved);
+    for (const layer of manager.getLayers()) layer.activateViewport(moved);
+    manager.updateLayers();
+    const next = getDrawnLayers(moved);
+    expect(next).toHaveLength(4);
+    expect(next.filter(layer => !layers.includes(layer)).map(({id}) => id)).toEqual([]);
+  });
+
+  test('take other props, and keep their meshes and models', () => {
+    const view = getView(2);
+    updateTerrain(view);
+    const getMeshes = () => getDrawnLayers(view).map(({props}) => (props as any).mesh);
+    const getModels = () => getDrawnLayers(view).map(({state}) => (state as any).model);
+    const [meshes, models] = [getMeshes(), getModels()];
+    expect(models.filter(Boolean)).toHaveLength(4);
+    const layers = getDrawnLayers(view);
+    updateTerrain(view, {exaggeration: 2});
+    const nextLayers = getDrawnLayers(view);
+    expect(nextLayers).toHaveLength(4);
+    expect(nextLayers.filter(layer => layers.includes(layer)).map(({id}) => id)).toEqual([]);
+    expect(getMeshes().map(mesh => meshes.indexOf(mesh))).toEqual([0, 1, 2, 3]);
+    expect(getModels().map(model => models.indexOf(model))).toEqual([0, 1, 2, 3]);
+  });
+
+  test('where something shows through, all meshes draw their depth before the first color', async () => {
+    getTileData = ({x}) => (x === 1 ? demOf(2, () => 100) : null);
+    const view = getView(2);
+    await getDrawnTiles(view, {translucent: true});
+    const layers = getDrawnLayers(view);
+    expect(layers).toHaveLength(8);
+    const [depths, colors] = [layers.slice(0, 4), layers.slice(4)];
+    expect(getTileNames(colors)).toEqual({dem: ['2/1/1', '2/1/2'], flat: ['2/2/1', '2/2/2']});
+    expect(depths.map(({id}) => id)).toEqual(colors.map(({id}) => `${id}-depth`));
+    depths.forEach(({props: depthProps}, index) => {
+      const {props} = colors[index];
+      // The same mesh, shaders and draw index give the same depth.
+      for (const name of ['mesh', 'extensions', '_offset', 'coordinateSystem', 'coordinateOrigin']) {
+        expect((depthProps as any)[name], name).toBe((props as any)[name]);
+      }
+      expect(depthProps.parameters).toEqual({...props.parameters, colorMask: 0});
+      expect([depthProps.operation, props.operation]).toEqual(['draw', 'terrain+draw']);
+    });
+  });
+
+  test('a pick draws the flat tile at its pixel', () => {
+    const view = getView(2);
+    updateTerrain(view);
+    for (const [x, y, name] of [[64, 64, '2/1/1'], [192, 64, '2/2/1'], [64, 192, '2/1/2']] as const) {
+      const drawn = getDrawnLayers(view, {x, y, width: 1, height: 1});
+      expect(getTileNames(drawn)).toEqual({dem: [], flat: [name]});
+    }
+  });
+
+  test('draw where a DEM tile failed or has no data, and outside the bounds of the source', async () => {
+    getTileData = ({x, y}) => {
+      if (x === 1 && y === 1) return Promise.reject(new Error('DEM'));
+      return x === 2 && y === 1 ? null : demOf(2, () => 100);
+    };
+    expect(await getDrawnTiles(getView(2))).toEqual({
+      dem: ['2/1/2', '2/2/2'],
+      flat: ['2/1/1', '2/2/1']
+    });
+    const sourceBounds = [0, 0, 180, 85.0511];
+    tileset = new Tileset2D({getTileData: async () => demOf(2, () => 100), extent: sourceBounds} as any);
+    expect(await getDrawnTiles(getView(2), {sourceBounds, extent: sourceBounds})).toEqual({
+      dem: ['2/2/1'],
+      flat: ['2/1/1', '2/1/2', '2/2/2']
+    });
+  });
+
+  test('draw at the edge of the world where the bounds of the source end before the outer tiles', async () => {
+    // The outer row of zoom 21 starts at latitude 85.051114.
+    const sourceBounds = [-180, -85.0511, 180, 85.0511];
+    tileset = new Tileset2D({getTileData: async () => demOf(2, () => 100), extent: sourceBounds} as any);
+    const view = getView(21, {latitude: 85.051114});
+    const {dem, flat} = await getDrawnTiles(view, {sourceBounds, extent: sourceBounds});
+    const getRows = (names: string[]) => [...new Set(names.map(name => name.split('/')[2]))];
+    expect(getRows(dem)).toEqual(['1']);
+    expect(getRows(flat)).toEqual(['0']);
+  });
+
+  test('do not draw under the DEM tiles of another zoom level', async () => {
+    await getDrawnTiles(getView(2));
+    getTileData = () => new Promise(() => {});
+    expect(await getDrawnTiles(getView(4))).toEqual({dem: FOUR_TILES, flat: []});
+  });
+
+  test.each([
+    ['do not draw under finer DEM tiles that fill a tile', 1100, 16, []],
+    [
+      'draw around finer DEM tiles that fill a part of a tile, and not under them',
+      256,
+      4,
+      ['3/2/2', '3/2/3', '3/2/4', '3/2/5', '3/3/2', '3/3/5', '3/4/2', '3/4/5', '3/5/2', '3/5/3', '3/5/4', '3/5/5']
+    ]
+  ])('%s', async (_name, size, count, flat) => {
+    const {dem} = await getDrawnTiles(getView(3, {width: size, height: size}));
+    expect(dem).toHaveLength(count);
+    // The tiles of the next view do not load.
+    getTileData = () => new Promise(() => {});
+    expect(await getDrawnTiles(getView(2))).toEqual({dem, flat});
+  });
+
+  test('draw in each view where that view has no DEM tile', async () => {
+    const main = getView(2);
+    await getDrawnTiles(main);
+    getTileData = () => new Promise(() => {});
+    const other = getView(2, {id: 'other', longitude: 90});
+    expect(await getDrawnTiles(other)).toEqual({
+      dem: ['2/2/1', '2/2/2'],
+      flat: ['2/3/1', '2/3/2']
+    });
+    expect(await getDrawnTiles(main)).toEqual({dem: FOUR_TILES, flat: []});
+  });
+
+  test('draw in each of two views at the same time, and are gone with their view', async () => {
+    const main = getView(2);
+    const other = getView(2, {id: 'other', longitude: 90});
+    let viewports = [main, other];
+    manager.finalize();
+    const deck = {getViewports: () => viewports, _addDefaultEffect: () => {}};
+    manager = new LayerManager(new NullDevice({}), {viewport: main, deck} as any);
+    // The DEM tiles that only the second view shows do not load.
+    getTileData = ({x}) => (x === 3 ? new Promise(() => {}) : demOf(2, () => 100));
+    expect(await getDrawnTiles(main)).toEqual({dem: FOUR_TILES, flat: []});
+    expect(getTileNames(getDrawnLayers(other))).toEqual({
+      dem: ['2/2/1', '2/2/2'],
+      flat: ['2/3/1', '2/3/2']
+    });
+    viewports = [getView(2, {longitude: 0.1})];
+    updateTerrain(viewports[0]);
+    expect(manager.getLayers().filter(({id}) => id.includes('flat')).map(({id}) => id)).toEqual([]);
   });
 });

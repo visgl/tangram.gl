@@ -2,10 +2,18 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import type {FilterContext, Layer, LayerExtension, LayersList, Viewport} from '@deck.gl/core';
+import type {
+  FilterContext,
+  Layer,
+  LayerExtension,
+  LayersList,
+  UpdateParameters,
+  Viewport
+} from '@deck.gl/core';
 import {_TerrainExtension as TerrainExtension} from '@deck.gl/extensions';
-import {_Tile2DLayer as Tile2DLayer} from '@deck.gl/geo-layers';
 import {SimpleMeshLayer} from '@deck.gl/mesh-layers';
+import type {TileIndex} from '@loaders.gl/tiles/tileset-2d';
+import {Matrix4} from '@math.gl/core/matrix';
 import {
   DemTileLayer,
   getBorderedElevations,
@@ -14,17 +22,19 @@ import {
   type DemTileHeader,
   type DemTileLayerProps
 } from './hillshade-layer';
+import {isGlobeViewport} from './is-globe-viewport';
+import {wrapLongitude} from './projected-tile-selection';
 import {demAdapter} from './projected-tileset';
-import {isTerrainTileInCullRect} from './terrain-culling';
+import {getHeightScale, isTerrainTileInCullRect} from './terrain-culling';
 import {isProjectedViewport, lngLatToMercatorWorld, MERCATOR_WORLD_SIZE} from './projected-viewport';
-import {type SourceTileBounds, WORLD_TILE_EXTENT} from './source-tiles';
+import {isTileInBounds, type SourceTileBounds, WORLD_TILE_EXTENT} from './source-tiles';
 import type {BasemapSource, ResolvedBasemapStyle} from './style-resolver';
 
 /**
  * The style's root `terrain`, drawn as MapLibre GL JS draws it: the basemap on a 3D surface made
  * from the elevations of a `raster-dem` source, multiplied by `exaggeration`.
  *
- * The surface is a deck.gl `SimpleMeshLayer` per DEM tile, with `operation: 'terrain'`. deck.gl's
+ * The surface is a deck.gl `SimpleMeshLayer` per DEM tile, with `operation: 'terrain+draw'`. deck.gl's
  * `TerrainExtension` draws the other basemap layers into a texture of each tile (fills, lines,
  * rasters, hillshades) or moves them to the height of the surface (labels, circles, extrusions).
  * The surface takes its color only from that texture, as MapLibre's terrain has no color itself.
@@ -94,6 +104,8 @@ export type TerrainMesh = {
   header: {vertexCount: number; boundingBox: [number[], number[]]};
   /** The longitude, latitude and elevation that the positions are relative to. */
   origin: [number, number, number];
+  /** The lowest and the highest elevation of the grid, without the skirt. */
+  elevationRange: [min: number, max: number];
 };
 
 /**
@@ -178,8 +190,8 @@ export function createTerrainMesh(
   const {stride, segments} = getMeshGrid(dim);
   const side = segments + 1;
   const gridCount = side * side;
-  // The grid, then one skirt point below each of the 4 * segments edge points.
-  const vertexCount = gridCount + 4 * segments;
+  // The grid, then for each side of the tile one skirt point below each of its edge points.
+  const vertexCount = gridCount + 4 * side;
   const positions = new Float32Array(vertexCount * 3);
   const texCoords = new Float32Array(vertexCount * 2);
   const northY = latitudeToMercatorY(north);
@@ -212,27 +224,7 @@ export function createTerrainMesh(
     }
   }
 
-  // The edge points, in order around the tile.
-  const edge: number[] = [];
-  for (let i = 0; i < segments; i++) edge.push(i);
-  for (let i = 0; i < segments; i++) edge.push(segments + i * side);
-  for (let i = 0; i < segments; i++) edge.push(gridCount - 1 - i);
-  for (let i = 0; i < segments; i++) edge.push((segments - i) * side);
-  // Deep enough to reach the surface of a neighbor of another zoom, and of a neighbor without data,
-  // which is flat at sea level: below sea level and the tile, by a fifth of the tile width, as the
-  // skirt of MapLibre GL JS.
-  const skirtLength = (EARTH_CIRCUMFERENCE * Math.abs(east - west)) / 360 / 5;
-  const skirtBottom = Math.min(minElevation, 0) - skirtLength;
-  edge.forEach((gridIndex, i) => {
-    const index = gridCount + i;
-    positions[index * 3] = positions[gridIndex * 3];
-    positions[index * 3 + 1] = positions[gridIndex * 3 + 1];
-    positions[index * 3 + 2] = skirtBottom;
-    texCoords[index * 2] = texCoords[gridIndex * 2];
-    texCoords[index * 2 + 1] = texCoords[gridIndex * 2 + 1];
-  });
-
-  const indices = new Uint32Array(segments * segments * 6 + edge.length * 6);
+  const indices = new Uint32Array(segments * segments * 6 + 4 * segments * 6);
   let offset = 0;
   for (let row = 0; row < segments; row++) {
     for (let column = 0; column < segments; column++) {
@@ -244,14 +236,36 @@ export function createTerrainMesh(
       offset += 6;
     }
   }
-  for (let i = 0; i < edge.length; i++) {
-    const a = edge[i];
-    const b = edge[(i + 1) % edge.length];
-    const skirtA = gridCount + i;
-    const skirtB = gridCount + ((i + 1) % edge.length);
-    indices.set([a, skirtA, b, b, skirtA, skirtB], offset);
-    offset += 6;
-  }
+
+  // Deep enough to reach the surface of a neighbor of another zoom, and of a neighbor without data,
+  // which is flat at sea level: below sea level and the tile, by a fifth of the tile width, as the
+  // skirt of MapLibre GL JS.
+  const skirtLength = (EARTH_CIRCUMFERENCE * Math.abs(east - west)) / 360 / 5;
+  const skirtBottom = Math.min(minElevation, 0) - skirtLength;
+  // The sides in order around the tile: the first grid point of each, and the step to the next one.
+  const sides = [
+    {start: 0, step: 1},
+    {start: segments, step: side},
+    {start: gridCount - 1, step: -1},
+    {start: gridCount - side, step: -side}
+  ];
+  sides.forEach(({start, step}, sideIndex) => {
+    for (let i = 0; i < side; i++) {
+      const gridIndex = start + i * step;
+      const index = gridCount + sideIndex * side + i;
+      positions[index * 3] = positions[gridIndex * 3];
+      positions[index * 3 + 1] = positions[gridIndex * 3 + 1];
+      positions[index * 3 + 2] = skirtBottom;
+      texCoords[index * 2] = texCoords[gridIndex * 2];
+      texCoords[index * 2 + 1] = texCoords[gridIndex * 2 + 1];
+      if (i < segments) {
+        // The front faces point outward, as those of the grid point up.
+        const next = gridIndex + step;
+        indices.set([gridIndex, next, index, next, index + 1, index], offset);
+        offset += 6;
+      }
+    }
+  });
 
   return {
     attributes: {
@@ -266,7 +280,8 @@ export function createTerrainMesh(
         [east - originLongitude, north - originLatitude, maxElevation]
       ]
     },
-    origin: [originLongitude, originLatitude, 0]
+    origin: [originLongitude, originLatitude, 0],
+    elevationRange: [minElevation, maxElevation]
   };
 }
 
@@ -279,53 +294,39 @@ export type TerrainTileLayerProps = DemTileLayerProps & {
   exaggeration: number;
   /** The `bounds` of the DEM source (see `getSourceTileBounds`): no tiles load outside them. */
   sourceBounds?: SourceTileBounds | null;
+  /**
+   * Whether something can show through the draped layers (default `true`): then each mesh draws its
+   * depth first (see `renderMesh`).
+   */
+  translucent?: boolean;
 };
 
 const SINGLE_INSTANCE = [0];
 
-/** The DEM of a tile without data: one pixel at sea level. */
-const FLAT_DEM: DemTile = {dim: 1, elevations: new Float32Array(1)};
-
-/** The squares on a side of a tile of the flat surface: enough to follow the curve of a globe. */
-const FLAT_SURFACE_SEGMENTS = 16;
-const FLAT_SURFACE_DEM: DemTile = {
-  dim: FLAT_SURFACE_SEGMENTS,
-  elevations: new Float32Array(FLAT_SURFACE_SEGMENTS ** 2)
-};
-
-/** The mesh of a tile of the flat surface: a grid at sea level, without a skirt. */
-function createFlatSurfaceMesh(zoom: number, bbox: TileBox): TerrainMesh {
-  const mesh = createTerrainMesh(FLAT_SURFACE_DEM, bbox, 0, undefined, getMeshOrigin(zoom, bbox));
-  const gridIndexCount = FLAT_SURFACE_SEGMENTS ** 2 * 6;
-  return {...mesh, indices: {value: mesh.indices.value.subarray(0, gridIndexCount), size: 1}};
+/** The mesh of a flat tile: a grid at sea level, with enough squares to follow the curve of a globe. */
+function createFlatMesh(zoom: number, bbox: TileBox): TerrainMesh {
+  const dim = Math.max(MAX_MESH_SEGMENTS >> zoom, 16);
+  const dem = {dim, elevations: new Float32Array(dim ** 2)};
+  return createTerrainMesh(dem, bbox, 0, undefined, getMeshOrigin(zoom, bbox));
 }
 
-const elevationRanges = new WeakMap<DemTile, {min: number; max: number}>();
-
-/** The lowest and highest elevations of a DEM tile. */
-function getElevationRange(dem: DemTile): {min: number; max: number} {
-  let range = elevationRanges.get(dem);
-  if (!range) {
-    range = {min: Infinity, max: -Infinity};
-    for (const elevation of dem.elevations) {
-      range.min = Math.min(range.min, elevation);
-      range.max = Math.max(range.max, elevation);
-    }
-    elevationRanges.set(dem, range);
-  }
-  return range;
-}
+/**
+ * A tile of the surface at sea level, and the ids of the views that draw it. It has no layers when the
+ * props changed after they were made.
+ */
+type FlatTile = {mesh: TerrainMesh; layers: Layer[] | null; viewIds: Set<string>};
 
 /**
  * The exaggerated elevation of the displayed surface at a longitude and latitude, from the mesh of
  * the loaded DEM tile of the highest zoom there (`tiles` sorted by zoom, highest first). 0
- * without a tile.
+ * without a tile. A repeated map gives longitudes past 180°.
  */
 function getSurfaceElevation(
   tiles: {tile: DemTileHeader; mesh: TerrainMesh}[],
-  longitude: number,
+  mapLongitude: number,
   latitude: number
 ): number {
+  const longitude = wrapLongitude(mapLongitude);
   for (const {tile, mesh} of tiles) {
     const bbox = tile.bbox as TileBox;
     const {west, south, east, north} = bbox;
@@ -336,10 +337,72 @@ function getSurfaceElevation(
   return 0;
 }
 
-/** Whether `bounds` hold the whole Web Mercator world. */
-function isWorldBounds([west, south, east, north]: SourceTileBounds): boolean {
-  return west <= -180 && east >= 180 && south <= -85.0511 && north >= 85.0511;
+/**
+ * The part of a ray between two heights in meters, at the scale of the view's center, as shares of its
+ * length from `start` to `end` in common space. Null when the ray does not reach these heights.
+ */
+function getRayRange(
+  viewport: Viewport,
+  [start, end]: [number[], number[]],
+  heights: [bottom: number, top: number]
+): [number, number] | null {
+  let crossings: number[];
+  if (isGlobeViewport(viewport)) {
+    const direction = end.map((value, axis) => value - start[axis]);
+    const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const [a, b] = [direction, start].map(vector => dot(vector, direction));
+    /** Where the ray enters and leaves the sphere at a height, or NaN where it does not meet it. */
+    const [ground, sky] = heights.map(height => {
+      const radius = Math.hypot(...viewport.projectPosition([0, 0, height]));
+      const root = Math.sqrt(b * b - a * (dot(start, start) - radius * radius));
+      return [(-b - root) / a, (-b + root) / a];
+    });
+    crossings = [sky[0], Number.isNaN(ground[0]) ? sky[1] : ground[0]];
+  } else {
+    const {unitsPerMeter} = viewport.distanceScales;
+    crossings = heights
+      .map(height => (height * unitsPerMeter[2] - start[2]) / (end[2] - start[2]))
+      .sort((a, b) => a - b);
+  }
+  const range: [number, number] = [Math.max(crossings[0], 0), Math.min(crossings[1], 1)];
+  return range[0] <= range[1] ? range : null;
 }
+
+/**
+ * The part of a tile that `tiles` do not cover: the tile itself, nothing, or the largest tiles in it
+ * around those of `tiles`.
+ */
+function getUncoveredTiles({x, y, z}: TileIndex, tiles: TileIndex[]): TileIndex[] {
+  if (tiles.some(tile => tile.z <= z && x >> (z - tile.z) === tile.x && y >> (z - tile.z) === tile.y)) {
+    return [];
+  }
+  const inside = tiles.filter(
+    tile => tile.z > z && tile.x >> (tile.z - z) === x && tile.y >> (tile.z - z) === y
+  );
+  if (!inside.length) {
+    return [{x, y, z}];
+  }
+  return [0, 1, 2, 3].flatMap(child =>
+    getUncoveredTiles({x: 2 * x + (child % 2), y: 2 * y + (child >> 1), z: z + 1}, inside)
+  );
+}
+
+/** Whether `bounds` hold the whole Web Mercator world: the tiles in its corners, at any zoom of a view. */
+function isWorldBounds(bounds: SourceTileBounds): boolean {
+  const z = 24;
+  const last = 2 ** z - 1;
+  return isTileInBounds({x: 0, y: 0, z}, bounds) && isTileInBounds({x: last, y: last, z}, bounds);
+}
+
+/**
+ * Only the faces toward the camera, as in MapLibre: the far side of a globe does not show through
+ * translucent layers.
+ */
+const SURFACE_PARAMETERS = {
+  depthWriteEnabled: true,
+  depthCompare: 'less-equal',
+  cullMode: 'back'
+} as const;
 
 /** The props of a mesh of the surface, which shows the draped layers and no color of its own. */
 function getSurfaceMeshProps(mesh: TerrainMesh) {
@@ -354,94 +417,150 @@ function getSurfaceMeshProps(mesh: TerrainMesh) {
       ? {coordinateSystem: 'lnglat-offsets', coordinateOrigin: origin}
       : {coordinateSystem: 'lnglat'}),
     getPosition: () => [0, 0, 0],
+    // `terrain+draw` lays the draped layers over the color of the surface, which is transparent.
+    // With `terrain` alone, deck.gl applies their opacity two times on WebGL.
+    operation: 'terrain+draw',
     getColor: [0, 0, 0, 0],
-    // Not lit: the draped layers carry their own shading, as in MapLibre.
+    // The draped layers have their own shading, as in MapLibre, and their own opacity.
     material: {unlit: true},
-    operation: 'terrain',
-    // The surface has no features of its own: the draped layers are picked. deck.gl draws a
-    // pickable terrain layer into its picking cover, but gives a layer index only to a layer
-    // that also draws (`terrain+draw`). The surface would write the alpha of no layer there.
-    pickable: false
+    opacity: 1,
+    // The draped layers receive deck.gl shadows at sea level: the surface above would shade them all.
+    shadowEnabled: false,
+    // The surface has no features of its own: the draped layers are picked.
+    pickable: false,
+    parameters: SURFACE_PARAMETERS
   } as const;
 }
 
 /**
  * The terrain surface of a style: one mesh per tile of its `raster-dem` source, whose decoded tiles
- * it shares with the source's `hillshade` and `color-relief` layers (see `DemTileLayer`). Each
- * mesh is a deck.gl terrain layer (`operation: 'terrain'`): it shows the basemap layers that have
- * `TerrainExtension`, and no color of its own.
+ * it shares with the source's `hillshade` and `color-relief` layers (see `DemTileLayer`), and flat
+ * tiles where a view has no such mesh. Each mesh is a deck.gl terrain layer (see
+ * `getSurfaceMeshProps`): it shows the basemap layers that have `TerrainExtension`, and no color of its own.
  */
 export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
   static layerName = 'TerrainTileLayer';
   static defaultProps = {
     ...DemTileLayer.defaultProps,
     exaggeration: {type: 'number', value: 1},
-    sourceBounds: {type: 'array', value: null, optional: true, compare: true}
+    sourceBounds: {type: 'array', value: null, optional: true, compare: true},
+    translucent: {type: 'boolean', value: true}
   };
 
+  declare state: DemTileLayer['state'] & {
+    /** The flat tiles by the `id` of the `tile` of their layers. */
+    flatTiles?: Map<string, FlatTile>;
+  };
+
+  updateState(params: UpdateParameters<this>): void {
+    const {propsOrDataChanged, updateTriggersChanged} = params.changeFlags;
+    if (propsOrDataChanged || updateTriggersChanged) {
+      // The layers are made again with the new props, as deck.gl does with those of the DEM tiles. The
+      // meshes stay: another mesh would make the model of a layer again.
+      this.state.flatTiles?.forEach(tile => {
+        tile.layers = null;
+      });
+    }
+    super.updateState(params);
+  }
+
   /**
-   * The DEM tiles, and under them a flat surface where they do not cover the view: before they
-   * load, below the source's `minzoom` and outside its `bounds`. MapLibre GL JS also draws the
-   * map flat there. Without a surface, deck.gl would not draw the draped layers at all.
+   * The meshes of the DEM tiles, and flat tiles where a view has no such mesh: while DEM tiles load,
+   * where they fail or have no data, below the source's `minzoom` and outside its `bounds`.
+   * MapLibre GL JS also draws the map flat there. Without a surface, deck.gl would not draw the
+   * draped layers at all.
    */
   renderLayers(): Layer | null | LayersList {
-    const layers = super.renderLayers();
-    return this.shouldRenderFlatSurface() ? [this.renderFlatSurface(), layers] : layers;
+    const demLayers = super.renderLayers();
+    if (!this.state.tileset || !Array.isArray(demLayers)) {
+      return demLayers;
+    }
+    const layers = ([demLayers, this.renderFlatTiles()] as LayersList).flat(3) as (Layer | null)[];
+    // The depth of all meshes comes before their colors (see `renderMesh`).
+    const isDepthLayer = (layer: Layer | null) => layer?.props.operation === 'draw';
+    return [...layers.filter(isDepthLayer), ...layers.filter(layer => !isDepthLayer(layer))];
+  }
+
+  /**
+   * The flat tiles of all views. They need no request, so that a view has a surface from its first
+   * frame.
+   */
+  private renderFlatTiles(): Layer[] {
+    const {layerManager, viewport: currentViewport} = this.context;
+    const previousTiles = this.state.flatTiles;
+    const flatTiles = new Map<string, FlatTile>();
+    for (const viewport of layerManager?.getViewports() ?? [currentViewport]) {
+      for (const index of this.getFlatTileIndexes(viewport)) {
+        const id = `flat-${index.z}-${index.x}-${index.y}`;
+        let flatTile = flatTiles.get(id);
+        if (!flatTile) {
+          flatTile = {...this.renderFlatTile(id, index, viewport, previousTiles?.get(id)), viewIds: new Set()};
+          flatTiles.set(id, flatTile);
+        }
+        flatTile.viewIds.add(viewport.id || 'default');
+      }
+    }
+    this.state.flatTiles = flatTiles;
+    return [...flatTiles.values()].flatMap(({layers}) => layers!);
+  }
+
+  private renderFlatTile(
+    id: string,
+    index: TileIndex,
+    viewport: Viewport,
+    previous?: FlatTile
+  ): Omit<FlatTile, 'viewIds'> {
+    if (previous?.layers) {
+      return previous;
+    }
+    const {tileSize} = this.props;
+    const bbox = demAdapter.getTileBoundingBox({viewState: viewport, tileSize}, index) as TileBox;
+    const {west, south, east, north} = bbox;
+    // As the tiles of a tileset: deck.gl draws the draped layers for the whole box of a tile.
+    const tile = {id, index, bbox, boundingBox: [[west, south], [east, north]]};
+    const mesh = previous?.mesh ?? createFlatMesh(index.z, bbox);
+    return {mesh, layers: this.renderMesh({...this.getSubLayerProps({id}), _offset: 0, tile}, mesh)};
+  }
+
+  /** The tiles that cover a view, without the parts where the meshes of DEM tiles show. */
+  private getFlatTileIndexes(viewport: Viewport): TileIndex[] {
+    const {tileLayers, tilesetViews} = this.state;
+    const view = tilesetViews.get(viewport.id || 'default');
+    if (!view) {
+      return [];
+    }
+    const {sourceBounds, tileSize, maxZoom} = this.props;
+    const hasMesh = (tile: DemTileHeader) => Boolean(tileLayers.get(tile.id)?.length);
+    const isCovered = Boolean(view.selectedTiles?.length && view.selectedTiles.every(hasMesh));
+    if (isCovered && (!sourceBounds || isWorldBounds(sourceBounds))) {
+      return [];
+    }
+    const meshIndexes = view.visibleTiles.filter(hasMesh).map(tile => tile.index);
+    // A world extent keeps the zoom-0 tiles when the view zooms out below zoom 0, for example a
+    // whole globe. Without it, no tile is selected there and the draped basemap has no surface.
+    const options = {tileSize, minZoom: 0, maxZoom: maxZoom ?? undefined, extent: WORLD_TILE_EXTENT};
+    return demAdapter
+      .getTileIndices({viewState: viewport, ...options})
+      .flatMap(index => getUncoveredTiles(index, meshIndexes));
   }
 
   filterSubLayer(context: FilterContext): boolean {
-    // The flat surface selects its own tiles.
     const {layer, viewport, cullRect} = context;
-    if (layer.id === this.getFlatSurfaceId()) {
-      return true;
-    }
+    const {tile, mesh} = layer.props as unknown as {tile: {id: string}; mesh: TerrainMesh};
+    const flatTile = this.state.flatTiles?.get(tile.id);
     // deck.gl culls a tile by its box at elevation 0. A raised mesh shows above that box on a
     // pitched view, and a pick there would miss the draped layers. The mesh's own elevations
     // are used, as deck.gl's `TerrainLayer` does with `zRange`.
-    const mesh = (layer.props as {mesh?: TerrainMesh}).mesh;
-    if (cullRect && mesh && !isProjectedViewport(viewport)) {
-      const {origin, header} = mesh;
-      const boundingBox = header.boundingBox.map(corner => corner.map((value, axis) => value + origin[axis]));
-      return (
-        super.filterSubLayer({...context, cullRect: undefined}) &&
-        isTerrainTileInCullRect(viewport, cullRect, boundingBox as [number[], number[]])
-      );
+    const pickRect = isProjectedViewport(viewport) ? undefined : cullRect;
+    const isInView = flatTile
+      ? flatTile.viewIds.has(viewport.id || 'default')
+      : super.filterSubLayer(pickRect ? {...context, cullRect: undefined} : context);
+    if (!isInView || !pickRect) {
+      return isInView;
     }
-    return super.filterSubLayer(context);
-  }
-
-  private getFlatSurfaceId(): string {
-    return `${this.props.id}-flat`;
-  }
-
-  private shouldRenderFlatSurface(): boolean {
-    const view = this.state.tilesetViews?.get(this.context.viewport?.id || 'default');
-    const {sourceBounds} = this.props;
-    return (
-      !this.isLoaded ||
-      !view?.selectedTiles?.length ||
-      // All views share this layer. Any failed selection needs a surface under it.
-      Array.from(this.state.tilesetViews.values()).some(
-        current => current.selectedTiles?.some(tile => tile.contentState === 'failed')
-      ) ||
-      Boolean(sourceBounds && !isWorldBounds(sourceBounds))
-    );
-  }
-
-  /**
-   * One flat mesh per tile of the view, drawn first and without depth: the DEM tiles draw over it,
-   * also where they are below sea level.
-   */
-  private renderFlatSurface(): Layer {
-    return new FlatSurfaceTileLayer({
-      id: this.getFlatSurfaceId(),
-      tileSize: this.props.tileSize,
-      maxZoom: this.props.maxZoom,
-      // A world extent keeps the zoom-0 tiles when the view zooms out below zoom 0, for example a
-      // whole globe. Without it, no tile is selected there and the draped basemap has no surface.
-      minZoom: 0,
-      extent: WORLD_TILE_EXTENT
-    });
+    const {origin, header} = mesh;
+    const boundingBox = header.boundingBox.map(corner => corner.map((value, axis) => value + origin[axis]));
+    return isTerrainTileInCullRect(viewport, pickRect, boundingBox as [number[], number[]]);
   }
 
   /**
@@ -450,7 +569,6 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
    * picked pixel at elevation 0, which is not where a draped feature shows on raised terrain.
    */
   unprojectOnSurface(viewport: Viewport, [x, y]: readonly number[]): number[] | null {
-    const {exaggeration} = this.props;
     // The meshes that show: the ray meets them, not the DEM pixels. One lookup of the loaded tiles
     // serves all of them: a pick reads the tileset a fixed number of times, not once per tile.
     const loaded = this.getLoadedDemTiles();
@@ -460,55 +578,56 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
       .filter(tile => tile.contentReady && tile.content && (!view || view.isTileVisible(tile)))
       .sort((a, b) => b.index.z - a.index.z)
       .map(tile => ({tile, mesh: this.getTileMesh(tile, tile.content as DemTile, loaded)}));
+    // The range of the heights of the meshes, at the scale of the view's center.
     let top = 1;
     let bottom = -1;
-    for (const {tile} of tiles) {
-      const {min, max} = getElevationRange(tile.content as DemTile);
-      top = Math.max(top, max * exaggeration + 1);
-      bottom = Math.min(bottom, min * exaggeration - 1);
+    for (const {tile, mesh} of tiles) {
+      const {south, north} = tile.bbox as TileBox;
+      const scale = Math.max(...[south, north].map(latitude => getHeightScale(viewport, latitude)));
+      const [min, max] = mesh.elevationRange;
+      top = Math.max(top, (max + 1) * scale);
+      bottom = Math.min(bottom, (min - 1) * scale);
     }
-    const pointAt = (z: number): number[] | null => {
-      const point = viewport.unproject([x, y], {targetZ: z});
-      return point.every(Number.isFinite) ? point : null;
+    // What the view draws at the pixel is between the near and the far plane.
+    const unprojectionMatrix = new Matrix4(viewport.pixelUnprojectionMatrix);
+    const [start, end] = [-1, 1].map(depth => [...unprojectionMatrix.transformAsPoint([x, y, depth])]);
+    const range = getRayRange(viewport, [start, end], [bottom, top]);
+    if (!range) {
+      return null;
+    }
+    /** The longitude, the latitude and the elevation of a point of the ray. */
+    const pointAt = (share: number): number[] =>
+      viewport.unprojectPosition(start.map((value, axis) => value + (end[axis] - value) * share));
+    const isAboveSurface = (share: number): boolean => {
+      const [longitude, latitude, elevation] = pointAt(share);
+      return elevation > getSurfaceElevation(tiles, longitude, latitude);
     };
-    // Above the surface: the ray height minus the surface height under it.
-    const heightAbove = (z: number): number | null => {
-      const point = pointAt(z);
-      return point && z - getSurfaceElevation(tiles, point[0], point[1]);
-    };
+    const [from, to] = range;
     let steps = 128;
     const finestTile = tiles[0]?.tile;
-    if (finestTile && (!('pitch' in viewport) || viewport.pitch !== 0)) {
-      const topPoint = pointAt(top);
-      const bottomPoint = pointAt(bottom);
-      if (topPoint && bottomPoint) {
-        // The mesh grid is in Web Mercator. Step by at most about a cell of the finest tile
-        // so a pitched ray can meet a narrow ridge. Cap the work for rays near the horizon.
-        const [topX, topY] = lngLatToMercatorWorld(topPoint);
-        const [bottomX, bottomY] = lngLatToMercatorWorld(bottomPoint);
-        const distance = Math.hypot(bottomX - topX, bottomY - topY);
-        const cellSize = MERCATOR_WORLD_SIZE / (2 ** finestTile.index.z * MAX_MESH_SEGMENTS);
-        steps = Math.min(4096, Math.max(steps, Math.ceil(distance / cellSize)));
-      }
+    if (finestTile) {
+      // The mesh grid is in Web Mercator. Step by at most about a cell of the finest tile
+      // so a pitched ray can meet a narrow ridge. Cap the work for rays near the horizon.
+      const [fromPoint, toPoint] = [from, to].map(share => lngLatToMercatorWorld(pointAt(share)));
+      const distance = Math.hypot(toPoint[0] - fromPoint[0], toPoint[1] - fromPoint[1]);
+      const cellSize = MERCATOR_WORLD_SIZE / (2 ** finestTile.index.z * MAX_MESH_SEGMENTS);
+      steps = Math.min(4096, Math.max(steps, Math.ceil(distance / cellSize)));
     }
-    // Walk down the ray from above the highest point to the first point under the surface, then
-    // halve the step between them.
-    let high = top;
-    for (let step = 1; step <= steps; step++) {
-      let low = top + ((bottom - top) * step) / steps;
-      const above = heightAbove(low);
-      if (above === null) {
-        return null;
-      }
-      if (above <= 0) {
+    // Walk from the camera to the first point under the surface, then halve the step before it. Above
+    // the horizon, the ray goes up: the near slope of a mountain comes first there too.
+    let above = NaN;
+    for (let step = 0; step <= steps; step++) {
+      let below = from + ((to - from) * step) / steps;
+      if (isAboveSurface(below)) {
+        above = below;
+      } else if (!Number.isNaN(above)) {
         for (let i = 0; i < 24; i++) {
-          const middle = (high + low) / 2;
-          if ((heightAbove(middle) ?? 0) > 0) high = middle;
-          else low = middle;
+          const middle = (above + below) / 2;
+          if (isAboveSurface(middle)) above = middle;
+          else below = middle;
         }
-        return pointAt((high + low) / 2);
+        return pointAt((above + below) / 2);
       }
-      high = low;
     }
     return null;
   }
@@ -536,40 +655,30 @@ export class TerrainTileLayer extends DemTileLayer<TerrainTileLayerProps> {
     return cached.mesh;
   }
 
-  renderSubLayers(props: any): Layer | null | LayersList {
+  /** The mesh of a DEM tile. Flat tiles take the place of a tile that failed or has no data. */
+  renderSubLayers(props: any): Layer[] | null {
     const dem = props.data as DemTile | null;
-    const tile = props.tile as DemTileHeader;
-    const bbox = tile.bbox as TileBox;
-    // The flat surface covers failures. A successful empty tile gets its own sea-level mesh.
-    if (tile.contentState === 'failed') return null;
-    const mesh = dem
-      ? this.getTileMesh(tile, dem)
-      : createTerrainMesh(FLAT_DEM, bbox, 0, undefined, getMeshOrigin(tile.index.z, bbox));
-    return new SimpleMeshLayer({
-      ...props,
-      ...getSurfaceMeshProps(mesh),
-      parameters: {depthWriteEnabled: true, depthCompare: 'less-equal', cullMode: 'none'}
-    } as any);
+    return dem && this.renderMesh(props, this.getTileMesh(props.tile as DemTileHeader, dem));
   }
-}
 
-/** The tiles of the flat surface, selected as the tiles of the DEM source. */
-class FlatSurfaceTileLayer extends Tile2DLayer<null> {
-  static layerName = 'FlatSurfaceTileLayer';
-  static defaultProps = {
-    ...Tile2DLayer.defaultProps,
-    adapter: {type: 'object', value: demAdapter},
-    // The tiles need no data.
-    getTileData: {type: 'function', value: () => null}
-  };
-
-  renderSubLayers(props: any): Layer {
-    return new SimpleMeshLayer({
-      ...props,
-      ...getSurfaceMeshProps(createFlatSurfaceMesh(props.tile.index.z, props.tile.bbox as TileBox)),
-      // Only the faces toward the camera: the far side of a globe does not show through.
-      parameters: {depthWriteEnabled: false, depthCompare: 'less-equal', cullMode: 'back'}
-    } as any);
+  /**
+   * The layer of a mesh. Where the draped layers are translucent, the surface behind would show through
+   * them: the far slope of a mountain, and the skirts of other tiles, which are inside a globe. There, a
+   * layer with the same mesh writes only the depth, before the colors of all meshes: only the closest
+   * surface of a pixel gets a color.
+   *
+   * deck.gl draws the copies of the world of a repeated map one after the other. So at the
+   * antimeridian, a skirt of the copy behind can still show through.
+   */
+  private renderMesh(props: any, mesh: TerrainMesh): Layer[] {
+    const meshProps = {...props, ...getSurfaceMeshProps(mesh)};
+    const layer = new SimpleMeshLayer(meshProps);
+    if (!this.props.translucent) {
+      return [layer];
+    }
+    // The same shaders and depth bias give the same depth.
+    const depthProps = {id: `${props.id}-depth`, operation: 'draw', parameters: {...SURFACE_PARAMETERS, colorMask: 0}};
+    return [new SimpleMeshLayer({...meshProps, ...depthProps}), layer];
   }
 }
 

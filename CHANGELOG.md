@@ -74,6 +74,16 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw no label at the point features of a `BasemapLayer` symbol layer with
   `symbol-placement: line` or `line-center`, as in MapLibre. Before, the
   Americana style showed the names of road junctions at low zooms.
+- Draw translucent layers on a style's `terrain` in `BasemapLayer` with the
+  colors that they have without it. Before, a flat surface under the terrain drew
+  them again.
+- Hide the skirts of the `terrain` tiles behind the flat ground where the
+  `raster-dem` source of `BasemapLayer` ends. Before, they covered it.
+- Hide a building behind a mountain of the `terrain` in `BasemapLayer`, also
+  when no layer is draped on the mountain.
+- Give the point on the `terrain` of `BasemapLayer` for each pick. Before, the
+  point was at sea level in a copy of a repeated world. It was on the far slope of
+  a mountain above the horizon. At high latitudes, it was some pixels away.
 - Make a zoom on a `BasemapLayer` smoother on slow computers. At a style zoom
   step, the layer updates the tiles and then the labels in a few frames, not
   all in one long frame.

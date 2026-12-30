@@ -102,4 +102,4 @@ export function filterTileIndicesByBounds<IndexT extends SourceTileIndex>(
 }
 
 /** The bounds of the Web Mercator tile pyramid. */
-export const WORLD_TILE_EXTENT = [-180, -85.051129, 180, 85.051129];
+export const WORLD_TILE_EXTENT: SourceTileBounds = [-180, -85.051129, 180, 85.051129];

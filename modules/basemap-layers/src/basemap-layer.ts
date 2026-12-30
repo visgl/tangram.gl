@@ -58,6 +58,7 @@ import {
   getTilePyramidProps,
   getVectorTileLoader,
   isDrawnStyleLayer,
+  isOpaqueBackground,
   isVectorTileSource,
   reportTileError,
   VECTOR_TILE_ZOOM_OFFSET,
@@ -1633,7 +1634,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       )
     });
     this.setInsertedLayers(insertLayers);
-    const terrainLayer = this.getTerrainLayer(resolvedStyle);
+    const terrainLayer = this.getTerrainLayer(resolvedStyle, layers);
     const {extensions} = this.props;
     // The inserted layers are the app's: they do not take the extensions of the basemap, and stay
     // the same objects, which picking finds (see `getPickingInfo`).
@@ -1672,9 +1673,10 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
 
   /**
    * The surface of the style's `terrain`, or null when the style has none. A projected view draws
-   * the basemap flat: deck.gl's terrain draws on Web Mercator and globe views only.
+   * the basemap flat: deck.gl's terrain draws on Web Mercator and globe views only. `layers` are the
+   * layers of the style, which the surface shows.
    */
-  private getTerrainLayer(style: ResolvedBasemapStyle): Layer | null {
+  private getTerrainLayer(style: ResolvedBasemapStyle, layers: Layer[]): Layer | null {
     const terrain = isProjectedViewport(this.context.viewport) ? null : getStyleTerrain(style);
     const tileset = terrain && this.state.tilesets.get(terrain.source);
     if (!terrain || !tileset) {
@@ -1689,6 +1691,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
       tileSize: source.tileSize || 512,
       exaggeration,
       sourceBounds: getSourceTileBounds(source),
+      // An extension of the app, such as `MaskExtension`, can cut the basemap.
+      translucent: this.props.extensions.length > 0 || !layers.some(isOpaqueBackground),
       onTileError: (error: unknown, tile?: DemTileHeader) => {
         reportTileError(error => this.reportError(error), error, tile, {
           source,

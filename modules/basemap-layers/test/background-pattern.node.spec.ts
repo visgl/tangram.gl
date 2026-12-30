@@ -3,7 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {describe, expect, test} from 'vitest';
-import {getBasemapLayers} from '../src/globe-layers';
+import {getBasemapLayers, isOpaqueBackground} from '../src/globe-layers';
 import {FillPatternExtension} from '../src/fill-style-extensions';
 import type {SpriteAtlas} from '../src/sprite';
 
@@ -61,6 +61,11 @@ describe('background-pattern', () => {
       'background-opacity': 0.5
     });
     expect(background.props.getFillColor).toEqual([255, 255, 255, 128]);
+  });
+
+  test.each(['map', 'globe'] as const)('its image can be translucent, unlike an opaque color: on a %s', mode => {
+    expect(isOpaqueBackground(getBackground({'background-pattern': 'paper'}, {mode}))).toBe(false);
+    expect(isOpaqueBackground(getBackground({'background-color': '#ff0000'}, {mode}))).toBe(true);
   });
 
   test('evaluates a zoom-dependent image at the integer zoom', () => {
