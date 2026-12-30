@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {MapView} from '@deck.gl/core';
+import {MapView, _CustomProjectionView as CustomProjectionView, type View} from '@deck.gl/core';
+import {Matrix4} from '@math.gl/core/matrix';
+import {lngLatToWorld} from '@math.gl/geospatial/web-mercator';
 import {describe, expect, test} from 'vitest';
 import {
   DEFAULT_FILL_EXTRUSION_LIGHT,
   getFillExtrusionLightDirection
 } from '../src/fill-extrusion-lighting-extension';
 import {getBasemapLayers} from '../src/index';
+import {getTileFeaturesInLngLat} from '../src/projected-tile-data';
 import type {SpriteAtlas} from '../src/sprite';
 import {type BackendPaintTestOptions, createBackendRenderer, pixel, SIZE} from './backend-paint-tests';
 import {box, createQuadrantSprite} from './fill-style-tests';
@@ -22,13 +25,65 @@ const ZOOM = 17;
 const HEIGHT = 30;
 /** A building about 22 m square, at the origin. */
 const BUILDING = box(-0.0001, -0.0001, 0.0001, 0.0001);
-const VIEW_STATE = {longitude: 0, latitude: 0.00012, zoom: ZOOM, pitch: 50, bearing: 0};
+const VIEW_STATE = {
+  longitude: 0,
+  latitude: 0.00012,
+  // For a projected view.
+  center: [0, 0.00012, 0],
+  zoom: ZOOM,
+  pitch: 50,
+  bearing: 0
+};
 
-/** The sublayers that a fill-extrusion style layer draws for one tile of `features`. */
+/** The features of a tile, and what its layer needs to draw them. */
+type TileProps = {data: any[]; [name: string]: unknown};
+
+/**
+ * Features with the coordinates of a tile: from 0 to 1, with y to the south. The tile has the `side` and
+ * the north-west `corner` in common units.
+ */
+function getTileFeatures(features: any[], side: number, corner: number[]): any[] {
+  const toTilePosition = (lngLat: number[]) => {
+    const [x, y] = lngLatToWorld(lngLat as [number, number]);
+    return [(x - corner[0]) / side, (corner[1] - y) / side];
+  };
+  return features.map(feature => ({
+    ...feature,
+    geometry: {
+      type: 'Polygon',
+      coordinates: feature.geometry.coordinates.map((ring: number[][]) => ring.map(toTilePosition))
+    }
+  }));
+}
+
+/** On a map, a tile has its own coordinates. The origin of longitude and latitude is in its middle. */
+function getMapTileProps(features: any[]): TileProps {
+  const side = 512 / 2 ** ZOOM;
+  const corner = [256 - side / 2, 256 + side / 2];
+  return {
+    data: getTileFeatures(features, side, corner),
+    modelMatrix: new Matrix4().scale([side, -side, 1]),
+    coordinateOrigin: [...corner, 0],
+    coordinateSystem: 'cartesian'
+  };
+}
+
+/** On a globe, a tile has longitudes and latitudes. */
+const getLngLatTileProps = (data: any[]): TileProps => ({data, coordinateSystem: 'lnglat'});
+
+/** In a projected view too, and its long walls have more vertices. */
+function getProjectedTileProps(features: any[]): TileProps {
+  // The corner of this tile is the origin of longitude and latitude.
+  const index = {x: 2 ** ZOOM, y: 2 ** ZOOM, z: ZOOM + 1};
+  const tileFeatures = getTileFeatures(features, 512 / 2 ** index.z, [256, 256]);
+  return getLngLatTileProps(getTileFeaturesInLngLat(tileFeatures, index, 'projected'));
+}
+
+/** The sublayers that a fill-extrusion style layer draws for one tile. */
 function extrusionTile(
   paint: Record<string, unknown>,
   spriteAtlases: SpriteAtlas[],
-  features: unknown[] = [BUILDING]
+  tileProps: TileProps = getMapTileProps([BUILDING])
 ): any[] {
   const layers = getBasemapLayers({
     idPrefix: 'test',
@@ -62,8 +117,8 @@ function extrusionTile(
       highlightColor: [0, 0, 128, 128],
       wrapLongitude: false,
       id: 'test-tiles-tile',
-      data: features,
-      tile: {index: {x: 0, y: 0, z: ZOOM}}
+      tile: {index: {x: 0, y: 0, z: ZOOM}},
+      ...tileProps
     })
   ].flat();
 }
@@ -94,6 +149,27 @@ async function createSolidAndClearSprite(color: number[]): Promise<SpriteAtlas> 
       solid: {x: 0, y: 0, width: 8, height: 8, mask: false, pixelRatio: 1},
       clear: {x: 8, y: 0, width: 8, height: 8, mask: false, pixelRatio: 1}
     }
+  };
+}
+
+const STRIPES = [
+  [255, 0, 0],
+  [0, 255, 0],
+  [0, 0, 255]
+];
+
+/** A sprite with `stripes`, an 18 x 8 image: a red, a green and a blue stripe, from left to right. */
+async function createStripeSprite(): Promise<SpriteAtlas> {
+  const canvas = new OffscreenCanvas(18, 8);
+  const context = canvas.getContext('2d')!;
+  STRIPES.forEach((color, index) => {
+    context.fillStyle = `rgb(${color.join(', ')})`;
+    context.fillRect(index * 6, 0, 6, 8);
+  });
+  return {
+    id: 'default',
+    image: await createImageBitmap(canvas),
+    mapping: {stripes: {x: 0, y: 0, width: 18, height: 8, mask: false, pixelRatio: 1}}
   };
 }
 
@@ -155,8 +231,8 @@ function getFaceColors(image: ImageData, share = 0.05): number[][] {
 export function defineExtrusionPatternTests(options: BackendPaintTestOptions): void {
   const {deviceType} = options;
   const draw = createBackendRenderer(options);
-  const render = (layers: unknown[]) =>
-    draw(layers, {view: new MapView({id: 'extrusion-pattern-test'}), viewState: VIEW_STATE});
+  const render = (layers: unknown[], view: View = new MapView({id: 'extrusion-pattern-test'})) =>
+    draw(layers, {view, viewState: VIEW_STATE});
 
   describe(`${deviceType}: fill-extrusion-pattern`, () => {
     test('multiplies the image by the light of each face, as MapLibre does', async () => {
@@ -206,9 +282,11 @@ export function defineExtrusionPatternTests(options: BackendPaintTestOptions): v
         properties: {pattern: 'solid', height: 3 * HEIGHT}
       };
       const nearPixels = getDrawnPixels(
-        await render(extrusionTile(paint, [sprite], [near('solid')]))
+        await render(extrusionTile(paint, [sprite], getMapTileProps([near('solid')])))
       );
-      const farPixels = getDrawnPixels(await render(extrusionTile(paint, [sprite], [far])));
+      const farPixels = getDrawnPixels(
+        await render(extrusionTile(paint, [sprite], getMapTileProps([far])))
+      );
       const hidden = [...farPixels].filter(index => nearPixels.has(index));
       const shown = [...farPixels].filter(index => !nearPixels.has(index));
       // The far building rises above the near one, and the near one hides part of it.
@@ -218,7 +296,9 @@ export function defineExtrusionPatternTests(options: BackendPaintTestOptions): v
         [near('clear'), far],
         [far, near('clear')]
       ]) {
-        const drawn = getDrawnPixels(await render(extrusionTile(paint, [sprite], features)));
+        const drawn = getDrawnPixels(
+          await render(extrusionTile(paint, [sprite], getMapTileProps(features)))
+        );
         const order = features[0] === far ? 'far first' : 'near first';
         // Edge pixels can differ by antialiasing.
         expect(
@@ -230,6 +310,54 @@ export function defineExtrusionPatternTests(options: BackendPaintTestOptions): v
           `${order}: far pixels above the transparent building`
         ).toBeGreaterThan(0.95 * shown.length);
       }
+    });
+
+    test.each([
+      {title: 'a map', getTileProps: getMapTileProps, view: undefined},
+      {title: 'longitudes and latitudes', getTileProps: getLngLatTileProps, view: undefined},
+      {
+        title: 'a projected view',
+        getTileProps: getProjectedTileProps,
+        // With this projection, the picture is that of a map.
+        view: new CustomProjectionView({id: 'extrusion-pattern-test', crs: 'EPSG:3857'})
+      }
+    ])('starts the image on a wall where MapLibre does, for a tile of $title', async ({getTileProps, view}) => {
+      // The south and the north wall have a length of 36 pixels, the west and the east wall of 31.5. MapLibre
+      // measures the west, the north and the east wall before the south wall. So the south wall begins, at
+      // its left end, 99 pixels after the start of the first image: 9 pixels from the start of the sixth one.
+      const pixelSize = 360 / (512 * 2 ** ZOOM);
+      const building = box(-18 * pixelSize, -15.75 * pixelSize, 18 * pixelSize, 15.75 * pixelSize);
+      const paint = {
+        'fill-extrusion-pattern': 'stripes',
+        'fill-extrusion-vertical-gradient': false
+      };
+      const tile = extrusionTile(paint, [await createStripeSprite()], getTileProps([building]));
+      const image = await render(tile, view);
+      const shades = STRIPES.map(color => referencePatternShade(color, SOUTH_WALL));
+      /** The stripes of the south wall in a row, without the pixels between two of them. */
+      const getStripes = (y: number) => {
+        const stripes: {color: number; width: number}[] = [];
+        for (let x = 0; x < SIZE; x++) {
+          const color = shades.findIndex(shade => isNear(pixel(image, x, y), shade, 12));
+          const last = stripes.at(-1);
+          if (color >= 0 && last?.color === color) {
+            last.width++;
+          } else if (color >= 0) {
+            stripes.push({color, width: 1});
+          }
+        }
+        return stripes;
+      };
+      const rows = Array.from({length: SIZE}, (_, y) => getStripes(y)).filter(row => row.length > 5);
+      expect(rows.length).toBeGreaterThan(20);
+      const stripes = rows[Math.floor(rows.length / 2)];
+      const message = JSON.stringify(stripes);
+      stripes.slice(1).forEach(({color}, index) => {
+        expect(color, message).toBe((stripes[index].color + 1) % 3);
+      });
+      // The second half of the green stripe comes first.
+      expect(stripes[0].color, message).toBe(1);
+      expect(stripes[0].width, message).toBeLessThan(stripes[1].width);
     });
 
     test('repeats the image up the walls', async () => {
