@@ -162,8 +162,10 @@ export function defineWithinDistanceTests(options: BackendPaintTestOptions): voi
     test.each(Object.keys(SOURCES).flatMap(type => Object.keys(VIEWS).map(view => [type, view])))(
       'read the geometry of the features of a %s source in a %s',
       async (type, view) => {
+        // The worker of `MVTLoader`, which a globe and a projected view use, comes from the network.
+        const loadOptions = {core: {worker: false}};
         const createLayer = (...conditions: [unknown, unknown, unknown]) =>
-          new BasemapLayer({id: 'basemap', style: createStyle(SOURCES[type], ...conditions)});
+          new BasemapLayer({id: 'basemap', style: createStyle(SOURCES[type], ...conditions), loadOptions});
         const basemap = createLayer(['within', AREA], NEAR, ['==', ['distance', AREA], 0]);
         const actual = await render([basemap], VIEWS[view]);
         if (view === 'map') {
