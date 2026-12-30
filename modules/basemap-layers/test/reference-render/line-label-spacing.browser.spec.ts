@@ -11,6 +11,7 @@
 
 import {WebMercatorViewport} from '@deck.gl/core';
 import {expect, test} from 'vitest';
+import {getCoveredBox} from '../covered-box';
 import {writeComparison} from './comparison-output';
 import {loadReferenceStyle, toFixtureUrl} from './fixtures';
 import {renderBasemapLayer, renderMapLibre} from './renderers';
@@ -132,8 +133,9 @@ async function getStyle({layout, geometry}: SpacingCase): Promise<any> {
 /** The boxes around the groups of white pixels, `left, top, right, bottom`. */
 function getSymbolBoxes(pixels: Uint8ClampedArray): number[][] {
   const {width, height} = VIEWPORT;
+  const getCoverage = (x: number, y: number) => pixels[(y * width + x) * 4 + 1] / 255;
   const isInked = Uint8Array.from({length: width * height}, (_, i) =>
-    pixels[i * 4 + 1] > 100 ? 1 : 0
+    getCoverage(i % width, Math.floor(i / width)) >= 0.5 ? 1 : 0
   );
   const boxes: number[][] = [];
   for (let start = isInked.indexOf(1); start >= 0; start = isInked.indexOf(1, start)) {
@@ -145,8 +147,8 @@ function getSymbolBoxes(pixels: Uint8ClampedArray): number[][] {
       const [x, y] = [index % width, Math.floor(index / width)];
       box[0] = Math.min(box[0], x);
       box[1] = Math.min(box[1], y);
-      box[2] = Math.max(box[2], x + 1);
-      box[3] = Math.max(box[3], y + 1);
+      box[2] = Math.max(box[2], x);
+      box[3] = Math.max(box[3], y);
       const reach = MAX_SYMBOL_GAP + 1;
       for (let ny = Math.max(0, y - reach); ny <= Math.min(height - 1, y + reach); ny++) {
         for (let nx = Math.max(0, x - reach); nx <= Math.min(width - 1, x + reach); nx++) {
@@ -157,7 +159,7 @@ function getSymbolBoxes(pixels: Uint8ClampedArray): number[][] {
         }
       }
     }
-    boxes.push(box);
+    boxes.push(getCoveredBox(getCoverage, box));
   }
   return boxes;
 }
@@ -187,7 +189,7 @@ test.each(CASES)(
       const distances = actual.map(other =>
         Math.max(...box.map((side, i) => Math.abs(side - other[i])))
       );
-      expect(Math.min(...distances), message).toBeLessThanOrEqual(2);
+      expect(Math.min(...distances), message).toBeLessThan(0.5);
     }
   },
   120_000
