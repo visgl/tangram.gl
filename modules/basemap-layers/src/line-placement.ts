@@ -471,7 +471,7 @@ export function getUprightAngle(angle: number, bearing: number, keepUpright: boo
     return angle;
   }
   const onScreen = ((((angle + bearing + 180) % 360) + 360) % 360) - 180;
-  return onScreen > 90 || onScreen <= -90 ? angle + 180 : angle;
+  return Math.abs(onScreen) > 90 ? angle + 180 : angle;
 }
 
 function isFinitePoint(point: number[]): boolean {

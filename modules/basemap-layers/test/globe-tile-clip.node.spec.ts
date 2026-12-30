@@ -291,7 +291,7 @@ describe('the edges of a tile on a globe', () => {
     const get = (isWebGPU: boolean) =>
       getGlobeTileClipUniforms({tile: [4, 3, 3], viewport, pixelRatio: 2, isWebGPU}).viewport;
     expect(get(false)).toEqual([100.5, 50, 100.5, 50]);
-    // From the top: the viewport starts half a pixel after the edge of a pixel, and 100.5 high.
-    expect(get(true)).toEqual([101, 50.25, 100.5, -50.25]);
+    // From the top left corner of the frame: the viewport starts at 20.5 and 41, and is 100.5 high.
+    expect(get(true)).toEqual([121, 91.25, 100.5, -50.25]);
   });
 });

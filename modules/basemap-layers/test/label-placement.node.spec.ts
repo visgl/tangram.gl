@@ -867,7 +867,8 @@ describe('MVTLabelLayer first-person placement', () => {
   test.each(['meters', 'common'])('leaves %s text out of first-person pixel sizing', labelSizeUnits => {
     const layer = firstPersonLayer({'text-field': 'Road', 'text-padding': 0}, {labelSizeUnits});
     const text = layer.renderLayers().at(-1);
-    expect.soft(text.props.extensions).not.toContainEqual(expect.any(SymbolPerspectiveExtension));
+    const sizes = text.props.extensions.filter((x: any) => x instanceof SymbolPerspectiveExtension);
+    expect.soft(sizes.map(({opts}: any) => opts)).toEqual([{isDepthUsed: false}]);
 
     const symbols: PlacementSymbol[] = [];
     layer.getPlacementSymbols(viewport, 0, symbols);
@@ -947,6 +948,72 @@ describe('MVTLabelLayer placement symbols', () => {
     expect(layer.getRows().map(accessor)).toEqual([10, 11]);
   });
 
+  test('rows that change places in the source take other slots, in the same draw order', () => {
+    const layer = labelLayer(
+      {'text-field': ['get', 'name'], 'symbol-sort-key': ['get', 'key'], 'text-allow-overlap': true},
+      [
+        {properties: {name: 'a', key: 1}, x: 0},
+        {properties: {name: 'b', key: 2}, x: 100}
+      ],
+      {labelPlacement: new LabelPlacement()}
+    );
+    layer.updatePlacement();
+    const base = layer.state.placementSlotBase;
+    const getTrigger = () => layer.getLabelUpdateTriggers().getPlacementSlot;
+    const [a, b] = layer.state.labelData;
+    const rows = layer.getRows();
+    const trigger = getTrigger();
+    expect([a, b].map(layer.getPlacementSlotAccessor())).toEqual([base + 1, base]);
+    layer.updatePlacement();
+    expect(getTrigger()).toBe(trigger);
+
+    layer.state.labelData = [b, a];
+    layer.updatePlacement();
+    // The draw order is the same, so the sublayers keep their data. The trigger gives them the slots.
+    expect(layer.getRows()).toBe(rows);
+    expect([a, b].map(layer.getPlacementSlotAccessor())).toEqual([base, base + 1]);
+    expect(getTrigger()).not.toBe(trigger);
+  });
+
+  test('a row without text does not stop the placement of text on the map plane', () => {
+    const layer = labelLayer(
+      {
+        'text-field': ['get', 'name'],
+        'text-rotation-alignment': 'map',
+        'text-pitch-alignment': 'map'
+      },
+      [
+        {properties: {}, x: 0},
+        {properties: {name: 'a'}, x: 0.01}
+      ],
+      {billboard: true}
+    );
+    const viewport = mapViewport(0, 40);
+    layer.context = {viewport};
+    layer.project = (position: number[]) => viewport.project(position);
+    const out: PlacementSymbol[] = [];
+    expect(() => layer.getPlacementSymbols(viewport, 0, out)).not.toThrow();
+    expect(out).toHaveLength(1);
+  });
+
+  test('icon-rotate does not stop icon-keep-upright on the screen', () => {
+    const layer = labelLayer(
+      {
+        'icon-image': 'pin',
+        'symbol-placement': 'line',
+        'icon-pitch-alignment': 'viewport',
+        'icon-rotation-alignment': 'map',
+        'icon-keep-upright': true,
+        'icon-rotate': 0
+      },
+      [{properties: {}, x: 0}],
+      {billboard: true}
+    );
+    layer.context = {viewport: mapViewport(0, 50)};
+    const [extension] = layer.getIconAngleProps().extensions;
+    expect(extension.opts).toMatchObject({keepUpright: true, mercator: true, rotated: true});
+  });
+
   test('the text box: the label at its size, placed by text-anchor and text-offset, padded', () => {
     // Without a canvas every character is half an em: 'abcd' is 2 ems wide, one line 1.2 ems high.
     const box = (layout: Record<string, unknown>) => {
@@ -1005,7 +1072,9 @@ describe('MVTLabelLayer placement symbols', () => {
         [{properties: {name: 'abcd'}, x: 100}],
         {zoom: 8.5}
       );
-      expect(layer.getLabelSize(layer.state.labelData[0].__source.object)).toBe(15);
+      const {object} = layer.state.labelData[0].__source;
+      const size = layer.getSymbolSize('text');
+      expect(size.getDataSize(object) * size.getScale(object, 8.5)).toBe(15);
       const out: PlacementSymbol[] = [];
       layer.getPlacementSymbols(VIEWPORT, 0, out);
       const p = PLACEMENT_VIEWPORT_PADDING;
@@ -1014,6 +1083,37 @@ describe('MVTLabelLayer placement symbols', () => {
     expect(box({})).toEqual([-20, -12, 20, 12]);
     // The anchor and offset are laid out at that size too.
     expect(box({'text-anchor': 'bottom', 'text-offset': [0, -1]})).toEqual([-20, -44, 20, -20]);
+  });
+
+  test('symbols without a size at the next integer zoom take the room of their padding, as MapLibre', () => {
+    const fade = (size: number) =>
+      ['interpolate', ['linear'], ['zoom'], 8, ['*', size, ['get', 'one']], 9, 0];
+    const getBoxes = (layout: Record<string, unknown>) => {
+      const layer = labelLayer(
+        {'text-field': 'abcd', 'text-offset': [1, 1], 'icon-image': 'dot', 'icon-offset': [3, 0], ...layout},
+        [{properties: {one: 1}, x: 100}],
+        {zoom: 8.5}
+      );
+      const out: PlacementSymbol[] = [];
+      layer.getPlacementSymbols(VIEWPORT, 0, out);
+      const {text, icon} = out[0];
+      return [text, icon].map(part => part!.box!.map(v => v - PLACEMENT_VIEWPORT_PADDING - 100));
+    };
+    const [textPadding, iconPadding] = [[-2, -2, 2, 2], [-1, -1, 1, 1]];
+    const none = {'text-size': 0, 'icon-size': 0, 'icon-padding': 1};
+    expect(getBoxes(none)).toEqual([textPadding, iconPadding]);
+    // These symbols are still drawn at half of their size at zoom 8.
+    const fading = {...none, 'text-size': fade(10), 'icon-size': fade(1)};
+    expect(getBoxes(fading)).toEqual([textPadding, iconPadding]);
+    // An icon fitted to text without a size has the size of its own padding.
+    const fitted = {
+      ...fading,
+      'icon-size': 1,
+      'icon-offset': [0, 0],
+      'icon-text-fit': 'both',
+      'icon-text-fit-padding': [3, 4, 3, 4]
+    };
+    expect(getBoxes(fitted)).toEqual([textPadding, [-5, -4, 5, 4]]);
   });
 
   test('text-radial-offset moves the text away from its text-anchor, as MapLibre', () => {
@@ -1183,6 +1283,28 @@ describe('MVTLabelLayer placement symbols', () => {
     expect(box({})).toEqual([-6, -6, 6, 6]);
     expect(box({'icon-size': 2, 'icon-padding': 0})).toEqual([-8, -8, 8, 8]);
     expect(box({'icon-anchor': 'bottom', 'icon-padding': [1, 2, 3, 4]})).toEqual([-8, -9, 6, 3]);
+  });
+
+  test.each([
+    ['the zoom', ['interpolate', ['linear'], ['zoom'], 8, 1, 9, 2]],
+    [
+      'the zoom and the feature',
+      ['interpolate', ['linear'], ['zoom'], 8, ['get', 'size'], 9, ['*', 2, ['get', 'size']]]
+    ]
+  ])('an icon-size that changes with %s collides at its size at the next integer zoom, as MapLibre', (_, iconSize) => {
+    const layout = {'icon-image': 'dot', 'icon-size': iconSize, 'icon-offset': [3, 0]};
+    const layer = labelLayer({...layout, 'icon-padding': 1}, [{properties: {size: 1}, x: 100}], {
+      zoom: 8.5
+    });
+    const {object} = layer.state.labelData[0].__source;
+    const size = layer.getSymbolSize('icon');
+    // At z8.5, the image of 8 pixels is drawn 12 pixels wide. It collides at its 16 pixels at z9.
+    expect(size.getDataSize(object) * size.getScale(object, 8.5)).toBe(1.5);
+    const out: PlacementSymbol[] = [];
+    layer.getPlacementSymbols(VIEWPORT, 0, out);
+    // The offset is for that size too. The padding is in pixels.
+    const p = PLACEMENT_VIEWPORT_PADDING;
+    expect(out[0].icon!.box!.map(v => v - p - 100)).toEqual([-3, -9, 15, 9]);
   });
 
   test('an icon drawn in the map plane collides as the bearing turns it on screen', () => {
@@ -1385,7 +1507,12 @@ describe('MVTLabelLayer placement symbols', () => {
   test('on a turned globe, an icon along a line collides as it is drawn along the line', () => {
     const box = (bearing: number) => {
       const layer = labelLayer(
-        {'icon-image': 'bar', 'symbol-placement': 'line', 'icon-padding': 0},
+        {
+          'icon-image': 'bar',
+          'symbol-placement': 'line',
+          'icon-pitch-alignment': 'viewport',
+          'icon-padding': 0
+        },
         [{properties: {}, x: 0}],
         {tiles: []}
       );

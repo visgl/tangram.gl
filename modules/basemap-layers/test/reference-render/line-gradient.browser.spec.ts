@@ -211,8 +211,8 @@ describe('line-gradient', () => {
 
 describe('line-gradient with every other line attribute', () => {
   test('links and draws with an offset, dashes and a blur per feature', async () => {
-    // Dashes, an offset, a gradient and a per-feature blur need more vertex attributes than
-    // WebGL2 guarantees: the line draws without its dashes and its blur, but draws.
+    // Dashes, an offset, a gradient and a per-feature blur take all 16 vertex attributes that
+    // WebGL2 guarantees. The line must still link and draw.
     const style = getStyle({
       'line-gradient': RAINBOW,
       'line-offset': 4,

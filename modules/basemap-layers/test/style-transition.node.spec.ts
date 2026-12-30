@@ -7,8 +7,8 @@ import {afterEach, describe, expect, test} from 'vitest';
 import {LayerManager, WebMercatorViewport} from '@deck.gl/core';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {BasemapLayer} from '../src/basemap-layer';
-import {getDashArray} from '../src/globe-layers';
 import {getBasemapLayers} from '../src/index.ts';
+import {getLineDash} from '../src/line-dash-extension';
 import {
   easeTransition,
   getPaintTransitionOptions,
@@ -189,12 +189,12 @@ describe('PaintTransitions', () => {
     const transitions = startTransition(from, to);
     const rows = new Set<number>();
     for (let now = 1000; now <= 1300; now += 16) {
-      rows.add(getDashArray(drawnPaint(transitions, to, 'line-dasharray', now))[1]);
+      rows.add(getLineDash(1, drawnPaint(transitions, to, 'line-dasharray', now))[1]);
     }
     expect(drawnPaint(transitions, to, 'line-dasharray', 1299)).toEqual([2, 2]);
     expect(drawnPaint(transitions, to, 'line-dasharray', 1300)).toEqual([4, 1]);
-    rows.add(getDashArray([4, 1])[1]);
-    expect(rows).toEqual(new Set([getDashArray([2, 2])[1], getDashArray([4, 1])[1]]));
+    rows.add(getLineDash(1, [4, 1])[1]);
+    expect(rows).toEqual(new Set([getLineDash(1, [2, 2])[1], getLineDash(1, [4, 1])[1]]));
   });
 
   test('changes a property that the specification does not transition at once', () => {

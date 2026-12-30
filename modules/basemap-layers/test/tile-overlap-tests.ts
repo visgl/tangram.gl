@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {CompositeLayer, _GlobeView as GlobeView, type Layer, MapView} from '@deck.gl/core';
+import {
+  CompositeLayer,
+  _CustomProjectionView as CustomProjectionView,
+  _GlobeView as GlobeView,
+  type Layer,
+  MapView
+} from '@deck.gl/core';
 import {_Tile2DLayer as Tile2DLayer} from '@deck.gl/geo-layers';
 import {describe, expect, test} from 'vitest';
 import {BasemapLayer} from '../src/basemap-layer';
@@ -28,17 +34,22 @@ import {createTerrariumTile} from './terrarium-tile';
 /** A tile address, `{z}/{x}/{y}`. */
 type TileName = string;
 type Position = [x: number, y: number];
-const VIEW_TYPES = ['map', 'globe'] as const;
+const VIEW_TYPES = ['map', 'globe', 'projected view'] as const;
 type ViewType = (typeof VIEW_TYPES)[number];
 
 const createView = (type: ViewType) =>
-  type === 'map' ? new MapView({id: 'view'}) : new GlobeView({id: 'view', resolution: 10});
+  type === 'map'
+    ? new MapView({id: 'view'})
+    : type === 'globe'
+      ? new GlobeView({id: 'view', resolution: 10})
+      : // UTM zone 34S: `CENTER` is near its central meridian.
+        new CustomProjectionView({id: 'view', crs: 'EPSG:32734'});
 
 /** A view state at a position in the world, as shares of its width from the northwest corner. */
 function getViewState([x, y]: Position, zoom: number) {
   const longitude = 360 * x - 180;
   const latitude = (180 / Math.PI) * Math.atan(Math.sinh(Math.PI * (1 - 2 * y)));
-  return {longitude, latitude, zoom};
+  return {longitude, latitude, center: [longitude, latitude, 0], zoom};
 }
 
 /** The tile that covers all views, and its center, where these four tiles of zoom level 4 meet. */
@@ -151,7 +162,8 @@ const LAYERS: Record<string, Record<string, any>> = {
 /** The layers that also draw below the tiles of a higher zoom level. */
 const UNCOVERED_LAYERS: Record<ViewType, string[]> = {
   map: [],
-  globe: ['an extrusion']
+  globe: ['an extrusion'],
+  'projected view': ['a circle']
 };
 
 /** The color of a feature by the zoom level of its tile. */
@@ -244,10 +256,13 @@ export function defineTileOverlapTests(options: BackendPaintTestOptions): void {
         loadOptions: {fetch: () => createTerrariumTile(DEM_SIZE, getElevation)}
       } as any)
     ];
+    // The scale of a projected view does not grow with the latitude, as that of a map does.
+    const viewStates =
+      viewType === 'projected view' ? views.map(view => ({...view, zoom: view.zoom + 0.2})) : views;
     const image = await render(layers, {
       view: createView(viewType),
-      viewState: views[views.length - 1],
-      previousViewStates: views.slice(0, -1),
+      viewState: viewStates[viewStates.length - 1],
+      previousViewStates: viewStates.slice(0, -1),
       isLayerReady: isLayerReady(drawn),
       inspect
     });
@@ -277,12 +292,12 @@ export function defineTileOverlapTests(options: BackendPaintTestOptions): void {
       // An outline would be visible at the edges of the tiles.
       const layer = {...FILL, paint: {...FILL.paint, 'fill-antialias': false}};
       const {image} = await draw(viewType, layer, {...LOADING, buffer: 0});
-      // On a globe, the edges of the tiles are not at the edges of the pixels. The land has antialiased edges
-      // there, and the parent does not. These edges are as long as the canvas.
+      // On a globe and in a projected view, the edges of the tiles are not at the edges of the pixels. The
+      // land has antialiased edges there, and the parent does not. These edges are as long as the canvas.
       expect(countOtherColors(image, LEVEL_COLORS[5])).toBeLessThan(viewType === 'map' ? 1 : SIZE);
     });
 
-    test.each([
+    test.skipIf(viewType === 'projected view').each([
       ['north', '4/8/8'],
       ['south', '4/8/9']
     ])('a circle on the edge of two tiles draws once while the tile in the %s loads', async (_side, waiting) => {

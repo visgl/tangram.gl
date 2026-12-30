@@ -112,7 +112,7 @@ A paint value that changes this way goes to its new value over the style's `tran
 MapLibre GL JS: 300 ms with no delay by default, or the `duration` and `delay` of the property's
 `<property>-transition`. A style that loads draws its values at once.
 
-On WebGL, the line dash atlas holds up to 4,096 distinct patterns per loaded module, with up to 32 dashes per pattern. When the atlas is full, the layer logs a warning once and new patterns draw as one dash and one gap per period. Each keeps the total dash and gap lengths. Patterns longer than 32 dashes and all WebGPU patterns use the same merged rendering.
+The line dash atlas holds up to 4,096 distinct patterns per loaded module, with up to 32 dashes per pattern. A pattern longer than 32 dashes draws as one dash and one gap per period, with the same total dash and gap lengths. A `line-dasharray` that depends on the zoom takes more than one entry: one for each of its patterns, and one for each pattern that fades from other patterns. When the atlas is full, the layer logs a warning once, and a new pattern draws as the pattern that is the most like it.
 
 ### `mode`
 
@@ -428,6 +428,7 @@ Limits:
 - `MaskExtension` masks a label by its anchor.
 - Of the extensions in this prop, a `heatmap` layer gets only the `_TerrainExtension`.
 - In deck.gl 10.0.0-alpha.1, `MaskExtension` draws its mask in Web Mercator. It does not mask a basemap in a `_CustomProjectionView`.
+- WebGL 2 and WebGPU guarantee 16 vertex attributes for each layer. `DataFilterExtension` needs one for its values (two with `fp64`) and one for its categories. A line has one to three free attributes. But two kinds of lines have none: most lines without a `line-dasharray` whose width, color or opacity depends on both the zoom and the feature, and lines with a `line-gradient`, a `line-dasharray`, and a `line-offset`, a `line-gap-width` or a per-feature `line-blur`. A line without enough free attributes does not draw, and the layer logs a warning. Give the extension to the other style layers only, with [`getStyleLayerProps`](#getstylelayerprops).
 
 ### `labels`
 
@@ -439,7 +440,7 @@ Draws the style's symbol layers (labels and icons). Defaults to `true`. It appli
 
 Type: `boolean`
 
-Draws the style's [`sky`](https://maplibre.org/maplibre-style-spec/sky/) as MapLibre GL JS draws it. Defaults to `false`, so that the output of existing apps does not change. On a pitched map, the sky and the horizon are drawn above the horizon line. On a globe, the sky is drawn around the globe when the camera is near the ground, and the atmosphere is drawn over and around the globe when the camera is far from it. A style without `sky` draws no sky, as in MapLibre GL JS. To draw the default sky and atmosphere, add `sky: {}` to the style and set `atmosphere` to `true`.
+Draws the style's [`sky`](https://maplibre.org/maplibre-style-spec/sky/) as MapLibre GL JS draws it. Defaults to `false`, so that the output of existing apps does not change. On a pitched map, the sky and the horizon are drawn above the horizon line. If the style has a `terrain`, the fog of the sky is drawn on the ground at a pitch of more than 60 degrees. On a globe, the sky is drawn around the globe when the camera is near the ground, and the atmosphere is drawn over and around the globe when the camera is far from it. A style without `sky` draws no sky, as in MapLibre GL JS. To draw the default sky and atmosphere, add `sky: {}` to the style and set `atmosphere` to `true`.
 
 ### `poleColor`
 
@@ -598,7 +599,7 @@ example to save power.
 
 ## Draping on terrain (experimental)
 
-A style with a root [`terrain`](https://maplibre.org/maplibre-style-spec/terrain/) draws on a 3D surface, as in MapLibre GL JS. The surface is made from the tiles of the `raster-dem` source that `terrain.source` names, with the elevations multiplied by `terrain.exaggeration`. `BasemapLayer` adds deck.gl's `_TerrainExtension` to its sublayers: fills, lines, rasters, hillshades and color reliefs are drawn into a texture of the surface, and labels, icons, circles, heatmaps and extrusions move to the height of the surface. No prop is necessary. To draw the style flat, remove its `terrain`.
+A style with a root [`terrain`](https://maplibre.org/maplibre-style-spec/terrain/) draws on a 3D surface, as in MapLibre GL JS. The surface is made from the tiles of the `raster-dem` source that `terrain.source` names, with the elevations multiplied by `terrain.exaggeration`. `BasemapLayer` adds deck.gl's `_TerrainExtension` to its sublayers: fills, lines, rasters, hillshades and color reliefs are drawn into a texture of the surface, and labels, icons, circles, heatmaps and extrusions move to the height of the surface. The ground hides a circle when it is in front of the center of the circle, and does not hide labels and icons. No prop is necessary. To draw the style flat, remove its `terrain`.
 
 ```ts
 const style = {
@@ -718,6 +719,7 @@ In a projected view:
 
 - Tiles are still the Web Mercator tiles of the style's sources. They are selected for the area that the screen shows, through the projection (see `getProjectedTileIndices`).
 - Vector geometry is drawn from longitude/latitude positions. deck.gl converts each vertex to the coordinate reference system of the view. Lines and fills are not drawn as tile images. Long edges, such as the edges of a polygon cut at the side of a tile, get more vertices, so that they follow the projection.
+- Each tile draws its lines, fills and extrusions only inside its edges, and the circles that have their centers in it. So a translucent feature has one color across the tiles, as on a map.
 - Raster, hillshade and color-relief tile images are drawn on a mesh that follows the projection. The mesh is refined with math.gl `subdivideTriangleMesh` until the sampled error is less than half a texel.
 - Hillshade slopes are scaled by the radius of the body that the coordinate reference system is on, its semi-major axis, so that a CRS on the Moon or Mars shades a slope as steep as the same slope on the Earth. Maps and globes use the radius of the Earth, as MapLibre GL JS.
 - Labels at points stay upright on the screen. Labels along lines turn to the line as the view draws it.
@@ -730,7 +732,7 @@ Limits:
 - math.gl moves positions outside the area of use of a projection to its edge. A view of EPSG:32632 thus draws UTM zone 32N only, and the background around it.
 - Text along lines is straight. It does not follow the line glyph by glyph, as it does in a `MapView`.
 - A view can zoom out past the area that its projection draws well. Where the projection stretches a tile to more than four times the scale at the view center, or the tile lies on a seam of the projection, the tile is divided into smaller tiles, up to four times. The parts that are still stretched are not drawn.
-- Few render tests cover `fill-extrusion` layers and pitched views.
+- A tile can keep its buffer, which covers a part of the next tiles, if the projection draws only a part of the tile or bends its edges too much, as at zoom levels 0 and 1. Translucent lines and polygons can be darker there. While tiles load, this can also occur where more than seven groups of new tiles are above one tile of a lower zoom level.
 - Web Mercator tiles end at 85.051129 degrees north and south. A projected view, such as a polar stereographic one, can show latitudes past that limit, and so can a globe (`mode: 'globe'`). Raster, hillshade and vector tiles have no data past the limit. `geojson` sources are cut at the limit in these views: points past it are not drawn, and lines and polygons end where they cross it. geojson-vt, and MapLibre GL JS, move positions past the limit onto it, so a point at -89.5 degrees would otherwise draw on the -85.05 degree parallel, 135 km away on the Moon. The layer logs one warning per source that has features past the limit. A `MapView` does not show latitudes past the limit, and draws such features as MapLibre GL JS does. To draw data near the poles in full, a tile path that is not Web Mercator is necessary. That work is tracked in [#287](https://github.com/visgl/tangram.gl/issues/287).
 
 ## Custom protocols
@@ -869,7 +871,7 @@ import {ProjectedTileset2D} from '@tangram.gl/basemap-layers';
 new TileLayer({data: 'https://example.com/{z}/{x}/{y}.png', TilesetClass: ProjectedTileset2D});
 ```
 
-A deck.gl `Tileset2D` that selects tiles with `getProjectedTileIndices` in a projected view, and as `Tileset2D` does in other views. In a `GlobeView`, it also selects the tiles that show only between latitude 85.05° and a pole. `BasemapLayer` uses it for raster sources.
+A deck.gl `Tileset2D` that selects tiles with `getProjectedTileIndices` in a projected view, and as `Tileset2D` does in other views. In a `GlobeView`, it also selects the tiles that show and that `Tileset2D` leaves out, for example between latitude 85.05° and a pole. `BasemapLayer` uses it for raster sources.
 
 ### `ProjectedBitmapLayer`
 
@@ -887,7 +889,7 @@ Returns the zoom at which a Web Mercator map has the scale of a projected viewpo
 
 Generates the deck.gl sublayers for an already-resolved style definition. Use this when you want the sublayers without creating a `BasemapLayer` instance.
 
-The `zoom` option defaults to 0 and controls style evaluation. Supported WebGL fill, line and circle paint follows the viewport zoom within the same 0.25 zoom step as the supplied zoom. Outside that step, the paint uses the supplied zoom.
+The `zoom` option defaults to 0 and controls style evaluation. Supported WebGL fill, line and circle paint follows the viewport zoom within the same 0.25 zoom step as the supplied zoom. Outside that step, the paint uses the supplied zoom. Text and icons have their size at the viewport zoom while it is in the same integer zoom level as the supplied zoom.
 
 The `poleColor` option sets the north-pole cap color in globe mode and takes the same values as the [`poleColor` prop](#polecolor).
 

@@ -2,9 +2,18 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {Deck, MapView, OrthographicView, type DeckProps, type Layer, type View} from '@deck.gl/core';
+import {
+  Deck,
+  MapView,
+  OrthographicView,
+  type DeckProps,
+  type Effect,
+  type Layer,
+  type View
+} from '@deck.gl/core';
 import type {Adapter} from '@luma.gl/core';
 import {afterAll, afterEach, describe, expect, test, vi} from 'vitest';
+import {CollisionFilterExtension, DataFilterExtension} from '@deck.gl/extensions';
 import {SolidPolygonLayer} from '@deck.gl/layers';
 import {BasemapLayer} from '../src/basemap-layer';
 import {getBasemapLayers} from '../src/index';
@@ -214,6 +223,8 @@ export type RenderView = {
   isLayerReady?: (layer: Layer) => boolean;
   /** Replaces the layers of the last frame in the same Deck, with its view and view state. */
   update?: boolean;
+  /** For example a light with shadows. */
+  effects?: Effect[];
   /** Reads the Deck of the stable frame, for example to pick. */
   inspect?: (deck: Deck<any>) => void | Promise<void>;
 };
@@ -265,7 +276,9 @@ export async function finishBackendTest({
  * of each test: the frame's errors must be empty, and the last frame is kept.
  *
  * One Deck draws the frames of all tests. A new Deck compiles its shaders again, and the software
- * GPU of the test lanes needs some seconds for them, for a terrain more than ten.
+ * GPU of the test lanes needs some seconds for them, for a terrain more than ten. On WebGPU, its
+ * device has only the vertex attributes and the locations between the shader stages that WebGPU
+ * guarantees, so a layer that needs more fails here too.
  */
 export function createBackendRenderer({deviceType, adapters, saveFrame}: BackendPaintTestOptions) {
   let deck: Deck<any> | null = null;
@@ -376,7 +389,12 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       canvas: target,
       width: SIZE,
       height: SIZE,
-      deviceProps: {type: deviceType, adapters, webgl: {preserveDrawingBuffer: true}} as any,
+      deviceProps: {
+        type: deviceType,
+        adapters,
+        webgl: {preserveDrawingBuffer: true},
+        requiredLimits: {maxVertexAttributes: 16, maxInterStageShaderVariables: 16}
+      } as any,
       onDeviceInitialized: device => expect(device.type).toBe(deviceType),
       onError: error => {
         errors.push(String(error?.message ?? error));
@@ -406,6 +424,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       pixelRatio = 1,
       isLayerReady,
       update = false,
+      effects = [],
       inspect
     }: RenderView = {}
   ): Promise<ImageData> {
@@ -414,6 +433,7 @@ export function createBackendRenderer({deviceType, adapters, saveFrame}: Backend
       releaseLayers();
       props.views = view;
       props.initialViewState = (previousViewStates[0] ?? viewState) as any;
+      props.effects = effects;
       props.useDevicePixels = pixelRatio;
     }
     hasDrawn = true;
@@ -761,6 +781,76 @@ export function defineBackendPaintTests(options: BackendPaintTestOptions): void 
       expectCircle(await render(circle(sharp)), sharp);
       expectCircle(await render(circle(blurred), {update: true}), blurred);
       expectCircle(await render(circle(sharp), {update: true}), sharp);
+    });
+
+    test.each(['a circle', 'a translucent fill and stroke', 'a blur of the fill and the stroke'])(
+      'a highlight of %s has the same edges',
+      async name => {
+        const color = [0, 255, 0, 255];
+        const paint = PAINTS[name];
+        const highlighted = await render(
+          circle(paint).map(layer =>
+            layer.clone({highlightedObjectIndex: 0, highlightColor: color})
+          )
+        );
+        // An opaque highlight is a circle with its color.
+        const expected = await render(
+          circle({...paint, opacity: 1, strokeOpacity: 1}).map(layer =>
+            layer.clone({getFillColor: color, getLineColor: color})
+          ),
+          {update: true}
+        );
+        const center = SIZE / 2;
+        expectColor(pixel(highlighted, center, center), color);
+        for (let offset = 0; offset < center; offset++) {
+          expectColor(
+            pixel(highlighted, center + offset, center),
+            pixel(expected, center + offset, center)
+          );
+        }
+      }
+    );
+
+    test.each([
+      ['for the layer', 28.4, 0.5],
+      ['of each feature', ['get', 'radius'], ['get', 'blur']]
+    ])('a blur and a radius %s, which changes with the zoom, with two filters', async (_, radius, blur) => {
+      const paint: CirclePaint = {radius: 28.4, stroke: 12.3, blur: 0.5};
+      const [layer] = vectorTile(
+        {
+          type: 'circle',
+          paint: {
+            'circle-color': `rgb(${FILL})`,
+            'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, radius, 6, 50],
+            'circle-stroke-color': `rgb(${STROKE})`,
+            'circle-stroke-width': paint.stroke,
+            'circle-blur': blur
+          }
+        },
+        // The second circle is not in the view. Two circles of a feature have an attribute for their picks.
+        [
+          {
+            type: 'Feature',
+            geometry: {type: 'MultiPoint', coordinates: [[0, 0], [300, 0]]},
+            properties: paint
+          }
+        ],
+        deviceType
+      );
+      expectCircle(await render([layer]), paint);
+      const filtered = layer.clone({
+        id: 'filtered',
+        extensions: [
+          ...layer.props.extensions,
+          new DataFilterExtension({filterSize: 1, fp64: true, categorySize: 1}),
+          new CollisionFilterExtension()
+        ],
+        getFilterValue: 1,
+        filterRange: [0, 2],
+        getFilterCategory: 'shown',
+        filterCategories: ['shown']
+      });
+      expectCircle(await render([filtered], {update: true}), paint);
     });
 
     test('an app can turn off the fill', async () => {

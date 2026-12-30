@@ -41,7 +41,7 @@ test('a data table is a storage buffer on WebGPU and a texture on WebGL', () => 
 
 test('the WebGPU shader code of the data tables uses no texture', () => {
   const context = {device: {type: 'webgpu'}};
-  const sources: string[] = [JSON.stringify(createLineDashWGSL(17))];
+  const sources: string[] = [JSON.stringify(createLineDashWGSL(17, 4096))];
   for (const state of [{pathTesselator: {}}, {polygonTesselator: {}}]) {
     for (const options of [{}, {composite: true}, {composite: true, packedPath: true}]) {
       const extension = new ZoomPaintExtension(options);

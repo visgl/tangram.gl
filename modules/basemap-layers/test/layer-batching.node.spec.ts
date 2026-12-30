@@ -5,7 +5,8 @@
 /* eslint-disable import/no-extraneous-dependencies */
 import {describe, expect, test} from 'vitest';
 import {getBasemapLayers} from '../src/index.ts';
-import {getDashArray, mergeStyleAccessors, sortTileSubLayers} from '../src/globe-layers';
+import {mergeStyleAccessors, sortTileSubLayers} from '../src/globe-layers';
+import {getLineDash} from '../src/line-dash-extension';
 
 const SOURCES = {tiles: {type: 'vector', tiles: ['https://tiles.example.com/{z}/{x}/{y}.mvt']}};
 
@@ -83,7 +84,8 @@ function renderTile(
 
 /** The style layer ids each sublayer is named after: one id, or the ids of a batch. */
 function idsOf(layers: any[]): (string | string[])[] {
-  return layers.map(layer => JSON.parse(layer.id.replace(/^tile-/, '')));
+  // Without the names of the line properties that follow the ids.
+  return layers.map(layer => JSON.parse(layer.id.replace(/^tile-/, '').replace(/[a-z-]*$/, '')));
 }
 
 /** An accessor's value for each of a sublayer's features. */
@@ -182,16 +184,11 @@ describe('consecutive style layers share a sublayer', () => {
     expect(idsOf(layers)).toEqual([['rail', 'hatching', 'next']]);
     // The dashes, and the fade of every line (see LineBlurExtension).
     expect(layers[0].props.extensions.map((extension: any) => extension.constructor.name)).toEqual([
-      'PackedPathStyleExtension',
       'LineDashExtension',
       'LineBlurExtension',
       'LineShapeExtension'
     ]);
-    expect(valuesOf(layers[0], 'getDashArray')).toEqual([
-      [0, 0],
-      getDashArray([0.5, 4]),
-      [0, 0]
-    ]);
+    expect(valuesOf(layers[0], 'getLineDash')).toEqual([[0, 0], getLineDash(1, [0.5, 4]), [0, 0]]);
   });
 
   test('fills with their antialiasing outline draw alone, each fill before its outline', () => {
@@ -355,15 +352,18 @@ describe('style layers that draw alone', () => {
     ['a gap', {'line-gap-width': 2}, {}]
   ])('a line with %s', (_, paint, layout) => {
     const layers = renderTile([line('a', {}), line('b', paint, layout)], [road]);
-    expect(idsOf(layers.filter(layer => !layer.id.endsWith('-gap')))).toEqual(['a', 'b']);
+    expect(idsOf(layers)).toEqual(['a', 'b']);
   });
 
-  test('every style layer on a globe whose tiles have no buffer and are not cut at their edges', () => {
-    const draw = (hasGlobeTileBuffer: boolean) =>
+  test.each([
+    ['on a globe', 'globe', {globeTile: [0, 0, 12]}],
+    ['in a projected view', 'map', {projectedTile: {index: {x: 0, y: 0, z: 12}}}]
+  ] as const)('every style layer %s whose tiles have no buffer and are not cut at their edges', (_name, mode, tileProps) => {
+    const draw = (hasTileBuffer: boolean) =>
       idsOf(
-        renderTile([line('a', {}), line('b', {'line-width': 9})], [road], 12, 'globe', {
-          globeTile: [0, 0, 12],
-          hasGlobeTileBuffer
+        renderTile([line('a', {}), line('b', {'line-width': 9})], [road], 12, mode, {
+          ...tileProps,
+          hasTileBuffer
         })
       );
     // The end of a wide line goes on into the next tile, over the lines of that tile.

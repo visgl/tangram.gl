@@ -5,7 +5,7 @@
 import type {FilterContext, Viewport} from '@deck.gl/core';
 import type {Tileset2DAdapter} from '@loaders.gl/tiles/tileset-2d';
 import {tile2DDeckAdapter, TileLayer, _Tileset2D as Tileset2D} from '@deck.gl/geo-layers';
-import {getPoleTileIndices} from './globe-pole-tiles';
+import {getAddedTileIndices} from './globe-tile-selection';
 import {isGlobeViewport} from './is-globe-viewport';
 import {
   DEFAULT_MAX_STRETCH,
@@ -26,10 +26,10 @@ function createBasemapTilesetAdapter(
       const {viewState, extent, minZoom, maxZoom} = context;
       if (!isProjectedViewport(viewState)) {
         const selected = tile2DDeckAdapter.getTileIndices(context);
-        const poleTiles = isGlobeViewport(viewState)
-          ? getPoleTileIndices(viewState, selected, context, tileBounds)
+        const added = isGlobeViewport(viewState)
+          ? getAddedTileIndices(viewState, selected, context, tileBounds)
           : [];
-        return [...filterTileIndicesByBounds(selected, tileBounds), ...poleTiles];
+        return [...filterTileIndicesByBounds(selected, tileBounds), ...added];
       }
       const z = getProjectedTileZoom(viewState, context);
       if (z === null) return [];
@@ -59,13 +59,13 @@ const adapters = new Map<
 >();
 
 /**
- * The tile traversal of the basemap's shared tilesets: deck.gl's in a Web Mercator view and on a
- * globe, and `getProjectedTileIndices` with `maxStretch` (see `ProjectedTileSelectionOptions`) in
- * a projected view. A tileset can serve views of both kinds at once, so the view is tested at
- * each traversal. With `tileBounds`, a source's `bounds` (see `getSourceTileBounds`), the tiles
- * outside them are not selected, so they are never requested. The same limit and the same bounds
- * array give the same adapter. The cache holds a bounds array weakly: pass the array that
- * `getSourceTileBounds` returns, which stays the same while the source's `bounds` do.
+ * The tile traversal of the basemap's shared tilesets: deck.gl's in a Web Mercator view, deck.gl's with the
+ * tiles that it leaves out (see `getAddedTileIndices`) on a globe, and `getProjectedTileIndices` with
+ * `maxStretch` (see `ProjectedTileSelectionOptions`) in a projected view. A tileset can serve views of all
+ * kinds at once, so the view is tested at each traversal. With `tileBounds`, a source's `bounds` (see
+ * `getSourceTileBounds`), the tiles outside them are not selected, so they are never requested. The same
+ * limit and the same bounds array give the same adapter. The cache holds a bounds array weakly: pass the
+ * array that `getSourceTileBounds` returns, which stays the same while the source's `bounds` do.
  */
 export function getBasemapTilesetAdapter(
   maxStretch = DEFAULT_MAX_STRETCH,
@@ -94,9 +94,9 @@ export const basemapTilesetAdapter = getBasemapTilesetAdapter();
 export const demAdapter = basemapTilesetAdapter;
 
 /**
- * A deck.gl `Tileset2D` that also selects Web Mercator tiles in a projected view. Pass it to a
- * `TileLayer` as `TilesetClass`. In other views it selects as `Tileset2D` does. With a
- * `tileBounds` option (see `getSourceTileBounds`), the tiles outside the bounds are not selected.
+ * A deck.gl `Tileset2D` that also selects Web Mercator tiles in a projected view, and the tiles that `Tileset2D`
+ * leaves out on a globe. Pass it to a `TileLayer` as `TilesetClass`. In other views it selects as `Tileset2D`
+ * does. With a `tileBounds` option (see `getSourceTileBounds`), the tiles outside the bounds are not selected.
  */
 export class ProjectedTileset2D<DataT = any, ViewStateT = Viewport> extends Tileset2D<
   DataT,
@@ -123,8 +123,8 @@ export class ProjectedTileset2D<DataT = any, ViewStateT = Viewport> extends Tile
       const selected = super.getTileIndices(options);
       if (!viewport || !isGlobeViewport(viewport)) return selected;
       const {tileBounds} = this.opts as {tileBounds?: SourceTileBounds | null};
-      const poleOptions = {...options, tileSize, zoomOffset, extent, visibleMinZoom, visibleMaxZoom};
-      return [...selected, ...getPoleTileIndices(viewport, selected, poleOptions, tileBounds)];
+      const globeOptions = {...options, tileSize, zoomOffset, extent, visibleMinZoom, visibleMaxZoom};
+      return [...selected, ...getAddedTileIndices(viewport, selected, globeOptions, tileBounds)];
     }
     const {maxStretch} = this.opts as {maxStretch?: number};
     const z = getProjectedTileZoom(viewport, {

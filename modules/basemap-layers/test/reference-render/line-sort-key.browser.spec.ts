@@ -148,8 +148,6 @@ type SortKeyCase = {
   split?: boolean;
   /** The least share of pixels both MapLibre renders draw that the control swaps. */
   minControlSwapped?: number;
-  /** The most share of pixels both renderers draw that may be swapped. */
-  maxSwapped?: number;
   /** The zoom, if not the scene's. */
   zoom?: number;
 };
@@ -160,15 +158,7 @@ const CASES: SortKeyCase[] = [
   // its dashes are longer than `BasemapLayer`'s, and gaps fall at different places.
   {id: 'dashed', paint: {'line-width': 14, 'line-dasharray': [3, 0.5]}, zoom: 5},
   {id: 'offset', paint: {'line-width': 14, 'line-offset': 5}},
-  // A gap's two lines draw in two sublayers: each side in key order, but every feature's first
-  // side before any feature's second. Where a lower key's second side crosses a higher key's
-  // first, it draws over it, unlike MapLibre: about half of the crossings' pixels stay swapped.
-  {
-    id: 'gap width',
-    paint: {'line-width': 6, 'line-gap-width': 6},
-    minControlSwapped: 0.03,
-    maxSwapped: 0.025
-  },
+  {id: 'gap width', paint: {'line-width': 6, 'line-gap-width': 6}, minControlSwapped: 0.03},
   {id: 'blur', paint: {'line-width': 14, 'line-blur': 3}},
   // Two of the swapped crossings are within one layer: red and green over yellow and cyan.
   {id: 'two batched layers', paint: {'line-width': 14}, split: true, minControlSwapped: 0.01}
@@ -291,7 +281,7 @@ describe('line-sort-key', () => {
       'share MapLibre swaps without the sort key (the scene shows the order)'
     ).toBeGreaterThanOrEqual(sortKeyCase.minControlSwapped ?? MIN_CONTROL_SWAPPED);
     expect(comparison.swappedShare, 'share of pixels stacked unlike MapLibre').toBeLessThanOrEqual(
-      sortKeyCase.maxSwapped ?? MAX_SWAPPED
+      MAX_SWAPPED
     );
   }, 120_000);
 

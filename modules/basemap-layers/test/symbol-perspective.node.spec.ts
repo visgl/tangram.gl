@@ -66,8 +66,8 @@ test("the sizes are MapLibre GL JS's perspective ratios", () => {
 
 test('the extension sizes symbols in a map view and in a first-person view', () => {
   const camera = {width: 400, height: 200, longitude: 0, latitude: 0};
-  const getUniforms = (viewport: any, billboard: boolean, isConstant = false) => {
-    const layer = new LabelTextLayer({id: 'text', billboard});
+  const getUniforms = (viewport: any, billboard: boolean, isConstant = false, props = {}) => {
+    const layer = new LabelTextLayer({id: 'text', billboard, ...props});
     const setUniforms = vi.spyOn(layer, 'setShaderModuleProps').mockImplementation(() => {});
     layer.context = {...layer.context, viewport};
     const extension = new SymbolPerspectiveExtension({isConstant});
@@ -75,14 +75,34 @@ test('the extension sizes symbols in a map view and in a first-person view', () 
     return (setUniforms.mock.lastCall![0] as any).symbolPerspective;
   };
   const firstPerson = new FirstPersonViewport({...camera, position: [0, 0, 100], pitch: 30});
-  const uniforms = {referenceDepth: expect.closeTo(200), isFlat: 0, isConstant: 0};
+  const size = {zoomScale: 1, zoomFactor: 0};
+  const uniforms = {referenceDepth: expect.closeTo(200), isFlat: 0, isConstant: 0, ...size};
   expect(getUniforms(firstPerson, true)).toEqual(uniforms);
   expect(getUniforms(firstPerson, true, true)).toEqual(uniforms);
   // Flat symbols keep the perspective of the map in a first-person view.
-  expect(getUniforms(firstPerson, false)).toEqual({referenceDepth: 0, isFlat: 1, isConstant: 0});
+  expect(getUniforms(firstPerson, false)).toEqual({
+    referenceDepth: 0,
+    isFlat: 1,
+    isConstant: 0,
+    ...size
+  });
   const map = new WebMercatorViewport({...camera, zoom: 14, pitch: 60});
-  expect(getUniforms(map, true)).toEqual({referenceDepth: 1.5, isFlat: 0, isConstant: 0});
-  expect(getUniforms(map, false, true)).toEqual({referenceDepth: 1.5, isFlat: 1, isConstant: 1});
+  expect(getUniforms(map, true)).toEqual({referenceDepth: 1.5, isFlat: 0, isConstant: 0, ...size});
+  expect(getUniforms(map, false, true)).toEqual({
+    referenceDepth: 1.5,
+    isFlat: 1,
+    isConstant: 1,
+    ...size
+  });
+  // The size at the zoom of the view.
+  const symbolSize = {getZoomScale: (zoom: number) => ({scale: zoom / 20, factor: 0.25})};
+  expect(getUniforms(map, true, false, {symbolSize})).toEqual({
+    referenceDepth: 1.5,
+    isFlat: 0,
+    isConstant: 0,
+    zoomScale: 0.7,
+    zoomFactor: 0.25
+  });
 });
 
 const ATLAS = {
@@ -158,14 +178,23 @@ describe('placement on a pitched map', () => {
     });
   });
 
-  test('the box of an icon on the ground has that width across the view', () => {
+  test('the box of an icon on the ground is around its corners on the screen', () => {
     const layout = {'icon-image': 'square', 'icon-rotation-alignment': 'map'};
     const [size] = getSymbols(createLayer(layout, [[0, 0]], flat), flat).map(s => s.icon!.box!);
     const boxes = getSymbols(createLayer(layout, positions, viewport), viewport).map(
       symbol => symbol.icon!.box!
     );
     boxes.forEach((box, i) => {
-      expect(Math.abs(width(box) - ratios[i] * width(size))).toBeLessThan(0.5);
+      // In the map plane, half of the perspective: the view draws the other half.
+      const scale = 0.5 + (0.5 * getDepth(viewport, positions[i])) / 1.5;
+      const reach = (0.5 * scale * width(size)) / viewport.scale;
+      const [x, y] = viewport.projectPosition([...positions[i], 0]);
+      const corners = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([dx, dy]) =>
+        viewport.project(viewport.unprojectPosition([x + dx * reach, y + dy * reach, 0]))
+      );
+      const [xs, ys] = [0, 1].map(k => corners.map(corner => corner[k]));
+      expect(width(box)).toBeCloseTo(Math.max(...xs) - Math.min(...xs), 3);
+      expect(height(box)).toBeCloseTo(Math.max(...ys) - Math.min(...ys), 3);
       expect(height(box)).toBeLessThan(0.8 * width(box));
     });
   });

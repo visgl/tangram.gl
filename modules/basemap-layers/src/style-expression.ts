@@ -43,6 +43,11 @@ export type CompiledStyleProperty = {
   /** Interpolation of the outer zoom curve, or null for discrete or zoom-independent values. */
   zoomInterpolation: InterpolationType | null;
   /**
+   * The zoom stops of the outer zoom curve, in order: none for a zoom-independent value. The first
+   * stop of a `step` expression is `-Infinity`.
+   */
+  zoomStops: readonly number[];
+  /**
    * Evaluates the property. Colors are returned as `[r, g, b, a]`, with `a` in 0-1.
    * `availableImages` lists the loaded sprite image names, which `["image", ...]` checks.
    * `featureState` is the feature's state, which `["feature-state", ...]` reads.
@@ -382,6 +387,7 @@ export function compileStylePropertyValue(
     isStateDependent: Boolean(compiled.isStateDependent),
     isGlobalStateDependent: Boolean(compiled.globalStateRefs?.size),
     zoomInterpolation,
+    zoomStops: compiled.zoomStops ?? [],
     evaluate: (zoom, feature, availableImages, featureState) => {
       const evaluationFeature = toEvaluationFeature(feature);
       const geometry = readsGeometry && feature ? getTileGeometry(feature) : undefined;

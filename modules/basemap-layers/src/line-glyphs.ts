@@ -320,11 +320,19 @@ export function shouldFlip(unflipped: LineGlyphs, bearing: number): boolean {
 }
 
 /**
+ * How far apart the collision circles of a label along a line can be, as in MapLibre GL JS, but at
+ * least a pixel: text without a height has only the `text-padding` for a radius.
+ */
+export function getCircleSpacing(radius: number): number {
+  return Math.max(radius * 2.5, 1);
+}
+
+/**
  * Collision circles along a path on screen, as MapLibre GL JS's `placeCollisionCircles` lays them
- * out with its `PathInterpolator`: the path's ends inset by a quarter radius, circles at most 2.5
- * radii apart, and one circle on a path shorter than half a radius (or at the middle of the path
- * for a radius of 0). With `box`, only the parts of the path inside `[minX, minY, maxX, maxY]` have
- * circles. Returns `x, y, radius` triples.
+ * out with its `PathInterpolator`: the path's ends inset by a quarter radius, circles at most
+ * `getCircleSpacing` apart, and one circle on a path shorter than half a radius (or at the middle
+ * of the path for a radius of 0). With `box`, only the parts of the path inside
+ * `[minX, minY, maxX, maxY]` have circles. Returns `x, y, radius` triples.
  */
 export function getPathCircles(
   path: ArrayLike<number>,
@@ -357,7 +365,9 @@ export function getPathCircles(
   const paddedLength = length - padding * 2;
   // A label without height has one circle, at the middle of its path.
   const circleCount =
-    !(radius > 0) || length <= 0.5 * radius ? 1 : Math.ceil(paddedLength / (radius * 2.5)) + 1;
+    !(radius > 0) || length <= 0.5 * radius
+      ? 1
+      : Math.ceil(paddedLength / getCircleSpacing(radius)) + 1;
   const circles: number[] = [];
   for (let k = 0; k < circleCount; k++) {
     const t = circleCount === 1 && !(radius > 0) ? 0.5 : k / Math.max(circleCount - 1, 1);

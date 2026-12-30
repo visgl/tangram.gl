@@ -19,13 +19,39 @@ All notable changes to the Tangram layers packages are documented here.
   the tile with the highest zoom level, as MapLibre GL JS does. The same applies
   to circles, and to the extrusions of a map. Before, translucent layers were too
   dark where a tile of a lower zoom level was below the new tiles.
+- In a projected view, draw the lines, fills and extrusions of `BasemapLayer` only
+  inside the edges of their tiles, and each circle one time. Before, translucent
+  features were too dark in the buffers of the tiles, and below new tiles.
 - Make `TangramLayer` maps with many labels faster while the view moves. The
   label layout reads and places only the labels near the screen.
 - Publish the types of `@tangram.gl/tangram-layers/experimental/webxr` as
   declarations, and add the types of `@tangram.gl/tangram-renderer/style-schema`.
   Before, TypeScript applications with these imports had type errors.
+- Draw the complete circles of a `BasemapLayer` on a style's `terrain`, as MapLibre
+  does. Before, the ground hid a part of most circles, for example the lower half
+  of a circle in a pitched view.
+- Fade the edges and the blur of a highlighted circle in a subclass of
+  `BasemapLayer` that sets `autoHighlight` on its tile layers. Before, the circle
+  had a hard edge.
+- Draw circles of a `BasemapLayer` that have a `circle-blur`, a paint that changes
+  with the zoom, and two filters of the application (`DataFilterExtension` and
+  `CollisionFilterExtension`). Before, they did not draw where a device has only 16
+  vertex attributes.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
+- Turn icons along lines with `icon-rotate` as MapLibre does when they face the
+  viewer: `BasemapLayer` projects the direction of the line, then adds the
+  rotation. `icon-keep-upright` now also applies to these icons.
+- Read `icon-pitch-alignment` in `BasemapLayer`, and lay icons and point text
+  with `map` pitch alignment on the ground for each rotation alignment, also
+  on a globe. Before, they faced the viewer on a globe.
+- Draw the symbols of `BasemapLayer` that can overlap in the order of
+  `symbol-z-order` and `symbol-sort-key`, as in MapLibre. Before, the first
+  symbol of the source was on top.
+- Draw text and icons of `BasemapLayer` at their size at the zoom of each frame,
+  as MapLibre GL JS does. Before, `text-size` and `icon-size` changed in steps
+  of 0.25 zoom levels. Icons now collide at their size at the next integer
+  zoom, as text does.
 - Draw the heatmap points of a `BasemapLayer` that are on the west or north edge
   of a tile without a buffer. Before, on a globe and in a projected view, some of
   these points were not there.
@@ -83,9 +109,34 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the layers up to longitude 180° on a globe with a `terrain` in
   `BasemapLayer`. Before, a strip on each side had the colors of the opposite
   edge of its tile.
+- Draw the fog of a style's `sky` on its `terrain` in `BasemapLayer`, as
+  MapLibre GL JS does. Set the `atmosphere` prop to `true`, and tilt the map to
+  more than 60 degrees.
 - Draw every line of a `BasemapLayer` on WebGPU with a deck.gl `MaskExtension`,
-  a `TerrainExtension` or shadows. Before, a dashed line with an offset or a gap
-  used more vertex outputs than WebGPU permits, and the frame was empty.
+  a `TerrainExtension` and shadows, also with all three together. Before, many
+  lines used more vertex outputs than WebGPU permits, and the frame was empty.
+  The values of deck.gl's path shader and of all extensions now share them.
+- Draw a line of `BasemapLayer` with a `line-pattern` and an offset or a gap with
+  an extension of the application that adds one vertex attribute, such as
+  `DataFilterExtension({filterSize: 1})`. Before, the line used more vertex
+  attributes than a device has. A warning now names the lines that do not fit.
+- Draw `line-gradient` and `line-pattern` around the corners of a line as
+  MapLibre does. Before, the colors and the images of two segments did not meet
+  along the line of their join.
+- Draw `line-gradient` and `line-pattern` in projected views. Before, a line had
+  one color there.
+- Draw more line properties of `BasemapLayer` together. Lines with dashes or a
+  pattern keep the `line-blur` of each feature with an offset or a gap, and lines
+  with a gradient keep their dashes with an offset or a gap.
+- Draw a line of `BasemapLayer` with `line-gap-width` as one stroke with a hole,
+  as MapLibre does. Before, the outer line had a break at `round` and `bevel`
+  joins, and each of the two lines had its own `line-pattern` image.
+- Cross-fade the dashes of a `BasemapLayer` line between integer zooms, and scale
+  them with the map between integer zooms, as MapLibre does. Before, the dashes
+  kept their size on the screen and changed at once at an integer zoom. The ends
+  of the dashes are now as soft as in MapLibre. Dashed lines without a
+  `line-gradient` also draw with an extension of the application that adds one
+  vertex attribute, such as `DataFilterExtension({filterSize: 1})`.
 - Fix changes of a style that give a line, a fill or a circle other paint
   properties, for example a `line-gradient`, a `fill-pattern` or a `circle-blur`.
   Before, some of them raised an error or left the old values on the map.
@@ -123,6 +174,9 @@ All notable changes to the Tangram layers packages are documented here.
   at the place where it is drawn, as MapLibre GL JS does. Before, a symbol that was
   moved beyond the horizon of a globe was drawn past the edge of the globe, and it
   could hide other labels. Text that turns with the map could have a wrong angle.
+- Draw text with a `text-translate` of a `BasemapLayer` on WebGPU with a terrain
+  and the shadows of a deck.gl light. Before, the shaders had more uniform buffers
+  than WebGPU permits, and the frame was empty.
 - Draw each label of a `BasemapLayer` with its own `text-halo-color`,
   `text-halo-width` and `text-halo-blur`, without a limit. Before, a tile drew at
   most 8 different halos for each style layer, and it drew the other labels with
@@ -208,6 +262,8 @@ All notable changes to the Tangram layers packages are documented here.
   read `["feature-state"]` in `heatmap-radius` and `heatmap-weight`.
 - Hide the lines on the far side of the globe of a `BasemapLayer`. Before, parts
   of coasts and of other lines with short segments showed through the globe.
+- Draw the tiles that deck.gl leaves out in some globe views of `BasemapLayer`.
+  Before, these views had a hole or were empty, most often at latitudes above 60°.
 - Hide the heatmap points behind the globe. Before, they were visible through it.
 - Draw the point symbols of a line at the first vertex of each of its parts, as
   MapLibre GL JS does. Before, `BasemapLayer` drew one symbol at a vertex in the
@@ -221,7 +277,8 @@ All notable changes to the Tangram layers packages are documented here.
   also fades the edge between the fill and the stroke, and can be more than 1.
 - Draw the circles of `BasemapLayer` on a globe as MapLibre does. Before, the ground
   hid a piece of some circles near the center of the view, and circles with
-  `circle-pitch-alignment: map` were flat. Circles on a terrain draw as before.
+  `circle-pitch-alignment: map` were flat. Circles on a terrain are flat,
+  as before.
 - Report an `image` source that fails to load to the `onError` of `BasemapLayer`,
   and count it as loaded. Before, only the `onError` of the `Deck` received an
   error, without the source, and `isLoaded` stayed `false`. The image loads again

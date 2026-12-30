@@ -7,12 +7,17 @@
 // Copyright (c) vis.gl contributors
 
 /* eslint-disable import/no-extraneous-dependencies */
-import {PathStyleExtension} from '@deck.gl/extensions';
-import {log} from '@deck.gl/core';
+import {log, WebMercatorViewport} from '@deck.gl/core';
 import {describe, expect, test, vi} from 'vitest';
-import {getDashArray} from '../src/globe-layers';
 import {getBasemapLayers} from '../src/index.ts';
-import {getDashPattern, LineDashExtension, MAX_DASH_INTERVALS} from '../src/line-dash-extension';
+import {
+  getDashFade,
+  getDashPattern,
+  getLineDash,
+  LineDashExtension,
+  MAX_DASH_INTERVALS
+} from '../src/line-dash-extension';
+import {getPatternCrossfade, PatternZoomHistory} from '../src/pattern-crossfade';
 
 const SOURCES = {
   tiles: {
@@ -21,19 +26,23 @@ const SOURCES = {
   }
 };
 
-test('the dash registry warns once when it falls back for new patterns', async () => {
+test('a full dash atlas warns once, and gives a new pattern the row of the most similar one', async () => {
   // Isolate the atlas so filling it does not change which patterns later tests can register.
   vi.resetModules();
   const {getDashPatternRow} = await import('../src/line-dash-extension');
   const warn = vi.spyOn(log, 'warn').mockReturnValue(() => {});
   try {
-    for (let row = 0; row < 4096; row++) {
+    // The row 0 is a solid line.
+    expect(getDashPatternRow([1, 0])).toBe(0);
+    for (let row = 1; row < 4096; row++) {
       expect(getDashPatternRow([row, 1])).toBe(row);
     }
     expect(warn).not.toHaveBeenCalled();
-    expect(getDashPatternRow([4096, 1])).toBe(-1);
-    expect(getDashPatternRow([4097, 1])).toBe(-1);
-    expect(getDashPatternRow([0, 1])).toBe(0);
+    expect(getDashPatternRow([4096, 1])).toBe(4095);
+    expect(getDashPatternRow([2.1, 1.2])).toBe(2);
+    // A pattern that fades from others draws without the fade.
+    expect(getDashPatternRow([3, 1], [1, 2])).toBe(3);
+    expect(getDashPatternRow([5, 1])).toBe(5);
     expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('4096'));
   } finally {
     warn.mockRestore();
@@ -119,8 +128,18 @@ function renderStyle(
 
 function dashExtension(sublayer: any): any {
   return (sublayer.props.extensions || []).find(
-    (extension: unknown) => extension instanceof PathStyleExtension
+    (extension: unknown) => extension instanceof LineDashExtension
   );
+}
+
+/** The sublayer of a line with this paint, for one line. */
+function renderDashes(paint: Record<string, unknown>, zoom = 15.6): any {
+  return renderStyleLayer({id: 'path', type: 'line', paint}, [line()], zoom);
+}
+
+/** The dashes of each integer zoom that a pattern fades from, in half line widths. */
+function neighborIntervals([, row]: number[]) {
+  return getDashPattern(row)?.neighbors.map(neighbor => getDashPattern(neighbor)?.intervals);
 }
 
 describe('fill-extrusion', () => {
@@ -309,31 +328,33 @@ describe('fill-extrusion', () => {
 });
 
 describe('line-dasharray', () => {
-  test('dashes lines with PathStyleExtension, in line widths', () => {
-    const sublayer = renderStyleLayer(
-      {id: 'path', type: 'line', paint: {'line-width': 3, 'line-dasharray': [2, 1]}},
-      [line()]
-    );
+  test('measures dashes in line widths at the integer zoom', () => {
+    const width = ['interpolate', ['linear'], ['zoom'], 15, 3, 16, 7];
+    const {props} = renderDashes({'line-width': width, 'line-dasharray': [2, 1]});
+    const [halfWidth, row] = props.getLineDash;
+    expect(halfWidth).toBe(1.5);
+    expect(props.lineDashZoom).toBe(15);
+    // The lengths of the atlas are in half line widths.
+    expect(getDashPattern(row)).toEqual({
+      period: 6, intervals: [[0, 4]], dashLength: 4, neighbors: [row, row]
+    });
+  });
 
-    const extension = dashExtension(sublayer);
-    expect(extension).toBeDefined();
-    expect(extension.opts.dash).toBe(true);
-    // Dashes run continuously along the line, as in MapLibre, rather than restarting per segment.
-    expect(extension.opts.dashMode).toBe('path');
-    // deck.gl's `widths` unit is half the line width; MapLibre's is the full width.
-    const [period, marker] = sublayer.props.getDashArray;
-    expect(period).toBe(6);
-    expect(marker).toBeLessThan(0);
-    expect(getDashPattern(-marker - 1)?.intervals).toEqual([[0, 4]]);
-    const extensionIndex = sublayer.props.extensions.indexOf(extension);
-    expect(sublayer.props.extensions[extensionIndex + 1]).toBeInstanceOf(LineDashExtension);
-    expect(sublayer.props.dashJustified).toBe(false);
+  test('gives a line without a width at the integer zoom the lengths of the next zoom', () => {
+    const widths = ['interpolate', ['linear'], ['zoom'], 15, 0, 16, ['get', 'w']];
+    const features = [line({w: 6}), line({w: 0})];
+    const {props} = renderStyleLayer(
+      {id: 'path', type: 'line', paint: {'line-width': widths, 'line-dasharray': [2, 1]}}, features
+    );
+    // A length at zoom 16 is half as long at zoom 15.
+    expect(props.getLineDash(features[0])).toEqual(getLineDash(3, [2, 1]));
+    expect(props.getLineDash(features[1])[0]).toBe(0);
   });
 
   test('leaves undashed lines without the extension', () => {
-    const sublayer = renderStyleLayer({id: 'path', type: 'line'}, [line()]);
+    const sublayer = renderDashes({});
     expect(dashExtension(sublayer)).toBeUndefined();
-    expect(sublayer.props.getDashArray).toBeUndefined();
+    expect(sublayer.props.getLineDash).toBeUndefined();
   });
 
   test('keeps the tile layer extensions', () => {
@@ -349,102 +370,62 @@ describe('line-dasharray', () => {
   });
 
   test('shares one extension instance across sublayers', () => {
-    const styleLayer = {id: 'path', type: 'line', paint: {'line-dasharray': [2, 1]}};
-    const first = renderStyleLayer(styleLayer, [line()]);
-    const second = renderStyleLayer(styleLayer, [line()], 16.2);
+    const first = renderDashes({'line-dasharray': [2, 1]});
+    const second = renderDashes({'line-dasharray': [1, 1]}, 16.2);
     expect(dashExtension(first)).toBeDefined();
     expect(dashExtension(first)).toBe(dashExtension(second));
-    expect(first.props.extensions.find((extension: unknown) => extension instanceof LineDashExtension))
-      .toBe(second.props.extensions.find((extension: unknown) => extension instanceof LineDashExtension));
   });
 
   test('joins the first and last dash of an odd-length pattern, as MapLibre does', () => {
-    const sublayer = renderStyleLayer(
-      {id: 'path', type: 'line', paint: {'line-dasharray': [2, 1, 1]}},
-      [line()]
-    );
     // Dash 2, gap 1, then a dash of 1 that runs into the next period's first dash.
-    const [period, marker] = sublayer.props.getDashArray;
-    expect(period).toBe(8);
-    expect(getDashPattern(-marker - 1)).toEqual({
+    const [, row] = getLineDash(1, [2, 1, 1]);
+    expect(getDashPattern(row)).toMatchObject({
       period: 8, intervals: [[0, 4], [6, 8]], dashLength: 6
     });
     // A single length is all dash: a solid line.
-    const single = renderStyleLayer({id: 'path', type: 'line', paint: {'line-dasharray': [3]}}, [
-      line()
-    ]);
-    expect(single.props.getDashArray).toEqual([0, 0]);
+    expect(getLineDash(1, [3])).toEqual([0, 0]);
   });
 
   test('stores each interval of a multi-dash pattern', () => {
-    const sublayer = renderStyleLayer(
-      {id: 'path', type: 'line', paint: {'line-dasharray': [2, 1, 1, 1]}},
-      [line()]
-    );
-    const [period, marker] = sublayer.props.getDashArray;
-    expect(period).toBe(10);
-    expect(getDashPattern(-marker - 1)).toEqual({
+    const [, row] = getLineDash(1, [2, 1, 1, 1]);
+    expect(getDashPattern(row)).toMatchObject({
       period: 10, intervals: [[0, 4], [6, 8]], dashLength: 6
     });
-    expect(getDashArray(['2', 1, 1, 1])).toEqual([period, marker]);
+    expect(getLineDash(1, ['2', 1, 1, 1])).toEqual([0.5, row]);
   });
 
   test('keeps zero-length dash intervals for round dots', () => {
-    const [period, marker] = getDashArray([0, 2]);
-    expect(period).toBe(4);
-    expect(getDashPattern(-marker - 1)).toEqual({
-      period: 4, intervals: [[0, 0]], dashLength: 0
-    });
+    const [, row] = getLineDash(1, [0, 2]);
+    expect(getDashPattern(row)).toMatchObject({period: 4, intervals: [[0, 0]], dashLength: 0});
   });
 
   test('merges patterns beyond the interval limit', () => {
     const pattern = Array.from({length: 2 * MAX_DASH_INTERVALS}, (_, index) => 1 + index % 2);
-    const [period, marker] = getDashArray(pattern);
-    expect(period).toBe(6 * MAX_DASH_INTERVALS);
-    expect(getDashPattern(-marker - 1)?.intervals).toHaveLength(MAX_DASH_INTERVALS);
-    expect(getDashArray([...pattern, 1])).toEqual([2 * (MAX_DASH_INTERVALS + 1), 4 * MAX_DASH_INTERVALS]);
-  });
-
-  test('keeps the dash atlas row on WebGPU, keeping scale and update triggers', () => {
-    const [period, marker] = getDashArray([4, 1, 1, 1]);
-    const extension = new LineDashExtension();
-    const updateTriggers = {getDashArray: 15};
-    const accessor = (feature: {dashed: boolean}) => feature.dashed ? [period / 2, marker] : [0, 0];
-    const composite = (type: string, getDashArray: unknown): any => ({
-      context: {device: {type}},
-      props: {getDashArray, updateTriggers},
-      getSubLayerAccessor: (value: unknown) => value
-    });
-    const webgpu = extension.getSubLayerProps.call(composite('webgpu', accessor), extension);
-    expect(typeof webgpu.getDashArray).toBe('function');
-    if (typeof webgpu.getDashArray === 'function') {
-      const context = {index: 0, data: [], target: []};
-      expect(webgpu.getDashArray({dashed: true}, context)).toEqual([period / 2, marker]);
-      expect(webgpu.getDashArray({dashed: false}, context)).toEqual([0, 0]);
-    }
-    expect(webgpu.updateTriggers).toEqual(updateTriggers);
-    expect(extension.getSubLayerProps.call(composite('webgpu', [period, marker]), extension).getDashArray)
-      .toEqual([period, marker]);
-    expect(extension.getSubLayerProps.call(composite('webgl', accessor), extension).getDashArray)
-      .toBe(accessor);
+    const [, row] = getLineDash(1, pattern);
+    expect(getDashPattern(row)?.period).toBe(6 * MAX_DASH_INTERVALS);
+    expect(getDashPattern(row)?.intervals).toHaveLength(MAX_DASH_INTERVALS);
+    // One dash and one gap.
+    const totals = [MAX_DASH_INTERVALS + 1, 2 * MAX_DASH_INTERVALS];
+    expect(getLineDash(1, [...pattern, 1])).toEqual(getLineDash(1, totals));
   });
 
   test('evaluates per feature', () => {
-    const features = [line({c: 'a'}), line({c: 'b'})];
-    const sublayer = renderStyleLayer(
+    const features = [line({c: 'a', w: 2}), line({c: 'b', w: 4})];
+    const {props} = renderStyleLayer(
       {
         id: 'path',
         type: 'line',
         paint: {
+          'line-width': ['get', 'w'],
           'line-dasharray': ['match', ['get', 'c'], 'a', ['literal', [2, 1]], ['literal', [1, 1]]]
         }
       },
       features
     );
-    expect(sublayer.props.getDashArray(features[0])).toEqual(getDashArray([2, 1]));
-    expect(sublayer.props.getDashArray(features[1])).toEqual(getDashArray([1, 1]));
-    // The style value of the property, with no zoom step.
-    expect(sublayer.props.updateTriggers.getDashArray).toMatch(/^\|\["match"/);
+    expect(props.getLineDash(features[0])).toEqual(getLineDash(2, [2, 1]));
+    expect(props.getLineDash(features[1])).toEqual(getLineDash(4, [1, 1]));
+    // The style values of both properties, with no zoom step.
+    expect(props.updateTriggers.getLineDash).toMatch(/^\|\["match".*\["get","w"\]$/);
   });
 
   test('evaluates zoom-dependent patterns at integer zooms, as the style spec specifies', () => {
@@ -465,25 +446,80 @@ describe('line-dasharray', () => {
     const at156 = renderStyleLayer(styleLayer, features, 15.6);
     const at162 = renderStyleLayer(styleLayer, features, 16.2);
     // z15.6 evaluates at z15, below the step.
-    expect(at156.props.getDashArray(features[0])).toEqual(getDashArray([1, 1]));
-    expect(at156.props.updateTriggers.getDashArray).toMatch(/^15\|/);
-    expect(at162.props.getDashArray(features[0])).toEqual(getDashArray([3, 3]));
-    expect(at162.props.updateTriggers.getDashArray).toMatch(/^16\|/);
+    expect(at156.props.getLineDash(features[0])).toEqual(getLineDash(1, [1, 1], [1, 1], [3, 3]));
+    expect(at156.props.updateTriggers.getLineDash).toMatch(/^15\|/);
+    expect(at162.props.getLineDash(features[0])).toEqual(getLineDash(1, [3, 3], [1, 1], [3, 3]));
+    expect(at162.props.updateTriggers.getLineDash).toMatch(/^16\|/);
+  });
+
+  test('fades from the patterns of the next integer zooms', () => {
+    const dashes = ['step', ['zoom'], ['literal', [1, 1]], 15, ['literal', [2, 1]], 16, ['literal', []]];
+    const paint = {'line-dasharray': dashes};
+    const at15 = renderDashes(paint, 15.6).props.getLineDash;
+    expect(getDashPattern(at15[1])?.intervals).toEqual([[0, 4]]);
+    const solid = getDashPattern(0)?.intervals;
+    expect(neighborIntervals(at15)).toEqual([[[0, 2]], solid]);
+    // A solid line that fades from a pattern is not the row of a solid line that does not.
+    const at16 = renderDashes(paint, 16.6).props.getLineDash;
+    expect(getDashPattern(at16[1])?.intervals).toEqual(solid);
+    expect(neighborIntervals(at16)).toEqual([[[0, 4]], solid]);
+    expect(renderDashes(paint, 17.6).props.getLineDash).toEqual([0, 0]);
   });
 
   test('draws a solid line for an empty or zero-length pattern', () => {
-    const empty = renderStyleLayer(
-      {id: 'path', type: 'line', paint: {'line-dasharray': ['literal', []]}},
-      [line()]
-    );
-    expect(empty.props.getDashArray).toEqual([0, 0]);
-    const zeroGaps = renderStyleLayer(
-      {id: 'path', type: 'line', paint: {'line-dasharray': [2, 0]}},
-      [line()]
-    );
-    expect(zeroGaps.props.getDashArray).toEqual([0, 0]);
-    expect(getDashArray([0, 0])).toEqual([0, 0]);
-    expect(getDashArray(undefined)).toEqual([0, 0]);
+    expect(renderDashes({'line-dasharray': ['literal', []]}).props.getLineDash).toEqual([0, 0]);
+    for (const dasharray of [[2, 0], [0, 0], [1e-50, 1e-50], [], undefined]) {
+      expect(getLineDash(1, dasharray)).toEqual([0, 0]);
+    }
+  });
+
+  test('mixes the dashes of a tile that waits for a new integer zoom', () => {
+    const history = new PatternZoomHistory();
+    const getFade = (zoom: number, dashZoom: number, now = 1000) => {
+      history.update(zoom, 1000);
+      return getDashFade(zoom, dashZoom, getPatternCrossfade(zoom, history, now));
+    };
+    getFade(4.9, 4);
+    // The new dashes, and those of the old zoom at twice their size.
+    expect(getFade(5.25, 5)).toEqual({fromScale: 2, share: 0.25});
+    // The same mix from the dashes of the old zoom: the new ones are half as long.
+    expect(getFade(5.25, 4)).toEqual({fromScale: 0.5, share: 0.75});
+    expect(getFade(5.25, 4, 2000)).toEqual({fromScale: 0.5, share: 0});
+    // The old dashes are too long after a larger step.
+    expect(getFade(6.25, 4)).toEqual({fromScale: 0.25, share: 0});
+    getFade(6.1, 6);
+    expect(getFade(5.75, 5)).toEqual({fromScale: 0.5, share: 0.25});
+    expect(getFade(5.75, 6)).toEqual({fromScale: 2, share: 0.75});
+  });
+
+  test('takes the zoom of the view in the texture of a terrain', () => {
+    const createViewport = (zoom: number) =>
+      new WebMercatorViewport({id: 'map', width: 1, height: 1, longitude: 0, latitude: 0, zoom});
+    const view = createViewport(5.25);
+    const extension = new LineDashExtension();
+    vi.spyOn(extension, 'isEnabled').mockReturnValue(true);
+    let now = 1000;
+    const layer = {
+      context: {
+        device: {type: 'webgl', createTexture: () => ({writeData: () => {}, destroy: () => {}})},
+        layerManager: {getViewports: () => [view]},
+        viewport: view
+      },
+      props: {lineDashZoom: 5, lineDashFadeDuration: 300, lineDashFadeClock: () => now},
+      setNeedsRedraw: vi.fn(),
+      setShaderModuleProps: vi.fn()
+    };
+    // deck.gl draws this texture first. Its viewport has the id of the view, and another zoom.
+    for (const viewport of [createViewport(6), view, createViewport(6), view]) {
+      layer.context.viewport = viewport;
+      extension.draw.call(layer as any, {}, extension);
+      now += 1;
+    }
+    for (const [{lineDash}] of layer.setShaderModuleProps.mock.calls) {
+      expect(lineDash).toMatchObject({scale: 32, fromScale: 2, share: 1});
+    }
+    // The view did not cross an integer zoom, so nothing fades.
+    expect(layer.setNeedsRedraw).not.toHaveBeenCalled();
   });
 });
 

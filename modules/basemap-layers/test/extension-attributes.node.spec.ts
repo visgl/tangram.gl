@@ -5,17 +5,17 @@
 /* eslint-disable import/no-extraneous-dependencies */
 // A style edit, or an application, can change the extensions of a layer that deck.gl keeps. deck.gl
 // adds the attributes of an extension only to a new layer, and keeps those of a removed one.
-import {WebMercatorViewport, type LayerExtension} from '@deck.gl/core';
+import {type Layer, LayerExtension, log, WebMercatorViewport} from '@deck.gl/core';
 import {DataFilterExtension, MaskExtension} from '@deck.gl/extensions';
 import {testLayer} from '@deck.gl/test-utils/vitest';
 import {NullDevice} from '@luma.gl/core/test-utils';
-import {describe, expect, test} from 'vitest';
+import {describe, expect, test, vi} from 'vitest';
 import {DrapedPathLayer} from '../src/draped-geometry';
 import {LineBlurExtension} from '../src/line-blur-extension';
 import {LineDashExtension} from '../src/line-dash-extension';
 import {LineGradientExtension} from '../src/line-gradient-extension';
+import {LineOffsetExtension} from '../src/line-offset-extension';
 import {LinePatternExtension} from '../src/line-pattern-extension';
-import {GapCapOffsetExtension, PackedPathStyleExtension} from '../src/line-shape-extension';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 
 const device = new NullDevice({});
@@ -28,9 +28,9 @@ const DATA = [
 
 type Variant = {extensions: LayerExtension[]; props?: Record<string, unknown>};
 
-const DASHES = {getDashArray: [3, 1]};
-/** The offset, and the outer edge of the line of a gap. */
-const OFFSET = {getOffset: () => [0.5, 2]};
+const DASHES = {getLineDash: [3, 1]};
+/** The offset, half the gap, and the blur. */
+const OFFSET = {getOffset: [0.5, 0.25, 2]};
 const PATTERN_IMAGE = {x: 1, y: 2, width: 16, height: 8};
 const PATTERN = {
   linePatternMapping: {stripes: PATTERN_IMAGE},
@@ -51,25 +51,19 @@ const VARIANTS: Record<string, Variant> = {
     extensions: [new LineBlurExtension({perFeature: true})],
     props: {getBlur: (row: (typeof DATA)[0]) => row.blur}
   },
-  dashes: {
-    extensions: [new PackedPathStyleExtension({dash: true, dashMode: 'path'}), new LineDashExtension()],
-    props: DASHES
-  },
+  dashes: {extensions: [new LineDashExtension()], props: DASHES},
   'a gradient': {extensions: [new LineGradientExtension()]},
   'dashes and a gradient': {
-    extensions: [
-      new PackedPathStyleExtension({dash: true, dashMode: 'path'}),
-      new LineDashExtension(),
-      new LineGradientExtension()
-    ],
+    extensions: [new LineDashExtension(), new LineGradientExtension()],
     props: DASHES
   },
-  'an offset': {extensions: [new GapCapOffsetExtension({offset: true})], props: OFFSET},
+  'an offset': {extensions: [new LineOffsetExtension({offset: true})], props: OFFSET},
   'an offset with dashes': {
-    extensions: [
-      new GapCapOffsetExtension({dash: true, dashMode: 'path', offset: true}),
-      new LineDashExtension()
-    ],
+    extensions: [new LineOffsetExtension({offset: true}), new LineDashExtension()],
+    props: {...DASHES, ...OFFSET}
+  },
+  'an offset with dashes and a gradient': {
+    extensions: [new LineOffsetExtension({offset: true}), new LineDashExtension(), new LineGradientExtension()],
     props: {...DASHES, ...OFFSET}
   },
   'a pattern': {extensions: [new LinePatternExtension()], props: PATTERN},
@@ -137,9 +131,12 @@ describe('the attributes of the extensions of a path layer', () => {
   });
 
   test.each<[string, string, unknown]>([
-    ['dashes', 'getDashArray', [5, 2]],
+    ['dashes', 'getLineDash', [5, 2]],
+    ['dashes and a gradient', 'getLineDash', [5, 2]],
+    ['dashes and a gradient', 'getLineClip', [0.25, 0.5]],
     ['a gradient', 'getLineClip', [0.25, 0.5]],
-    ['a pattern', 'getLinePatternWidth', 9]
+    ['a pattern', 'getLinePatternWidth', 9],
+    ['an offset', 'getOffset', [0.5, 0.25, 3]]
   ])('of %s follow another constant %s', (name, prop, value) => {
     const {extensions, props} = VARIANTS[name];
     // deck.gl compares only the triggers that the new props have.
@@ -172,5 +169,110 @@ describe('the attributes of the extensions of a path layer', () => {
       expect(expected).not.toEqual(getAttributes(before));
       expect(getAttributes(before, after)).toEqual(expected);
     }
+  });
+});
+
+describe('the attribute of a pattern', () => {
+  const IMAGES = {
+    // 9 by 3 pixels at the end of a sprite of more than 4096 pixels.
+    dots: {x: 4095, y: 4094, width: 9, height: 3},
+    sprite: {x: 0, y: 0, width: 4096, height: 4096},
+    outside: {x: 4096, y: 0, width: 16, height: 8}
+  };
+  /** The values of the first segment, which is 0.1 degrees long. */
+  const getValues = (getLinePattern: string) => {
+    const props = {...PATTERN, linePatternMapping: IMAGES, getLinePattern};
+    const attributes = getAttributes({extensions: [new LinePatternExtension()], props});
+    const {instanceLinePatterns} = attributes as Record<string, {values: number[]}>;
+    return instanceLinePatterns.values.slice(0, 4);
+  };
+  const LENGTH = (0.1 / 360) * 512;
+
+  test('holds the repeats at the ends of a segment, and the place and the size of the image', () => {
+    const [start, end, position, size] = getValues('dots');
+    expect(start).toBe(0);
+    // The image is three times as long as the line is wide.
+    expect(end).toBeCloseTo(LENGTH / (3 * PATTERN.getLinePatternWidth), 7);
+    // The attribute has 32-bit numbers. They hold both values exactly.
+    expect([position % 4096, Math.floor(position / 4096)]).toEqual([4095, 4094]);
+    expect([(size % 4096) + 1, Math.floor(size / 4096) + 1]).toEqual([9, 3]);
+    // An image can fill a sprite of 4096 pixels.
+    const [, , , spriteSize] = getValues('sprite');
+    expect([(spriteSize % 4096) + 1, Math.floor(spriteSize / 4096) + 1]).toEqual([4096, 4096]);
+  });
+
+  test.each([
+    ['is missing', 'missing', false],
+    ['is past the first 4096 pixels of its sprite', 'outside', true]
+  ])('has a height of 0 for an image that %s', (_name, image, warns) => {
+    const warn = vi.spyOn(log, 'warn').mockReturnValue(() => {});
+    const [start, end, , size] = getValues(image);
+    const messages = warn.mock.calls.map(([message]) => String(message));
+    warn.mockRestore();
+    expect([start, end, Math.floor(size / 4096) + 1]).toEqual([0, 0, 0]);
+    expect(messages.some(message => message.includes('"outside"'))).toBe(warns);
+  });
+});
+
+describe('the vertex attributes of a path layer', () => {
+  const FILTER = new DataFilterExtension({filterSize: 1});
+  const PATTERN_WITH_OFFSET = {
+    extensions: [new LineOffsetExtension({offset: true}), new LinePatternExtension()],
+    props: {...PATTERN, ...OFFSET}
+  };
+  const DASHES_WITH_OFFSET_AND_GRADIENT = VARIANTS['an offset with dashes and a gradient'];
+  /** The warnings for a layer with these extensions on a device with 16 vertex attributes. */
+  const getWarnings = ({extensions, props}: Variant, ...others: LayerExtension[]) => {
+    expect(device.limits.maxVertexAttributes).toBe(16);
+    const warn = vi.spyOn(log, 'warn').mockReturnValue(() => {});
+    getAttributes({extensions: [...extensions, ...others], props: {...props, getFilterValue: 1}});
+    const messages = warn.mock.calls.map(([message]) => String(message));
+    warn.mockRestore();
+    return messages;
+  };
+
+  test.each(Object.keys(VARIANTS))('fit with %s', name => {
+    expect(getWarnings(VARIANTS[name])).toEqual([]);
+  });
+
+  test('leave one for a filter of the application, except with dashes, an offset and a gradient', () => {
+    expect(getWarnings(PATTERN_WITH_OFFSET, FILTER)).toEqual([]);
+    expect(getWarnings(VARIANTS['an offset with dashes'], FILTER)).toEqual([]);
+    expect(getWarnings(DASHES_WITH_OFFSET_AND_GRADIENT, FILTER)).toEqual([
+      expect.stringContaining('The lines of "line" need 17 vertex attributes. This device has 16')
+    ]);
+  });
+
+  test('do not include one that the shader has no input for', () => {
+    /** Adds an attribute for another model, as a `DataFilterExtension` that counts the items. */
+    class CountExtension extends LayerExtension {
+      static extensionName = 'CountExtension';
+
+      initializeState(this: Layer) {
+        // The shader of deck.gl has a local variable with this name.
+        this.getAttributeManager()!.add({pathLength: {size: 1, accessor: 'getPath', update: () => {}}});
+      }
+    }
+    expect(getWarnings(DASHES_WITH_OFFSET_AND_GRADIENT, new CountExtension())).toEqual([]);
+  });
+
+  test('include one with two inputs two times', () => {
+    class PairExtension extends LayerExtension {
+      static extensionName = 'PairExtension';
+
+      initializeState(this: Layer) {
+        this.getAttributeManager()!.addInstanced({
+          pair: {size: 2, accessor: 'getPath', update: () => {}, shaderAttributes: {pairEnd: {size: 1, elementOffset: 1}}}
+        });
+      }
+
+      getShaders() {
+        const plugin = {name: 'pair', vertexInputs: {pair: 'vec2<f32>' as const, pairEnd: 'f32' as const}};
+        return {plugins: [plugin]};
+      }
+    }
+    expect(getWarnings(PATTERN_WITH_OFFSET, new PairExtension())).toEqual([
+      expect.stringContaining('The lines of "line" need 17 vertex attributes')
+    ]);
   });
 });

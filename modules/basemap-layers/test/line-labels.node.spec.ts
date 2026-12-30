@@ -216,8 +216,11 @@ describe('getUprightAngle', () => {
     expect(getUprightAngle(170, 0, true)).toBe(350);
     expect(getUprightAngle(-100, 0, true)).toBe(80);
     expect(getUprightAngle(10, 0, true)).toBe(10);
+  });
+
+  test('does not turn a label that reads straight up or down, as MapLibre GL JS', () => {
     expect(getUprightAngle(90, 0, true)).toBe(90);
-    expect(getUprightAngle(-90, 0, true)).toBe(90);
+    expect(getUprightAngle(-90, 0, true)).toBe(-90);
   });
 
   test('accounts for the map bearing', () => {
@@ -830,7 +833,7 @@ describe('MVTLabelLayer line placement', () => {
     expect(anchorKey(16, 14)).not.toBe(anchorKey(18, 14));
   });
 
-  test('places labels hidden at the map zoom but sized at the tile zoom', () => {
+  test('places labels without a size at the map zoom but sized at the tile zoom', () => {
     // A zoom-15 tile shown at zoom 14.75, where the text is 0 pixels tall; it shows from zoom 15
     // on, with the same anchors.
     const layer = lineLayer(
@@ -839,7 +842,7 @@ describe('MVTLabelLayer line placement', () => {
     );
     layer.state = {};
     layer.updateState({changeFlags: {dataChanged: true}} as any);
-    expect(layer.getLabel(ACROSS_TILE as any)).toBeUndefined();
+    expect(layer.getLabelSize(ACROSS_TILE as any)).toBe(10);
     expect(layer.state.labelData?.length).toBeGreaterThan(0);
   });
 
@@ -1208,7 +1211,7 @@ describe('icons along lines', () => {
     ).toBe(1);
   });
 
-  test('places the icon of a symbol whose text has no size', () => {
+  test('places a symbol whose text has no size, with an icon or without one', () => {
     const getPositions = (layout: Record<string, unknown>) =>
       (arrows({'text-field': '{name}', 'text-size': 0, ...layout}) as any)
         .getLabelData([ACROSS_TILE], false)
@@ -1216,7 +1219,9 @@ describe('icons along lines', () => {
     const positions = [expect.closeTo(125, 6), expect.closeTo(375, 6)];
     expect(getPositions({})).toEqual(positions);
     expect(getPositions({'icon-text-fit': 'both'})).toEqual(positions);
-    expect(getPositions({'icon-image': ''})).toEqual([]);
+    // As in MapLibre, the text takes the room of its padding.
+    expect(getPositions({'icon-image': ''})).toEqual(positions);
+    expect(getPositions({'icon-image': '', 'text-field': ''})).toEqual([]);
   });
 
   test('changes the anchor key when the sprites load', () => {
@@ -1253,15 +1258,22 @@ describe('icons along lines', () => {
       layer.context = {viewport: {bearing: 120, projectionMode: 2}} as any;
       layer.internalState = {subLayers: []} as any;
       const icons = layer.renderIconLayers()[0];
-      return icons.props.extensions.find(
+      const opts = icons.props.extensions.find(
         (extension: any) => extension instanceof GlobeLineAngleExtension
       )?.opts;
+      // deck.gl adds the attribute of the rotation to a new layer only.
+      // A prefix: the id of a sprite, which follows, can end with any text.
+      expect(icons.id.includes('rotated-icons-')).toBe(Boolean(opts?.rotated));
+      return opts;
     };
-    expect(onGlobe(arrows())).toEqual({keepUpright: false});
+    expect(onGlobe(arrows({'icon-pitch-alignment': 'viewport'}))).toEqual({keepUpright: false});
+    // With the default `icon-pitch-alignment`, they lie on the globe.
+    expect(onGlobe(arrows())).toBeUndefined();
     expect(onGlobe(arrows({'icon-keep-upright': true}))).toEqual({keepUpright: true});
-    // An angle turned by `icon-rotate` is not the line's direction: it stays upright from north up.
+    // With `icon-rotate`, the shader projects the line's direction and keeps the icon's turn.
     expect(onGlobe(arrows({'icon-keep-upright': true, 'icon-rotate': 180}))).toEqual({
-      keepUpright: false
+      keepUpright: true,
+      rotated: true
     });
     expect(onGlobe(arrows({'icon-rotation-alignment': 'viewport'}))).toBeUndefined();
   });

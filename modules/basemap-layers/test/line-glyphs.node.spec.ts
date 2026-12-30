@@ -207,6 +207,11 @@ describe('getPathCircles, as MapLibre GL JS lays collision circles along a path'
     }
   });
 
+  test('spaces circles at least a pixel apart', () => {
+    // MapLibre GL JS has no limit here: it would lay out 120 billion circles.
+    expect(getPathCircles([0, 0, 300, 0], 1e-9)).toHaveLength(301 * 3);
+  });
+
   test('gives circles only to the parts of a path inside a box', () => {
     const box = [0, 0, 100, 100];
     const inside = [10, 10, 50, 20, 90, 90];
@@ -588,9 +593,29 @@ describe('LabelCharactersLayer glyphs along lines', () => {
       getLineGlyphs: () => new Float32Array(8),
       iconMapping: {a: {anchorX: 8, advance: 12}, b: {anchorX: 4, advance: 20}}
     });
-    const target = attribute([2], 1);
+    const target = attribute([2], 3);
     layer.calculateInstanceGlyphCenters(target, {startRow: 0, endRow: Infinity});
-    expect(Array.from(target.value)).toEqual([10 - 8 + 6, 30 - 4 + 10]);
+    expect(Array.from(target.value)).toEqual([10 - 8 + 6, 1, 1, 30 - 4 + 10, 1, 1]);
+  });
+
+  test('gives each character the range of the sizes of its label, after its centre', () => {
+    const getCenters = (props: Record<string, unknown>) => {
+      const layer = charactersLayer({
+        data: [{text: 'ab', range: [0.5, 1]}, {text: 'a', range: [0.25, 0.75]}],
+        getIcon: (row: any) => row.text,
+        getIconOffsets: () => [10, 0, 30, 0],
+        iconMapping: {},
+        ...props
+      });
+      const target = attribute([2, 1], 3);
+      layer.calculateInstanceGlyphCenters(target, {startRow: 0, endRow: Infinity});
+      return {isConstant: Boolean(target.constant), values: Array.from(target.value)};
+    };
+    expect(getCenters({getSizeRange: (row: any) => row.range})).toEqual({
+      isConstant: false,
+      values: [10, 0.5, 1, 30, 0.5, 1, 10, 0.25, 0.75]
+    });
+    expect(getCenters({getSizeRange: [1, 1]})).toEqual({isConstant: true, values: [0, 1, 1]});
   });
 
   test('is a constant without glyphs along lines', () => {
@@ -600,14 +625,18 @@ describe('LabelCharactersLayer glyphs along lines', () => {
     expect(target.constant).toBe(true);
   });
 
-  test('turns curved glyphs about their centres in the vertex shader, on WebGL only', () => {
+  test('turns curved glyphs about their centres in the vertex shader', () => {
     const {vs} = charactersLayer({}).getShaders();
     expect(vs).toContain('in vec4 instanceLineGlyphs;');
-    expect(vs).toContain('pixelOffset.x -= instanceGlyphCenters;');
+    expect(vs).toContain('pixelOffset.x -= instanceGlyphCenters.x;');
     expect(vs).toContain('rotate_by_angle(pixelOffset, instanceLineGlyphs.z)');
     expect(vs).toContain('if (instanceLineGlyphs.w < -0.5)');
     const webgpu = new (LabelCharactersLayer as any)({id: 'characters'});
     webgpu.context = {viewport: {zoom: 14}, device: {type: 'webgpu'}, defaultShaderModules: []};
-    expect(webgpu.getShaders().vs).not.toContain('instanceLineGlyphs');
+    const {source} = webgpu.getShaders();
+    expect(source).toContain('instanceLineGlyphs: vec4<f32>');
+    expect(source).toContain('pixelOffset.x -= inp.instanceGlyphCenters.x;');
+    expect(source).toContain('rotate_by_angle(pixelOffset, inp.instanceLineGlyphs.z)');
+    expect(source).toContain('inp.instanceLineGlyphs.w < -0.5');
   });
 });

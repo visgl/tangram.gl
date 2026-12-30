@@ -8,7 +8,8 @@ import {
   PatternZoomHistory,
   getPatternCrossfade,
   getPatternFadeTimeFactor,
-  getPatternZoomHistory
+  getPatternZoomHistory,
+  getViewCrossfade
 } from '../src/pattern-crossfade';
 import type {SpriteAtlas, SpriteIconMappingEntry} from '../src/sprite';
 
@@ -26,6 +27,16 @@ function crossfadeAfter(zooms: number[], elapsed = 0) {
 }
 
 describe('pattern cross-fade', () => {
+  test('a pass with another zoom does not start the fade of its view again', () => {
+    // The texture of a terrain has the id of the view.
+    const view = {id: 'map', zoom: 5.4};
+    const context: any = {layerManager: {getViewports: () => [{id: 'other', zoom: 9}, view]}};
+    for (const viewport of [{id: 'map', zoom: 6}, view, {id: 'map', zoom: 6}, view]) {
+      context.viewport = viewport;
+      expect(getViewCrossfade(context, 1000, 300)).toMatchObject({zoom: 5.4, t: 1, timeFactor: 1});
+    }
+  });
+
   test('a first view starts faded in, as if it crossed its integer zoom at time 0', () => {
     const history = historyOf([5.4]);
     expect(history.lastIntegerZoom).toBe(5);

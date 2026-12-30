@@ -12,9 +12,13 @@ export type FlatPositionProjector = (positions: ArrayLike<number>, index: number
 /**
  * A layer's projection of its tessellated positions to the flat common space that the images of a
  * pattern are placed in: the view's common space on a map and in a projected view, and Web Mercator
- * on a globe, as `FillPatternExtension` places the pattern of a fill.
+ * on a globe, as `FillPatternExtension` places the pattern of a fill. With `isMercator`, it is Web
+ * Mercator in a projected view too.
  */
-export function getFlatPositionProjector(layer: Layer): FlatPositionProjector {
+export function getFlatPositionProjector(
+  layer: Layer,
+  isMercator = isGlobeViewport(layer.context.viewport)
+): FlatPositionProjector {
   const {viewport} = layer.context;
   const {preproject, packedCrs} = layer.state as {preproject?: unknown; packedCrs?: any};
   const toCommon = (positions: ArrayLike<number>, index: number): number[] => {
@@ -25,7 +29,7 @@ export function getFlatPositionProjector(layer: Layer): FlatPositionProjector {
       ? (viewport as any).projectPosition(position, {sourceCrs: packedCrs})
       : layer.projectPosition(position, {viewport, autoOffset: false});
   };
-  if (!isGlobeViewport(viewport)) {
+  if (!isMercator) {
     return toCommon;
   }
   return (positions, index) =>

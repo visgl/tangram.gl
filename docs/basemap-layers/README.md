@@ -221,10 +221,11 @@ opacities of `fill`, `line` and `circle` layers follow the zoom continuously, as
 paint that depends only on the zoom is evaluated at the exact zoom of each frame and sent to the
 GPU in a small table or in uniforms, and paint that also depends on the feature is evaluated at
 the two steps around the zoom into vertex attributes and interpolated on the GPU. Zooming within
-a step writes no attributes and makes no sublayers. Other paint and the layout of `symbol` layers
-use the zoom rounded down to the step. Filters and the layout of `fill`, `line` and `circle`
-layers use the integer zoom, as the style spec specifies, and layer visibility uses the exact
-zoom.
+a step writes no attributes and makes no sublayers. The size of text and icons follows the zoom
+continuously too: the shaders scale the symbols. Other paint and the other layout of `symbol`
+layers use the zoom rounded down to the step. Filters and the layout of `fill`, `line` and
+`circle` layers use the integer zoom, as the style spec specifies, and layer visibility uses the
+exact zoom.
 
 ### Label fonts
 
@@ -328,9 +329,10 @@ buildings. On a `terrain`, the buildings hide these too. In a flat view, the roo
 light goes smoothly around them, as in MapLibre. The arcs are only drawn: a picked building has the
 corners of its source.
 
-`line-dasharray` dashes lines with deck.gl's `PathStyleExtension`. Lengths are in line widths, as
-in MapLibre, and the pattern runs continuously along each line. Zoom-dependent patterns are
-evaluated at integer zooms, as the style specification says.
+`line-dasharray` dashes lines as MapLibre does. Lengths are in line widths at the integer zoom, so
+the dashes scale with the map between integer zooms, and the pattern runs continuously along each
+line. Zoom-dependent patterns are evaluated at integer zooms, as the style specification says. While
+the zoom of the view changes, the dashes of two integer zooms mix.
 
 `fill-outline-color` draws an outline of 1 device pixel around each polygon, multiplied by
 `fill-opacity`. As in MapLibre, no outline is drawn when `fill-antialias` is `false`.
@@ -342,15 +344,9 @@ layer adds this pass to the frame, except where its opacity is 0 or 1.
 
 Approximations:
 
-- On WebGL, dash patterns have up to 32 dashes and share an atlas of 4,096 distinct patterns
-  per loaded module. Longer patterns, new patterns beyond the atlas limit and WebGPU patterns
-  draw one dash and one gap per period with the same total dash and gap lengths.
-- On WebGL, a square cap extends half the line width past an endpoint, or half the gap plus
-  the line width for `line-gap-width`. Bevel joins and miters beyond `line-miter-limit` use
-  MapLibre's bevel on paths without offsets. On WebGPU, square caps draw as butt caps and
-  bevel joins are cut flat at 1.05 half widths. The renderer uses deck.gl's round joins at every
-  angle for `line-join: round`.
-- MapLibre cross-fades a zoom-dependent `line-dasharray` between integer zooms; here it switches
-  at each integer zoom.
+- Dash patterns have up to 32 dashes and share an atlas of 4,096 distinct patterns per loaded
+  module. Longer patterns draw one dash and one gap per period with the same total dash and gap
+  lengths. New patterns beyond the atlas limit draw as the pattern that is the most like them.
+- The renderer uses deck.gl's round joins at every angle for `line-join: round`.
 
 [maplibre-style-spec-js]: https://github.com/maplibre/maplibre-style-spec

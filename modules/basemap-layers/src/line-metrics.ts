@@ -6,6 +6,7 @@ import {_deepEqual as deepEqual, createIterable} from '@deck.gl/core';
 import type {Attribute, Layer, UpdateParameters} from '@deck.gl/core';
 import {getFlatPositionProjector, wrapWorld} from './flat-positions';
 import {isGlobeViewport} from './is-globe-viewport';
+import {isGeographicViewport} from './projected-viewport';
 
 /** The distances of one rendered segment of a path, in units of flat common space. */
 export type SegmentDistances = {
@@ -47,20 +48,37 @@ export function updateSharedConstants(
 }
 
 /**
+ * The `line-progress` at a segment's start and end. `getLineClip` gives the part of the whole line
+ * that a path is, `[start, end]` in 0 to 1, and the progress runs along the path by distance.
+ */
+export function getSegmentProgress(
+  {start, end, length}: SegmentDistances,
+  row: PathRow
+): [number, number] {
+  const [clipStart, clipEnd] = getAccessorValue(row.props.getLineClip, row);
+  const getProgress = (distance: number) =>
+    clipStart + (clipEnd - clipStart) * (length > 0 ? distance / length : 0);
+  return [getProgress(start), getProgress(end)];
+}
+
+/**
  * An attribute `update` for a `PathLayer` that writes `size` values per rendered segment, from
- * `getValues` given the segment's distances and its path. The distances are measured
- * between the positions as deck.gl projects them, on a globe in Web Mercator, in the order the path
- * runs, from 0 at each path's start: as MapLibre GL JS measures a line's distance from the start of
- * the line within its tile. Padding and joint vertices get 0.
+ * `getValues` given the segment's distances and its path. The distances are measured between the
+ * positions as deck.gl projects them, on a globe in Web Mercator, in the order the path runs, from 0
+ * at each path's start: as MapLibre GL JS measures a line's distance from the start of the line
+ * within its tile. With `isMercator`, they are those in Web Mercator in a projected view too: the
+ * progress along a line is then the same in each view. Padding and joint vertices get 0.
  *
  * Read the props from the path, not from the layer that adds the attribute: deck.gl makes a new
  * layer object for each change of the props, and keeps the attribute.
  *
- * WebGL2 guarantees 16 vertex attributes, and a `PathLayer` with dashes and offsets uses all of
- * them: each value of a segment that a layer can compute on the CPU goes in one such attribute.
+ * WebGL2 guarantees 16 vertex attributes, and a `PathLayer` with an offset, dashes and a gradient
+ * uses all of them: the values of a segment that an extension can compute on the CPU go in one such
+ * attribute.
  */
 export function createSegmentAttributeUpdate(
-  getValues: (distances: SegmentDistances, row: PathRow) => number[]
+  getValues: (distances: SegmentDistances, row: PathRow) => number[],
+  {isMercator = false}: {isMercator?: boolean} = {}
 ) {
   return function update(
     this: Layer,
@@ -82,8 +100,10 @@ export function createSegmentAttributeUpdate(
     const last = vertexStarts[lastRow] ?? output.length / size;
     output.fill(0, first * size, last * size);
 
-    const project = getFlatPositionProjector(this);
-    const isGlobe = isGlobeViewport(this.context.viewport);
+    const {viewport} = this.context;
+    // These positions come from longitudes.
+    const isUnprojected = isMercator ? isGeographicViewport(viewport) : isGlobeViewport(viewport);
+    const project = getFlatPositionProjector(this, isUnprojected);
     const starts: number[] = [];
     const ends: number[] = [];
     const {iterable, objectInfo} = createIterable(this.props.data, firstRow, lastRow);
@@ -102,7 +122,7 @@ export function createSegmentAttributeUpdate(
         const b = project(positions, segment + 1);
         const dx = b[0] - a[0];
         starts.push(distance);
-        distance += Math.hypot(isGlobe ? wrapWorld(dx) : dx, b[1] - a[1], (b[2] || 0) - (a[2] || 0));
+        distance += Math.hypot(isUnprojected ? wrapWorld(dx) : dx, b[1] - a[1], (b[2] || 0) - (a[2] || 0));
         ends.push(distance);
         previous = segment;
         previousEnd = b;

@@ -7,6 +7,7 @@ import {withShadowEnabled} from './shadow-props';
 import {isGlobeViewport} from './is-globe-viewport';
 import {
   getProjectedPlaneAngle,
+  getStyleZoom,
   isGeographicViewport,
   isPositionDrawn,
   isProjectedViewport
@@ -46,6 +47,7 @@ import {
   resolveSpriteIcon,
   warnMissingIcon
 } from './sprite';
+import {getScreenHeights, getSymbolOrder, type SymbolOrder} from './symbol-order';
 import {
   fitIconToText,
   getFittedIconCollisionBox,
@@ -62,13 +64,21 @@ import {
   SymbolTranslateExtension
 } from './fill-style-extensions';
 import type {FillTranslateExtensionProps} from './fill-style-extensions';
-import {GlobeLineAngleExtension} from './globe-line-angle-extension';
+import {GlobeLineAngleExtension, isPointingLeft} from './globe-line-angle-extension';
 import {
   getPlanePerspective,
   getScreenPerspective,
   getSymbolReferenceDepth,
-  SymbolPerspectiveExtension
+  SymbolPerspectiveExtension,
+  type SymbolPerspectiveExtensionProps
 } from './symbol-perspective-extension';
+import {
+  getAlignedProjection,
+  SymbolAlignmentExtension,
+  type SymbolAlignment,
+  type SymbolProjection
+} from './symbol-alignment-extension';
+import {SymbolSize} from './symbol-size';
 import {isGeographicFirstPersonViewport} from './projected-background-layer';
 import {getVerticesInTile} from './projected-tile-data';
 import {DEFAULT_TEXT_FONT, getTextLayerFontWeight, resolveLabelFont} from './text-font';
@@ -89,6 +99,7 @@ import {
 } from './font-characters';
 import {toGraphemes} from './graphemes';
 import {
+  getCircleSpacing,
   getPathCircles,
   shouldFlip,
   placeLineGlyphs,
@@ -511,16 +522,19 @@ function getOverlapMode(overlap: unknown, allowOverlap: unknown): OverlapMode {
 
 /**
  * The box `[x1, y1, x2, y2]` around a box turned by `degrees` counter-clockwise about 0, 0, then
- * taken to the screen by `toScreen` (see `getMapPlaneToScreen`) when it is drawn in the map plane.
+ * taken to the screen by `project`, if the symbol is aligned (see `getAlignedProjection`).
  */
-function getTurnedBounds(box: number[], degrees: number, toScreen?: number[] | null): number[] {
-  if (!degrees && !toScreen) {
+function getTurnedBounds(
+  box: number[],
+  degrees: number,
+  project?: SymbolProjection | null
+): number[] {
+  if (!degrees && !project) {
     return box;
   }
   const radians = (degrees * Math.PI) / 180;
   const cos = Math.cos(radians);
   const sin = Math.sin(radians);
-  const [ax, ay, bx, by] = toScreen || [1, 0, 0, 1];
   let [x1, y1, x2, y2] = [Infinity, Infinity, -Infinity, -Infinity];
   for (const [x, y] of [
     [box[0], box[1]],
@@ -531,8 +545,7 @@ function getTurnedBounds(box: number[], degrees: number, toScreen?: number[] | n
     // Screen y points down, so a counter-clockwise turn is negative there.
     const mx = x * cos + y * sin;
     const my = -x * sin + y * cos;
-    const tx = mx * ax + my * bx;
-    const ty = mx * ay + my * by;
+    const [tx, ty] = project ? project(mx, my) : [mx, my];
     x1 = Math.min(x1, tx);
     y1 = Math.min(y1, ty);
     x2 = Math.max(x2, tx);
@@ -542,27 +555,17 @@ function getTurnedBounds(box: number[], degrees: number, toScreen?: number[] | n
 }
 
 /**
- * How a pixel offset in the map plane at common-space point `common` (on the screen at `sx, sy`)
- * lands on the screen, as deck.gl draws a layer with `billboard: false`: the offset is taken to
- * common space at the view's scale, with y up, and projected. Writes the screen step of a pixel to
- * the right and of a pixel down in the map plane, `[ax, ay, bx, by]`, to `out`.
+ * How a pixel offset in the map plane at `anchor` lands on the screen, as deck.gl draws a layer
+ * with `billboard: false`. Writes the derivative of the place on the screen for a pixel to the right
+ * and for a pixel down in the map plane, `[ax, ay, bx, by]`, to `out`.
  */
-function getMapPlaneToScreen(
-  viewport: any,
-  common: number[],
-  sx: number,
-  sy: number,
-  out: number[]
-): void {
+function getMapPlaneToScreen(viewport: any, {x, y, depth}: SymbolAnchor, out: number[]): void {
   const m = viewport.pixelProjectionMatrix as number[];
-  const step = 1 / (viewport.scale || 1);
-  const project = (cx: number, cy: number, cz: number, index: number) => {
-    const w = m[3] * cx + m[7] * cy + m[11] * cz + m[15];
-    out[index] = (m[0] * cx + m[4] * cy + m[8] * cz + m[12]) / w - sx;
-    out[index + 1] = (m[1] * cx + m[5] * cy + m[9] * cz + m[13]) / w - sy;
-  };
-  project(common[0] + step, common[1], common[2], 0);
-  project(common[0], common[1] - step, common[2], 2);
+  const step = 1 / ((viewport.scale || 1) * depth);
+  out[0] = (m[0] - x * m[3]) * step;
+  out[1] = (m[1] - y * m[3]) * step;
+  out[2] = (x * m[7] - m[4]) * step;
+  out[3] = (y * m[7] - m[5]) * step;
 }
 
 /**
@@ -587,7 +590,7 @@ function getGlobeDrawnAngle(
   ]);
   const dx = bx - ax;
   const angle = Math.atan2(ay - by, dx);
-  return keepUpright && dx < 0 ? angle + Math.PI : angle;
+  return keepUpright && isPointingLeft(dx, by - ay) ? angle + Math.PI : angle;
 }
 
 /** Project a map-plane direction into the billboard's screen plane. */
@@ -596,7 +599,7 @@ function getMercatorDrawnAngle(toScreen: number[], angle: number, keepUpright: b
   const x = ax * Math.cos(angle) - bx * Math.sin(angle);
   const y = ay * Math.cos(angle) - by * Math.sin(angle);
   const projected = Math.atan2(-y, x);
-  return keepUpright && x < 0 ? projected + Math.PI : projected;
+  return keepUpright && isPointingLeft(x, y) ? projected + Math.PI : projected;
 }
 
 /** Where the anchor of a symbol, or of its text or icon, is in a viewport. */
@@ -665,6 +668,17 @@ type PlacementGeometry = {
 /** MapLibre GL JS's `perspectiveRatioCutoff`: symbols drawn smaller than this are not placed. */
 const PERSPECTIVE_CUTOFF = 0.6;
 
+/** The index of the feature of each row of `labelData`, in which the rows of a feature adjoin. */
+function getFeatureRanks(labelData: readonly LabelRow[]): Uint32Array {
+  const ranks = new Uint32Array(labelData.length);
+  for (let i = 1; i < labelData.length; i++) {
+    const feature = (labelData[i] as any).__source?.object;
+    const isSame = feature && feature === (labelData[i - 1] as any).__source?.object;
+    ranks[i] = ranks[i - 1] + (isSame ? 0 : 1);
+  }
+  return ranks;
+}
+
 /** A tile's place in MapLibre's placement order: deeper tiles first, then by x, then y. */
 function compareTiles(a: any, b: any): number {
   const ia = a?.index;
@@ -675,24 +689,40 @@ function compareTiles(a: any, b: any): number {
   return ib.z - ia.z || ia.x - ib.x || ia.y - ib.y;
 }
 
-/** Turn billboards along lines on a globe as the view draws the lines (`getLineAngleExtensions`). */
-const GLOBE_LINE_ANGLE_EXTENSIONS = {
-  upright: new GlobeLineAngleExtension({keepUpright: true}),
-  free: new GlobeLineAngleExtension({keepUpright: false}),
-  // Text kept upright turns around without its `text-offset` (see `withLineDirection`).
-  uprightText: new GlobeLineAngleExtension({keepUpright: true, keepOffsetSide: true})
-};
+/** Turn billboards along lines as a globe or a map draws the lines (`getLineAngleExtensions`). */
+const [GLOBE_LINE_ANGLE_EXTENSIONS, MAP_LINE_ANGLE_EXTENSIONS] = [{}, {mercator: true}].map(
+  view => ({
+    free: new GlobeLineAngleExtension({...view, keepUpright: false}),
+    upright: new GlobeLineAngleExtension({...view, keepUpright: true}),
+    // Text kept upright turns around without its `text-offset` (see `withLineDirection`).
+    uprightText: new GlobeLineAngleExtension({...view, keepUpright: true, keepOffsetSide: true}),
+    // Icons with `icon-rotate`.
+    rotated: new GlobeLineAngleExtension({...view, keepUpright: false, rotated: true}),
+    rotatedUpright: new GlobeLineAngleExtension({...view, keepUpright: true, rotated: true})
+  })
+);
 
-const MERCATOR_TEXT_ANGLE_EXTENSIONS = {
-  free: new GlobeLineAngleExtension({keepUpright: false, mercator: true}),
-  upright: new GlobeLineAngleExtension({keepUpright: true, keepOffsetSide: true, mercator: true})
-};
-
-/** Size symbols by the depth of their anchor (see `getPerspectiveExtensions`). */
+/** Size symbols by the zoom and by the depth of their anchor (see `getSymbolSizeProps`). */
 const SYMBOL_PERSPECTIVE_EXTENSIONS = {
   damped: new SymbolPerspectiveExtension(),
-  constant: new SymbolPerspectiveExtension({isConstant: true})
+  constant: new SymbolPerspectiveExtension({isConstant: true}),
+  none: new SymbolPerspectiveExtension({isDepthUsed: false})
 };
+
+/** By rotation and pitch alignment, shared so that deck.gl does not see the extensions change. */
+const SYMBOL_ALIGNMENT_EXTENSIONS = {
+  map: {
+    map: new SymbolAlignmentExtension({rotation: 'map', pitch: 'map'}),
+    viewport: new SymbolAlignmentExtension({rotation: 'map', pitch: 'viewport'})
+  },
+  viewport: {
+    map: new SymbolAlignmentExtension({rotation: 'viewport', pitch: 'map'}),
+    // Not drawn: a billboard as it is.
+    viewport: new SymbolAlignmentExtension({rotation: 'viewport', pitch: 'viewport'})
+  }
+};
+/** How deck.gl draws a layer with `billboard: false` on a map. */
+const MAP_PLANE_ALIGNMENT: SymbolAlignment = {rotation: 'map', pitch: 'map'};
 
 /** One quad of an icon stretched by `icon-text-fit`, as a `StretchIconLayer` draws it. */
 type FittedIconPart = {
@@ -784,7 +814,7 @@ type MVTLabelLayerState = {
   sharedPlacementKey?: object | null;
   /** The shared placement of `sharedPlacementKey`. */
   sharedPlacement?: LabelPlacement | null;
-  /** The first of this layer's placement slots, one per row in `getRows` order. */
+  /** The first of this layer's placement slots (see `getPlacementSlotAccessor`). */
   placementSlotBase?: number;
   /** Changes with every update, so a placement made before it is made again. */
   placementRevision?: number;
@@ -803,12 +833,21 @@ type MVTLabelLayerState = {
   /** The data of each fitted icon layer, by its id (see `getFittedIconPieces`). */
   fittedIconPieces?: Map<string, {key: unknown[]; pieces: FittedIconPiece[]}>;
   placementCommons?: {kind: string; positions: WeakMap<LabelRow, number[]>};
-  /** The slot accessor of `getRows` from `placementSlotBase` (see `getPlacementSlotAccessor`). */
+  /** The slot accessor of the rows of `labelData`, here `rows`, from `placementSlotBase`. */
   placementSlots?: {rows: LabelRow[]; base: number; accessor: (row: LabelRow) => number};
   /** Flattened label rows generated from the current tile data. */
   labelData?: LabelRow[];
-  /** `labelData` in reverse, the order every text and icon sublayer holds it in (see `getRows`). */
-  textRows?: {source: LabelRow[]; rows: LabelRow[]};
+  /** `labelData` in draw order, the order every text and icon sublayer holds it in (see `getRows`). */
+  textRows?: {
+    source: LabelRow[];
+    /** The values the order depends on (see `getDrawOrder`). */
+    key: unknown[];
+    rows: LabelRow[];
+    /** The index in `rows` of each row of `labelData`. */
+    indices: Uint32Array;
+  };
+  /** The bearing step the rows are ordered for, of a layer ordered by height on the screen. */
+  orderBearing?: number;
   /** The non-data inputs `labelData` was computed with; a change recomputes it. */
   anchorKey?: string;
   /** The text and font `labelData`'s glyphs were loaded for (see `getGlyphKey`). */
@@ -834,7 +873,7 @@ type MVTLabelLayerState = {
   lineGlyphs?: Map<string, WeakMap<LabelRow, {key: string; placements: RowGlyphPlacements | null}>>;
   /** The halos of the label rows. */
   halos?: LabelHalos;
-  /** The `labelData`, style inputs and font atlas `halos` was computed with. */
+  /** The rows in draw order, style inputs and font atlas `halos` was computed with. */
   haloKey?: [LabelRow[] | undefined, string];
   /**
    * Label text for the current text update trigger and label rows, per feature, and the wrap
@@ -850,6 +889,8 @@ type MVTLabelLayerState = {
     sections: WeakMap<FeatureLike, TextSections>;
     /** Per label row, whether it has text (see `getRowsWithText`). */
     rowsWithText?: boolean[];
+    /** The rows, in draw order, of `rowsWithText`. */
+    rowsWithTextSource?: LabelRow[];
   };
   /** The sprite textures of the icon layers, shared with other label layers. */
   iconTextures?: SharedTextureSet;
@@ -861,6 +902,8 @@ type MVTLabelLayerState = {
     CompiledStyleProperty,
     {zoom: number; values: WeakMap<FeatureLike, unknown>}
   >;
+  /** See `getSymbolSize`. */
+  symbolSizes?: {text?: SymbolSize; icon?: SymbolSize};
   /** In a `tiles` layer: each tile's anchors, by tile index, and the tiles they were combined for. */
   tileRows?: Map<string, TileRows>;
   rowTiles?: LabelTile[];
@@ -1108,19 +1151,16 @@ function isAlignedToMap(alignment: unknown, placement: string): boolean {
   return alignment === 'map' || ((alignment ?? 'auto') === 'auto' && isLinePlacement(placement));
 }
 
-/** A symbol's `text-rotation-alignment` and `text-pitch-alignment`, with `auto` resolved. */
-export type ResolvedTextAlignment = {rotation: 'map' | 'viewport'; pitch: 'map' | 'viewport'};
-
 /**
- * `text-rotation-alignment` and `text-pitch-alignment` as MapLibre GL JS resolves them
- * (`SymbolStyleLayer.recalculate`): `auto` rotation is `map` along lines and `viewport` at points,
- * and `auto` pitch takes the resolved rotation.
+ * `text-rotation-alignment` and `text-pitch-alignment`, or those of the icon, as MapLibre GL JS
+ * resolves them (`SymbolStyleLayer.recalculate`): `auto` rotation is `map` along lines and
+ * `viewport` at points, and `auto` pitch takes the resolved rotation.
  */
-export function getResolvedTextAlignment(
+export function getResolvedAlignment(
   rotation: unknown,
   pitch: unknown,
   placement: string
-): ResolvedTextAlignment {
+): SymbolAlignment {
   const resolvedRotation = isAlignedToMap(rotation, placement) ? 'map' : 'viewport';
   const resolvedPitch =
     pitch === 'map' || pitch === 'viewport' ? pitch : resolvedRotation;
@@ -1128,11 +1168,30 @@ export function getResolvedTextAlignment(
 }
 
 /**
- * How point text is drawn for its resolved alignment (see `MVTLabelLayer.getPointTextAlignment`):
- * as the layer's `billboard` prop draws it (`billboard`), flat in the map plane (`map-plane`), or
- * as a billboard the shader turns to the map's east on screen (`turned-billboard`).
+ * How a symbol is drawn for its resolved alignment: as the layer's `billboard` prop draws it
+ * (`billboard`), flat in the map plane of a flat map (`map-plane`), or as a billboard that
+ * `SymbolAlignmentExtension` aligns in the shader.
  */
-type PointTextAlignment = 'billboard' | 'map-plane' | 'turned-billboard';
+type SymbolDrawing = 'billboard' | 'map-plane' | SymbolAlignment;
+
+/** The alignment that turns or tilts a symbol in a view, or null for a billboard as it is. */
+function getDrawnAlignment(drawing: SymbolDrawing, isGlobe: boolean): SymbolAlignment | null {
+  if (drawing === 'map-plane') {
+    return isGlobe ? null : MAP_PLANE_ALIGNMENT;
+  }
+  return drawing === 'billboard' ? null : drawing;
+}
+
+/** How a symbol at a point is drawn in `viewport`. */
+function getSymbolDrawing(alignment: SymbolAlignment, viewport: any): SymbolDrawing {
+  const {rotation, pitch} = alignment;
+  if (rotation === 'viewport' && pitch === 'viewport') {
+    return 'billboard';
+  }
+  return rotation === 'map' && pitch === 'map' && !isGlobeViewport(viewport)
+    ? 'map-plane'
+    : alignment;
+}
 
 /**
  * Work, in point-to-segment distance tests, that polygon label searches may spend per tile and
@@ -1534,14 +1593,36 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     return icon;
   }
 
-  /** On-screen icon height in pixels: the image's CSS-pixel height scaled by `icon-size`. */
+  /**
+   * `text-size` or `icon-size` from the integer zoom to the next one. The data of the symbols has
+   * the size of `SymbolSize.getDataSize`, and `SymbolPerspectiveExtension` draws them at their size
+   * at the zoom of the view.
+   */
+  getSymbolSize(part: 'text' | 'icon'): SymbolSize {
+    const property = this.getStyleProperty(`${part}-size`);
+    const zoom = Math.floor(this.props.zoom || 0);
+    let size = this.state?.symbolSizes?.[part];
+    if (!size || size.property !== property || size.zoom !== zoom) {
+      size = new SymbolSize(property, Number(getStylePropertyDefault(`${part}-size`)), zoom);
+      if (this.state) {
+        this.state.symbolSizes = {...this.state.symbolSizes, [part]: size};
+      }
+    }
+    return size;
+  }
+
+  /** `icon-size` of a feature's icon, at the size of its data (see `getSymbolSize`). */
+  getIconScale(feature: FeatureLike): number {
+    return this.getSymbolSize('icon').getDataSize(feature);
+  }
+
+  /** Icon height in pixels: the image's CSS-pixel height scaled by `icon-size` (see `getIconScale`). */
   getIconSize(feature: FeatureLike): number {
     const icon = this.getIcon(feature);
     if (!icon) {
       return 0;
     }
-    const scale = Number(this.evaluateStyleProperty('icon-size', feature) ?? 1);
-    return (icon.entry.height / icon.entry.pixelRatio) * scale;
+    return (icon.entry.height / icon.entry.pixelRatio) * this.getIconScale(feature);
   }
 
   /**
@@ -1565,10 +1646,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (!this.getIcon(feature)?.entry.mask) {
       return [0, 1, 0, 0];
     }
-    const scale = Number(this.evaluateStyleProperty('icon-size', feature) ?? 1);
     const width = Number(this.evaluateStyleProperty('icon-halo-width', feature) ?? 0);
     const blur = Number(this.evaluateStyleProperty('icon-halo-blur', feature) ?? 0);
-    return [1, scale, Math.max(width, 0) || 0, Math.max(blur, 0) || 0];
+    return [1, this.getIconScale(feature), Math.max(width, 0) || 0, Math.max(blur, 0) || 0];
   }
 
   /**
@@ -1588,14 +1668,17 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /**
    * Icon pixel offset: `icon-anchor` places that edge or corner of the icon on the point, and
-   * `icon-offset` shifts it by pixels scaled with `icon-size`, as in MapLibre.
+   * `icon-offset` shifts it by pixels scaled with `icon-size`, as in MapLibre. `scale` is the
+   * `icon-size`: by default, that of the data.
    */
-  getIconPixelOffset(feature: FeatureLike): [number, number] {
+  getIconPixelOffset(
+    feature: FeatureLike,
+    scale = this.getIconScale(feature)
+  ): [number, number] {
     const icon = this.getIcon(feature);
     if (!icon) {
       return [0, 0];
     }
-    const scale = Number(this.evaluateStyleProperty('icon-size', feature) ?? 1);
     const width = (icon.entry.width / icon.entry.pixelRatio) * scale;
     const height = (icon.entry.height / icon.entry.pixelRatio) * scale;
     const [ax, ay] =
@@ -1611,16 +1694,19 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * Text pixel offset from `text-offset`, which is in ems of `text-size`, or from a non-zero
    * `text-radial-offset`, which MapLibre GL JS takes instead, in the direction of `text-anchor`.
    * A layer with variable anchors takes its offset from its anchor at placement, which MapLibre
-   * does only for point labels, so its line labels have none.
+   * does only for point labels, so its line labels have none. `size` is the text size: by default,
+   * that of the data.
    */
-  getLabelPixelOffset(feature: FeatureLike): [number, number] {
+  getLabelPixelOffset(
+    feature: FeatureLike,
+    size = this.getLabelSize(feature)
+  ): [number, number] {
     if (
       this.getStyleProperty('text-variable-anchor-offset') ||
       this.getStyleProperty('text-variable-anchor')
     ) {
       return [0, 0];
     }
-    const size = this.getLabelSize(feature);
     const radial = Number(this.evaluateStyleProperty('text-radial-offset', feature)) || 0;
     if (radial) {
       const anchor = String(this.evaluateStyleProperty('text-anchor', feature) ?? 'center');
@@ -1692,14 +1778,18 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       : String(this.evaluateStyleProperty('text-anchor', (row as any).__source?.object ?? row));
   }
 
-  /** A row's text pixel offset: its variable anchor's, or the feature's (`getLabelPixelOffset`). */
-  getRowPixelOffset(row: LabelRow): [number, number] {
-    const feature = (row as any).__source?.object ?? row;
+  /**
+   * A row's text pixel offset at a text size: its variable anchor's, or the feature's
+   * (`getLabelPixelOffset`).
+   */
+  getRowPixelOffset(
+    row: LabelRow,
+    size = this.getLabelSize((row as any).__source?.object ?? row)
+  ): [number, number] {
     const variable = this.getRowTextAnchor(row);
     if (!variable) {
-      return this.getLabelPixelOffset(feature);
+      return this.getLabelPixelOffset((row as any).__source?.object ?? row, size);
     }
-    const size = this.getLabelSize(feature);
     // MapLibre GL JS shifts the text by half its padded box (`calculateVariableLayoutShift`), so
     // `text-padding` moves the text away from the point too.
     const [ax, ay] = ANCHOR_FRACTIONS[variable.anchor] || ANCHOR_FRACTIONS.center;
@@ -1718,11 +1808,22 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
+   * The zoom that the values of a style property in the layer's data are for: the integer zoom for
+   * `text-size` and `icon-size` (see `getSymbolSize`), and the stepped zoom for the others.
+   */
+  getPropertyZoom(propertyName: string): number {
+    const zoom = this.props.zoom || 0;
+    return propertyName === 'text-size' || propertyName === 'icon-size'
+      ? Math.floor(zoom)
+      : getZoomBucket(zoom);
+  }
+
+  /**
    * Update trigger for accessors that read `propertyNames`: the properties' style values, plus the
-   * stepped zoom when any of them depends on zoom, and the global state bound to the style layer
-   * when any of them reads `["global-state", ...]` (see `bindStyleGlobalState`). A value edited in
-   * place, a new zoom step for a zoom-dependent value, or a new global state for a value that reads
-   * it, re-evaluates the accessor; other zoom changes do not.
+   * zoom of those that depend on zoom (see `getPropertyZoom`), and the global state bound to the
+   * style layer when any of them reads `["global-state", ...]` (see `bindStyleGlobalState`). A value
+   * edited in place, a new zoom for a zoom-dependent value, or a new global state for a value that
+   * reads it, re-evaluates the accessor; other zoom changes do not.
    */
   getStyleUpdateTrigger(...propertyNames: string[]): string {
     const {styleLayer} = this.props;
@@ -1730,12 +1831,18 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       const value = styleLayer?.layout?.[name] ?? styleLayer?.paint?.[name];
       return value === undefined ? '' : JSON.stringify(value);
     });
-    const properties = propertyNames.map(name => this.getStyleProperty(name));
-    const isZoomDependent = properties.some(property => property?.isZoomDependent);
-    const globalState = properties.some(property => property?.isGlobalStateDependent)
-      ? `global-${getBoundGlobalStateId(styleLayer)}|`
-      : '';
-    return `${globalState}${isZoomDependent ? getZoomBucket(this.props.zoom || 0) : ''}|${values.join('|')}`;
+    const zooms = new Set<number>();
+    let globalState = '';
+    for (const name of propertyNames) {
+      const property = this.getStyleProperty(name);
+      if (property?.isZoomDependent) {
+        zooms.add(this.getPropertyZoom(name));
+      }
+      if (property?.isGlobalStateDependent) {
+        globalState = `global-${getBoundGlobalStateId(styleLayer)}|`;
+      }
+    }
+    return `${globalState}${[...zooms].join()}|${values.join('|')}`;
   }
 
   /** Update triggers for the icon accessors (see `getStyleUpdateTrigger`). */
@@ -1744,11 +1851,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const angle = `${this.state?.bearingStep}|${getTrigger(
       'icon-rotate',
       'icon-keep-upright',
-      'icon-rotation-alignment'
+      'icon-rotation-alignment',
+      'icon-pitch-alignment'
     )}`;
     return {
       getIcon: getTrigger('icon-image'),
       getSize: getTrigger('icon-image', 'icon-size'),
+      getSizeRange: getTrigger('icon-size'),
       getColor: getTrigger('icon-image', 'icon-color', 'icon-opacity'),
       getSdfIcon: getTrigger('icon-image', 'icon-size', 'icon-halo-width', 'icon-halo-blur'),
       getSdfIconHaloColor: getTrigger(
@@ -1786,7 +1895,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     };
   }
 
-  /** Combine tile columns in draw order. Keep placement slots dynamic. */
+  /** Combine tile columns in draw order (see `getRows`). Keep placement slots dynamic. */
   private getIconData(
     atlas: SpriteAtlas,
     trigger: string,
@@ -1798,6 +1907,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (iconData?.rows === rows && iconData.trigger === trigger && iconData.atlas === atlas) {
       return iconData.data;
     }
+    // The columns of the tiles are in the reverse of `labelData`.
+    const isReversed = this.getSymbolOrder() === 'none';
+    const reversed = isReversed ? rows : [...this.state.labelData!].reverse();
     const blocks: {block: LabelBlock; source: LabelRow[]}[] = [];
     let length = 0;
     for (let i = rowTiles.length - 1; i >= 0; i--) {
@@ -1848,7 +1960,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         // and anchors at a tile edge keep their own offsets and picking slots.
         const columns = block.columns;
         for (let i = 0; i < count; i++) {
-          if (source[count - i - 1] !== rows[start]) continue;
+          if (source[count - i - 1] !== reversed[start]) continue;
           sizes[start] = columns.sizes[i];
           angles[start] = columns.angles[i];
           offsets[2 * start] = columns.offsets[2 * i];
@@ -1863,11 +1975,22 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       start += count;
     }
     if (start !== length) return rows;
+    const drawIndices = isReversed ? null : this.getDrawIndices();
+    const toDrawOrder = (values: Float32Array, size: number) => {
+      if (!drawIndices) return values;
+      const sorted = new Float32Array(values.length);
+      for (let i = 0; i < length; i++) {
+        for (let k = 0; k < size; k++) {
+          sorted[drawIndices[length - 1 - i] * size + k] = values[i * size + k];
+        }
+      }
+      return sorted;
+    };
     const data = Object.assign(rows.slice(), {
       attributes: {
-        getSize: {value: sizes, size: 1},
-        getAngle: {value: angles, size: 1},
-        getPixelOffset: {value: offsets, size: 2}
+        getSize: {value: toDrawOrder(sizes, 1), size: 1},
+        getAngle: {value: toDrawOrder(angles, 1), size: 1},
+        getPixelOffset: {value: toDrawOrder(offsets, 2), size: 2}
       }
     });
     this.state.iconData = {rows, trigger, atlas, data};
@@ -1900,10 +2023,24 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return [];
     }
     const groups = this.getSymbolPartGroups('icon', () => this.getRowsWithText());
-    const {props: angleProps, getAngle, extensions: angleExtensions} = this.getIconAngleProps();
+    const {
+      props: angleProps,
+      getAngle,
+      getRotation,
+      extensions: angleExtensions
+    } = this.getIconAngleProps();
     const textFit = this.getStyleProperty('text-field') ? this.getIconTextFit() : 'none';
     const fitted = textFit === 'none' ? null : this.getFittedIconParts(icons, textFit);
     const iconTranslate = this.getSymbolTranslateProps('icon');
+    // deck.gl adds an extension's attributes only to a new layer: icons with the attribute of
+    // `getLineRotation` are layers of their own.
+    // A prefix: the id of a sprite, which ends the layer id, can be any text.
+    const rotatedPrefix = angleExtensions.some(
+      extension => extension instanceof GlobeLineAngleExtension && extension.opts.rotated
+    )
+      ? 'rotated-'
+      : '';
+    const iconSize = this.getSymbolSizeProps('icon');
     // Sprite ids are arbitrary strings, so `${id}${idSuffix}` (and a copy's `-overlap`) can repeat
     // another sprite's id; a repeated id gets a number.
     const ids = new Set<string>();
@@ -1934,6 +2071,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           billboard,
           ...angleProps,
           ...(getAngle ? {getAngle} : {}),
+          ...(getRotation ? {getLineRotation: getRotation} : {}),
           sizeUnits: 'pixels' as const,
           parameters: LABEL_PARAMETERS,
           extensions: [
@@ -1941,11 +2079,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             LABEL_PLACEMENT_EXTENSION,
             GLOBE_HORIZON_EXTENSION,
             ...angleExtensions,
-            ...this.getPerspectiveExtensions(),
+            ...iconSize.extensions,
             ...iconTranslate.extensions,
             // Only for sprites with SDF images among the rows: other icons draw without it.
             ...(hasSdfIcons ? [SDF_ICON_EXTENSION] : [])
           ],
+          ...iconSize.props,
           ...iconTranslate.props,
           ...this.getPlacementProps(1),
           getPosition: (d: LabelRow) => d.position,
@@ -1966,7 +2105,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         const iconTriggers = this.getIconUpdateTriggers();
         const updateTriggers = {
           ...iconTriggers,
-          getPlacementSlot: this.state.placementSlotBase,
+          getPlacementSlot: this.getLabelUpdateTriggers().getPlacementSlot,
+          getLineRotation: iconTriggers.getAngle,
           // The sprite list decides which rows `icon-image` resolves into this sprite, and which
           // rows have text decides the group's rows. The latter's change between split and
           // unsplit groups also refreshes the rows masked out before.
@@ -1980,7 +2120,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         if (!fitted) {
           return [
             new LabelIconLayer({
-              ...this.getSubLayerProps({id: getUniqueId(`icons-${atlas.id}${idSuffix}`)}),
+              ...this.getSubLayerProps({id: getUniqueId(`${rotatedPrefix}icons-${atlas.id}${idSuffix}`)}),
               ...props,
               data: rows
                 ? labelRows
@@ -1998,7 +2138,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         // other, in row order, so that an icon is drawn whole before the next one, as MapLibre GL JS
         // draws its icon quads. A row without a fitted icon draws its icon at its own size.
         const {parts, revision} = fitted;
-        const id = getUniqueId(`icons-fit-${atlas.id}${idSuffix}`);
+        const id = getUniqueId(`${rotatedPrefix}icons-fit-${atlas.id}${idSuffix}`);
         const pieces = this.getFittedIconPieces(id, parts, icons, rows, atlas);
         const getPart = (piece: FittedIconPiece) =>
           piece.part === null ? null : parts[piece.rowIndex]![piece.part]!;
@@ -2090,20 +2230,140 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The label rows in the order every text and icon sublayer holds them: `labelData` in reverse.
-   * A symbol's placement slot follows its index here, so an icon and its label share it; every
-   * per-row array that these sublayers index (row icons, rows with text) is in this order.
-   * Placement walks `labelData`, in feature order (see `getPlacementSymbols`).
+   * The label rows in the order every text and icon sublayer holds them: `labelData` in reverse,
+   * or for symbols that can overlap, the order of `symbol-z-order` (see `getSymbolOrder`).
+   * Every per-row array that these sublayers index (row icons, rows with text, halos) is in this
+   * order. The placement has its own order (see `getPlacementGeometry`), and a row keeps its
+   * placement slot in each draw order (see `getPlacementSlotAccessor`).
    */
   getRows(): LabelRow[] {
-    const {labelData, textRows} = this.state;
+    const {labelData} = this.state;
     if (!labelData) {
       return [];
     }
-    if (textRows?.source !== labelData) {
-      this.state.textRows = {source: labelData, rows: [...labelData].reverse()};
+    return this.getDrawOrder(labelData).rows;
+  }
+
+  /** The index in `getRows()` of each row of `labelData`. */
+  getDrawIndices(): Uint32Array {
+    return this.getDrawOrder(this.state.labelData || []).indices;
+  }
+
+  /** The rows in draw order, kept while the rows and what orders them are the same. */
+  private getDrawOrder(labelData: LabelRow[]): {rows: LabelRow[]; indices: Uint32Array} {
+    const {textRows} = this.state;
+    const symbolOrder = this.getSymbolOrder();
+    const key = [
+      symbolOrder,
+      symbolOrder === 'viewport-y' ? this.getViewportYKey() : null,
+      symbolOrder === 'sort-key' ? this.getStyleUpdateTrigger('symbol-sort-key') : null
+    ];
+    if (textRows?.source === labelData && isSameList(textRows.key, key)) {
+      return textRows;
     }
-    return this.state.textRows!.rows;
+    const order = this.getSortedRowIndices(labelData, symbolOrder);
+    const indices = new Uint32Array(order.length);
+    order.forEach((index, drawIndex) => {
+      indices[index] = drawIndex;
+    });
+    let rows = order.map(index => labelData[index]);
+    if (textRows && isSameList(textRows.rows, rows)) {
+      // The same array keeps the sublayers' data.
+      rows = textRows.rows;
+    }
+    this.state.textRows = {source: labelData, key, rows, indices};
+    return this.state.textRows;
+  }
+
+  /** The indices of `labelData` in draw order, for symbols ordered by `symbolOrder`. */
+  private getSortedRowIndices(labelData: LabelRow[], symbolOrder: SymbolOrder): number[] {
+    const order = labelData.map((_, index) => index);
+    if (symbolOrder === 'none') {
+      return order.reverse();
+    }
+    if (symbolOrder === 'viewport-y') {
+      const screenHeights = this.getRowScreenHeights(labelData);
+      const features = getFeatureRanks(labelData);
+      return order.sort(
+        (a, b) => screenHeights[a] - screenHeights[b] || features[b] - features[a] || a - b
+      );
+    }
+    const keys = symbolOrder === 'sort-key' ? this.getSortKeys(labelData) : null;
+    const tiles = labelData.map(row => (row as any).__tile);
+    return order.sort(
+      (a, b) => (keys ? keys[a] - keys[b] : 0) || compareTiles(tiles[b], tiles[a]) || a - b
+    );
+  }
+
+  /** What `getRowScreenHeights` depends on besides the rows. */
+  private getViewportYKey(): string {
+    const viewport: any = this.context?.viewport;
+    const projection = isProjectedViewport(viewport) ? viewport.crs?.signature : '';
+    return `${this.state.orderBearing}|${Math.floor(this.props.zoom || 0)}|${projection}`;
+  }
+
+  /** The height on the screen of each row, for the bearing step (see `getScreenHeights`). */
+  private getRowScreenHeights(labelData: LabelRow[]): Float64Array {
+    const {tiles, zoom} = this.props;
+    const viewport: any = this.context?.viewport;
+    const isLocal = !tiles && !isGeographicViewport(viewport);
+    const positions = labelData.map(row => {
+      if (isLocal) {
+        return row.position;
+      }
+      if (isProjectedViewport(viewport)) {
+        // Common space is 512 units wide, with y up.
+        const [x, y] = viewport.projectPosition([row.position[0], row.position[1], 0]);
+        return [x / 512, 1 - y / 512];
+      }
+      return (row as {world?: number[]}).world ?? lngLatToWorld(row.position);
+    });
+    return getScreenHeights(positions, this.state.orderBearing || 0, isLocal ? 0 : zoom || 0);
+  }
+
+  /** The `symbol-sort-key` of each row. */
+  private getSortKeys(labelData: LabelRow[]): Float64Array {
+    return Float64Array.from(
+      labelData,
+      row =>
+        Number(
+          this.evaluateStyleProperty('symbol-sort-key', (row as any).__source?.object ?? row)
+        ) || 0
+    );
+  }
+
+  /** How the layer's symbols are ordered where they can overlap. */
+  getSymbolOrder(): SymbolOrder {
+    const evaluate = (name: string) =>
+      this.getStyleProperty(name)?.evaluate(getZoomBucket(this.props.zoom || 0));
+    const canOverlap =
+      getOverlapMode(evaluate('text-overlap'), evaluate('text-allow-overlap')) !== 'never' ||
+      getOverlapMode(evaluate('icon-overlap'), evaluate('icon-allow-overlap')) !== 'never' ||
+      Boolean(evaluate('text-ignore-placement')) ||
+      Boolean(evaluate('icon-ignore-placement'));
+    return getSymbolOrder(
+      evaluate('symbol-z-order'),
+      Boolean(this.getStyleProperty('symbol-sort-key')?.isFeatureDependent),
+      canOverlap
+    );
+  }
+
+  /** Whether `symbol-z-order` places the lowest symbols on the screen first. */
+  private isPlacedByViewportY(): boolean {
+    return (
+      this.getStyleProperty('symbol-z-order')?.evaluate(getZoomBucket(this.props.zoom || 0)) ===
+      'viewport-y'
+    );
+  }
+
+  /** Whether the order of the symbols depends on the bearing. */
+  private isOrderedByViewportY(): boolean {
+    return this.isPlacedByViewportY() || this.getSymbolOrder() === 'viewport-y';
+  }
+
+  /** The bearing in the steps at which symbols are ordered again. */
+  private getOrderBearing(viewport: any = this.context?.viewport): number {
+    return Math.round((viewport?.bearing || 0) / BEARING_STEP) * BEARING_STEP;
   }
 
   /**
@@ -2113,7 +2373,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   getRowsWithText(): boolean[] {
     const rows = this.getRows();
     const labelText = this.state.labelText;
-    if (labelText?.rowsWithText) {
+    if (labelText?.rowsWithText && labelText.rowsWithTextSource === rows) {
       return labelText.rowsWithText;
     }
     const rowsWithText = rows.map(
@@ -2121,6 +2381,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     );
     if (labelText) {
       labelText.rowsWithText = rowsWithText;
+      labelText.rowsWithTextSource = rows;
     }
     return rowsWithText;
   }
@@ -2459,25 +2720,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * Extracts the visible label text for a decoded feature. Legacy `{token}` placeholders are
+   * Extracts the label text for a decoded feature. Legacy `{token}` placeholders are
    * resolved only in literal and zoom-function values, as in the style specification.
    * Applies `text-transform` and Arabic shaping, balanced `text-max-width` wrapping for point
-   * labels, and the reordering of right-to-left text into the order it is drawn.
+   * labels, and the reordering of right-to-left text into the order it is drawn. The text has one
+   * character for each grapheme: some have codes of their own (`getFontEncoder`).
    */
   getLabel(feature: FeatureLike): string | undefined {
-    // A `text-size` of 0 hides the label.
-    if (!(this.getLabelSize(feature) > 0)) {
-      return undefined;
-    }
-    return this.getLabelText(feature);
-  }
-
-  /**
-   * The label text of a feature as `getLabel` returns it, whatever its `text-size` at the map's
-   * zoom. Labels along lines are placed at the tile's zoom, where the text may be visible.
-   * It has one character for each grapheme: some have codes of their own (`getFontEncoder`).
-   */
-  getLabelText(feature: FeatureLike): string | undefined {
     // `updateState` discards these when the text's update trigger or the font changes. A label is
     // read about five times per update of its rows, so the text is not built again to find it.
     const labels = this.state?.labelText?.labels;
@@ -2593,7 +2842,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     );
   }
 
-  /** Wraps and orders formatted text as `getLabelText` does, with the sections of its characters. */
+  /** Wraps and orders formatted text as `getLabel` does, with the sections of its characters. */
   private layOutFormattedLabel(
     feature: FeatureLike,
     text: string,
@@ -2630,7 +2879,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The style of each character of `getLabelText`, for a `format` expression with sizes or colors
+   * The style of each character of `getLabel`, for a `format` expression with sizes or colors
    * of its own, else null.
    */
   getLabelSections(feature: FeatureLike): TextSections | null {
@@ -2639,7 +2888,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     }
     const kept = this.state?.labelText;
     if (kept) {
-      this.getLabelText(feature);
+      this.getLabel(feature);
       return kept.sections.get(feature) ?? null;
     }
     const formatted = this.getFormattedLabel(feature);
@@ -2698,26 +2947,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * Returns the font size for a decoded feature label.
+   * The font size that a feature's label has in the data (see `getSymbolSize`). A label also
+   * collides at this size (see `measureLabel`).
    */
   getLabelSize(feature: FeatureLike): number {
-    const size = this.evaluateStyleProperty('text-size', feature);
-    return Number(size ?? getStylePropertyDefault('text-size'));
-  }
-
-  /**
-   * The font size a label's collision box is laid out at, as MapLibre GL JS lays it out: `text-size`
-   * at the zoom after the tile's, the integer zoom (its `layoutTextSize`). Where `text-size`
-   * changes with zoom, the box is that size and not the one drawn: at z3.6, a size that grows with
-   * zoom collides at its z4 size.
-   */
-  getCollisionLabelSize(feature: FeatureLike): number {
-    const property = this.getStyleProperty('text-size');
-    if (!property?.isZoomDependent) {
-      return this.getLabelSize(feature);
-    }
-    const size = property.evaluate(Math.floor(this.props.zoom || 0) + 1, feature);
-    return Number(size ?? getStylePropertyDefault('text-size'));
+    return this.getSymbolSize('text').getDataSize(feature);
   }
 
   /**
@@ -2778,8 +3012,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The halos of the label rows: one for all of them or, when they are not the same, the halo of
-   * each. A label without a halo never gets one: a hidden label stays hidden.
+   * The halos of label rows in draw order (see `getRows`): one for all of them or, when they are not
+   * the same, the halo of each. A label without a halo never gets one: a hidden label stays hidden.
    */
   getLabelHalos(rows: LabelRow[]): LabelHalos {
     const halos = rows.map(row => this.getLabelHalo((row as any).__source?.object ?? row));
@@ -2788,8 +3022,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return {halo, table: null};
     }
     const {radius} = this.getFontSettings();
-    // The layers draw the rows in the reverse order (see `getRows`).
-    const drawnHalos = halos.reverse().map(
+    const drawnHalos = halos.map(
       rowHalo =>
         rowHalo && {
           color: rowHalo.outlineColor,
@@ -2798,21 +3031,6 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         }
     );
     return {halo: null, table: createHaloTable(drawnHalos)};
-  }
-
-  /**
-   * What the label text takes from `text-size`: a size of 0 hides the label (see `getLabel`). A size
-   * that depends on zoom but not on the feature re-evaluates the text only when it reaches or leaves
-   * 0, not at every zoom step, since the text and its wrapping do not depend on the size otherwise.
-   */
-  getLabelSizeTextTrigger(): string {
-    const size = this.getStyleProperty('text-size');
-    if (!size?.isZoomDependent || size.isFeatureDependent) {
-      return this.getStyleUpdateTrigger('text-size');
-    }
-    const value = size.evaluate(getZoomBucket(this.props.zoom || 0));
-    const isVisible = Number(value ?? getStylePropertyDefault('text-size')) > 0;
-    return `${JSON.stringify(this.props.styleLayer?.layout?.['text-size'])}|${isVisible}`;
   }
 
   /** Update triggers for the text accessors (see `getStyleUpdateTrigger`). */
@@ -2834,17 +3052,19 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         'text-font',
         // Formatted text is laid out about its middle with variable anchors (see `TextSections`).
         ...(this.hasFormattedText() ? ['text-variable-anchor', 'text-variable-anchor-offset'] : [])
-      )}|${this.getLabelSizeTextTrigger()}|${fontFamilyKey}${
+      )}|${fontFamilyKey}${
         // Each store gives the clusters and the characters of other font stacks codes of its own.
         glyphs ? `|${glyphs.id}` : ''
       }`,
       getSize: getTrigger('text-size'),
+      getSizeRange: getTrigger('text-size'),
       // The sections of a `format` expression have colors of their own.
       getColor: this.hasFormattedText()
         ? getTrigger('text-color', 'text-opacity', 'text-field')
         : getTrigger('text-color', 'text-opacity'),
-      // A layer's slots move when it needs more of them.
-      getPlacementSlot: String(this.state?.placementSlotBase ?? -1),
+      // A layer's slots move when it needs more of them, and its rows take other slots when they
+      // change places in `labelData`.
+      getPlacementSlot: `${this.state?.placementSlotBase ?? -1}|${this.state?.placementSlotRevision ?? 0}`,
       // Text along a line turns its offset by the line (see `withLineDirection`).
       getPixelOffset: getTrigger(
         'text-offset',
@@ -2906,8 +3126,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The width and height in pixels of a feature's label at its `text-size`: its widest line, with
-   * letter spacing between characters, by its lines at `text-line-height`.
+   * The width and height in pixels of a feature's label: its widest line, with letter spacing
+   * between characters, by its lines at `text-line-height`. As in MapLibre GL JS, it collides at its
+   * size at the next integer zoom (see `SymbolSize.getLayoutSize`): at z3.6, at its z4 size.
    */
   measureLabel(
     feature: FeatureLike,
@@ -2915,7 +3136,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     lineHeight: number
   ): [number, number] {
     const label = this.getLabel(feature) || '';
-    const size = this.getLabelSize(feature);
+    const size = this.getSymbolSize('text').getLayoutSize(feature);
     const spacing = this.getLetterSpacing(feature, decodeFontText(this.props.glyphs, label));
     const scales = this.getLabelSections(feature)?.scales;
     const lines = label.split('\n');
@@ -2964,7 +3185,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
 
   /**
    * A row's icon stretched to its text by `icon-text-fit` (see `fitIconToText`), at `icon-size` 1.
-   * As in MapLibre, the text box is the one laid out for collision: at the collision text size, with
+   * As in MapLibre, the text box is the one laid out for collision (see `measureLabel`), with
    * `text-anchor` and `text-offset`. `icon-anchor` is not read.
    */
   getFittedIcon(
@@ -2975,14 +3196,14 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     lineHeight: number
   ): FittedIcon {
     const feature = (row as any).__source?.object ?? row;
-    const size = this.getLabelSize(feature);
     const [w, h] = this.measureLabel(feature, measure, lineHeight);
     const [ax, ay] = ANCHOR_FRACTIONS[this.getRowAnchor(row)] || ANCHOR_FRACTIONS.center;
-    const [dx, dy] = this.getRowPixelOffset(row);
-    const linePlacement = isLinePlacement(this.getSymbolPlacement());
-    const scale = linePlacement || !(size > 0) ? 1 : this.getCollisionLabelSize(feature) / size;
-    const left = (-(ax + 0.5) * w + dx) * scale;
-    const top = (-(ay + 0.5) * h + dy) * scale;
+    const [dx, dy] = this.getRowPixelOffset(
+      row,
+      this.getSymbolSize('text').getLayoutSize(feature)
+    );
+    const left = -(ax + 0.5) * w + dx;
+    const top = -(ay + 0.5) * h + dy;
     const padding = ((this.getStyleProperty('icon-text-fit-padding')?.evaluate(
       getZoomBucket(this.props.zoom || 0)
     ) as number[] | undefined) ?? (getStylePropertyDefault('icon-text-fit-padding') as number[])).map(
@@ -2993,7 +3214,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     ];
     return fitIconToText(
       icon.entry,
-      {left, top, right: left + w * scale, bottom: top + h * scale},
+      {left, top, right: left + w, bottom: top + h},
       textFit,
       padding,
       offset
@@ -3038,7 +3259,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         return null;
       }
       const feature = (row as any).__source?.object ?? row;
-      const iconSize = Number(this.evaluateStyleProperty('icon-size', feature) ?? 1);
+      const iconSize = this.getIconScale(feature);
       const fitted = this.getFittedIcon(row, icon, textFit, measure, lineHeight);
       const quads = getIconQuads(icon.entry, fitted);
       const stretchable = isStretchableIcon(icon.entry);
@@ -3240,7 +3461,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       Number(this.getStyleProperty(name)?.evaluate(at, feature) ?? getStylePropertyDefault(name));
     const maxTextSize = evaluate('text-size', 18);
     const textSize = maxTextSize > 0 ? maxTextSize : evaluate('text-size');
-    const text = this.getLabelText(feature);
+    const text = this.getLabel(feature);
     // Icons are known once the sprites have loaded; the anchors are recomputed then.
     const icon = this.props.spriteAtlases?.length ? this.getIcon(feature) : null;
     // One feature may spend at most the single-feature default, and never more than the tile has.
@@ -3248,13 +3469,14 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const start = featureBudget.steps;
     // Measuring the text costs a step per character.
     featureBudget.steps -= text?.length || 0;
+    const isTextMeasured = Boolean(text) && featureBudget.steps > 0;
     // As MapLibre's shaping, the letter spacing follows every character but the last. MapLibre
     // lays symbols out at the tile's zoom, so the spacing is the one at the placement zoom, not
     // at the map's.
     const letterSpacing = text && canUseLetterSpacing(decodeFontText(this.props.glyphs, text))
       ? evaluate('text-letter-spacing') : 0;
     const textLength =
-      text && featureBudget.steps > 0
+      text && isTextMeasured
         ? this.measureWidestLine(
             text,
             context.measureText,
@@ -3284,8 +3506,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       // As MapLibre's `getShapedLabelLength`.
       labelLength: Math.max(textLength, iconLength)
     };
-    // A feature without text and icon has no symbol. At a `text-size` of 0, an icon has one.
-    const hasSymbol = Boolean(icon) || textLength > 0;
+    // A feature without text and icon has no symbol. As in MapLibre, a `text-size` of 0 has one.
+    const hasSymbol = Boolean(icon) || isTextMeasured;
     // `tileSize` is the tile's size at the placement zoom, so the world is `2 ** tileZoom` tiles
     // across: globe coordinates, `[0, 1]` across the world, take the overzoom factor only once.
     const scale = geographic ? tileSize * 2 ** tileZoom : tileSize;
@@ -3406,7 +3628,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const firstLines = features.map((feature, index) => {
       const [line] = featureLines[index];
       // As in MapLibre, lines with the same text join, whatever their fonts.
-      const text = this.getLabelText(feature);
+      const text = this.getLabel(feature);
       return line
         ? {text: text && decodeFontText(this.props.glyphs, text), line}
         : {text: null, line: []};
@@ -3535,6 +3757,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       (params.changeFlags.viewportChanged &&
         (isGeographicFirstPersonViewport(params.context.viewport) !== Boolean(this.state.firstPersonText) ||
           (this.isTurnedWithLines() && this.getBearingStep(params.context.viewport) !== this.state.bearingStep) ||
+          (this.isOrderedByViewportY() &&
+            this.getOrderBearing(params.context.viewport) !== this.state.orderBearing) ||
           this.shouldUpdateRowArea(params.context.viewport)))
     );
   }
@@ -3673,55 +3897,44 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     };
   }
 
-  /**
-   * How this layer's point text is drawn, as MapLibre draws its resolved alignment (see
-   * `getResolvedTextAlignment`). Text aligned to the map's rotation turns with the map: with map
-   * pitch alignment it is drawn flat in the map plane on a flat map, and otherwise it is a billboard
-   * turned to the map's east on screen, in the shader. On a globe it is always such a billboard.
-   * Text aligned to the viewport, text along lines and layers drawn flat (`billboard: false`) are
-   * drawn as the `billboard` prop draws them.
-   */
-  getPointTextAlignment(viewport: any = this.context?.viewport): PointTextAlignment {
-    const placement = this.getSymbolPlacement();
-    if (isLinePlacement(placement) || !this.props.billboard) {
-      return 'billboard';
-    }
-    const zoom = getZoomBucket(this.props.zoom || 0);
-    const {rotation, pitch} = getResolvedTextAlignment(
-      this.getStyleProperty('text-rotation-alignment')?.evaluate(zoom),
-      this.getStyleProperty('text-pitch-alignment')?.evaluate(zoom),
-      placement
+  /** The resolved alignment of the text or the icons (see `getResolvedAlignment`). */
+  private getAlignment(part: 'text' | 'icon'): SymbolAlignment {
+    const evaluate = (name: string) =>
+      this.getStyleProperty(name)?.evaluate(getZoomBucket(this.props.zoom || 0));
+    return getResolvedAlignment(
+      evaluate(`${part}-rotation-alignment`),
+      evaluate(`${part}-pitch-alignment`),
+      this.getSymbolPlacement()
     );
-    if (rotation !== 'map') {
-      return 'billboard';
-    }
-    return pitch === 'map' && !isGlobeViewport(viewport) ? 'map-plane' : 'turned-billboard';
   }
 
   /**
-   * Text layer props and extensions for point text, by `getPointTextAlignment`. A turned billboard
-   * takes the map's east as its angle (`text-rotate` adds to it), which `GlobeLineAngleExtension`
-   * turns to the direction the view draws it at every frame.
+   * How this layer's point text is drawn, as MapLibre draws its resolved alignment. Text along
+   * lines and layers drawn flat (`billboard: false`) are drawn as the `billboard` prop draws them.
    */
-  getPointTextAlignmentProps(): {
-    props: {billboard?: boolean; getAngle?: number};
-    extensions: GlobeLineAngleExtension[];
-  } {
-    switch (this.getPointTextAlignment()) {
-      case 'map-plane':
-        return {props: {billboard: false}, extensions: []};
-      case 'turned-billboard':
-        return {
-          props: {billboard: true, getAngle: 0},
-          extensions: [
-            isGlobeViewport(this.context?.viewport)
-              ? GLOBE_LINE_ANGLE_EXTENSIONS.free
-              : MERCATOR_TEXT_ANGLE_EXTENSIONS.free
-          ]
-        };
-      default:
-        return {props: {}, extensions: []};
+  getPointTextAlignment(viewport: any = this.context?.viewport): SymbolDrawing {
+    if (isLinePlacement(this.getSymbolPlacement()) || !this.props.billboard) {
+      return 'billboard';
     }
+    return getSymbolDrawing(this.getAlignment('text'), viewport);
+  }
+
+  /** Text layer props and extensions for point text, by `getPointTextAlignment`. */
+  getPointTextAlignmentProps(): {
+    props: {billboard?: boolean};
+    extensions: SymbolAlignmentExtension[];
+  } {
+    const drawing = this.getPointTextAlignment();
+    if (drawing === 'billboard') {
+      return {props: {}, extensions: []};
+    }
+    if (drawing === 'map-plane') {
+      return {props: {billboard: false}, extensions: []};
+    }
+    return {
+      props: {billboard: true},
+      extensions: [SYMBOL_ALIGNMENT_EXTENSIONS[drawing.rotation][drawing.pitch]]
+    };
   }
 
   /**
@@ -3866,7 +4079,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return null;
     }
     const zoom = this.getRowGlyphZoom(row, viewport);
-    const key = `${zoom}|${styleKey}`;
+    // The depth of the anchor does not change the size at which the style draws the text.
+    const sizeZoom = this.getGlyphZoom(viewport);
+    const key = `${zoom}|${this.getStyleProperty('text-size')?.isZoomDependent ? sizeZoom : ''}|${styleKey}`;
     if (!this.state.lineGlyphs) {
       this.state.lineGlyphs = new Map();
     }
@@ -3890,7 +4105,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       const text = this.getLabel(feature);
       entry = {
         key,
-        placements: text ? this.placeRowGlyphs(row, line, feature, text, zoom) : null
+        placements: text ? this.placeRowGlyphs(row, line, feature, text, zoom, sizeZoom) : null
       };
       cache.set(row, entry);
     }
@@ -3910,18 +4125,21 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * `row`'s glyphs placed along its line at `zoom` (see `getLineGlyphs`): unturned, and turned to
-   * read the other way when `text-keep-upright` may turn the label (null otherwise).
+   * `row`'s glyphs placed along its line at `zoom` (see `getLineGlyphs`), with the text at its size
+   * at `sizeZoom`: unturned, and turned to read the other way when `text-keep-upright` may turn the
+   * label (null otherwise).
    */
   placeRowGlyphs(
     row: LabelRow,
     line: RowLine,
     feature: FeatureLike,
     text: string,
-    zoom: number
+    zoom: number,
+    sizeZoom: number
   ): RowGlyphPlacements {
     const characters = Array.from(text);
-    const size = this.getLabelSize(feature);
+    const symbolSize = this.getSymbolSize('text');
+    const size = symbolSize.getDataSize(feature) * symbolSize.getScale(feature, sizeZoom);
     const spacing =
       this.getLetterSpacing(feature, decodeFontText(this.props.glyphs, text)) * size;
     const measure = this.getCharacterMeasurer();
@@ -3956,7 +4174,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // The character of each offset: a line break has no place along the line.
     const drawn = textLines.flat();
     const count = drawn.length;
-    const [lineOffsetX, lineOffsetY] = this.getLabelPixelOffset(feature);
+    const [lineOffsetX, lineOffsetY] = this.getLabelPixelOffset(feature, size);
     const options = {offsets, lineOffsetX, lineOffsetY, scale: 2 ** (zoom - line.zoom)};
     const hidden: RowLineGlyphs = {glyphs: new Float32Array(characters.length * 4), path: null};
     for (let i = 0; i < characters.length; i++) {
@@ -3995,53 +4213,65 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The extension that sizes this layer's text and icons by the depth of their anchor, for symbols
-   * sized in pixels. MapLibre GL JS draws the symbols of a style layer that sets `icon-offset` at
-   * their own size at every depth.
+   * The extension and props that draw the text or the icons at their size at the zoom of the view
+   * (see `getSymbolSize`) and, for symbols sized in pixels, at the depth of their anchor. MapLibre
+   * GL JS draws the symbols of a style layer that sets `icon-offset` at their own size at every depth.
    */
-  getPerspectiveExtensions(): SymbolPerspectiveExtension[] {
-    if (this.props.labelSizeUnits !== 'pixels') {
-      return [];
-    }
-    return [
-      this.getStyleProperty('icon-offset')
-        ? SYMBOL_PERSPECTIVE_EXTENSIONS.constant
-        : SYMBOL_PERSPECTIVE_EXTENSIONS.damped
-    ];
+  getSymbolSizeProps(part: 'text' | 'icon'): {
+    extensions: SymbolPerspectiveExtension[];
+    props: SymbolPerspectiveExtensionProps<LabelRow>;
+  } {
+    const {damped, constant, none} = SYMBOL_PERSPECTIVE_EXTENSIONS;
+    const symbolSize = this.getSymbolSize(part);
+    return {
+      extensions: [
+        this.props.labelSizeUnits !== 'pixels'
+          ? none
+          : this.getStyleProperty('icon-offset')
+            ? constant
+            : damped
+      ],
+      props: {
+        symbolSize,
+        getSizeRange: symbolSize.hasFeatureRanges
+          ? (this.getSubLayerAccessor((feature: FeatureLike) => symbolSize.getRange(feature)) as any)
+          : [1, 1]
+      }
+    };
   }
 
   /**
-   * The extensions that turn billboards to their lines in screen space. Globe labels and
-   * viewport-pitched road text use the direction the view draws the line at every frame.
-   * The shader
-   * keeps an angle upright only when it is the line's direction: icons turned by `icon-rotate` are
-   * kept upright from north up, by their angles. Text keeps its `text-offset` on its side of the
-   * line as it turns around.
+   * The extensions that turn billboards to their lines in screen space. Globe labels, icons that
+   * face the viewer and viewport-pitched road text use the direction the view draws the line at
+   * every frame. With `isRotated`, for icons with `icon-rotate`, the shader projects the line's
+   * direction and keeps the turn of the icon against it (the layer's `getLineRotation`). Text keeps
+   * its `text-offset` on its side of the line as it turns around.
    */
   getLineAngleExtensions(
     turnsWithLine: boolean,
     keepUpright: 'text-keep-upright' | 'icon-keep-upright',
-    isLineDirection = true
+    isRotated = false
   ): GlobeLineAngleExtension[] {
-    const isGlobeBillboard = isGlobeViewport(this.context?.viewport) && this.props.billboard;
-    const isMercatorBillboard = keepUpright === 'text-keep-upright' && this.shouldUseMercatorLineBillboard();
-    if (!turnsWithLine || !(isGlobeBillboard || isMercatorBillboard)) {
+    const isText = keepUpright === 'text-keep-upright';
+    const isGlobe = isGlobeViewport(this.context?.viewport);
+    const isBillboard =
+      isGlobe || !isText ? this.props.billboard : this.shouldUseMercatorLineBillboard();
+    if (!turnsWithLine || !isBillboard) {
       return [];
     }
-    const upright =
+    const isUpright =
       (this.getStyleProperty(keepUpright)?.evaluate(getZoomBucket(this.props.zoom || 0)) ??
         getStylePropertyDefault(keepUpright)) === true;
-    if (isMercatorBillboard) {
-      return [upright ? MERCATOR_TEXT_ANGLE_EXTENSIONS.upright : MERCATOR_TEXT_ANGLE_EXTENSIONS.free];
+    const {free, upright, uprightText, rotated, rotatedUpright} = isGlobe
+      ? GLOBE_LINE_ANGLE_EXTENSIONS
+      : MAP_LINE_ANGLE_EXTENSIONS;
+    if (isRotated) {
+      return [isUpright ? rotatedUpright : rotated];
     }
-    if (!upright || !isLineDirection) {
-      return [GLOBE_LINE_ANGLE_EXTENSIONS.free];
+    if (!isUpright) {
+      return [free];
     }
-    return [
-      keepUpright === 'text-keep-upright'
-        ? GLOBE_LINE_ANGLE_EXTENSIONS.uprightText
-        : GLOBE_LINE_ANGLE_EXTENSIONS.upright
-    ];
+    return [isText ? uprightText : upright];
   }
 
   /**
@@ -4049,34 +4279,49 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    * in degrees as deck.gl takes it (null when no icon turns). Icons along lines whose rotation is
    * aligned to the map (`icon-rotation-alignment: map`, or `auto`) are turned to the line's
    * direction, upright when `icon-keep-upright` is set (default false) as for text. Every icon then
-   * adds `icon-rotate`, clockwise. Icons aligned to the map are drawn flat on a flat map, so they
-   * turn with its bearing; the others are billboards, turned on screen. On a globe, icons stay
-   * billboards.
+   * adds `icon-rotate`, clockwise. `drawing` tells how the icons are aligned (see
+   * `getSymbolDrawing`): with `map` pitch alignment they lie on the ground. Icons along lines that
+   * face the viewer, and those kept upright on a globe, are billboards turned on screen instead.
    */
   getIconAngleProps(): {
-    props: Record<string, unknown>;
+    props: {billboard?: boolean};
     getAngle: ((row: LabelRow) => number) | null;
-    extensions: GlobeLineAngleExtension[];
+    /** The part of the angle that `icon-rotate` gives, or null without `icon-rotate`. */
+    getRotation: ((row: LabelRow) => number) | null;
+    extensions: (GlobeLineAngleExtension | SymbolAlignmentExtension)[];
+    drawing: SymbolDrawing;
   } {
     const placement = this.getSymbolPlacement();
     const zoom = getZoomBucket(this.props.zoom || 0);
-    const alignment = this.getStyleProperty('icon-rotation-alignment')?.evaluate(zoom);
-    const isMapAligned = isAlignedToMap(alignment, placement);
+    const alignment = this.getAlignment('icon');
+    const isMapAligned = alignment.rotation === 'map';
     const turnsWithLine = isLinePlacement(placement) && isMapAligned;
     const iconRotate = this.getStyleProperty('icon-rotate');
     const geographic = isGlobeViewport(this.context?.viewport);
-    const props = isMapAligned ? {billboard: geographic ? this.props.billboard : false} : {};
-    const extensions = this.getLineAngleExtensions(turnsWithLine, 'icon-keep-upright', !iconRotate);
+    const keepUpright =
+      (this.getStyleProperty('icon-keep-upright')?.evaluate(zoom) ??
+        getStylePropertyDefault('icon-keep-upright')) === true;
+    let drawing: SymbolDrawing = isMapAligned && !geographic ? 'map-plane' : 'billboard';
+    let extensions: (GlobeLineAngleExtension | SymbolAlignmentExtension)[] = [];
+    if (this.props.billboard) {
+      drawing = getSymbolDrawing(alignment, this.context?.viewport);
+    }
+    if (typeof drawing === 'object') {
+      if (turnsWithLine && (drawing.pitch === 'viewport' || keepUpright)) {
+        drawing = 'billboard';
+        extensions = this.getLineAngleExtensions(true, 'icon-keep-upright', Boolean(iconRotate));
+      } else {
+        extensions = [SYMBOL_ALIGNMENT_EXTENSIONS[drawing.rotation][drawing.pitch]];
+      }
+    }
+    const props = drawing === 'map-plane' ? {billboard: false} : {};
     if (!turnsWithLine && !iconRotate) {
-      return {props, getAngle: null, extensions};
+      return {props, getAngle: null, getRotation: null, extensions, drawing};
     }
     const bearingStep = this.getBearingStep();
     if (turnsWithLine) {
       this.state.bearingStep = bearingStep;
     }
-    const keepUpright =
-      (this.getStyleProperty('icon-keep-upright')?.evaluate(zoom) ??
-        getStylePropertyDefault('icon-keep-upright')) === true;
     const viewport = this.context?.viewport;
     const getRowAngle = isProjectedViewport(viewport)
       ? (row: LabelRow) => getProjectedPlaneAngle(viewport, row.position, row.angle ?? 0)
@@ -4090,7 +4335,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           )
         : 0;
     // `icon-rotate` is clockwise; deck.gl angles are counter-clockwise.
-    return {props, getAngle: (row: LabelRow) => getLineAngle(row) - getRotate(row), extensions};
+    return {
+      props,
+      getAngle: (row: LabelRow) => getLineAngle(row) - getRotate(row),
+      getRotation: iconRotate ? (row: LabelRow) => -getRotate(row) : null,
+      extensions,
+      drawing
+    };
   }
 
   /**
@@ -4142,6 +4393,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (!data && !tiles) {
       return;
     }
+    const orderBearing = this.getOrderBearing();
+    if (orderBearing !== this.state.orderBearing) {
+      this.state.orderBearing = orderBearing;
+      this.renderAfterUpdate(this.isOrderedByViewportY());
+    }
     const geographic = isGeographicViewport(this.context?.viewport);
     const textTrigger = this.getLabelUpdateTriggers().getText;
     if (textTrigger !== this.state.labelText?.key[0]) {
@@ -4163,17 +4419,20 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     );
     // The halos are in the units of the font atlas.
     const {fontSize, radius} = this.getFontSettings();
+    const drawnRows = this.state.labelData && this.getRows();
     const haloKey: [LabelRow[] | undefined, string] = [
-      this.state.labelData,
+      drawnRows,
       `${haloStyle}|${fontSize}|${radius}`
     ];
     if (haloKey[0] !== this.state.haloKey?.[0] || haloKey[1] !== this.state.haloKey?.[1]) {
-      this.setState({halos: this.getLabelHalos(this.state.labelData || []), haloKey});
+      this.setState({halos: this.getLabelHalos(drawnRows || []), haloKey});
     }
     if (this.isTurnedWithLines()) {
       // The bearing the labels are turned for, so that `shouldUpdateState` updates the layer only
       // when it crosses a step, whichever of the text and icons turn.
-      this.state.bearingStep = this.getBearingStep();
+      const bearingStep = this.getBearingStep();
+      this.renderAfterUpdate(bearingStep !== this.state.bearingStep);
+      this.state.bearingStep = bearingStep;
     }
     // deck.gl re-evaluates every label's text when the rows or the text trigger change; each
     // evaluation starts a new text cache with a fresh wrap budget.
@@ -4202,6 +4461,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       });
     }
     this.updatePlacement();
+  }
+
+  /**
+   * Draws the sublayers again after this update. deck.gl asks `shouldUpdateState` a second time
+   * after `updateState`, when a bearing step that caused the update is no longer a change.
+   */
+  private renderAfterUpdate(isChanged: boolean): void {
+    if (isChanged && this.internalState?.subLayers) {
+      this.setNeedsUpdate();
+    }
   }
 
   /** The rows of a layer of one tile's `data`. */
@@ -4567,10 +4836,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     this.state.placement = placement;
     this.state.placementSlotBase = placement.register(handle);
     this.state.placementRevision = (this.state.placementRevision || 0) + 1;
-    // Each row's slot is the slot base plus its index (see `getPlacementSlotAccessor`); the base
-    // is the placement's to follow.
-    if (this.state.labelData !== this.state.placementSlotRows) {
-      this.state.placementSlotRows = this.state.labelData;
+    // Each row's slot follows from the slot base and its place in `labelData` (see
+    // `getPlacementSlotAccessor`); the base is the placement's to follow.
+    const rows = this.state.labelData || [];
+    if (!this.state.placementSlotRows || !isSameList(this.state.placementSlotRows, rows)) {
+      this.state.placementSlotRows = rows;
       this.state.placementSlotRevision = (this.state.placementSlotRevision || 0) + 1;
     }
   }
@@ -4623,12 +4893,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (base < 0) {
       return -1;
     }
-    const rows = this.getRows();
+    // By place in `labelData`, so that rows drawn in another order keep their slots.
+    const labelData = this.state.labelData!;
     const cached = this.state.placementSlots;
-    if (cached?.rows !== rows || cached.base !== base) {
+    if (cached?.rows !== labelData || cached.base !== base) {
       const slots = new Map<LabelRow, number>();
-      rows.forEach((row, index) => slots.set(row, base + index));
-      this.state.placementSlots = {rows, base, accessor: (row: LabelRow) => slots.get(row) ?? -1};
+      labelData.forEach((row, index) => slots.set(row, base + labelData.length - 1 - index));
+      this.state.placementSlots = {rows: labelData, base, accessor: (row: LabelRow) => slots.get(row) ?? -1};
     }
     return this.state.placementSlots!.accessor;
   }
@@ -4718,7 +4989,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       zoom,
       ...layout
     ];
-    const key = [labelData, this.state.labelText, ...shared];
+    // The rows in draw order, whose icons and texts are read by index, and the placement order.
+    const viewportYKey = this.isPlacedByViewportY() ? this.getViewportYKey() : null;
+    const key = [labelData, this.getRows(), viewportYKey, this.state.labelText, ...shared];
     const cached = this.state.placementGeometry;
     if (cached && isSameList(cached.key, key)) {
       return cached;
@@ -4751,11 +5024,11 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       hasIconData
     };
     const count = labelData.length;
+    const drawIndices = this.getDrawIndices();
     const rowsWithText = hasTextData ? this.getRowsWithText() : null;
     const icons = hasIconData ? this.getRowIcons() : null;
     const measure = this.getCharacterMeasurer();
     const lineHeight = this.getLineHeight();
-    const linePlacement = isLinePlacement(this.getSymbolPlacement());
     const textFit = hasIconData && hasTextData ? this.getIconTextFit() : 'none';
     const textBoxes = new Float64Array(count * 4).fill(Number.NaN);
     const textOffsets = new Float64Array(count * 2);
@@ -4769,17 +5042,17 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       )
         ? new Map<ResolvedSpriteIcon['entry'], number>()
         : null;
-    const sortKey = this.getStyleProperty('symbol-sort-key');
-    const keys = sortKey ? new Float64Array(count) : null;
+    const byViewportY = this.isPlacedByViewportY();
+    const keys =
+      this.getStyleProperty('symbol-sort-key') && !byViewportY ? this.getSortKeys(labelData) : null;
     const textPadding = this.getTextPadding();
+    const textSize = this.getSymbolSize('text');
+    const iconSize = this.getSymbolSize('icon');
     const getTextRotate = this.getTextRotateAngle();
     for (let i = 0; i < count; i++) {
       const row = labelData[i];
-      const rowIndex = count - 1 - i;
+      const rowIndex = drawIndices[i];
       const feature = (row as any).__source?.object ?? row;
-      if (keys) {
-        keys[i] = Number(this.evaluateStyleProperty('symbol-sort-key', feature)) || 0;
-      }
       const kept = rowBoxes.boxes.get(row);
       if (kept) {
         textBoxes.set(kept.subarray(0, 4), i * 4);
@@ -4788,22 +5061,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         continue;
       }
       if (rowsWithText?.[rowIndex]) {
-        const size = this.getLabelSize(feature);
         const [w, h] = this.measureLabel(feature, measure, lineHeight);
         const [ax, ay] = ANCHOR_FRACTIONS[this.getRowAnchor(row)] || ANCHOR_FRACTIONS.center;
-        const [dx, dy] = this.getRowPixelOffset(row);
-        // A point label's box, offset included, is laid out at its collision size; text along a
-        // line collides by circles along the text as drawn.
-        const scale = linePlacement || !(size > 0) ? 1 : this.getCollisionLabelSize(feature) / size;
-        // Variable anchors include a shift by the padded box. Padding stays in pixels when the
-        // text and its em offsets are scaled to the collision size.
-        const padding = this.getRowTextAnchor(row) ? 2 * textPadding : 0;
-        const box = [
-          (-(ax + 0.5) * w + dx + ax * padding) * scale - ax * padding,
-          (-(ay + 0.5) * h + dy + ay * padding) * scale - ay * padding,
-          w * scale,
-          h * scale
-        ];
+        const [dx, dy] = this.getRowPixelOffset(row, textSize.getLayoutSize(feature));
+        const box = [-(ax + 0.5) * w + dx, -(ay + 0.5) * h + dy, w, h];
         const angle = getTextRotate ? getTextRotate(row) : 0;
         if (angle) {
           // As in MapLibre, turned text collides with the box around its turned, padded box.
@@ -4824,7 +5085,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         iconBoxes.copyWithin(i * 4, sourceRow * 4, sourceRow * 4 + 4);
       } else if (resolved) {
         iconBoxRows?.set(resolved.entry, i);
-        const scale = Number(this.evaluateStyleProperty('icon-size', feature) ?? 1);
+        const scale = iconSize.getLayoutSize(feature);
         const padding = (
           (this.evaluateStyleProperty('icon-padding', feature) as number[] | undefined) ??
           (getStylePropertyDefault('icon-padding') as number[])
@@ -4838,7 +5099,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         } else {
           const w = (resolved.entry.width / resolved.entry.pixelRatio) * scale;
           const h = (resolved.entry.height / resolved.entry.pixelRatio) * scale;
-          const [ox, oy] = this.getIconPixelOffset(feature);
+          const [ox, oy] = this.getIconPixelOffset(feature, scale);
           const [top, right, bottom, left] = padding;
           iconBoxes.set(
             [ox - w / 2 - left, oy - h / 2 - top, ox + w / 2 + right, oy + h / 2 + bottom],
@@ -4852,6 +5113,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       boxes.set(textOffsets.subarray(i * 2, i * 2 + 2), 8);
       rowBoxes.boxes.set(row, boxes);
     }
+    const screenHeights = byViewportY ? this.getRowScreenHeights(labelData) : null;
+    const features = byViewportY ? getFeatureRanks(labelData) : null;
     // `labelData` order is feature order within each tile. The other anchors of a label with
     // variable anchors are placed with its first.
     const order: number[] = [];
@@ -4862,7 +5125,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     }
     const tiles = labelData.map(row => (row as any).__tile);
     order.sort(
-      (a, b) => (keys ? keys[a] - keys[b] : 0) || compareTiles(tiles[a], tiles[b]) || a - b
+      (a, b) =>
+        (keys ? keys[a] - keys[b] : 0) ||
+        compareTiles(tiles[a], tiles[b]) ||
+        (screenHeights
+          ? screenHeights[b] - screenHeights[a] || features![a] - features![b] || b - a
+          : a - b)
     );
     const geometry: PlacementGeometry = {
       key,
@@ -4890,6 +5158,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const labelData = this.state.labelData!;
     const {rules, order, textBoxes, textOffsets, iconBoxes, textPadding} = geometry;
     const count = labelData.length;
+    // As `getPlacementSlotAccessor`.
+    const getSlot = (index: number) => slotBase + count - 1 - index;
     const linePlacement = isLinePlacement(this.getSymbolPlacement());
     const lineProps = (linePlacement ? this.getLineLabelProps() : {}) as {
       billboard?: boolean;
@@ -4904,28 +5174,27 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     // Text along lines and icons aligned to the map are drawn in the map plane on a flat map: their
     // pixel offsets turn with the bearing and are foreshortened by the pitch.
     const textInMapPlane = !isGlobe && Boolean(lineProps.getAngle) && lineProps.billboard === false;
-    // Point text aligned to the map is drawn in the map plane, or turned to the map's east on
-    // screen (see `getPointTextAlignment`).
-    const pointText = linePlacement ? 'billboard' : this.getPointTextAlignment(viewport);
-    const pointTextToScreen = !isGlobe && pointText !== 'billboard';
-    const iconInMapPlane = !isGlobe && iconAngleProps?.props.billboard === false;
+    // How point text and icons are aligned, null for those that no alignment turns or tilts.
+    const pointTextAlignment = getDrawnAlignment(this.getPointTextAlignment(viewport), isGlobe);
+    const iconAlignment = getDrawnAlignment(iconAngleProps?.drawing ?? 'billboard', isGlobe);
     // Symbols sized in pixels change their size with the depth of their anchor (see
     // `SymbolPerspectiveExtension`). In a first-person view, only those that face the viewer do.
     const referenceDepth =
       this.props.labelSizeUnits === 'pixels' ? getSymbolReferenceDepth(viewport) : 0;
     const isTextFlat =
-      pointText === 'map-plane' || !(lineProps.billboard ?? this.props.billboard);
-    const isIconFlat = !(iconAngleProps?.props.billboard ?? this.props.billboard);
+      pointTextAlignment?.pitch === 'map' || !(lineProps.billboard ?? this.props.billboard);
+    const isIconFlat =
+      iconAlignment?.pitch === 'map' || !(iconAngleProps?.props.billboard ?? this.props.billboard);
     const textReferenceDepth = firstPerson && isTextFlat ? 0 : referenceDepth;
     const iconReferenceDepth = firstPerson && isIconFlat ? 0 : referenceDepth;
+    const getCommon = (anchor: SymbolAnchor) =>
+      (anchor.common ||= viewport.projectPosition(viewport.unproject([anchor.x, anchor.y])) as number[]);
     const toScreen = [1, 0, 0, 1];
     let toScreenAnchor: SymbolAnchor | null = null;
     /** Sets `toScreen` for the map plane at the anchor of a part (see `getMapPlaneToScreen`). */
     const setToScreen = (anchor: SymbolAnchor) => {
       if (anchor !== toScreenAnchor) {
-        const {x, y} = anchor;
-        anchor.common ||= viewport.projectPosition(viewport.unproject([x, y])) as number[];
-        getMapPlaneToScreen(viewport, anchor.common, x, y, toScreen);
+        getMapPlaneToScreen(viewport, anchor, toScreen);
         toScreenAnchor = anchor;
       }
     };
@@ -4933,6 +5202,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const curves = textInMapPlane && this.shouldCurveLineText(viewport);
     const bearingStep = curves ? this.getBearingStep(viewport) : 0;
     const styleKey = curves ? this.getLineGlyphStyleKey() : '';
+    const styleZoom = getStyleZoom(viewport);
     const spritesLoading = rules.hasIconData && this.props.spriteAtlases === null;
     // Line billboards collide along the direction the shader draws them on screen.
     const textBillboardTurn = this.getLineAngleExtensions(Boolean(lineProps.getAngle), 'text-keep-upright')[0];
@@ -4947,7 +5217,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     };
     const textGround = rules.hasTextData ? getGroundOffset('text') : null;
     const iconGround = rules.hasIconData ? getGroundOffset('icon') : null;
-    const iconGlobeTurn = isGlobe ? iconAngleProps?.extensions[0] : undefined;
+    // Icons along lines that the shader turns to the line on the screen.
+    const iconTurn = iconAngleProps?.extensions.find(
+      extension => extension instanceof GlobeLineAngleExtension
+    ) as GlobeLineAngleExtension | undefined;
     // MapLibre GL JS places no symbol near the horizon. Those that may overlap are still drawn.
     const isTooFar = (depth: number) =>
       referenceDepth > 0 &&
@@ -4970,11 +5243,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       anchor.occluded = (firstPerson && anchor.depth <= 0) || Boolean(horizon?.(cx, cy, cz));
       return anchor;
     };
-    // How the current row's point text is turned on screen, in degrees counter-clockwise, and
-    // taken there from the map plane (see `getPointTextAlignment`).
-    let pointTextTurn = 0;
-    let pointTextPlane: number[] | null = null;
-    // The padded text box of row `j` at the grid point `x, y`, around the text as drawn. As in
+    // How the current row's point text is taken to the screen (see `getAlignedProjection`).
+    let pointTextProjection: SymbolProjection | null = null;
+    // The padded text box of row `j` at the grid point `x, y`, at the depth of the text. As in
     // MapLibre GL JS, the padding changes with the text.
     const getTextBox = (j: number, x: number, y: number, scale: number): PlacementShape => {
       const x1 = textBoxes[j * 4];
@@ -4986,8 +5257,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           (x1 + textBoxes[j * 4 + 2] + textPadding) * scale,
           (y1 + textBoxes[j * 4 + 3] + textPadding) * scale
         ],
-        pointTextTurn,
-        pointTextPlane
+        0,
+        pointTextProjection
       );
       return {box: [x + bx1, y + by1, x + bx2, y + by2]};
     };
@@ -5036,10 +5307,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         const textY = textAnchor.y + padding;
         const textPerspective = getScreenPerspective(textReferenceDepth, textAnchor.depth);
         const textScale =
-          pointText === 'map-plane' || textInMapPlane
+          pointTextAlignment?.pitch === 'map' || textInMapPlane
             ? getPlanePerspective(textReferenceDepth, textAnchor.depth)
             : textPerspective;
-        if (textInMapPlane || textBillboardTurn?.opts.mercator || pointTextToScreen) {
+        if (textInMapPlane || textBillboardTurn?.opts.mercator) {
           setToScreen(textAnchor);
         }
         // On a globe, a symbol that turns with the map has the direction of its moved place.
@@ -5047,13 +5318,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           isGlobe && common && textAnchor !== anchor
             ? viewport.unprojectPosition(common)
             : row.position;
-        if (pointText === 'map-plane') {
-          pointTextPlane = toScreen;
-        } else if (pointText === 'turned-billboard') {
-          const radians = isGlobe
-            ? getGlobeDrawnAngle(viewport, textPlace, 0, false)
-            : getMercatorDrawnAngle(toScreen, 0, false);
-          pointTextTurn = (radians * 180) / Math.PI;
+        if (pointTextAlignment) {
+          pointTextProjection = getAlignedProjection(
+            viewport,
+            getCommon(textAnchor),
+            pointTextAlignment,
+            isGlobe
+          );
         }
         const isTextTooFar = isTooFar(textAnchor.depth);
         const x1 = textBoxes[t];
@@ -5118,25 +5389,29 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           }
           const ux = Math.cos(angle);
           const uy = -Math.sin(angle);
+          // As for curved text, the circles have the height of the text in the data, and they follow
+          // the text as drawn.
+          const feature = (row as any).__source?.object ?? row;
+          const drawnScale = textScale * this.getSymbolSize('text').getScale(feature, styleZoom);
           const radius = (circleHeight / 2) * textScale + textPadding;
-          const textWidth = w * textScale;
+          const textWidth = w * drawnScale;
           // The text turns with its upright angle, and its offset with the line (see
           // `withLineDirection`), as drawn.
           const dx = textOffsets[i * 2];
           const dy = textOffsets[i * 2 + 1];
           // The offset follows the line's direction, even if the text is turned upright.
           const [ex, ey] = rotatePixelOffset(
-            [dx * textScale, dy * textScale],
+            [dx * drawnScale, dy * drawnScale],
             textBillboardTurn
               ? (toBillboardAngle(((row.angle ?? 0) * Math.PI) / 180, false) * 180) / Math.PI
               : (row.angle ?? 0)
           );
-          const cx = (x1 + w / 2 - dx) * textScale;
-          const cy = (y1 + h / 2 - dy) * textScale;
+          const cx = (x1 + w / 2 - dx) * drawnScale;
+          const cy = (y1 + h / 2 - dy) * drawnScale;
           // A label without height has a single circle.
           const n =
             radius > 0
-              ? Math.max(1, Math.ceil(Math.max(0, textWidth - 2 * radius) / (radius * 2.5)) + 1)
+              ? Math.ceil(Math.max(0, textWidth - 2 * radius) / getCircleSpacing(radius)) + 1
               : 1;
           const circles: number[] = [];
           for (let k = 0; k < n; k++) {
@@ -5154,14 +5429,14 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             // The label's text at each of its anchors, from the rows that follow (see
             // `getLabelData`), and the slot each is drawn from.
             const shapes: PlacementShape[] = [text];
-            const slots = [slotBase + count - 1 - i];
+            const slots = [getSlot(i)];
             for (let k = 1; k < textAnchorCount; k++) {
               const j = i + k;
               if (labelData[j]?.textAnchorIndex !== k || Number.isNaN(textBoxes[j * 4 + 2])) {
                 break;
               }
               shapes.push(getTextBox(j, textX, textY, textScale));
-              slots.push(slotBase + count - 1 - j);
+              slots.push(getSlot(j));
             }
             // A tile's rows are kept while it is drawn, so the first row names the label across
             // placements.
@@ -5180,27 +5455,27 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           iconGround && anchor.common
             ? getAnchor(getTranslatedAnchor(viewport, anchor.common, iconGround, isGlobe))
             : anchor;
-        const iconScale = iconInMapPlane
-          ? getPlanePerspective(iconReferenceDepth, iconAnchor.depth)
-          : getScreenPerspective(iconReferenceDepth, iconAnchor.depth);
-        if (iconInMapPlane) {
+        const iconScale =
+          iconAlignment?.pitch === 'map'
+            ? getPlanePerspective(iconReferenceDepth, iconAnchor.depth)
+            : getScreenPerspective(iconReferenceDepth, iconAnchor.depth);
+        if (iconTurn?.opts.mercator) {
           setToScreen(iconAnchor);
         }
         let iconAngle = getIconAngle ? getIconAngle(row) : 0;
-        if (iconGlobeTurn) {
+        if (iconTurn) {
+          const {mercator, keepUpright, rotated} = iconTurn.opts;
+          // The shader projects the line's direction, and adds the turn of `icon-rotate`.
+          const rotation = (rotated && iconAngleProps?.getRotation?.(row)) || 0;
+          const radians = ((iconAngle - rotation) * Math.PI) / 180;
           const iconPlace: number[] =
-            iconAnchor.common && iconAnchor !== anchor
+            !mercator && iconAnchor.common && iconAnchor !== anchor
               ? viewport.unprojectPosition(iconAnchor.common)
               : row.position;
-          iconAngle =
-            (getGlobeDrawnAngle(
-              viewport,
-              iconPlace,
-              (iconAngle * Math.PI) / 180,
-              iconGlobeTurn.opts.keepUpright
-            ) *
-              180) /
-            Math.PI;
+          const drawn = mercator
+            ? getMercatorDrawnAngle(toScreen, radians, keepUpright)
+            : getGlobeDrawnAngle(viewport, iconPlace, radians, keepUpright);
+          iconAngle = (drawn * 180) / Math.PI + rotation;
         }
         const [bx1, by1, bx2, by2] = getTurnedBounds(
           [
@@ -5210,7 +5485,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             iconBoxes[t + 3] * iconScale
           ],
           iconAngle,
-          iconInMapPlane ? toScreen : null
+          iconAlignment &&
+            getAlignedProjection(viewport, getCommon(iconAnchor), iconAlignment, isGlobe)
         );
         const iconX = iconAnchor.x + padding;
         const iconY = iconAnchor.y + padding;
@@ -5226,7 +5502,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         spritesLoading && Boolean(this.getIconImageName((row as any).__source?.object ?? row));
       if (text || icon || iconPending) {
         out.push({
-          slot: slotBase + count - 1 - i,
+          slot: getSlot(i),
           text,
           icon,
           iconPending,
@@ -5367,6 +5643,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         const lineGlyphs = this.getLineGlyphProps();
         updateTriggers.getLineGlyphs = lineGlyphs.trigger;
         const textTranslate = this.getSymbolTranslateProps('text');
+        const textSize = this.getSymbolSizeProps('text');
         const textProps = {
           data: this.getRows(),
           extensions: [
@@ -5377,9 +5654,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             ...(haloTable ? [LABEL_HALO_EXTENSION] : []),
             ...this.getLineAngleExtensions('getAngle' in lineLabelProps, 'text-keep-upright'),
             ...pointText.extensions,
-            ...this.getPerspectiveExtensions(),
+            ...textSize.extensions,
             ...textTranslate.extensions
           ],
+          ...textSize.props,
           ...textTranslate.props,
           ...this.getPlacementProps(0),
           parameters: LABEL_PARAMETERS,
@@ -5432,7 +5710,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
                 (feature: FeatureLike) =>
                   this.getLetterSpacing(
                     feature,
-                    decodeFontText(this.props.glyphs, this.getLabelText(feature) || '')
+                    decodeFontText(this.props.glyphs, this.getLabel(feature) || '')
                   ),
                 0
               )

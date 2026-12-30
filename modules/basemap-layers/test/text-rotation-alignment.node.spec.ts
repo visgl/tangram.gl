@@ -8,18 +8,18 @@
  */
 
 import {describe, expect, test} from 'vitest';
-import {GlobeLineAngleExtension} from '../src/globe-line-angle-extension';
-import {getResolvedTextAlignment, MVTLabelLayer} from '../src/mvt-label-layer';
+import {SymbolAlignmentExtension} from '../src/symbol-alignment-extension';
+import {getResolvedAlignment, MVTLabelLayer} from '../src/mvt-label-layer';
 
-describe('getResolvedTextAlignment', () => {
+describe('getResolvedAlignment', () => {
   test('auto rotation is viewport at points and map along lines, as in MapLibre', () => {
     for (const rotation of [undefined, 'auto']) {
-      expect(getResolvedTextAlignment(rotation, undefined, 'point')).toEqual({
+      expect(getResolvedAlignment(rotation, undefined, 'point')).toEqual({
         rotation: 'viewport',
         pitch: 'viewport'
       });
       for (const placement of ['line', 'line-center']) {
-        expect(getResolvedTextAlignment(rotation, undefined, placement)).toEqual({
+        expect(getResolvedAlignment(rotation, undefined, placement)).toEqual({
           rotation: 'map',
           pitch: 'map'
         });
@@ -29,11 +29,11 @@ describe('getResolvedTextAlignment', () => {
 
   test('auto pitch follows the resolved rotation', () => {
     for (const placement of ['point', 'line', 'line-center']) {
-      expect(getResolvedTextAlignment('map', 'auto', placement)).toEqual({
+      expect(getResolvedAlignment('map', 'auto', placement)).toEqual({
         rotation: 'map',
         pitch: 'map'
       });
-      expect(getResolvedTextAlignment('viewport', 'auto', placement)).toEqual({
+      expect(getResolvedAlignment('viewport', 'auto', placement)).toEqual({
         rotation: 'viewport',
         pitch: 'viewport'
       });
@@ -41,11 +41,11 @@ describe('getResolvedTextAlignment', () => {
   });
 
   test('an explicit value is kept', () => {
-    expect(getResolvedTextAlignment('map', 'viewport', 'point')).toEqual({
+    expect(getResolvedAlignment('map', 'viewport', 'point')).toEqual({
       rotation: 'map',
       pitch: 'viewport'
     });
-    expect(getResolvedTextAlignment('viewport', 'map', 'line')).toEqual({
+    expect(getResolvedAlignment('viewport', 'map', 'line')).toEqual({
       rotation: 'viewport',
       pitch: 'map'
     });
@@ -72,15 +72,15 @@ describe('text-rotation-alignment at points', () => {
     layer.internalState = {subLayers: []} as any;
     return layer.renderLayers().at(-1);
   }
-  const getAngleExtension = (text: any) =>
-    text.props.extensions.find((extension: any) => extension instanceof GlobeLineAngleExtension);
+  const getAlignmentExtension = (text: any) =>
+    text.props.extensions.find((extension: any) => extension instanceof SymbolAlignmentExtension);
 
   test('viewport and auto keep upright billboards (unchanged)', () => {
     for (const alignment of [undefined, 'auto', 'viewport']) {
       const text = pointText(alignment ? {'text-rotation-alignment': alignment} : {});
       expect(text.props.billboard).toBe(true);
       expect(typeof text.props.getAngle).not.toBe('function');
-      expect(getAngleExtension(text)).toBeUndefined();
+      expect(getAlignmentExtension(text)).toBeUndefined();
     }
   });
 
@@ -93,7 +93,7 @@ describe('text-rotation-alignment at points', () => {
       expect(text.props.billboard).toBe(false);
       // Drawn along the map's east: deck.gl turns it with the bearing, as MapLibre does.
       expect(typeof text.props.getAngle).not.toBe('function');
-      expect(getAngleExtension(text)).toBeUndefined();
+      expect(getAlignmentExtension(text)).toBeUndefined();
     }
   });
 
@@ -106,18 +106,23 @@ describe('text-rotation-alignment at points', () => {
   test('map with viewport pitch: a billboard the shader turns to the map east on screen', () => {
     const text = pointText({'text-rotation-alignment': 'map', 'text-pitch-alignment': 'viewport'});
     expect(text.props.billboard).toBe(true);
-    expect(getAngleExtension(text)?.opts).toEqual({keepUpright: false, mercator: true});
-    expect(text.props.getAngle).toBe(0);
+    expect(getAlignmentExtension(text)?.opts).toEqual({rotation: 'map', pitch: 'viewport'});
   });
 
-  test('map on a globe: a billboard the shader turns to the east there', () => {
+  test('viewport with map pitch: a billboard the shader lays on the ground', () => {
+    const text = pointText({'text-rotation-alignment': 'viewport', 'text-pitch-alignment': 'map'});
+    expect(text.props.billboard).toBe(true);
+    expect(getAlignmentExtension(text)?.opts).toEqual({rotation: 'viewport', pitch: 'map'});
+  });
+
+  test('map on a globe: a billboard the shader turns to the east there, or lays on the globe', () => {
     for (const pitch of ['map', 'viewport']) {
       const text = pointText(
         {'text-rotation-alignment': 'map', 'text-pitch-alignment': pitch},
         {projectionMode: 2}
       );
       expect(text.props.billboard).toBe(true);
-      expect(getAngleExtension(text)?.opts).toEqual({keepUpright: false});
+      expect(getAlignmentExtension(text)?.opts).toEqual({rotation: 'map', pitch});
     }
   });
 
@@ -128,6 +133,6 @@ describe('text-rotation-alignment at points', () => {
       {billboard: false}
     );
     expect(text.props.billboard).toBe(false);
-    expect(getAngleExtension(text)).toBeUndefined();
+    expect(getAlignmentExtension(text)).toBeUndefined();
   });
 });

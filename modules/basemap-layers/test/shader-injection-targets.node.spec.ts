@@ -30,6 +30,7 @@ import {
   _MultiIconLayer as MultiIconLayer,
   _TextBackgroundLayer as TextBackgroundLayer
 } from '@deck.gl/layers';
+import {SimpleMeshLayer} from '@deck.gl/mesh-layers';
 import {testLayer} from '@deck.gl/test-utils/vitest';
 import type {ShaderInjection, ShaderPlugin} from '@luma.gl/shaders';
 import {describe, expect, test} from 'vitest';
@@ -42,8 +43,11 @@ import {GlobeHorizonExtension} from '../src/globe-horizon-extension';
 import {GlobeTileClipExtension} from '../src/globe-tile-clip-extension';
 import {LabelCharactersLayer} from '../src/label-text-layer';
 import {LineBlurExtension} from '../src/line-blur-extension';
+import {LineOffsetExtension} from '../src/line-offset-extension';
+import {ProjectedTileClipExtension} from '../src/projected-tile-clip-extension';
 import {RasterColorExtension} from '../src/raster-color-extension';
 import {SdfIconExtension} from '../src/sdf-icon-extension';
+import {TerrainFogExtension} from '../src/terrain-fog-extension';
 import {TextHaloBlurExtension} from '../src/text-halo-blur-extension';
 import {ZoomPaintExtension} from '../src/zoom-paint-extension';
 
@@ -468,8 +472,8 @@ describe('shader injection targets in the installed deck.gl', () => {
         injections: shaders.injections,
         shaders: shaders[0]
       });
-      // The faded edge is drawn only under these defines, set by PathLayer's `antialiasing` and
-      // PathStyleExtension's offsets.
+      // The faded edge is drawn only under the first define, set by PathLayer's `antialiasing`. The
+      // second one keeps the width of the lines that an application offsets.
       for (const define of ['ANTIALIASING', 'PATH_STYLE_OFFSET']) {
         expect(
           new RegExp(`#define\\s+${define}\\b`).test(shaders[0].fs),
@@ -481,7 +485,7 @@ describe('shader injection targets in the installed deck.gl', () => {
         extensions: [offset]
       });
       expectNames('LineBlurExtension', 'PathLayer', base, {
-        vs: ['widthPixels', 'instanceOffsets', 'project.devicePixelRatio'],
+        vs: ['project.devicePixelRatio'],
         fs: [
           'vPathPosition',
           'vCornerOffset',
@@ -496,6 +500,51 @@ describe('shader injection targets in the installed deck.gl', () => {
     });
   }
 
+  test('LineOffsetExtension: PathLayer with antialiasing', () => {
+    const extension = new LineOffsetExtension({offset: true});
+    const props = {antialiasing: true, getPath: (d: any) => d.path};
+    const shaders = getModelShaders(PathLayer, {...props, extensions: [extension]}, extension);
+    expectInjectionsApplied({
+      extensionName: 'LineOffsetExtension',
+      layerName: 'PathLayer',
+      // Not those of PathStyleExtension.
+      injections: shaders.injections.filter(({code}) => code.includes('lineOffset_')),
+      shaders: shaders[0]
+    });
+    const [base] = getModelShaders(PathLayer, {
+      ...props,
+      extensions: [new PathStyleExtension({offset: true})]
+    });
+    expectNames('LineOffsetExtension', 'PathLayer', base, {
+      vs: [
+        'prevPosition',
+        'currPosition',
+        'nextPosition',
+        'instanceTypes',
+        'instanceOffsets',
+        'instanceLeftPositions',
+        'instanceRightPositions',
+        'path.capType',
+        'path.jointType',
+        'miterLimit',
+        'path.billboard',
+        'vPathPosition',
+        'vPathLength',
+        'vJointType',
+        'vMiterLength',
+        'project.devicePixelRatio'
+      ],
+      fs: [
+        'vPathPosition', 'jointType', 'edgePixels', 'smoothedge', 'picking.isActive', 'fragColor'
+      ]
+    });
+    // PathStyleExtension maps the coordinates to the line first.
+    const {vs} = shaders[0];
+    const mapped = vs.indexOf('vPathPosition.y *= offsetWidth;');
+    expect(mapped).toBeGreaterThanOrEqual(0);
+    expect(vs.indexOf('lineOffset_beyond = vec2(-vPathPosition.y')).toBeGreaterThan(mapped);
+  });
+
   test('applies zoom-dependent line width before adding the antialiasing padding', () => {
     const [shaders] = getModelShaders(PathLayer, {
       antialiasing: true,
@@ -503,7 +552,7 @@ describe('shader injection targets in the installed deck.gl', () => {
       extensions: [new ZoomPaintExtension(), new LineBlurExtension()]
     });
     const width = shaders.vs.indexOf('size *= zoomPaint_get(');
-    const padding = shaders.vs.indexOf('size.xy += lineBlur_pad;');
+    const padding = shaders.vs.indexOf('size.xy += path.billboard ? lineBlur_pad');
     expect(width).toBeGreaterThanOrEqual(0);
     expect(padding).toBeGreaterThan(width);
   });
@@ -792,48 +841,54 @@ describe('shader injection targets in the installed deck.gl', () => {
     });
   }
 
-  for (const Layer of [SolidPolygonLayer, PathLayer, FillOutlineLayer] as any[]) {
-    test(`GlobeTileClipExtension: main and DECKGL_FILTER_COLOR of ${Layer.layerName}`, () => {
-      const extension = new GlobeTileClipExtension();
-      const props = {
-        antialiasing: true,
-        getPolygon: (d: any) => d.polygon,
-        getPath: (d: any) => d.path
-      };
-      const shaderSets = getModelShaders(Layer, {...props, extensions: [extension]}, extension);
-      const baseSets = getModelShaders(Layer, props);
-      shaderSets.forEach((shaders, index) => {
-        expectInjectionsApplied({
-          extensionName: 'GlobeTileClipExtension',
-          layerName: Layer.layerName,
-          injections: shaderSets.injections,
-          shaders
-        });
-        expectNames('GlobeTileClipExtension', Layer.layerName, baseSets[index], {
-          vs: ['geometry.worldPosition', 'gl_Position']
+  for (const {Extension, position} of [
+    {Extension: GlobeTileClipExtension, position: 'geometry.worldPosition'},
+    {Extension: ProjectedTileClipExtension, position: 'geometry.position'}
+  ]) {
+    const {extensionName} = Extension;
+    for (const Layer of [SolidPolygonLayer, PathLayer, FillOutlineLayer] as any[]) {
+      test(`${extensionName}: main and DECKGL_FILTER_COLOR of ${Layer.layerName}`, () => {
+        const extension = new Extension();
+        const props = {
+          antialiasing: true,
+          getPolygon: (d: any) => d.polygon,
+          getPath: (d: any) => d.path
+        };
+        const shaderSets = getModelShaders(Layer, {...props, extensions: [extension]}, extension);
+        const baseSets = getModelShaders(Layer, props);
+        shaderSets.forEach((shaders, index) => {
+          expectInjectionsApplied({
+            extensionName,
+            layerName: Layer.layerName,
+            injections: shaderSets.injections,
+            shaders
+          });
+          expectNames(extensionName, Layer.layerName, baseSets[index], {
+            vs: [position, 'gl_Position']
+          });
         });
       });
+    }
+
+    test(`${extensionName}: takes the final position of a vertex, and tests a pixel first`, () => {
+      const extensions = [
+        new Extension(),
+        new PathStyleExtension({offset: true}),
+        new FillTranslateExtension(),
+        new LineBlurExtension()
+      ];
+      const [{vs, fs}] = getModelShaders(PathLayer, {
+        antialiasing: true,
+        getPath: (datum: typeof POINT) => datum.path,
+        extensions
+      });
+      const main = getMainBody(vs)!;
+      const statements = vs.slice(main.start, main.end).trimEnd().split('\n');
+      expect(statements.at(-1)).toMatch(/TileClip_position = .*gl_Position/);
+      const [first] = getHookBody(fs, 'DECKGL_FILTER_COLOR').trim().split('\n');
+      expect(first).toContain('TileClip_isInTile(');
     });
   }
-
-  test('GlobeTileClipExtension: takes the final position of a vertex, and tests a pixel first', () => {
-    const extensions = [
-      new GlobeTileClipExtension(),
-      new PathStyleExtension({offset: true}),
-      new FillTranslateExtension(),
-      new LineBlurExtension()
-    ];
-    const [{vs, fs}] = getModelShaders(PathLayer, {
-      antialiasing: true,
-      getPath: (datum: typeof POINT) => datum.path,
-      extensions
-    });
-    const main = getMainBody(vs)!;
-    const statements = vs.slice(main.start, main.end).trimEnd().split('\n');
-    expect(statements.at(-1)).toContain('globeTileClip_position = vec4(globeTileClip_getPosition(gl_Position)');
-    const [first] = getHookBody(fs, 'DECKGL_FILTER_COLOR').trim().split('\n');
-    expect(first).toContain('globeTileClip_isInTile(');
-  });
 
   test('FillTranslateExtension: moves the vertex before the fill pattern reads it', () => {
     const shaderSets = getModelShaders(SolidPolygonLayer, {
@@ -884,7 +939,7 @@ describe('shader injection targets in the installed deck.gl', () => {
     expect(clamped).toBeGreaterThan(resolved);
     expect(colors).toBeGreaterThan(resolved);
     const main = getMainBody(vs)!;
-    const blurred = vs.indexOf('circleEdge_blur = max(circleEdge_blur, instanceCircleBlur);');
+    const blurred = vs.indexOf('circleEdge_blur = max(circleEdge_blur, instanceNextCircleSize.z);');
     expect(blurred).toBeGreaterThan(vs.indexOf('circleEdge_blur = 1.0 /'));
     expect(blurred).toBeLessThan(main.end);
     expect(fs).toContain('flat in float circleEdge_blur;');
@@ -936,5 +991,33 @@ describe('shader injection targets in the installed deck.gl', () => {
       injections: shaders.injections,
       shaders: shaders[0]
     });
+  });
+
+  test('TerrainFogExtension: the end of main of SimpleMeshLayer', () => {
+    const extension = new TerrainFogExtension();
+    const props = {
+      mesh: {
+        attributes: {
+          POSITION: {value: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), size: 3},
+          TEXCOORD_0: {value: new Float32Array(6), size: 2}
+        }
+      },
+      getPosition: () => [0, 0, 0],
+      material: {unlit: true}
+    };
+    const shaders = getModelShaders(SimpleMeshLayer, {...props, extensions: [extension]}, extension);
+    expectInjectionsApplied({
+      extensionName: 'TerrainFogExtension',
+      layerName: 'SimpleMeshLayer',
+      injections: shaders.injections,
+      shaders: shaders[0]
+    });
+    const [base] = getModelShaders(SimpleMeshLayer, props);
+    expectNames('TerrainFogExtension', 'SimpleMeshLayer', base, {fs: ['fragColor']});
+    // The fog reads a color that is not premultiplied, after the last statement that sets it.
+    const {fs} = shaders[0];
+    const colorAt = fs.lastIndexOf('fragColor = vec4(lightColor, color.a * layer.opacity);');
+    expect(colorAt).toBeGreaterThanOrEqual(0);
+    expect(fs.indexOf('fragColor = terrainFog_apply(')).toBeGreaterThan(colorAt);
   });
 });
