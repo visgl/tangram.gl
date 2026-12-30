@@ -23,8 +23,10 @@ import {isFontCharacter} from './font-characters';
 import {LabelBackgroundLayer, withGlobeHorizonWGSL} from './globe-horizon-extension';
 import {getLabelFontRenderer} from './label-font-renderer';
 import {destroyHaloTable, hasHaloTable} from './label-halo-extension';
+import {FRAGMENT_STAGE} from './shader-stages';
 import {SharedTextureSet} from './shared-texture';
 import {withShadowEnabled} from './shadow-props';
+import {hasFlatAlignment} from './symbol-alignment-extension';
 import {
   hasSymbolPerspective,
   SYMBOL_HALO_SCALE,
@@ -311,6 +313,11 @@ layout(std140) uniform labelEdgeUniforms {
 `;
 const labelEdgeUniforms = {
   name: 'labelEdge',
+  // The vertex shader of the glyphs does not read these two blocks of deck.gl.
+  bindingLayout: [
+    {name: 'layer', group: 0, visibility: FRAGMENT_STAGE},
+    {name: 'shadow', group: 2, visibility: FRAGMENT_STAGE}
+  ],
   source: /* wgsl */ `
 struct LabelEdgeUniforms {
   distancePerAtlasPixel: f32,
@@ -646,7 +653,8 @@ ${HIDE_CHARACTER_BEFORE}`
    */
   draw(params: any): void {
     const radius = Number((this.props as any).sdfRadius) || 12;
-    const foreshortening = getLabelForeshortening(this.context.viewport, this.props.billboard);
+    const facesViewer = this.props.billboard && !hasFlatAlignment(this);
+    const foreshortening = getLabelForeshortening(this.context.viewport, facesViewer);
     const capped = (this.props as any).sdfEdgeCapped === false ? 0 : 1;
     this.setShaderModuleProps({
       labelEdge: {

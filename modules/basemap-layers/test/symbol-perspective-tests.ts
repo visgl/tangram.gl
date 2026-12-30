@@ -41,8 +41,9 @@ const PLACES = {
   },
   globe: {
     camera: GLOBE,
+    // Symbols on the ground nearer to the horizon are too flat to measure.
     getPoints: (bearing: number) =>
-      [29, 0, -8].map(angle => (bearing ? [11.25 + angle, 1] : [11.25, 1 + angle])),
+      [15, 0, -8].map(angle => (bearing ? [11.25 + angle, 1] : [11.25, 1 + angle])),
     reach: 8,
     up: -100
   }
@@ -374,8 +375,8 @@ export function defineSymbolPerspectiveTests({
         widths.push(COLORS.map((_, k) => width(getColorBox(frame, k))));
       }
       const [farDepth, middleDepth, nearDepth] = getDepths(place);
-      const isOnGround = place === 'map' && symbolCase.layout['text-rotation-alignment'] === 'map';
-      // The halo does not change with its symbol: only the view makes one on the map smaller.
+      const isOnGround = symbolCase.layout['text-rotation-alignment'] === 'map';
+      // The halo does not change with its symbol: only the view makes one on the ground smaller.
       [farDepth, middleDepth, nearDepth].forEach((depth, k) => {
         const expected = 2 * HALO_WIDTH * (isOnGround ? middleDepth / depth : 1);
         const drawn = widths[1][k] - widths[0][k];

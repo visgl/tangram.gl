@@ -55,6 +55,9 @@ const MAX_NORTH = 7;
  * the sphere and keeps its height, and a position at a pole stays there. `getGlobeTranslatedPosition`
  * has the same formula. Only the clip-space position moves: a pattern is placed by the vertex's own
  * position, so it moves with the fill, as in MapLibre GL JS.
+ *
+ * `isBillboard` is 1 for a symbol that faces the viewer. Only `SymbolTranslateExtension` uses it. It
+ * is in this block because WebGPU allows only 12 uniform buffers in a shader stage.
  */
 export const fillTranslateModule = createShaderInjectionPlugin({
   name: 'fillTranslate',
@@ -64,6 +67,7 @@ export const fillTranslateModule = createShaderInjectionPlugin({
 layout(std140) uniform fillTranslateUniforms {
   vec2 offset;
   vec3 globe;
+  float isBillboard;
 } fillTranslate;
 
 vec4 fillTranslate_getPosition(vec4 position) {
@@ -88,7 +92,7 @@ vec3 fillTranslate_turn(vec3 offset, vec3 start, vec3 end) {
   return project_get_orientation_matrix(end) * (offset * project_get_orientation_matrix(start));
 }
 `,
-  uniformTypes: {offset: 'vec2<f32>', globe: 'vec3<f32>'},
+  uniformTypes: {offset: 'vec2<f32>', globe: 'vec3<f32>', isBillboard: 'f32'},
   inject: {
     'vs:DECKGL_FILTER_GL_POSITION': {
       order: -1,
@@ -111,6 +115,7 @@ export const fillTranslateModuleWGSL: ShaderModule = {
 struct FillTranslateUniforms {
   offset: vec2<f32>,
   globe: vec3<f32>,
+  isBillboard: f32,
 };
 
 @group(0) @binding(auto) var<uniform> fillTranslate: FillTranslateUniforms;
@@ -137,7 +142,7 @@ fn fillTranslate_turn(offset: vec3<f32>, start: vec3<f32>, end: vec3<f32>) -> ve
   return project_get_orientation_matrix(end) * (offset * project_get_orientation_matrix(start));
 }
 `,
-  uniformTypes: {offset: 'vec2<f32>', globe: 'vec3<f32>'}
+  uniformTypes: {offset: 'vec2<f32>', globe: 'vec3<f32>', isBillboard: 'f32'}
 };
 
 /** The WGSL of `fillTranslateModule`. */
@@ -267,19 +272,13 @@ const symbolTranslateGlobeModule = createShaderInjectionPlugin({
   name: 'symbolTranslateGlobe',
   dependencies: [project],
   defines: SYMBOL_TRANSLATE_DEFINES,
-  vs: /* glsl */ `\
-layout(std140) uniform symbolTranslateGlobeUniforms {
-  float billboard;
-} symbolTranslateGlobe;
-`,
-  uniformTypes: {billboard: 'f32'},
   inject: {
     'vs:DECKGL_FILTER_GL_POSITION': {
       order: -1,
       injection: /* glsl */ `
   if (fillTranslate.offset != vec2(0.0)) {
     geometry.position = fillTranslate_getPosition(geometry.position);
-    if (symbolTranslateGlobe.billboard > 0.5) {
+    if (fillTranslate.isBillboard > 0.5) {
       position = project_globe_billboard_clipspace(position, geometry.position.xyz);
     }
   }
@@ -294,10 +293,7 @@ const symbolTranslatePluginWGSL: ShaderPlugin = {
   module: {
     name: 'symbolTranslateGlobe',
     dependencies: [fillTranslateModuleWGSL],
-    defines: SYMBOL_TRANSLATE_DEFINES,
-    source: /* wgsl */ `struct SymbolTranslateGlobeUniforms {billboard: f32};
-@group(0) @binding(auto) var<uniform> symbolTranslateGlobe: SymbolTranslateGlobeUniforms;`,
-    uniformTypes: {billboard: 'f32'}
+    defines: SYMBOL_TRANSLATE_DEFINES
   },
   injections: [{
     stage: 'vertex',
@@ -311,7 +307,7 @@ const symbolTranslatePluginWGSL: ShaderPlugin = {
     let moved = fillTranslate_getPosition(anchor);
     var oldClip = project_common_position_to_clipspace(anchor);
     var newClip = project_common_position_to_clipspace(moved);
-    if (symbolTranslateGlobe.billboard > 0.5) {
+    if (fillTranslate.isBillboard > 0.5) {
       oldClip = project_globe_billboard_clipspace(oldClip, anchor.xyz);
       newClip = project_globe_billboard_clipspace(newClip, moved.xyz);
     }
@@ -340,7 +336,7 @@ export class SymbolTranslateExtension extends FillTranslateExtension {
   draw(this: Layer<FillTranslateExtensionProps & {billboard?: boolean}>) {
     FillTranslateExtension.prototype.draw.call(this);
     this.setShaderModuleProps({
-      symbolTranslateGlobe: {billboard: this.props.billboard === false ? 0 : 1}
+      fillTranslate: {isBillboard: this.props.billboard === false ? 0 : 1}
     });
   }
 }

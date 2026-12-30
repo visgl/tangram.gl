@@ -387,6 +387,7 @@ export function defineTranslateTests(options: BackendPaintTestOptions): void {
               'text-field': ['get', 'text'],
               'text-size': 14,
               'text-rotation-alignment': 'map',
+              'text-pitch-alignment': 'viewport',
               'text-allow-overlap': true,
               'icon-image': ['get', 'icon'],
               'icon-allow-overlap': true

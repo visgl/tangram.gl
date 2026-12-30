@@ -158,14 +158,23 @@ describe('placement on a pitched map', () => {
     });
   });
 
-  test('the box of an icon on the ground has that width across the view', () => {
+  test('the box of an icon on the ground is around its corners on the screen', () => {
     const layout = {'icon-image': 'square', 'icon-rotation-alignment': 'map'};
     const [size] = getSymbols(createLayer(layout, [[0, 0]], flat), flat).map(s => s.icon!.box!);
     const boxes = getSymbols(createLayer(layout, positions, viewport), viewport).map(
       symbol => symbol.icon!.box!
     );
     boxes.forEach((box, i) => {
-      expect(Math.abs(width(box) - ratios[i] * width(size))).toBeLessThan(0.5);
+      // In the map plane, half of the perspective: the view draws the other half.
+      const scale = 0.5 + (0.5 * getDepth(viewport, positions[i])) / 1.5;
+      const reach = (0.5 * scale * width(size)) / viewport.scale;
+      const [x, y] = viewport.projectPosition([...positions[i], 0]);
+      const corners = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([dx, dy]) =>
+        viewport.project(viewport.unprojectPosition([x + dx * reach, y + dy * reach, 0]))
+      );
+      const [xs, ys] = [0, 1].map(k => corners.map(corner => corner[k]));
+      expect(width(box)).toBeCloseTo(Math.max(...xs) - Math.min(...xs), 3);
+      expect(height(box)).toBeCloseTo(Math.max(...ys) - Math.min(...ys), 3);
       expect(height(box)).toBeLessThan(0.8 * width(box));
     });
   });

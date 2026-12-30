@@ -12,6 +12,7 @@ import {
 } from './fill-style-extensions';
 import {isGeographicFirstPersonViewport} from './projected-background-layer';
 import {getVertexInputName} from './shader-injection-plugin';
+import {hasFlatAlignment} from './symbol-alignment-extension';
 
 /** The most that symbols grow with their depth, as in MapLibre GL JS's symbol shaders. */
 const MAX_RATIO = 4;
@@ -306,7 +307,8 @@ export class SymbolPerspectiveExtension extends LayerExtension<SymbolPerspective
 
   draw(this: Layer, _: unknown, extension: SymbolPerspectiveExtension) {
     const {viewport} = this.context;
-    const isFlat = (this.props as {billboard?: boolean}).billboard === false;
+    const isFlat =
+      (this.props as {billboard?: boolean}).billboard === false || hasFlatAlignment(this);
     const isFirstPerson = isGeographicFirstPersonViewport(viewport);
     this.setShaderModuleProps({
       symbolPerspective: {
