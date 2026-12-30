@@ -32,10 +32,11 @@ export function isLocalGlyph(codePoint: number): boolean {
 
 /**
  * MapLibre GL JS's alignment of a glyph drawn with the browser's fonts with the glyphs of glyph
- * ranges, whose `top` is measured from above the em box.
+ * ranges, whose `top` is measured from above the em box. MapLibre has 27.5 here, and moves the glyph
+ * 0.5 to the right. But it draws these glyphs at twice the resolution, and there the padding of its
+ * atlas is 0.5 less than its quads expect. So each glyph is 0.5 higher and further left.
  */
-const LOCAL_GLYPH_TOP = 27.5;
-const LOCAL_GLYPH_LEFT = 0.5;
+const LOCAL_GLYPH_TOP = 27;
 
 /** The weights that MapLibre GL JS reads in a font's name (`_fontWeight`): the last match counts. */
 const LOCAL_GLYPH_WEIGHTS = (
@@ -279,7 +280,7 @@ export function getLocalGlyph(fontStack: string, grapheme: string): Glyph | null
     bitmap: hasInk ? drawn.data : new Uint8Array(0),
     width: hasInk ? drawn.glyphWidth : 0,
     height: hasInk ? drawn.glyphHeight : 0,
-    left: drawn.glyphLeft + LOCAL_GLYPH_LEFT,
+    left: drawn.glyphLeft,
     top: drawn.glyphTop - LOCAL_GLYPH_TOP,
     advance
   };
