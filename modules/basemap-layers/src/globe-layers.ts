@@ -644,10 +644,11 @@ const ZOOM_PAINT_OUTLINED_FILL_SUBLAYER_PROPS = {...FILL_OUTLINE_SUBLAYER_PROPS,
 
 /** `fill-pattern` and `fill-translate`, shared by every fill that sets them. */
 const FILL_PATTERN_EXTENSION = new FillPatternExtension();
-/** `background-pattern` on a globe: the background has large flat patches, far below the sphere. */
-const GLOBE_BACKGROUND_PATTERN_EXTENSION = new FillPatternExtension({perPixel: true});
+/** `background-pattern` and `fill-pattern` on a globe, whose polygons have flat parts below the sphere. */
+const GLOBE_FILL_PATTERN_EXTENSION = new FillPatternExtension({perPixel: true});
 /** The `fill-pattern` of a fill without `fill-outline-color`, whose outline draws the pattern too. */
 const OUTLINED_FILL_PATTERN_EXTENSION = new FillPatternExtension({outline: true});
+const GLOBE_OUTLINED_FILL_PATTERN_EXTENSION = new FillPatternExtension({outline: true, perPixel: true});
 /** An extrusion's pattern. Its walls have room for three attributes of the pattern. */
 const EXTRUSION_FILL_PATTERN_EXTENSION = new FillPatternExtension({packed: true});
 const FILL_TRANSLATE_EXTENSION = new FillTranslateExtension();
@@ -1220,7 +1221,7 @@ function createBackgroundLayer({
   // Placed in common space, so the pattern stays anchored to the map, and sized at the integer zoom,
   // as in MapLibre GL JS (see `getFillPatternProps`).
   const patternProps = pattern && {
-    extensions: [mode === 'globe' ? GLOBE_BACKGROUND_PATTERN_EXTENSION : FILL_PATTERN_EXTENSION],
+    extensions: [mode === 'globe' ? GLOBE_FILL_PATTERN_EXTENSION : FILL_PATTERN_EXTENSION],
     ...getFillPatternProps(pattern, zoom),
     ...(patternTint ? {fillPatternTintAtZoom: patternTint, zoomPaintGeneration} : {})
   };
@@ -5001,6 +5002,7 @@ function getTranslateProps(
 function getFillStyleProps(
   styleLayer: BasemapStyleLayer,
   zoom: number,
+  mode: BasemapMode,
   extensions: any[] | undefined,
   pattern: FillPatternGroup | undefined,
   patternTint: PatternTint | null
@@ -5009,12 +5011,14 @@ function getFillStyleProps(
   if (!pattern && !hasTranslate) {
     return {};
   }
+  const [patternExtension, outlinedPatternExtension] =
+    mode === 'globe'
+      ? [GLOBE_FILL_PATTERN_EXTENSION, GLOBE_OUTLINED_FILL_PATTERN_EXTENSION]
+      : [FILL_PATTERN_EXTENSION, OUTLINED_FILL_PATTERN_EXTENSION];
   return {
     extensions: [
       ...(extensions || []),
-      ...(pattern
-        ? [hasOutlineColor(styleLayer) ? FILL_PATTERN_EXTENSION : OUTLINED_FILL_PATTERN_EXTENSION]
-        : []),
+      ...(pattern ? [hasOutlineColor(styleLayer) ? patternExtension : outlinedPatternExtension] : []),
       ...(hasTranslate ? [FILL_TRANSLATE_EXTENSION] : [])
     ],
     ...(pattern
@@ -6032,6 +6036,7 @@ function createGeometrySubLayer({
       ? getFillStyleProps(
           first.styleLayer,
           zoom,
+          mode,
           geometryExtensions ?? tileExtensions,
           pattern,
           first.patternTint

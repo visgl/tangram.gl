@@ -184,7 +184,7 @@ const FRAGMENT_INJECTIONS_GLSL: ShaderInjection[] = [
  * Places the pattern of a wall along the wall and up it, as MapLibre GL JS does: x is the distance
  * along the ring from its start and y the height above the ground. The image that the pattern fades from
  * has the same start. A roof keeps the pattern of `FillPatternExtension`, which this follows (`order: 4`,
- * after the globe placement and the cross-fade). `distances` is the attribute with the distances along
+ * after the cross-fade). `distances` is the attribute with the distances along
  * the ring.
  */
 const createPatternGLSL = (distances: string): ShaderPlugin => ({

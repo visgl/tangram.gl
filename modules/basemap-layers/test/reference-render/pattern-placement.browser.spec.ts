@@ -227,13 +227,15 @@ describe.each(LAYER_TYPES)('%s-pattern on a globe', type => {
   // Low zooms: in the software renderer of the CI, MapLibre GL JS draws its own globe away from its
   // place on a GPU. The distance is less than one pixel here, and five pixels at zoom 8.8.
   test.each([
-    {pattern: 'road_4', zoom: 3.3},
-    {pattern: 'us-highway_3', zoom: 4.8}
-  ])('$pattern, z$zoom', async ({pattern, zoom}) => {
-    const scene = {...SCENE, zoom};
+    {pattern: 'road_4', zoom: 3.3, latitude: 45},
+    {pattern: 'us-highway_3', zoom: 4.8, latitude: 45},
+    // Near a pole, the images are small, and a triangle of the globe has many of them.
+    {pattern: 'us-highway_3', zoom: 4.8, latitude: 73}
+  ])('$pattern, z$zoom, latitude $latitude', async ({pattern, zoom, latitude}) => {
+    const [longitude] = SCENE.center;
+    const scene: ReferenceScene = {...SCENE, center: [longitude, latitude], zoom};
     const style = {...(await getStyle(type, pattern)), projection: {type: 'globe'}};
     style.layers.unshift({id: 'page', type: 'background', paint: {'background-color': '#ffffff'}});
-    const [longitude, latitude] = scene.center;
     const reference = await renderMapLibre(structuredClone(style), scene);
     const candidate = await renderGlobe(structuredClone(style), {longitude, latitude, zoom});
     const plainStyle = structuredClone(style);
@@ -245,7 +247,7 @@ describe.each(LAYER_TYPES)('%s-pattern on a globe', type => {
     const control = compareNearbyPixels(reference.pixels, plain);
     if (OUTPUT) {
       await writeComparison(
-        `${type}-pattern-globe-${pattern}-z${zoom}`,
+        `${type}-pattern-globe-${pattern}-z${zoom}-${latitude}`,
         [reference.pixels, candidate, plain],
         {patterned, control}
       );

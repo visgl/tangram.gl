@@ -34,8 +34,12 @@ import {
   patternFrameModule
 } from './pattern-frame';
 import {createOutlineCoordinatesPlugin} from './fill-outline-layer';
-import {getGlobePatternUniforms, globePatternCoordinatesPlugin} from './globe-pattern-coordinates';
-import {getPatternUnitScale} from './projected-viewport';
+import {
+  getGlobePatternUniforms,
+  GLOBE_PATTERN_UNIFORM_TYPES,
+  globePatternCoordinatesPlugin
+} from './globe-pattern-coordinates';
+import {getPatternUnitScale, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {SDF_ICON_EDGE} from './sdf-image';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {FRAGMENT_STAGE, VERTEX_STAGE} from './shader-stages';
@@ -67,7 +71,8 @@ const MAX_NORTH = 7;
  * view, x east and y south, as MapLibre GL JS applies it in tile units. On a globe, a position moves on
  * the sphere and keeps its height, and a position at a pole stays there. `getGlobeTranslatedPosition`
  * has the same formula. Only the clip-space position moves: a pattern is placed by the vertex's own
- * position, so it moves with the fill, as in MapLibre GL JS.
+ * position, so it moves with the fill, as in MapLibre GL JS. Where each pixel places the pattern,
+ * `getGlobePatternUniforms` moves it.
  *
  * `isBillboard` is 1 for a symbol that faces the viewer. Only `SymbolTranslateExtension` uses it. It
  * is in this block because WebGPU allows only 12 uniform buffers in a shader stage.
@@ -307,16 +312,20 @@ function getTranslateDistance(props: FillTranslateExtensionProps): number {
   return Math.max(...translates.map(([x, y]) => Math.hypot(x, y)));
 }
 
+/** The way on a Web Mercator map that a fill moves on a globe, east and north, in radians of longitude. */
+function getMercatorTranslate([x, y]: readonly [number, number], zoom: number): [number, number] {
+  // A Web Mercator map is 512 pixels wide at zoom 0, for the 2 pi radians around the globe.
+  const radiansPerPixel = (2 * Math.PI) / (512 * 2 ** zoom);
+  return [x * radiansPerPixel, Math.max(-MAX_NORTH, Math.min(MAX_NORTH, -y * radiansPerPixel))];
+}
+
 /**
  * What `fillTranslate_getPosition` needs of an offset in pixels, x east and y south, on a globe at a
  * zoom. A shader has 32 bits for a number: these values are exact for a small offset too, so the only
  * error in the shader is the rounding of the position.
  */
-function getGlobeTranslate([x, y]: readonly [number, number], zoom: number): GlobeTranslate {
-  // A Web Mercator map is 512 pixels wide at zoom 0, for the 2 pi radians around the globe.
-  const radiansPerPixel = (2 * Math.PI) / (512 * 2 ** zoom);
-  const east = x * radiansPerPixel;
-  const north = Math.max(-MAX_NORTH, Math.min(MAX_NORTH, -y * radiansPerPixel));
+function getGlobeTranslate(offset: readonly [number, number], zoom: number): GlobeTranslate {
+  const [east, north] = getMercatorTranslate(offset, zoom);
   return [Math.cos(east) / Math.cosh(north) - 1, Math.sin(east) / Math.cosh(north), Math.tanh(north)];
 }
 
@@ -467,30 +476,6 @@ export function hasSymbolTranslate(layer: Layer): boolean {
 }
 
 /**
- * On a globe, places the pattern by the vertex's Web Mercator position instead of `FillStyleExtension`'s
- * common position, whose x and y lie in the globe's equatorial plane: the pattern then keeps its
- * size and shape across the globe, and stays continuous across tiles, as on a map. Runs after
- * `FillStyleExtension`'s injection (`order: 1`), with the pattern size in common units.
- */
-const globePatternModule = createShaderInjectionPlugin({
-  name: 'globeFillPattern',
-  dependencies: [project],
-  inject: {
-    'vs:DECKGL_FILTER_GL_POSITION': {
-      order: 1,
-      injection: /* glsl */ `
-  if (project.projectionMode == PROJECTION_MODE_GLOBE && fill.patternEnabled && !fill.procedural) {
-    vec2 globePattern_frame = fill.patternUnitScale * fillPatternScales * fillPatternFrames.zw;
-    // Pattern atlases use top-left coordinates; Web Mercator y grows northward.
-    fill_uv = project_mercator_(geometry.worldPosition.xy) / globePattern_frame * vec2(1.0, -1.0);
-    fill_uv += fillPatternOffsets;
-  }
-`
-    }
-  }
-});
-
-/**
  * deck.gl 10.0.0-alpha.1's WGSL pattern places the pattern with
  * `project_common_position_to_flat_continuous(geometry.position, ...)`, which takes a `vec3<f32>`,
  * so its vertex shader does not compile. This copy of its plugin passes `geometry.position.xyz`.
@@ -631,22 +616,32 @@ const FADE_UNIFORM_TYPES = {
 /** The tint of a pattern without `fillPatternTintAtZoom`. */
 const NO_TINT = [1, 1, 1, 1];
 
+/** The GLSL types of the uniforms that `addPatternUniforms` adds. An integer is a switch. */
+const GLSL_UNIFORM_TYPES = {
+  f32: 'float',
+  i32: 'bool',
+  'vec2<f32>': 'vec2',
+  'vec3<f32>': 'vec3',
+  'vec4<f32>': 'vec4'
+} as const;
+
 /**
- * Adds the uniforms of the cross-fade to the block of deck.gl's pattern. A block of their own would be
- * one more uniform buffer. WebGPU guarantees 12 for a shader stage, and a building with a pattern, a
- * filter and a terrain has no room for one more.
+ * Adds uniforms to the block of deck.gl's pattern, with their values in the prop `added`. A block of their
+ * own would be one more uniform buffer. WebGPU guarantees 12 for a shader stage, and a building with a
+ * pattern, a filter and a terrain has no room for one more.
  */
-function addFadeUniforms(plugin: ShaderPlugin): ShaderPlugin {
+function addPatternUniforms(
+  plugin: ShaderPlugin,
+  uniformTypes: Readonly<Record<string, keyof typeof GLSL_UNIFORM_TYPES>>
+): ShaderPlugin {
   const {module} = plugin;
   const getUniforms = module?.getUniforms as ((props?: any, uniforms?: any) => any) | undefined;
   if (!module || !getUniforms) {
     return plugin;
   }
-  const addToBlock = (shader?: string) =>
-    shader?.replace(
-      '} fill;',
-      '  float fadeFromScale;\n  float fadeShare;\n  bool patternSdf;\n  vec4 patternTint;\n} fill;'
-    );
+  const fields = Object.entries(uniformTypes);
+  const declarations = fields.map(([name, type]) => `  ${GLSL_UNIFORM_TYPES[type]} ${name};\n`).join('');
+  const addToBlock = (shader?: string) => shader?.replace('} fill;', `${declarations}} fill;`);
   return {
     ...plugin,
     module: {
@@ -655,12 +650,12 @@ function addFadeUniforms(plugin: ShaderPlugin): ShaderPlugin {
       fs: addToBlock(module.fs),
       source: module.source?.replace(
         /struct FillUniforms \{[^}]*/,
-        '$&  fadeFromScale: f32,\n  fadeShare: f32,\n  patternSdf: i32,\n  patternTint: vec4<f32>,\n'
+        block => `${block}${fields.map(([name, type]) => `  ${name}: ${type},\n`).join('')}`
       ),
-      uniformTypes: {...module.uniformTypes, ...FADE_UNIFORM_TYPES},
+      uniformTypes: {...module.uniformTypes, ...uniformTypes},
       getUniforms: (props?: any, previousUniforms?: any) => ({
         ...getUniforms(props, previousUniforms),
-        ...props?.fade
+        ...props?.added
       })
     }
   };
@@ -679,7 +674,7 @@ function getImagePatternPlugin(plugin: ShaderPlugin): ShaderPlugin {
   if (!result) {
     result = omitInterStageVariables(
       omitVertexInputs(
-        addFadeUniforms(scaleInProjectedViews(fixFlatPosition(plugin))),
+        addPatternUniforms(scaleInProjectedViews(fixFlatPosition(plugin)), FADE_UNIFORM_TYPES),
         name => name === BACKGROUND_COLOR_ATTRIBUTE
       ),
       name => UNUSED_PATTERN_VARIABLES.has(name)
@@ -728,6 +723,18 @@ function omitCoordinates(plugin: ShaderPlugin): ShaderPlugin {
   return result;
 }
 
+const globePatternPlugins = new WeakMap<ShaderPlugin, ShaderPlugin>();
+
+/** A plugin of a pattern that `globePatternCoordinatesPlugin` places. */
+function getGlobePatternPlugin(plugin: ShaderPlugin): ShaderPlugin {
+  let result = globePatternPlugins.get(plugin);
+  if (!result) {
+    result = addPatternUniforms(omitCoordinates(plugin), GLOBE_PATTERN_UNIFORM_TYPES);
+    globePatternPlugins.set(plugin, result);
+  }
+  return result;
+}
+
 /** Where the edge of the shape is in a distance field, and the least half width of that edge. */
 const SDF_EDGE = SDF_ICON_EDGE.toFixed(2);
 const SDF_MIN_HALF_WIDTH = (1 / 255 / 16).toFixed(8);
@@ -737,7 +744,7 @@ const SDF_MIN_HALF_WIDTH = (1 / 255 / 16).toFixed(8);
  * MapLibre GL JS's `fill_pattern` shaders: the "from" image is sampled next to the "to" image that
  * `FillStyleExtension` samples, and the two are mixed, premultiplied, by `fill.fadeShare`. The "from"
  * image is placed as the "to" image is, at its own size times `fill.fadeFromScale`. It runs after
- * the globe placement (`order: 3`), and mixes directly after `FillStyleExtension` draws the "to"
+ * `FillStyleExtension` places the "to" image (`order: 3`), and mixes directly after that draws the "to"
  * image (see `fillFadeBasePlugin`), so that it keeps what other extensions do to the color.
  *
  * It also turns the distances of an SDF image into the coverage of its shape, as those shaders do
@@ -1140,7 +1147,8 @@ export type FillPatternExtensionOptions = {
   outline?: boolean;
   /**
    * Whether to place the pattern on a globe by the point of the sphere at each pixel, not at each
-   * vertex (default `false`): for polygons whose flat parts are far below the sphere.
+   * vertex (default `false`): for polygons whose flat parts are far below the sphere, or near a pole.
+   * An outline keeps the places at its vertices: on WebGPU, it has no free variable between the stages.
    */
   perPixel?: boolean;
 };
@@ -1164,11 +1172,10 @@ function getFrameMultiple(pixelRatios: number[]): number | null {
 }
 
 /**
- * `FillStyleExtension` with image patterns, on WebGL and WebGPU. On a globe, the pattern is placed
- * by the vertex's Web Mercator position: by `globePatternModule` on WebGL, and by deck.gl's own
- * WGSL on WebGPU. With `perPixel`, `globePatternCoordinatesPlugin` places it by the position of each
- * pixel. The pattern cross-fades between integer zooms with the "from" images of
- * `getFillPatternFadeIn` and `getFillPatternFadeOut`, as in MapLibre GL JS (see
+ * `FillStyleExtension` with image patterns, on WebGL and WebGPU. On a globe, deck.gl places the
+ * pattern by the Web Mercator position of each vertex. With `perPixel`, `globePatternCoordinatesPlugin`
+ * places it by the position of each pixel. The pattern cross-fades between integer zooms with the
+ * "from" images of `getFillPatternFadeIn` and `getFillPatternFadeOut`, as in MapLibre GL JS (see
  * `pattern-crossfade.ts`).
  */
 export class FillPatternExtension extends FillStyleExtension {
@@ -1216,6 +1223,23 @@ export class FillPatternExtension extends FillStyleExtension {
     return this.outline && layer.getAttributeManager() !== null && 'pathTesselator' in layer.state;
   }
 
+  /** Whether each pixel of this layer places the pattern. */
+  private isPlacedPerPixel(layer: Layer): boolean {
+    return this.perPixel && !this.isPatternedOutline(layer);
+  }
+
+  /** The uniforms that place the pattern at each pixel. */
+  private getGlobeUniforms(layer: Layer<any>, params: any) {
+    // The view of the pass: the cover of a terrain has a flat one.
+    const {viewport} = getDrawView(layer, params);
+    const [east, north] = getMercatorTranslate(getDrawTranslateOffset(layer, params), viewport.zoom);
+    const frame = layer.state.commonFrame as [number, number] | null;
+    return getGlobePatternUniforms(viewport, frame, [
+      (east * MERCATOR_WORLD_SIZE) / (2 * Math.PI),
+      (north * MERCATOR_WORLD_SIZE) / (2 * Math.PI)
+    ]);
+  }
+
   getShaders(this: Layer, extension: this): any {
     const shaders = super.getShaders.call(this, extension);
     if (!shaders) {
@@ -1223,13 +1247,13 @@ export class FillPatternExtension extends FillStyleExtension {
     }
     const patternPlugins = ((shaders.plugins ?? []) as ShaderPlugin[]).map(getImagePatternPlugin);
     const plugins = isGLSLDevice(this)
-      ? [fillFadeBasePlugin, ...patternPlugins, globePatternModule, fillFadeModule]
+      ? [fillFadeBasePlugin, ...patternPlugins, fillFadeModule]
       : [...patternPlugins, fillFadeWGSL, createPatternStagesPlugin(this)];
     if (extension.packed) {
       return {...shaders, plugins: [packedPatternPlugin, ...plugins.map(getPackedPatternPlugin)]};
     }
-    if (extension.perPixel) {
-      return {...shaders, plugins: [...plugins.map(omitCoordinates), globePatternCoordinatesPlugin]};
+    if (extension.isPlacedPerPixel(this)) {
+      return {...shaders, plugins: [...plugins.map(getGlobePatternPlugin), globePatternCoordinatesPlugin]};
     }
     if (!extension.isPatternedOutline(this)) {
       return {...shaders, plugins};
@@ -1321,12 +1345,6 @@ export class FillPatternExtension extends FillStyleExtension {
     if (!extension.isEnabled(this)) {
       return;
     }
-    if (extension.perPixel) {
-      // The view of the pass: the cover of a terrain has a flat one.
-      const {viewport} = getDrawView(this, params);
-      const frame = this.state.commonFrame as [number, number] | null;
-      this.setShaderModuleProps({globePattern: getGlobePatternUniforms(viewport, frame)});
-    }
     const now = (this.props.fillPatternFadeClock || defaultPatternFadeClock)();
     const {zoom, ...crossfade} = getViewCrossfade(
       this,
@@ -1338,13 +1356,14 @@ export class FillPatternExtension extends FillStyleExtension {
     const {fromScale, share} = getLayerFade(zoom, patternZoom, crossfade);
     const hasFade = Boolean(this.props.getFillPatternFadeIn);
     // Added to the uniforms that `FillStyleExtension` has just set.
-    const fade = {
+    const added = {
       fadeFromScale: fromScale,
       fadeShare: hasFade ? share : 1,
       patternSdf: Boolean(this.props.fillPatternSdf),
-      patternTint: this.props.fillPatternTintAtZoom?.(getLayerPaintZoom(this, params)[0]) ?? NO_TINT
+      patternTint: this.props.fillPatternTintAtZoom?.(getLayerPaintZoom(this, params)[0]) ?? NO_TINT,
+      ...(extension.isPlacedPerPixel(this) && extension.getGlobeUniforms(this, params))
     };
-    this.setShaderModuleProps({fill: {fade}} as any);
+    this.setShaderModuleProps({fill: {added}} as any);
     if (hasFade && isFadeRunning(crossfade)) {
       requestFadeFrame(this, params);
     }

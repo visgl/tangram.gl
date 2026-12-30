@@ -359,6 +359,10 @@ All notable changes to the Tangram layers packages are documented here.
   world, as MapLibre GL JS does. Before, they were up to one image height away.
 - Draw the images of a `background-pattern` of `BasemapLayer` on a globe at the same
   places as MapLibre GL JS. Before, they were far away at high zooms.
+- Draw the images of a `fill-pattern` of `BasemapLayer` on a globe at the same places as
+  MapLibre GL JS, also at high latitudes. Before, the images had a bend there.
+  `fill-translate` also moves them on a globe. On WebGL, the outline of the fill has the
+  image of the fill past longitude 180° too, in a view without a pitch.
 - Draw the outline of a translucent `BasemapLayer` fill in one color where it
   crosses the edge of a tile on a map. Before, two tiles drew the pixels there.
 - Read `clusterProperties` and `filter` of a `geojson` source of `BasemapLayer`,

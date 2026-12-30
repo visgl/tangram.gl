@@ -112,11 +112,16 @@ test.each([
   }
 );
 
-test('the background of a globe draws its pattern within the limit, with a terrain, shadows, a mask and a filter', () => {
+test.each([
+  ['the background', []],
+  ['a fill', [new GlobeTileClipExtension()]]
+])('%s of a globe draws its pattern within the limit, with a terrain, shadows, a mask and a filter', (_name, clip) => {
   const extensions = [
+    ...clip,
     new MaskExtension(),
     new DataFilterExtension({filterSize: 1}),
-    new FillPatternExtension({perPixel: true})
+    new FillPatternExtension({perPixel: true, outline: true}),
+    new FillTranslateExtension()
   ];
   const outputs = getVertexOutputs(SolidPolygonLayer, extensions, DEFAULT_PLUGINS);
   const names = outputs.map(output => output.name);
