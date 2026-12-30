@@ -94,9 +94,19 @@ import {
   wrapText
 } from './text-layout';
 import type {WrapBudget} from './text-layout';
+import {ImageTextLayer} from './text-image-layer';
+import {
+  getSpriteRevision,
+  getTextImage,
+  hasImageExpression,
+  MIN_TEXT_SIZE,
+  replaceImageCharacters
+} from './text-images';
 import {
   getFormattedText,
+  getSectionAdvance,
   getSectionsHeight,
+  getSectionsText,
   hasFormatExpression,
   reorderTextSections,
   type FormattedText,
@@ -359,6 +369,9 @@ const pointWraps = new WeakMap<FeatureLike, PointWrap>();
 
 /** Whether each compiled `text-field` has a `format` expression (see `hasFormattedText`). */
 const formattedProperties = new WeakMap<CompiledStyleProperty, boolean>();
+
+/** Whether each compiled `text-field` can have images (see `hasTextImages`). */
+const imageProperties = new WeakMap<CompiledStyleProperty, boolean>();
 
 /** The tile-local `[0, 1)` square, as `ClipExtension` clips tile sublayers to it by anchor. */
 const TILE_SQUARE = [0, 0, 1, 1];
@@ -808,7 +821,7 @@ type MVTLabelLayerState = {
    */
   styleValues?: WeakMap<
     CompiledStyleProperty,
-    {zoom: number; values: WeakMap<FeatureLike, unknown>}
+    {zoom: number; images?: string[]; values: WeakMap<FeatureLike, unknown>}
   >;
   /** In a `tiles` layer: each tile's anchors, by tile index, and the tiles they were combined for. */
   tileRows?: Map<string, TileRows>;
@@ -1820,7 +1833,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         atlases.add(icon.atlas);
       }
     }
-    this.retainIconAtlases(atlases);
+    // The images in the text use the same textures.
+    this.retainIconAtlases(this.hasTextImages() ? new Set(spriteAtlases) : atlases);
     if (!atlases.size) {
       return [];
     }
@@ -2116,19 +2130,24 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return undefined;
     }
     const zoom = getZoomBucket(this.props.zoom || 0);
+    // `coalesce` takes the first image that a sprite has.
+    const images =
+      propertyName === 'text-field' && this.props.spriteAtlases && this.hasTextImages()
+        ? getSpriteImageNames(this.props.spriteAtlases)
+        : undefined;
     if (!this.state || !feature || typeof feature !== 'object') {
-      return property.evaluate(zoom, feature);
+      return property.evaluate(zoom, feature, images);
     }
     this.state.styleValues ||= new WeakMap();
     let cache = this.state.styleValues.get(property);
-    if (!cache || cache.zoom !== zoom) {
-      cache = {zoom, values: new WeakMap()};
+    if (!cache || cache.zoom !== zoom || cache.images !== images) {
+      cache = {zoom, images, values: new WeakMap()};
       this.state.styleValues.set(property, cache);
     }
     if (cache.values.has(feature)) {
       return cache.values.get(feature);
     }
-    const value = property.evaluate(zoom, feature);
+    const value = property.evaluate(zoom, feature, images);
     cache.values.set(feature, value);
     return value;
   }
@@ -2208,15 +2227,15 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       return texts;
     }
     const labelStack = this.getFontStack(feature);
-    const fonts = this.getFormattedLabel(feature)?.sections?.fonts;
-    if (!fonts?.some(Boolean)) {
+    const sections = this.getFormattedLabel(feature)?.sections;
+    if (!sections?.images && !sections?.fonts.some(Boolean)) {
       return texts.set(labelStack, text);
     }
     Array.from(text).forEach((character, index) => {
-      if (character === '\n' || character === '\r') {
+      if (character === '\n' || character === '\r' || sections.images?.[index]) {
         return;
       }
-      const fontStack = fonts[index] || labelStack;
+      const fontStack = sections.fonts[index] || labelStack;
       texts.set(fontStack, (texts.get(fontStack) || '') + character);
     });
     return texts;
@@ -2282,7 +2301,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   getGlyphKey(): string {
     const {glyphs} = this.props;
     return glyphs
-      ? `${glyphs.id}|${glyphs.url}|${this.getStyleUpdateTrigger('text-field', 'text-transform', 'text-font')}`
+      ? `${glyphs.id}|${glyphs.url}|${this.getStyleUpdateTrigger('text-field', 'text-transform', 'text-font')}${this.getTextImageKey()}`
       : '';
   }
 
@@ -2484,18 +2503,73 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     return hasFormat;
   }
 
+  /** Whether the text of the labels can have images (see `ImageTextLayer`). */
+  hasTextImages(): boolean {
+    const textField = this.getStyleProperty('text-field');
+    if (!textField) {
+      return false;
+    }
+    let hasImages = imageProperties.get(textField);
+    if (hasImages === undefined) {
+      hasImages = hasImageExpression(this.props.styleLayer?.layout?.['text-field']);
+      imageProperties.set(textField, hasImages);
+    }
+    return hasImages;
+  }
+
+  /**
+   * What the images in the text depend on, besides the style and the features: the sprites, and
+   * the zoom and the global state of the text size at which they have their own size (see
+   * `getTextImageSize`). Empty for text without images.
+   */
+  getTextImageKey(): string {
+    if (!this.hasTextImages()) {
+      return '';
+    }
+    const {spriteAtlases, styleLayer, zoom} = this.props;
+    const size = this.getStyleProperty('text-size');
+    return [
+      '|images',
+      getSpriteRevision(spriteAtlases),
+      size?.isZoomDependent && Math.floor(zoom || 0),
+      size?.isGlobalStateDependent && getBoundGlobalStateId(styleLayer)
+    ].join(' ');
+  }
+
+  /**
+   * The text size at which the images in a label have their own size. As in MapLibre, it is
+   * `text-size` at the integer zoom: between two integer zooms, the images grow with the text. Where
+   * the text is not visible at that zoom, the images have their own size at the next integer zoom.
+   */
+  getTextImageSize(feature: FeatureLike): number {
+    const property = this.getStyleProperty('text-size');
+    const size = property?.isZoomDependent
+      ? Number(property.evaluate(Math.floor(this.props.zoom || 0), feature))
+      : 0;
+    return size >= MIN_TEXT_SIZE ? size : this.getCollisionLabelSize(feature);
+  }
+
   /**
    * The label text of a feature whose `text-field` is a `format` expression, before wrapping and
-   * in logical order, and the style of its characters, if any has one of its own.
+   * in logical order, and the style of its characters, if any has one of its own. As in MapLibre,
+   * text that can have images waits for the sprites.
    */
   getFormattedLabel(feature: FeatureLike): FormattedText | null {
     if (!this.hasFormattedText()) {
       return null;
     }
+    const {spriteAtlases} = this.props;
+    const hasImages = this.hasTextImages();
+    if (hasImages && spriteAtlases === null) {
+      return {text: '', sections: null};
+    }
     const formatted = getFormattedText(
       this.evaluateStyleProperty('text-field', feature),
       this.evaluateStyleProperty('text-transform', feature),
-      colorToArray
+      colorToArray,
+      hasImages
+        ? name => getTextImage(name, spriteAtlases, this.getTextImageSize(feature))
+        : undefined
     );
     return formatted && this.props.glyphs
       ? {...formatted, text: removeFontCharacters(formatted.text)}
@@ -2517,21 +2591,38 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       : null;
     const spacing = this.getLetterSpacing(feature, text);
     const encode = this.getFontEncoder(feature, sections.fonts);
+    const {images} = sections;
+    // MapLibre breaks the lines at the text size of the next integer zoom, with images of their own
+    // size. In the boxes of the labels, the images have the share of the text that they have here.
+    const collisionSize = images ? this.getCollisionLabelSize(feature) : 0;
+    const imageScale = collisionSize > 0 ? this.getTextImageSize(feature) / collisionSize : 1;
     let measure: ((character: string) => number) | undefined;
-    const layout = layOutStyledText(
+    let layout = layOutStyledText(
       text,
       maxWidth,
       (character, index) => {
+        const image = images?.[index];
+        if (image) {
+          return image.icon ? image.width * imageScale + spacing : 0;
+        }
         measure ??= this.getCharacterMeasurer();
         const encoded = encode ? encode(character, index) : character;
         return measure(encoded) * sections.scales[index] + spacing;
       },
-      this.state?.labelText?.budget
+      this.state?.labelText?.budget,
+      images && (index => Boolean(images[index]))
     );
+    if (images) {
+      layout = replaceImageCharacters(layout, images);
+    }
     const isCentered = this.getTextAnchors(feature) !== null;
     return {
       text: encode
-        ? Array.from(layout.text, (character, i) => encode(character, layout.sources[i])).join('')
+        ? Array.from(layout.text, (character, i) => {
+            const source = layout.sources[i];
+            // An image has no font.
+            return images?.[source] ? character : encode(character, source);
+          }).join('')
         : layout.text,
       sections: {...reorderTextSections(sections, layout.sources), isCentered}
     };
@@ -2657,12 +2748,19 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    */
   getCharacterColors(feature: FeatureLike): number[] | number[][] {
     const color = this.getLabelColor(feature);
-    const colors = this.getLabelSections(feature)?.colors;
-    if (!colors?.some(Boolean) || !this.getLabel(feature)) {
+    const sections = this.getLabelSections(feature);
+    if (!(sections?.images || sections?.colors.some(Boolean)) || !this.getLabel(feature)) {
       return color;
     }
     const opacity = Number(this.evaluateStyleProperty('text-opacity', feature) ?? 1);
-    return colors.map(sectionColor => (sectionColor ? withOpacity(sectionColor, opacity) : color));
+    // An image has its own colors, but a distance field has the color of the text.
+    const imageColor = withOpacity([255, 255, 255, 1], opacity);
+    return sections.colors.map((sectionColor, i) => {
+      if (sections.images?.[i]?.icon?.entry.mask === false) {
+        return imageColor;
+      }
+      return sectionColor ? withOpacity(sectionColor, opacity) : color;
+    });
   }
 
   /**
@@ -2774,7 +2872,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         glyphs && (this.getStyleProperty('text-font')?.isFeatureDependent || this.hasFormattedText())
           ? `|${glyphs.id}`
           : ''
-      }`,
+      }${this.getTextImageKey()}`,
       getSize: getTrigger('text-size'),
       // The sections of a `format` expression have colors of their own.
       getColor: this.hasFormattedText()
@@ -2854,7 +2952,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const label = this.getLabel(feature) || '';
     const size = this.getLabelSize(feature);
     const spacing = this.getLetterSpacing(feature, label);
-    const scales = this.getLabelSections(feature)?.scales;
+    const sections = this.getLabelSections(feature);
     const lines = label.split('\n');
     let textWidth = 0;
     let index = 0;
@@ -2862,14 +2960,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       const characters = Array.from(line);
       let lineWidth = 0;
       for (const character of characters) {
-        lineWidth += measure(character) * (scales?.[index++] ?? 1);
+        lineWidth += getSectionAdvance(sections, index++, measure(character));
       }
       // The line break.
       index++;
       lineWidth += Math.max(0, characters.length - 1) * spacing;
       textWidth = Math.max(textWidth, lineWidth);
     }
-    const height = scales ? getSectionsHeight(label, scales, lineHeight) : lines.length * lineHeight;
+    const height = sections
+      ? getSectionsHeight(label, sections.scales, lineHeight, sections.images)
+      : lines.length * lineHeight;
     return [textWidth * size, height * size];
   }
 
@@ -2878,13 +2978,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     text: string,
     measureText: (text: string, scales?: number[]) => number,
     spacing: number,
-    scales?: number[]
+    sections: TextSections | null
   ): number {
     let width = 0;
     let start = 0;
     for (const line of text.split('\n')) {
       const {length} = Array.from(line);
-      const advance = measureText(line, scales?.slice(start, start + length));
+      let advance = measureText(line, sections?.scales.slice(start, start + length));
+      for (const image of sections?.images?.slice(start, start + length) ?? []) {
+        advance += image?.width ?? 0;
+      }
       width = Math.max(width, advance + Math.max(0, length - 1) * spacing);
       start += length + 1;
     }
@@ -3207,7 +3310,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             text,
             context.measureText,
             Number.isFinite(letterSpacing) ? letterSpacing : 0,
-            this.getLabelSections(feature)?.scales
+            this.getLabelSections(feature)
           ) * textSize
         : 0;
     const iconLength = icon
@@ -3331,6 +3434,25 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
+   * The text of a line feature for `getMergedLines`. As in MapLibre, lines with the same text join,
+   * whatever their fonts and images. An image can change the order of the words of right-to-left
+   * text, and the spaces that are trimmed: where labels can have images, the text is not laid out.
+   */
+  private getMergedLineText(feature: FeatureLike): string | undefined {
+    const text = this.hasTextImages()
+      ? getSectionsText(
+          this.evaluateStyleProperty('text-field', feature),
+          this.evaluateStyleProperty('text-transform', feature)
+        )
+      : null;
+    if (text !== null) {
+      return text;
+    }
+    const label = this.getLabelText(feature);
+    return label && decodeFontText(this.props.glyphs, label);
+  }
+
+  /**
    * For `symbol-placement: line`, the line features with the same label text whose ends meet,
    * joined as MapLibre does (see `mergeLines`): per feature, the feature with the joined line to
    * place labels along, `null` for a feature joined into another, or `undefined` to place the
@@ -3343,11 +3465,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       const {type, coordinates} = feature.geometry || {};
       const line =
         type === 'LineString' ? coordinates : type === 'MultiLineString' ? coordinates?.[0] : null;
-      // As in MapLibre, lines with the same text join, whatever their fonts.
-      const text = this.getLabelText(feature);
-      return line
-        ? {text: text && decodeFontText(this.props.glyphs, text), line}
-        : {text: null, line: []};
+      return line ? {text: this.getMergedLineText(feature), line} : {text: null, line: []};
     });
     return mergeLines(lines).map((line, index) => {
       if (line === null) {
@@ -3438,6 +3556,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         ? [
             this.getLinePlacementScale(),
             this.getStyleUpdateTrigger('text-field', 'text-transform', 'icon-image'),
+            this.getTextImageKey(),
             (this.props.spriteAtlases || []).map(atlas => atlas.id),
             // With the stepped zoom when any of them depends on zoom: placements measured at one
             // step do not fit the next.
@@ -3841,8 +3960,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     const measure = this.getCharacterMeasurer();
     // Advance centres from the anchor, as MapLibre's shaping places them: `text-anchor` across the
     // text, the letter spacing after every character but the last.
-    const scales = this.getLabelSections(feature)?.scales;
-    const widths = characters.map((character, i) => measure(character) * (scales?.[i] ?? 1) * size);
+    const sections = this.getLabelSections(feature);
+    const widths = characters.map(
+      (character, i) => getSectionAdvance(sections, i, measure(character)) * size
+    );
     const width = widths.reduce((sum, w) => sum + w, 0) + Math.max(0, count - 1) * spacing;
     const [ax] =
       ANCHOR_FRACTIONS[String(this.evaluateStyleProperty('text-anchor', feature))] ||
@@ -5190,6 +5311,14 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         const lineGlyphs = this.getLineGlyphProps();
         updateTriggers.getLineGlyphs = lineGlyphs.trigger;
         const textTranslate = this.getSymbolTranslateProps('text');
+        // Only the text of some style layers can have images.
+        const imageProps = this.hasTextImages()
+          ? {
+              getImageAtlas: (atlas: SpriteAtlas) => this.getIconAtlas(atlas),
+              loadOptions: this.props.iconLoadOptions || undefined
+            }
+          : null;
+        const TextSubLayer = imageProps ? ImageTextLayer : LabelTextLayer;
         const textProps = {
           data: this.getRows(),
           extensions: [
@@ -5268,9 +5397,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
           // Every label has the same halo, or none: one sublayer draws them all.
           const halo = halos[0];
           layers.push(
-            new LabelTextLayer({
+            new TextSubLayer({
               ...this.getSubLayerProps({id: `text${idSuffix}`}),
               ...textProps,
+              ...imageProps,
               ...(!rows && this.getPointTextConstants()),
               outlineWidth: halo?.outlineWidth ?? 0,
               outlineColor: (halo?.outlineColor ?? [0, 0, 0, 0]) as any,
@@ -5296,9 +5426,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             }),
             ...halos.map(
               (halo, haloIndex) =>
-                new LabelTextLayer({
+                new TextSubLayer({
                   ...this.getSubLayerProps({id: `text${idSuffix}-${haloIndex + 1}`}),
                   ...textProps,
+                  ...imageProps,
                   outlineWidth: halo?.outlineWidth ?? 0,
                   outlineColor: (halo?.outlineColor ?? [0, 0, 0, 0]) as any,
                   textHaloBlurGamma: halo?.outlineBlur ?? 0,

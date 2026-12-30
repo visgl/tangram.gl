@@ -165,7 +165,8 @@ function getLeastBadBreaks(lastLineBreak: LineBreak | null): number[] {
 function determineLineBreaks(
   characters: string[],
   maxWidth: number,
-  measure: (character: string, index: number) => number
+  measure: (character: string, index: number) => number,
+  canBreakAfter?: (index: number) => boolean
 ): number[] {
   const potentialLineBreaks: LineBreak[] = [];
   const targetWidth = determineAverageLineWidth(characters, maxWidth, measure);
@@ -180,6 +181,7 @@ function determineLineBreaks(
       if (
         BREAKABLE.has(codePoint) ||
         ideographicBreak ||
+        canBreakAfter?.(i) ||
         (i !== characters.length - 2 && BREAKABLE_BEFORE.has(nextCodePoint))
       ) {
         potentialLineBreaks.push(
@@ -251,19 +253,21 @@ function getLineBreaks(
   text: string,
   maxWidth: number,
   measure: (character: string, index: number) => number,
-  budget?: WrapBudget
+  budget?: WrapBudget,
+  canBreakAfter?: (index: number) => boolean
 ): number[] | null {
   if (text.length > MAX_WRAPPED_TEXT_LENGTH) {
     return null;
   }
   const characters = Array.from(text);
   let breakOpportunities = 0;
-  for (const character of characters) {
-    const codePoint = character.codePointAt(0)!;
+  for (let i = 0; i < characters.length; i++) {
+    const codePoint = characters[i].codePointAt(0)!;
     if (
       BREAKABLE.has(codePoint) ||
       BREAKABLE_BEFORE.has(codePoint) ||
-      canBreakIdeographicCharacter(codePoint)
+      canBreakIdeographicCharacter(codePoint) ||
+      canBreakAfter?.(i)
     ) {
       breakOpportunities++;
     }
@@ -274,7 +278,7 @@ function getLineBreaks(
     if (cost > budget.steps) return null;
     budget.steps -= cost;
   }
-  return determineLineBreaks(characters, maxWidth, measure);
+  return determineLineBreaks(characters, maxWidth, measure, canBreakAfter);
 }
 
 /** Text in the order it is drawn, and per code point the index of its source, -1 for a line break. */
@@ -283,18 +287,20 @@ export type StyledTextLayout = {text: string; sources: number[]};
 /**
  * As {@link wrapText}, or as {@link orderBidirectionalText} when `maxWidth` is null, for text whose
  * characters have styles of their own: `measure` also takes the index of the character, and the
- * result tells which character of `text` each drawn character is. Indexes count code points.
+ * result tells which character of `text` each drawn character is. A line can also end after a
+ * character for which `canBreakAfter` is true, such as an image. Indexes count code points.
  */
 export function layOutStyledText(
   text: string,
   maxWidth: number | null,
   measure: (character: string, index: number) => number,
-  budget?: WrapBudget
+  budget?: WrapBudget,
+  canBreakAfter?: (index: number) => boolean
 ): StyledTextLayout {
   const characters = Array.from(text);
   // Text that is not wrapped still ends a line at each line break.
   const breaks =
-    (maxWidth === null ? null : getLineBreaks(text, maxWidth, measure, budget)) ||
+    (maxWidth === null ? null : getLineBreaks(text, maxWidth, measure, budget, canBreakAfter)) ||
     characters.flatMap((character, index) => (character === '\n' ? [index + 1] : []));
   if (breaks[breaks.length - 1] !== characters.length) {
     breaks.push(characters.length);
