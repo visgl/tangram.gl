@@ -546,7 +546,7 @@ const changes: {name: string; before: number[]; after: number[]; changed?: numbe
 
 for (const [kind, make] of [
   // A dash accessor runs once for each row that a tile writes.
-  ['A path', (x: number) => makeTile(x, 'road', false, {getDashArray: countedDash})],
+  ['A path', (x: number) => makeTile(x, 'road', false, {getLineDash: countedDash})],
   ['An implicit outline', (x: number) => implicitTile(x)]
 ] as const) {
   for (const {name, before, after, changed} of changes) {

@@ -4,8 +4,8 @@
 
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {log} from '@deck.gl/core';
-import {PathStyleExtension} from '@deck.gl/extensions';
 import {getBasemapLayers} from '../src/globe-layers';
+import {LineDashExtension} from '../src/line-dash-extension';
 import {LineGradientExtension} from '../src/line-gradient-extension';
 import {LinePatternExtension} from '../src/line-pattern-extension';
 import type {SpriteAtlas, SpriteIconMappingEntry} from '../src/sprite';
@@ -208,9 +208,9 @@ describe('line-pattern', () => {
         }
       }
     );
-    expect(hasExtension(layer, PathStyleExtension)).toBe(false);
+    expect(hasExtension(layer, LineDashExtension)).toBe(false);
     expect(hasExtension(layer, LineGradientExtension)).toBe(false);
-    expect(layer.props.getDashArray).toBeUndefined();
+    expect(layer.props.getLineDash).toBeUndefined();
     expect(layer.props.lineGradientImage).toBeUndefined();
   });
 

@@ -407,7 +407,6 @@ if (picking.isActive <= 0.5) { (*color).a *= lineOffset_fade / max(pathCoverage,
 const OFFSET_WITH_GAP_AND_BLUR: PackedPathAttribute = {
   name: 'instanceOffsets',
   input: 'instanceOffsetGapBlur',
-  components: 'x',
   size: 3,
   accessor: 'getOffset'
 };
@@ -418,9 +417,9 @@ const OFFSET_WITH_GAP_AND_BLUR: PackedPathAttribute = {
  *
  * `getLineWidth` is the width of the stroke: that of the gap and of the two lines at its sides.
  * `getOffset` gives three values for each path: the offset and the gap in widths of the stroke, and
- * the blur in pixels (see `getLineOffset`). They share one vertex attribute, as a line with dashes
- * and an offset has no other one left. The layer must have `antialiasing`, and must not also have
- * `LineBlurExtension`.
+ * the blur in pixels (see `getLineOffset`). They share one vertex attribute, as a line with an offset,
+ * dashes and a gradient has no other one left. The layer must have `antialiasing`, and must not also
+ * have `LineBlurExtension`.
  */
 export class LineOffsetExtension extends LinePathStyleExtension {
   static extensionName = 'LineOffsetExtension';

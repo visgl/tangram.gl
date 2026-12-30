@@ -387,6 +387,24 @@ export function defineLineStyleTests(options: BackendPaintTestOptions): void {
       }
     });
 
+    test.each<PaintCase>([
+      ['a width by zoom', {'line-width': ['interpolate', ['linear'], ['zoom'], 9, 10, 11, 14]}],
+      ['an offset', OFFSET]
+    ])('draw dashes and %s with a filter of the application', async (_name, properties) => {
+      const [above, below] = [28, -28].map(up => ({path: PATH.map(([x, y]) => [x, y + up]), blur: up}));
+      const props = {
+        extensions: [new DataFilterExtension({filterSize: 1})],
+        getFilterValue: (feature: any) => feature.properties.blur,
+        filterRange: [-30, 0]
+      };
+      const paint = {...DASHES, ...properties};
+      const all = await drawLines([above, below], paint);
+      const expected = await drawLines([below], paint);
+      const image = await drawLines([above, below], paint, {}, props);
+      expect(countDifferences(all, expected.data)).toBeGreaterThan(1000);
+      expect(countDifferences(image, expected.data)).toBe(0);
+    });
+
     test.each(['bevel', 'round', 'miter'])('draw a gap the same in both directions of a %s join', async join => {
       // Both corners reach the pixels of the short segment.
       const path = [[-2, 40], [-2, -10], [2, -10], [2, 40]];

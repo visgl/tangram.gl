@@ -17,7 +17,7 @@ type Input = Layer<{
   styleLayerIndex: number;
   styleLayerParts?: Uint16Array;
   zoomPaint: object;
-  getDashArray?: number[] | ((feature: Line, info: {index: number; data: Line[]; target: number[]}) => number[]);
+  getLineDash?: number[] | ((feature: Line, info: {index: number; data: Line[]; target: number[]}) => number[]);
   clipBounds: number[];
   stroked: boolean;
   filled: boolean;
@@ -43,9 +43,9 @@ function getExtensionName(e: LayerExtension): string {
   return 'extensionName' in e.constructor ? String(e.constructor.extensionName) : '';
 }
 const allowed = new Set(['ClipExtension', 'LineShapeExtension', 'LineBlurExtension',
-  'LineDashExtension', 'LinePathStyleExtension', 'ZoomPaintExtension']);
+  'LineDashExtension', 'ZoomPaintExtension']);
 const invisible = [0, 0, 0, 0];
-const getDashes = (row: Row) => row.dash;
+const getRowDash = (row: Row) => row.dash;
 
 // Local experiment. A fill with an explicit outline never gets mapFill.
 const outlineStyles = new Set(['landuse_pitch', 'landuse_school', 'water']);
@@ -108,7 +108,7 @@ function translateGeometry(geometry: Line['geometry'], dx: number, dy: number): 
 }
 
 function writeRows(rows: Row[], start: number, source: Input, data: Line[], origin: number[], slot: number) {
-  const {coordinateOrigin, modelMatrix, styleLayerParts, getDashArray} = source.props;
+  const {coordinateOrigin, modelMatrix, styleLayerParts, getLineDash} = source.props;
   const offsetX = coordinateOrigin[0] - origin[0], offsetY = coordinateOrigin[1] - origin[1];
   const dx = (coordinateOrigin[0] - origin[0]) / modelMatrix[0];
   const dy = (coordinateOrigin[1] - origin[1]) / modelMatrix[5];
@@ -116,8 +116,7 @@ function writeRows(rows: Row[], start: number, source: Input, data: Line[], orig
     const item = data[i];
     const geometry = !source.props.mapFill && (dx || dy) ? translateGeometry(item.geometry, dx, dy) : item.geometry;
     rows[start + i] = {type: 'Feature', properties: {}, geometry, slot, paint: [styleLayerParts?.[i] ?? 0, offsetX, offsetY, 1],
-      dash: typeof getDashArray === 'function'
-        ? Array.from(getDashArray(item, {index: i, data, target: []})) : undefined};
+      dash: typeof getLineDash === 'function' ? getLineDash(item, {index: i, data, target: []}) : undefined};
   }
 }
 
@@ -200,7 +199,7 @@ function clearSlot(rows: Row[], range: Slot, slot: number) {
   const empty = new Map<number, Row & {geometry: LineString}>();
   const zero = [0, 0], end = [1, 0];
   const blank = <G extends Line['geometry']>(geometry: G): Row & {geometry: G} => ({
-    type: 'Feature', properties: {}, geometry, slot, paint: invisible, dash: [1, 0]
+    type: 'Feature', properties: {}, geometry, slot, paint: invisible, dash: [0, 0]
   });
   const line = (points: Position[]) => {
     const loop = isClosedLine(points);
@@ -287,7 +286,7 @@ function makeBatch(id: string, group: Input[], previous: Batch | undefined,
     updateTriggers: {...sample.props.updateTriggers,
       getPathTile: hidden},
     getStylePart: 0,
-    ...(typeof sample.props.getDashArray === 'function' ? {getDashArray: getDashes} : {}),
+    ...(typeof sample.props.getLineDash === 'function' ? {getLineDash: getRowDash} : {}),
     _dataDiff: previous && ranges.length ? createRangesAccessor(ranges) : null
   };
   const layer = template.clone(nextProps);

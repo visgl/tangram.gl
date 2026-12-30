@@ -182,116 +182,150 @@ lineBlur_blur = lineBlur.blur * project.devicePixelRatio;
 }
 
 /**
- * A negative gap encodes the row of the dash table and disables PathStyle's single interval.
- * A row holds `rowLength` vectors: a header and two dash intervals in each other vector.
+ * The shader of `LineDashExtension`: see its GLSL. A row of the dash table holds `rowLength` vectors:
+ * a header, and two dash intervals in each other vector. The header links to two of `maxRows` rows.
  */
-export const createLineDashWGSL = (rowLength: number): ShaderPlugin => ({
+export const createLineDashWGSL = (rowLength: number, maxRows: number): ShaderPlugin => ({
   name: 'lineDash',
   module: {
     name: 'lineDash',
-    source: '@group(0) @binding(auto) var<storage, read> lineDash_patterns: array<vec4<f32>>;'
-  },
-  injections: {
-    // Reuse the variables of PathStyle: the row of the dash table needs no other one.
-    'wgsl:vs:DECKGL_PATH_STYLE_COORDINATES': /* wgsl */ `
-#ifdef DASH_MODE_PATH
-  if (instanceDashArrays.y < 0.0) {
-    pathStyle_dashArray.y = instanceDashArrays.y;
-    pathStyle_dashOffset = pathStyle_mod(offsetAndLength.x, max(pathStyle_dashArray.x, 0.0001));
+    uniformTypes: {scale: 'f32', fromScale: 'f32', share: 'f32'},
+    source: /* wgsl */ `
+struct LineDashUniforms {
+  scale: f32,
+  fromScale: f32,
+  share: f32,
+};
+@group(0) @binding(auto) var<uniform> lineDash: LineDashUniforms;
+@group(0) @binding(auto) var<storage, read> lineDash_patterns: array<vec4<f32>>;
+
+fn lineDash_mod(value: f32, period: f32) -> f32 {
+  return value - floor(value / period) * period;
+}
+
+fn lineDash_getDistance(position: f32, interval: vec2<f32>, period: f32) -> f32 {
+  let delta = vec2<f32>(interval.x - position, position - interval.y);
+  return min(max(max(delta.x, delta.y), 0.0), min(delta.x, delta.y) + period);
+}
+
+fn lineDash_getPattern(
+  row: i32, header: vec4<f32>, start: f32, along: f32, capLength: f32, isRound: bool
+) -> vec3<f32> {
+  let period = header.y;
+  let position = lineDash_mod(lineDash_mod(start, period) + along, period);
+  var toDash = period;
+  var toGap = period;
+  var caps = 0.0;
+  var previousEnd = 0.0;
+  for (var index = 0; index < i32(header.x); index++) {
+    let pair = lineDash_patterns[row * ${rowLength} + 1 + index / 2];
+    let interval = select(pair.xy, pair.zw, index % 2 == 1);
+    if (isRound || interval.y > interval.x) {
+      toDash = min(toDash, lineDash_getDistance(position, interval, period));
+    }
+    if (interval.x > previousEnd) {
+      let gap = vec2<f32>(previousEnd, interval.x);
+      toGap = min(toGap, lineDash_getDistance(position, gap, period));
+      caps += min(gap.y - gap.x, capLength);
+    }
+    previousEnd = interval.y;
   }
-#endif
+  if (period > previousEnd) {
+    toGap = min(toGap, lineDash_getDistance(position, vec2<f32>(previousEnd, period), period));
+    caps += min(period - previousEnd, capLength);
+  }
+  return vec3<f32>(toDash, toGap, clamp((header.z + caps) / period, 0.0, 1.0));
+}
+
+fn lineDash_getDepth(pattern: vec3<f32>, period: f32, across: f32, isRound: bool) -> f32 {
+  var depth = select(pattern.y, -pattern.x, pattern.x > 0.0);
+  if (isRound) {
+    depth = select(
+      length(vec2<f32>(pattern.y, 1.0 - abs(across))),
+      1.0 - length(vec2<f32>(pattern.x, across)),
+      pattern.x > 0.0
+    );
+  }
+  return clamp(depth / period, -0.5, 0.5);
+}
+
+fn lineDash_update(across: f32, pathPosition: f32, pathLength: f32) {
+  let along = lineDash_segment.y * clamp(pathPosition / max(pathLength, 1e-6), 0.0, 1.0);
+  let pixelSize = max(length(vec2<f32>(dpdx(along), dpdy(along))), 1e-4);
+  let isRound = path.capType > 0.5;
+  let capLength = select(0.0, 2.0 * sqrt(max(1.0 - across * across, 0.0)), isRound);
+  let row = i32(lineDash_segment.z);
+  lineDash_coverage = select(1.0, 0.0, row < 0);
+  lineDash_duty = 1.0;
+  lineDash_dutyWeight = 0.0;
+  if (row <= 0) {
+    return;
+  }
+  let header = lineDash_patterns[row * ${rowLength}];
+  let period = header.y;
+  let pattern = lineDash_getPattern(row, header, lineDash_segment.x, along, capLength, isRound);
+  var depth = lineDash_getDepth(pattern, period, across, isRound);
+  lineDash_duty = pattern.z;
+  let fromScale = lineDash.fromScale;
+  let below = floor(header.w / ${maxRows}.0);
+  let fromRow = i32(select(header.w - below * ${maxRows}.0, below, fromScale > 1.0));
+  let fromHeader = lineDash_patterns[fromRow * ${rowLength}];
+  let ownPeriod = select(1e9, period, header.z < period);
+  let fromPeriod = select(1e9, fromHeader.y, fromHeader.z < fromHeader.y);
+  var pixels = pixelSize / ownPeriod;
+  if (lineDash.share < 1.0) {
+    let fromPattern = lineDash_getPattern(
+      fromRow, fromHeader, lineDash_segment.x / fromScale, along / fromScale, capLength, isRound
+    );
+    let fromDepth = lineDash_getDepth(fromPattern, fromHeader.y, across, isRound);
+    depth = mix(fromDepth, depth, lineDash.share);
+    lineDash_duty = mix(fromPattern.z, pattern.z, lineDash.share);
+    pixels = max(pixels, pixelSize / (fromScale * fromPeriod));
+  }
+  if (picking.isActive > 0.5) {
+    lineDash_coverage = step(0.0, depth);
+    return;
+  }
+  let softness = max(lineDash_segment.w / min(ownPeriod, fromPeriod), pixels);
+  lineDash_coverage = smoothstep(-softness, softness, depth);
+  lineDash_dutyWeight = smoothstep(1.0, 2.0, pixels);
+}
+`
+  },
+  vertexInputs: {instanceLineDashes: 'vec4<f32>'},
+  interStageVariables: {lineDash_segment: {type: 'vec4<f32>', interpolation: 'flat'}},
+  injections: {
+    'wgsl:vs:DECKGL_PATH_STYLE_COORDINATES': /* wgsl */ `
+  if (instanceLineDashes.z > 0.0) {
+    lineDash_segment = vec4<f32>(
+      instanceLineDashes.xy * lineDash.scale / instanceLineDashes.z, instanceLineDashes.w,
+      1.0 / (project.devicePixelRatio * instanceLineDashes.z)
+    );
+  } else {
+    lineDash_segment = vec4<f32>(0.0, 0.0, -instanceLineDashes.w, 0.0);
+  }
 `,
-    // The coverage of the dashes, the part of a period that they cover, and the weight of that part:
-    // it replaces the coverage where a period is smaller than a pixel.
     'wgsl:fs:#decl':
       'var<private> lineDash_coverage: f32; var<private> lineDash_duty: f32;' +
       ' var<private> lineDash_dutyWeight: f32;',
     'wgsl:fs:#main-start': /* wgsl */ `
-#ifdef DASH_MODE_PATH
-{
-  lineDash_coverage = 1.0;
-  lineDash_duty = 1.0;
-  lineDash_dutyWeight = 0.0;
-  let row = i32(-pathStyle_dashArray.y - 1.0);
-  let period = pathStyle_dashArray.x;
-  let along = clamp(varyings.vDashSegment.x, 0.0, varyings.vDashSegment.y) + pathStyle_dashOffset;
-  let filterWidth = max(fwidth(along), 0.0001);
 #ifdef LINE_OFFSET_ENABLED
-  let x = lineOffset_across;
-  let gap = lineOffset_gapAndBlur.x;
-  let capScale = select(1.0, 2.0 / (1.0 - gap), gap > 0.0);
+  let lineDash_across = lineOffset_across;
 #else
-  let x = varyings.vPathPosition.x;
-  let capScale = 1.0;
+  // As in MapLibre, 1 is the edge of a stroke that is half a pixel wider. PathLayer draws this
+  // stroke, but keeps the coordinates of the line.
+  let lineDash_x = varyings.vPathPosition.x;
+  let lineDash_across =
+    lineDash_x / (1.0 + 0.5 * length(vec2<f32>(dpdx(lineDash_x), dpdy(lineDash_x))));
 #endif
-  let rounded = path.capType > 0.5;
-  var nearest = period;
-  if (row >= 0 && period > 0.0) {
-    let header = lineDash_patterns[row * ${rowLength}];
-    let scale = period / header.y;
-    let phase = pathStyle_mod(along, period);
-    let low = phase - 0.5 * filterWidth;
-    let high = phase + 0.5 * filterWidth;
-    // Integrate full cycles and the two partial cycles at the filter edges.
-    var covered = (floor(high / period) - floor(low / period)) * header.z * scale;
-    let edges = vec2<f32>(pathStyle_mod(low, period), pathStyle_mod(high, period));
-    var inDash = false;
-    let span = 2.0 * sqrt(max(1.0 - x * x, 0.0)) / capScale;
-    var previous = 0.0;
-    var caps = 0.0;
-    for (var index = 0; index < i32(header.x); index++) {
-      let pair = lineDash_patterns[row * ${rowLength} + 1 + index / 2];
-      let interval = select(pair.xy, pair.zw, index % 2 == 1) * scale;
-      let delta = vec2<f32>(interval.x - phase, phase - interval.y);
-      if (rounded) {
-        nearest = min(nearest, min(max(max(delta.x, delta.y), 0.0), min(delta.x, delta.y) + period));
-        caps += min(interval.x - previous, span);
-        previous = interval.y;
-      } else {
-        let lengths = clamp(edges - interval.x, vec2<f32>(0.0), vec2<f32>(interval.y - interval.x));
-        covered += lengths.y - lengths.x;
-        inDash = inDash || (interval.y > interval.x && all(delta <= vec2<f32>(0.0)));
-      }
-    }
-    if (rounded) {
-      lineDash_duty = clamp((header.z * scale + caps + min(max(period - previous, 0.0), span)) / period, 0.0, 1.0);
-    } else {
-      lineDash_coverage = select(clamp(covered / filterWidth, 0.0, 1.0), select(0.0, 1.0, inDash), picking.isActive > 0.5);
-    }
-  }
-  let radius = length(vec2<f32>(nearest * capScale, x));
-  // The GLSL dash cap reaches the padded stroke edge. WebGPU pads the vertices
-  // without changing the coordinates, so add that half pixel to the radius here.
-  var reach = 1.0;
-#ifndef PATH_STYLE_OFFSET
-  reach += 0.5 * length(vec2<f32>(dpdx(x), dpdy(x)));
-#endif
-  let edge = (reach - radius) / max(fwidth(radius), 1e-6);
-  if (row >= 0 && period > 0.0 && rounded) {
-    let fade = select(1.0, smoothedge(0.0, edge), nearest > 0.0);
-    let isPicking = picking.isActive > 0.5;
-    lineDash_coverage = select(fade, select(0.0, 1.0, radius <= 1.0), isPicking);
-    lineDash_dutyWeight = select(smoothstep(period, 2.0 * period, filterWidth), 0.0, isPicking);
-  }
-}
-#endif
+  lineDash_update(lineDash_across, varyings.vPathPosition.y, varyings.vPathLength);
 `,
     'wgsl:fs:DECKGL_PATH_STYLE_COLOR': /* wgsl */ `
-#ifdef DASH_MODE_PATH
-{
-  var stroke = pathCoverage;
-#ifdef LINE_OFFSET_ENABLED
-  stroke = lineOffset_fade;
-#endif
-  var coverage = lineDash_coverage;
-  if (path.capType > 0.5 && stroke > 0.0) {
-    // The cap and the stroke have one silhouette. The duty is a part of the stroke.
-    coverage = mix(min(coverage / stroke, 1.0), lineDash_duty, lineDash_dutyWeight);
-  }
+if (lineDash_segment.z != 0.0) {
+  let coverage = mix(lineDash_coverage, lineDash_duty, lineDash_dutyWeight);
   if (coverage <= 0.0) { discard; }
   (*color).a *= coverage;
 }
-#endif
 `
   }
 });

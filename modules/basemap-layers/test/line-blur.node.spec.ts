@@ -8,7 +8,6 @@
 
 /* eslint-disable import/no-extraneous-dependencies */
 import {LayerExtension} from '@deck.gl/core';
-import {PathStyleExtension} from '@deck.gl/extensions';
 import {describe, expect, test} from 'vitest';
 import {getBasemapLayers} from '../src/globe-layers';
 import {LineBlurExtension} from '../src/line-blur-extension';
@@ -135,14 +134,13 @@ describe('line-blur', () => {
     const paint = {'line-blur': 3, 'line-dasharray': [2, 1]};
     const [layer] = renderLines(paint, [line()], 12, [tileExtension]);
     const {extensions} = layer.props;
-    expect(extensions).toHaveLength(5);
+    expect(extensions).toHaveLength(4);
     expect(extensions[0]).toBe(tileExtension);
-    expect(extensions[1]).toBeInstanceOf(PathStyleExtension);
-    expect(extensions[2]).toBeInstanceOf(LineDashExtension);
-    expect(extensions[3]).toBeInstanceOf(LineBlurExtension);
-    expect(extensions[4]).toBeInstanceOf(LineShapeExtension);
+    expect(extensions[1]).toBeInstanceOf(LineDashExtension);
+    expect(extensions[2]).toBeInstanceOf(LineBlurExtension);
+    expect(extensions[3]).toBeInstanceOf(LineShapeExtension);
     // Shared, so deck.gl does not see the extensions change.
-    expect(extensions[3]).toBe(getBlurExtensions(renderLines({'line-blur': 1})[0])[0]);
+    expect(extensions[2]).toBe(getBlurExtensions(renderLines({'line-blur': 1})[0])[0]);
     expect(layer.props.getBlur).toBe(3);
     expect(layer.props.lineAntialiasing).toBe(true);
   });

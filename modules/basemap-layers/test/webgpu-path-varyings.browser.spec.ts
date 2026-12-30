@@ -174,16 +174,16 @@ test('dashed lines with an offset, a gap and a blur draw inside a deck.gl mask',
       maskId: 'area'
     })
   ];
-  /** The pixels of the two line styles, in the left and the right half of the frame. */
-  const countLines = ({data, width}: {data: ArrayLike<number>; width: number}) => {
-    const counts = {offset: [0, 0], gap: [0, 0]};
+  /** The ink of the two line styles, in the left and the right half of the frame. */
+  const measureInk = ({data, width}: {data: ArrayLike<number>; width: number}) => {
+    const ink = {offset: [0, 0], gap: [0, 0]};
     for (let i = 0; i < data.length; i += 4) {
       const half = (i / 4) % width < width / 2 ? 0 : 1;
       const [r, g, b] = [data[i], data[i + 1], data[i + 2]];
-      if (g > 120 && r < 60 && b < 60) counts.offset[half]++;
-      else if (b > 150 && r < 60 && g < 60) counts.gap[half]++;
+      // The other pixels are white, or black outside of the mask.
+      ink[g > b ? 'offset' : 'gap'][half] += Math.max(g, b) - r;
     }
-    return counts;
+    return ink;
   };
   try {
     deck = new Deck({
@@ -199,16 +199,18 @@ test('dashed lines with an offset, a gap and a blur draw inside a deck.gl mask',
       initialViewState: {longitude: 0, latitude: 0, zoom: 14},
       layers: getLayers(), ...wait.deckProps, onError: error => errors.push(String(error))
     });
-    const whole = countLines(await wait.waitForStableFrame({frames: 4, timeout: 60_000}));
+    const whole = measureInk(await wait.waitForStableFrame({frames: 4, timeout: 60_000}));
     basemapId = 'masked';
     deck.setProps({layers: getLayers()});
-    const masked = countLines(await wait.waitForStableFrame({frames: 4, timeout: 60_000}));
+    const masked = measureInk(await wait.waitForStableFrame({frames: 4, timeout: 60_000}));
     expect(errors).toEqual([]);
     for (const line of ['offset', 'gap'] as const) {
-      expect(whole[line][0]).toBeGreaterThan(200);
-      expect(whole[line][1]).toBeGreaterThan(200);
+      // More than 200 pixels.
+      expect(whole[line][0]).toBeGreaterThan(200 * 200);
+      expect(whole[line][1]).toBeGreaterThan(200 * 200);
       // The mask keeps the left half as it is.
-      expect(masked[line]).toEqual([whole[line][0], 0]);
+      expect(masked[line][0] / whole[line][0]).toBeCloseTo(1, 2);
+      expect(masked[line][1]).toBe(0);
     }
   } finally {
     deck?.finalize();

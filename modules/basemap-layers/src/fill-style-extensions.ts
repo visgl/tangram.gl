@@ -20,11 +20,9 @@ import {
   DEFAULT_PATTERN_FADE_DURATION,
   type PatternFadeClock,
   defaultPatternFadeClock,
-  getPatternCrossfade,
-  getPatternZoomHistory
+  getViewCrossfade
 } from './pattern-crossfade';
 import {createOutlineCoordinatesPlugin} from './fill-outline-layer';
-import {getStyleZoom} from './projected-viewport';
 import {SDF_ICON_EDGE} from './sdf-icon-extension';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 
@@ -879,12 +877,8 @@ export class FillPatternExtension extends FillStyleExtension {
     if (!extension.hasCrossfade(this)) {
       return;
     }
-    const {viewport} = this.context;
-    const zoom = getStyleZoom(viewport);
     const now = (this.props.fillPatternFadeClock || defaultPatternFadeClock)();
-    const history = getPatternZoomHistory(this.context, viewport.id);
-    history.update(zoom, now);
-    const fade = getPatternCrossfade(zoom, history, now, this.props.fillPatternFadeDuration);
+    const fade = getViewCrossfade(this.context, now, this.props.fillPatternFadeDuration);
     const enabled = Boolean(this.props.getFillPatternFadeIn);
     this.setShaderModuleProps({
       fillFade: {

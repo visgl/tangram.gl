@@ -115,7 +115,7 @@ A paint value that changes this way goes to its new value over the style's `tran
 MapLibre GL JS: 300 ms with no delay by default, or the `duration` and `delay` of the property's
 `<property>-transition`. A style that loads draws its values at once.
 
-The line dash atlas holds up to 4,096 distinct patterns per loaded module, with up to 32 dashes per pattern. When the atlas is full, the layer logs a warning once and new patterns draw as one dash and one gap per period. Each keeps the total dash and gap lengths. Patterns longer than 32 dashes use the same merged rendering.
+The line dash atlas holds up to 4,096 distinct patterns per loaded module, with up to 32 dashes per pattern. A pattern longer than 32 dashes draws as one dash and one gap per period, with the same total dash and gap lengths. A `line-dasharray` that depends on the zoom takes more than one entry: one for each of its patterns, and one for each pattern that fades from other patterns. When the atlas is full, the layer logs a warning once, and a new pattern draws as the pattern that is the most like it.
 
 ### `mode`
 
@@ -419,7 +419,7 @@ Limits:
 - `MaskExtension` masks a label by its anchor.
 - Of the extensions in this prop, a `heatmap` layer gets only the `_TerrainExtension`.
 - In deck.gl 10.0.0-alpha.1, `MaskExtension` draws its mask in Web Mercator. It does not mask a basemap in a `_CustomProjectionView`.
-- WebGL 2 and WebGPU guarantee 16 vertex attributes for each layer. `DataFilterExtension` needs one for its values (two with `fp64`) and one for its categories. A line has one to three free attributes. But most lines with a `line-dasharray`, and most lines whose width, color or opacity depends on both the zoom and the feature, have none. A line without enough free attributes does not draw, and the layer logs a warning. Give the extension to the other style layers only, with [`getStyleLayerProps`](#getstylelayerprops).
+- WebGL 2 and WebGPU guarantee 16 vertex attributes for each layer. `DataFilterExtension` needs one for its values (two with `fp64`) and one for its categories. A line has one to three free attributes. But two kinds of lines have none: most lines without a `line-dasharray` whose width, color or opacity depends on both the zoom and the feature, and lines with a `line-gradient`, a `line-dasharray`, and a `line-offset`, a `line-gap-width` or a per-feature `line-blur`. A line without enough free attributes does not draw, and the layer logs a warning. Give the extension to the other style layers only, with [`getStyleLayerProps`](#getstylelayerprops).
 
 ### `labels`
 
