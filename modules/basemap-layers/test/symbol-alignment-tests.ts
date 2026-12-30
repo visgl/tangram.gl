@@ -249,6 +249,26 @@ export function defineSymbolAlignmentTests(options: BackendPaintTestOptions): vo
       }
     });
 
+    // MapLibre GL JS reads a rotation alignment that depends on the data as `auto`.
+    test('a rotation alignment from the data is the default', async () => {
+      const auto = {...ICON, 'icon-rotation-alignment': 'auto'};
+      const fromData = {
+        ...ICON,
+        'icon-rotation-alignment': ['match', ['get', 'kind'], 'a', 'map', 'viewport']
+      };
+      let isFirst = true;
+      for (const along of [LINE, undefined]) {
+        const expected = await drawSymbols(render, mode, getStyle(mode, {layout: auto, along}), {
+          update: !isFirst
+        });
+        isFirst = false;
+        const style = getStyle(mode, {layout: fromData, along});
+        const actual = await drawSymbols(render, mode, style, {update: true});
+        expect(Object.keys(actual).length).toBeGreaterThan(0);
+        expect(actual).toEqual(expected);
+      }
+    });
+
     test('text is drawn in the middle of its box', async () => {
       const layout = {'text-field': 'HHH', 'text-size': 18};
       const boxes = await drawSymbols(render, mode, getStyle(mode, {layout}));

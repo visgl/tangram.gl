@@ -16,9 +16,12 @@ import {
   createExpression,
   expression,
   featureFilter,
-  latest as Reference
+  latest
 } from '@maplibre/maplibre-gl-style-spec';
 import {getTileGeometry, isReadingGeometry, type TileGeometry} from './tile-geometry';
+
+/** The style specification, read by names that are not constant. */
+const Reference: Record<string, any> = latest;
 
 /** A feature as seen by style expressions: a GeoJSON feature or a numeric-typed tile feature. */
 export type StyleFeature = {
@@ -175,30 +178,9 @@ export function getBoundGlobalStateId(target: object | null | undefined): number
   return (target && boundGlobalStateIds.get(target)) || 0;
 }
 
-/**
- * Layout properties of MapLibre GL JS that are newer than the oldest style-spec package that this
- * module accepts: the parts of the package's reference that the module reads.
- */
-const NEWER_LAYOUT_PROPERTIES: Record<string, PropertyReference> = {
-  'symbol-height-offset': {
-    type: 'number',
-    default: 0,
-    expression: {interpolated: true, parameters: ['zoom', 'feature']},
-    'property-type': 'data-driven'
-  },
-  'symbol-height-anchor': {
-    type: 'enum',
-    values: {ground: {}, absolute: {}},
-    default: 'ground',
-    expression: {interpolated: false, parameters: ['zoom']},
-    'property-type': 'data-constant'
-  }
-};
-
 /** Returns whether a style property is a `layout` or a `paint` property. */
 export function getStylePropertyType(propertyName: string): 'layout' | 'paint' {
-  return propertyName in NEWER_LAYOUT_PROPERTIES ||
-    Reference.layout.some((group: string) => Reference[group]?.[propertyName])
+  return Reference.layout.some((group: string) => Reference[group]?.[propertyName])
     ? 'layout'
     : 'paint';
 }
@@ -217,7 +199,7 @@ export function getStylePropertyReference(
       return reference as PropertyReference;
     }
   }
-  return NEWER_LAYOUT_PROPERTIES[propertyName] ?? null;
+  return null;
 }
 
 /** Returns the style-spec geometry type code (1 point, 2 line, 3 polygon) of a feature. */
@@ -386,6 +368,7 @@ export function compileStylePropertyValue(
   globalState?: Readonly<Record<string, unknown>>,
   root?: StyleRootName
 ): CompiledStyleProperty | null {
+  const path = root ? `${root}.${propertyName}` : propertyName;
   const reference = getStylePropertyReference(propertyName, root);
   let compiled: any;
   try {
@@ -416,11 +399,12 @@ export function compileStylePropertyValue(
     }
     compiled = expression.normalizePropertyExpression(
       input as any,
+      path,
       reference as any,
       globalState as Record<string, unknown> | undefined
     );
   } catch (error) {
-    warnInvalidValue(root ? `${root}.${propertyName}` : propertyName, value, error);
+    warnInvalidValue(path, value, error);
     return null;
   }
   const readsGeometry = isReadingGeometry(value);
@@ -540,6 +524,7 @@ export function getColorRampStops(
   const reference = getStylePropertyReference(propertyName);
   const compiled = expression.createPropertyExpression(
     value as any,
+    propertyName,
     reference as any,
     globalState as Record<string, unknown> | undefined
   );
@@ -559,6 +544,7 @@ export function getColorRampStops(
     const [operator, type, input, ...stops] = value as unknown[];
     const stop = expression.createPropertyExpression(
       [operator, type, input, ...stops.slice(2 * index, 2 * index + 2)] as any,
+      propertyName,
       reference as any,
       globalState as Record<string, unknown> | undefined
     );
@@ -614,6 +600,7 @@ function getCompiledFilter(
     const globalState = isCacheable ? boundGlobalStates.get(filter as object) : undefined;
     const {filter: filterFn, needGeometry} = featureFilter(
       filter as any,
+      'filter',
       globalState as Record<string, unknown>
     );
     const isExpression = expression.isExpressionFilter(filter);
@@ -673,7 +660,7 @@ export function compileSourceExpression(
     overridable: false,
     transition: false
   };
-  const compiled = createExpression(value, specification as any);
+  const compiled = createExpression(value, path, specification as any);
   if (compiled.result === 'error') {
     throw new Error(
       `Invalid ${path}: ${compiled.value.map(({key, message}) => `${key} ${message}`.trim()).join(', ')}`

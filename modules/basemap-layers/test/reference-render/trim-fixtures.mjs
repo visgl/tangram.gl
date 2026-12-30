@@ -167,7 +167,7 @@ async function getStyleReferences() {
             drawn.set(sourceLayer, []);
           }
           drawn.get(sourceLayer).push({
-            filter: featureFilter(layer.filter).filter,
+            filter: featureFilter(layer.filter, 'filter').filter,
             minZoom: layer.minzoom ?? 0,
             maxZoom: layer.maxzoom ?? 24
           });

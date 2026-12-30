@@ -107,6 +107,10 @@ export function isReadingGeometry(value: unknown): boolean {
   if (operator === 'literal') {
     return false;
   }
+  // The first item in the array of a `semiliteral` is a value, not an operator.
+  if (operator === 'semiliteral' && Array.isArray(value[1])) {
+    return value[1].some(isReadingGeometry);
+  }
   // The labels of `match` are literals: ["match", input, label, output, ..., fallback].
   return value.some(
     (item, i) =>

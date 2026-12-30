@@ -66,7 +66,7 @@
     "@loaders.gl/tiles": "^5.0.11",
     "@mapbox/tiny-sdf": "^2.0.5",
     "@maplibre/geojson-vt": "^6.1.2",
-    "@maplibre/maplibre-gl-style-spec": "^24.8.1",
+    "@maplibre/maplibre-gl-style-spec": "^26.4.4",
     "@math.gl/core": "5.0.7",
     "@math.gl/geometry": "5.0.7",
     "@math.gl/geospatial": "5.0.7",

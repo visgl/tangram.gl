@@ -62,6 +62,19 @@ describe('getStyleView', () => {
     expect(getStyleView({...EMPTY_STYLE, projection}).projection).toBe('globe');
   });
 
+  test.each([
+    ['globe', 'globe'],
+    ['mercator', 'mercator'],
+    [undefined, 'mercator']
+  ])('reads the default %s of the global state', (value, expected) => {
+    const style = {
+      ...EMPTY_STYLE,
+      projection: {type: ['global-state', 'shape']},
+      ...(value && {state: {shape: {default: value}}})
+    };
+    expect(getStyleView(style).projection).toBe(expected);
+  });
+
   test('chooses mercator for a mercator-only expression', () => {
     const projection = {type: ['step', ['zoom'], 'mercator', 12, 'mercator']};
     const style = {...EMPTY_STYLE, projection};

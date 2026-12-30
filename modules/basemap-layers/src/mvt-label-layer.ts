@@ -4646,13 +4646,21 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     if (!isLinePlacement(placement)) {
       return false;
     }
-    const turns = (name: string) => isAlignedToMap(this.evaluateStyleProperty(name), placement);
     return (
-      (Boolean(this.getStyleProperty('text-field')) && turns('text-rotation-alignment')) ||
+      (Boolean(this.getStyleProperty('text-field')) &&
+        isAlignedToMap(this.evaluateStyleProperty('text-rotation-alignment'), placement)) ||
       (Boolean(this.getStyleProperty('icon-image')) &&
         Boolean(this.props.spriteAtlases?.length) &&
-        turns('icon-rotation-alignment'))
+        isAlignedToMap(this.getIconRotationAlignment(), placement))
     );
+  }
+
+  /** `icon-rotation-alignment`. MapLibre GL JS reads a value that depends on the data as `auto`. */
+  private getIconRotationAlignment(): unknown {
+    const name = 'icon-rotation-alignment';
+    return this.getStyleProperty(name)?.isFeatureDependent
+      ? 'auto'
+      : this.evaluateStyleProperty(name);
   }
 
   /** First-person viewport pitch can be combined with map-relative rotation. */
@@ -4699,7 +4707,9 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   /** The resolved alignment of the text or the icons (see `getResolvedAlignment`). */
   private getAlignment(part: 'text' | 'icon'): SymbolAlignment {
     return getResolvedAlignment(
-      this.evaluateStyleProperty(`${part}-rotation-alignment`),
+      part === 'icon'
+        ? this.getIconRotationAlignment()
+        : this.evaluateStyleProperty('text-rotation-alignment'),
       this.evaluateStyleProperty(`${part}-pitch-alignment`),
       this.getSymbolPlacement()
     );

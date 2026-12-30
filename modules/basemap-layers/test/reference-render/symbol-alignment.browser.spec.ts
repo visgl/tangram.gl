@@ -53,6 +53,13 @@ type AlignmentCase = {
 const ICON = {'icon-image': 'plain', 'icon-size': 3};
 const TEXT = {'text-field': 'HHHH', 'text-font': ['Noto Sans Regular'], 'text-size': 24};
 
+/** Values from the feature. The alignment is not the one that the renderers use. */
+const FROM_DATA = {
+  'icon-rotation-alignment': ['match', ['get', 'kind'], 'line', 'viewport', 'map'],
+  'icon-pitch-alignment': 'auto',
+  'icon-offset': ['array', 'number', 2, ['semiliteral', [['get', 'dx'], ['get', 'dy']]]]
+};
+
 /** `viewport` for both is how other comparisons draw symbols. */
 const ALIGNMENTS: [Alignment, Alignment][] = [
   ['viewport', 'map'],
@@ -91,7 +98,22 @@ const CASES: AlignmentCase[] = [
     pitch,
     layout: {...ICON, 'icon-keep-upright': true, 'icon-rotate': 45, 'icon-offset': [0, 3]},
     line: [-9, -5]
-  }))
+  })),
+  // MapLibre GL JS reads a rotation alignment that depends on the data as `auto`: `map` along a
+  // line, and `viewport` at a point.
+  {
+    id: 'icon along a line, with its alignment and offset from the data',
+    rotation: 'map',
+    pitch: 'map',
+    layout: {...ICON, ...FROM_DATA},
+    line: [9, 5]
+  },
+  {
+    id: 'icon at a point, with its alignment and offset from the data',
+    rotation: 'viewport',
+    pitch: 'viewport',
+    layout: {...ICON, ...FROM_DATA}
+  }
 ];
 
 /** A style of one symbol at `coordinates`, or in the middle of a line there. */
@@ -111,7 +133,7 @@ async function getStyle(
         type: 'geojson',
         data: {
           type: 'Feature',
-          properties: {},
+          properties: {kind: line ? 'line' : 'point', dx: 4, dy: 6},
           geometry: line
             ? {
                 type: 'LineString',

@@ -159,6 +159,12 @@ describe('a style with global state', () => {
     expect(getStyleLayerGlobalStateNames(STYLE.layers[2])).toEqual([]);
   });
 
+  test('lists the names in the items of a semiliteral, whose first item is not an operator', () => {
+    const items = ['literal', ['global-state', 'kind']];
+    const layer = {...STYLE.layers[2], filter: ['in', ['get', 'kind'], ['semiliteral', items]]};
+    expect(getStyleLayerGlobalStateNames(layer)).toEqual(['kind']);
+  });
+
   test('makes a new object only of the style layers that read a changed value', () => {
     const cache = createGlobalStateCache();
     const first = getStyleWithGlobalState(STYLE, null, cache);

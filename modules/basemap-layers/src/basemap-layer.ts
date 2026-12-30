@@ -966,8 +966,8 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
    * Applies a new style object as MapLibre GL JS's `setStyle(style, {diff: true})` applies it. A
    * change that loads nothing, such as a paint or layout value, a filter, a zoom range or the order
    * of the layers, makes a new resolved style with the sources of the current one, in this update.
-   * Returns false when the style must load: a source, the sprite or the glyphs changed, or the
-   * styles cannot be compared.
+   * Returns false when the style must load: a source, the sprite, the glyphs or the font files
+   * changed, or the styles cannot be compared.
    */
   private updateStyleByDiff(style: BasemapLayerProps['style']): boolean {
     const {resolvedStyle, styleSnapshot} = this.state;
@@ -988,11 +988,7 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     } catch {
       return false;
     }
-    if (
-      commands.some(({command}) => LOADING_DIFF_COMMANDS.has(command)) ||
-      // The `diff` of version 24 of the style specification does not compare the font files.
-      JSON.stringify(styleSnapshot['font-faces']) !== JSON.stringify(snapshot['font-faces'])
-    ) {
+    if (commands.some(({command}) => LOADING_DIFF_COMMANDS.has(command))) {
       return false;
     }
     const updatedStyle = commands.length ? getUpdatedStyle(snapshot, resolvedStyle) : resolvedStyle;
@@ -1939,14 +1935,15 @@ function getDrawnStyleLayerProps(
   return drawnProps;
 }
 
-/** Diff commands that load a source, the sprite or the glyphs (see `diff`). */
+/** Diff commands that load a source, the sprite, the glyphs or the font files (see `diff`). */
 const LOADING_DIFF_COMMANDS = new Set([
   'setStyle',
   'addSource',
   'removeSource',
   'setGeoJSONSourceData',
   'setSprite',
-  'setGlyphs'
+  'setGlyphs',
+  'setFontFaces'
 ]);
 
 function isStyleObject(style: BasemapLayerProps['style']): style is BasemapStyle {
