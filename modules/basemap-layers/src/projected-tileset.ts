@@ -5,6 +5,8 @@
 import type {FilterContext, Viewport} from '@deck.gl/core';
 import type {Tileset2DAdapter} from '@loaders.gl/tiles/tileset-2d';
 import {tile2DDeckAdapter, TileLayer, _Tileset2D as Tileset2D} from '@deck.gl/geo-layers';
+import {getPoleTileIndices} from './globe-pole-tiles';
+import {isGlobeViewport} from './is-globe-viewport';
 import {
   DEFAULT_MAX_STRETCH,
   getProjectedTileIndices,
@@ -23,12 +25,24 @@ function createBasemapTilesetAdapter(
     getTileIndices(context) {
       const {viewState, extent, minZoom, maxZoom} = context;
       if (!isProjectedViewport(viewState)) {
-        return filterTileIndicesByBounds(tile2DDeckAdapter.getTileIndices(context), tileBounds);
+        const selected = tile2DDeckAdapter.getTileIndices(context);
+        const poleTiles = isGlobeViewport(viewState)
+          ? getPoleTileIndices(viewState, selected, context, tileBounds)
+          : [];
+        return [...filterTileIndicesByBounds(selected, tileBounds), ...poleTiles];
       }
       const z = getProjectedTileZoom(viewState, context);
       if (z === null) return [];
       const indices = getProjectedTileIndices(viewState, {z, extent, minZoom, maxZoom, maxStretch});
       return filterTileIndicesByBounds(indices, tileBounds);
+    },
+    // On a globe, the first and the last row of tiles go on to the poles. A pick there must not drop them.
+    getTileCullBoundingBox(context, index) {
+      const [isFirstRow, isLastRow] = [index.y <= 0, index.y >= 2 ** index.z - 1];
+      const box = tile2DDeckAdapter.getTileBoundingBox(context, index);
+      return (isFirstRow || isLastRow) && 'west' in box
+        ? {...box, ...(isFirstRow && {north: 90}), ...(isLastRow && {south: -90})}
+        : null;
     }
   };
 }
@@ -104,10 +118,14 @@ export class ProjectedTileset2D<DataT = any, ViewStateT = Viewport> extends Tile
   ) {
     const {viewport} = options;
     this.selectionViewport = viewport || null;
+    const {tileSize, zoomOffset, extent, visibleMinZoom, visibleMaxZoom} = this.opts;
     if (!viewport || !isProjectedViewport(viewport)) {
-      return super.getTileIndices(options);
+      const selected = super.getTileIndices(options);
+      if (!viewport || !isGlobeViewport(viewport)) return selected;
+      const {tileBounds} = this.opts as {tileBounds?: SourceTileBounds | null};
+      const poleOptions = {...options, tileSize, zoomOffset, extent, visibleMinZoom, visibleMaxZoom};
+      return [...selected, ...getPoleTileIndices(viewport, selected, poleOptions, tileBounds)];
     }
-    const {tileSize, zoomOffset, extent} = this.opts;
     const {maxStretch} = this.opts as {maxStretch?: number};
     const z = getProjectedTileZoom(viewport, {
       tileSize,
@@ -130,10 +148,14 @@ export class ProjectedTileset2D<DataT = any, ViewStateT = Viewport> extends Tile
   /**
    * `Tileset2D` culls tiles outside the longitude/latitude box of the screen corners. In a
    * projected view a corner can lie outside the projection, without a longitude and latitude, and
-   * the selection has tested each tile against the screen already.
+   * the selection has tested each tile against the screen already. On a globe, the first and the last row
+   * of tiles go on to the poles, outside of their boxes.
    */
   isTileVisible(...parameters: Parameters<Tileset2D<DataT, ViewStateT>['isTileVisible']>): boolean {
-    if (this.selectionViewport && isProjectedViewport(this.selectionViewport)) {
+    const [{index}] = parameters;
+    const viewport = this.selectionViewport;
+    const isAtPole = index.y <= 0 || index.y >= 2 ** index.z - 1;
+    if (viewport && (isProjectedViewport(viewport) || (isAtPole && isGlobeViewport(viewport)))) {
       return super.isTileVisible(parameters[0]);
     }
     return super.isTileVisible(...parameters);

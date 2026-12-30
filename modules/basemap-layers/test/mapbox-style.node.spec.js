@@ -338,7 +338,8 @@ describe('getBasemapLayers', () => {
 
     expect(layers.map(layer => layer.id)).toContain('test-background');
     expect(layers.map(layer => layer.id)).toContain('test-carto');
-    expect(layers.map(layer => layer.id)).toContain('test-background-north-pole');
+    // The tiles go on to the poles.
+    expect(layers.map(layer => layer.id)).not.toContain('test-background-north-pole');
   });
 
   test('converts style alpha values into deck color alpha values', () => {

@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import type {UpdateParameters} from '@deck.gl/core';
 import {BitmapLayer} from '@deck.gl/layers';
 import {subdivideTriangleMesh} from '@math.gl/geometry/polygon';
+import {isGlobeViewport} from './is-globe-viewport';
 import {
   isProjectedViewport,
   lngLatToMercatorWorld,
+  MERCATOR_WORLD_SIZE,
   mercatorWorldToLngLat
 } from './projected-viewport';
 
@@ -157,6 +160,78 @@ export function createMercatorTileMesh(
   };
 }
 
+/** The mesh of a tile image on a globe. The tiles of one level have the same indices and coordinates. */
+type GlobeTileMesh = Omit<MercatorTileMesh, 'projectedPositions'>;
+
+/** The least and the greatest count of cells along each side of the mesh of a tile on a globe. */
+const MIN_GLOBE_GRID_CELLS = 32;
+const MAX_GLOBE_GRID_CELLS = 128;
+/** How near to the edge of the Web Mercator world a tile ends there, as a share of that world. */
+const WORLD_EDGE_TOLERANCE = 1e-7;
+
+const globeGrids = new Map<string, Pick<GlobeTileMesh, 'indices' | 'texCoords'>>();
+
+/**
+ * The triangles and the image coordinates of a tile on a globe. The vertices are those of `createGrid`.
+ * After them come the vertices at the poles that the tile reaches: one for each cell along its edge.
+ */
+function getGlobeGrid(cells: number, isAtNorth: boolean, isAtSouth: boolean) {
+  const key = `${cells}/${isAtNorth}/${isAtSouth}`;
+  let result = globeGrids.get(key);
+  if (!result) {
+    const {positions, indices} = createGrid(cells);
+    const texCoords = Array.from(positions, (value, index) => (index % 2 ? 1 - value : value));
+    const triangles = Array.from(indices);
+    const side = cells + 1;
+    for (const isNorth of [...(isAtNorth ? [true] : []), ...(isAtSouth ? [false] : [])]) {
+      for (let cell = 0; cell < cells; cell++) {
+        const pole = texCoords.length / 2;
+        const west = cell * side + (isNorth ? cells : 0);
+        const east = west + side;
+        triangles.push(...(isNorth ? [west, east, pole] : [west, pole, east]));
+        texCoords.push((cell + 0.5) / cells, isNorth ? 0 : 1);
+      }
+    }
+    result = {indices: Uint32Array.from(triangles), texCoords: Float32Array.from(texCoords)};
+    globeGrids.set(key, result);
+  }
+  return result;
+}
+
+/**
+ * Creates the mesh that draws a Web Mercator tile image on a globe. The rows of the image are uniform in
+ * Web Mercator space, and so is the mesh. It has the same count of cells as the one of MapLibre GL JS: 128
+ * along each side of the tile of level 0, 64 at level 1, and 32 at the other levels.
+ *
+ * As MapLibre GL JS does, the mesh of a tile at the edge of the Web Mercator world goes on to the pole,
+ * with the pixels of the edge of the image.
+ */
+export function createGlobeTileMesh(bounds: ArrayLike<number>): GlobeTileMesh {
+  const [x0, y0] = lngLatToMercatorWorld([bounds[0], bounds[1]]);
+  const [x1, y1] = lngLatToMercatorWorld([bounds[2], bounds[3]]);
+  const share = Math.round((MAX_GLOBE_GRID_CELLS * Math.abs(x1 - x0)) / MERCATOR_WORLD_SIZE);
+  const cells = Math.max(MIN_GLOBE_GRID_CELLS, Math.min(MAX_GLOBE_GRID_CELLS, share));
+  const tolerance = MERCATOR_WORLD_SIZE * WORLD_EDGE_TOLERANCE;
+  const isAtNorth = y1 >= MERCATOR_WORLD_SIZE - tolerance;
+  const isAtSouth = y0 <= tolerance;
+  const {indices, texCoords} = getGlobeGrid(cells, isAtNorth, isAtSouth);
+
+  const vertexCount = texCoords.length / 2;
+  const positions = new Float64Array(vertexCount * 3);
+  const latitudes = Array.from({length: cells + 1}, (_, row) =>
+    mercatorWorldToLngLat([0, y0 + (row / cells) * (y1 - y0)])[1]
+  );
+  const gridVertexCount = (cells + 1) ** 2;
+  for (let vertex = 0; vertex < vertexCount; vertex++) {
+    positions[vertex * 3] = bounds[0] + texCoords[vertex * 2] * (bounds[2] - bounds[0]);
+    positions[vertex * 3 + 1] =
+      vertex < gridVertexCount
+        ? latitudes[vertex % (cells + 1)]
+        : 90 - 180 * texCoords[vertex * 2 + 1];
+  }
+  return {vertexCount: indices.length, positions, indices, texCoords};
+}
+
 const EMPTY_MESH: MercatorTileMesh = {
   vertexCount: 0,
   positions: new Float64Array(0),
@@ -237,13 +312,45 @@ function isRectangularBounds(bounds: unknown): bounds is number[] {
  * A `BitmapLayer` for Web Mercator tile images that also draws in a projected view (deck.gl's
  * `_CustomProjectionView`), with the mesh of `createMercatorTileMesh`. `BitmapLayer` itself draws
  * a mesh uniform in longitude and latitude there, and its `_imageCoordinateSystem` has no effect.
+ * On a globe, an image with the `_imageCoordinateSystem` `'cartesian'` has the mesh of
+ * `createGlobeTileMesh`. The mesh of `BitmapLayer` has steps of up to 10 degrees there.
  * In other views it draws as `BitmapLayer` does.
  */
 export class ProjectedBitmapLayer<ExtraPropsT extends {} = {}> extends BitmapLayer<ExtraPropsT> {
   static layerName = 'ProjectedBitmapLayer';
 
+  /** Whether the layer draws a Web Mercator image on a globe, with the mesh of `createGlobeTileMesh`. */
+  private hasGlobeMesh(): boolean {
+    const {bounds, _imageCoordinateSystem: imageCoordinateSystem} = this.props;
+    return (
+      imageCoordinateSystem === 'cartesian' &&
+      isRectangularBounds(bounds) &&
+      isGlobeViewport(this.context.viewport) &&
+      !this.usePositionTransforms().transform
+    );
+  }
+
+  updateState(parameters: UpdateParameters<this>): void {
+    const {props, oldProps} = parameters;
+    if (props._imageCoordinateSystem !== oldProps._imageCoordinateSystem) {
+      // `BitmapLayer` makes another mesh only when it has another step. On a globe, this prop selects the mesh.
+      this.state.subdivisionStep = undefined;
+    }
+    super.updateState(parameters);
+  }
+
+  /** The vertices of the mesh of a globe have their own image coordinates. */
+  _getCoordinateUniforms(): ReturnType<BitmapLayer['_getCoordinateUniforms']> {
+    return this.hasGlobeMesh()
+      ? {coordinateConversion: 0, bounds: [0, 0, 0, 0]}
+      : super._getCoordinateUniforms();
+  }
+
   protected _createMesh() {
     const {bounds} = this.props;
+    if (this.hasGlobeMesh()) {
+      return createGlobeTileMesh(bounds as number[]) as ReturnType<BitmapLayer['_createMesh']>;
+    }
     const transform = this.usePositionTransforms().transform;
     if (!transform || !isProjectedViewport(this.context.viewport) || !isRectangularBounds(bounds)) {
       return super._createMesh();

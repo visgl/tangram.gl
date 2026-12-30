@@ -74,7 +74,7 @@ async function settle() {
 }
 
 /** Moves the view, as a deck.gl draw pass gives each layer its viewport. */
-function moveTo(layerManager: LayerManager, viewport: WebMercatorViewport) {
+function moveTo(layerManager: LayerManager, viewport: Viewport) {
   layerManager.activateViewport(viewport);
   for (const layer of layerManager.getLayers()) layer.activateViewport(viewport);
 }
@@ -97,7 +97,6 @@ describe('BasemapLayer north-pole cap', () => {
       }
     ]
   };
-  const emptyStyle: BasemapStyle = {version: 8, sources: {}, layers: []};
   const globe = new GlobeViewport({width: 128, height: 128, longitude: 0, latitude: 0, zoom: 1});
   const fetch = async () => [];
 
@@ -110,7 +109,7 @@ describe('BasemapLayer north-pole cap', () => {
     return cap instanceof SolidPolygonLayer ? cap.props.getFillColor : undefined;
   }
 
-  test('applies RGB and RGBA overrides and restores the fallback when cleared', async () => {
+  test('has the RGB or RGBA poleColor, and is not drawn without one', async () => {
     const props = {id: 'basemap', mode: 'globe' as const, style: waterStyle, fetch};
     const layerManager = mount(new BasemapLayer({...props, poleColor: [10, 20, 30]}), globe);
     await settle();
@@ -119,26 +118,11 @@ describe('BasemapLayer north-pole cap', () => {
     layerManager.setLayers([new BasemapLayer({...props, poleColor: [10, 20, 30, 1]})]);
     expect(getCapColor(layerManager)).toEqual([10, 20, 30, 1]);
 
+    // The tiles go on to the pole.
     layerManager.setLayers([new BasemapLayer({...props, poleColor: null})]);
-    expect(getCapColor(layerManager)).toEqual([18, 52, 86, 255]);
-  });
-
-  const fadedWaterStyle: BasemapStyle = {
-    ...waterStyle,
-    layers: waterStyle.layers!.map(layer => ({
-      ...layer,
-      paint: {...layer.paint, 'fill-opacity': 0.5, 'fill-layer-opacity': 0.4}
-    }))
-  };
-
-  test.each([
-    {name: 'the water fill color', style: waterStyle, color: [18, 52, 86, 255]},
-    {name: 'the water fill opacity', style: fadedWaterStyle, color: [18, 52, 86, 51]},
-    {name: 'dark blue without a water fill', style: emptyStyle, color: [20, 40, 68, 255]}
-  ])('defaults to $name', async ({style, color}) => {
-    const layerManager = mount(new BasemapLayer({id: 'basemap', mode: 'globe', style, fetch}), globe);
-    await settle();
-    expect(getCapColor(layerManager)).toEqual(color);
+    expect(getCap(layerManager)).toBeUndefined();
+    layerManager.setLayers([new BasemapLayer(props)]);
+    expect(getCap(layerManager)).toBeUndefined();
   });
 
   test('does not draw the cap in map mode', async () => {
@@ -200,6 +184,43 @@ describe('BasemapLayer polygons on a globe', () => {
       const cells = ((3 * tileWidth) / cellSize) * (tileWidth / cellSize);
       expect(fill.state.polygonTesselator.vertexCount / 3).toBeLessThan(4 * cells);
     }
+  });
+
+  test('go on to the pole when a new zoom gives a fill its color', async () => {
+    // Only the outline of the fill draws below zoom 2, and only its color above. The features stay the same.
+    const style: BasemapStyle = {
+      version: 8,
+      sources: {
+        area: {
+          type: 'geojson',
+          maxzoom: 0,
+          data: {type: 'Polygon', coordinates: [[[10, 80], [40, 80], [40, 88], [10, 88], [10, 80]]]}
+        }
+      },
+      layers: [
+        {
+          id: 'area',
+          type: 'fill',
+          source: 'area',
+          paint: {
+            'fill-color': ['step', ['zoom'], 'transparent', 2, 'red'],
+            'fill-outline-color': ['step', ['zoom'], 'blue', 2, 'transparent']
+          }
+        }
+      ]
+    };
+    const getViewport = (zoom: number) =>
+      new GlobeViewport({width: 512, height: 512, longitude: 20, latitude: 84, zoom, resolution: 10});
+    const layerManager = mount(new BasemapLayer({id: 'basemap', mode: 'globe', style}), getViewport(1));
+    await settle();
+    moveTo(layerManager, getViewport(3));
+    layerManager.setLayers([new BasemapLayer({id: 'basemap', mode: 'globe', style})]);
+    await settle();
+    const fills = layerManager
+      .getLayers()
+      .filter(layer => layer instanceof SolidPolygonLayer && (layer.props as any).globeTile) as any[];
+    const positions = fills.flatMap(({props}) => props.data.flatMap((row: any) => props.getPolygon(row, {}).flat()));
+    expect(Math.max(...positions.map(([, latitude]: number[]) => latitude))).toBe(90);
   });
 });
 

@@ -6,6 +6,15 @@ import type {FilterContext, Viewport} from '@deck.gl/core';
 import {isGlobeViewport} from './is-globe-viewport';
 import {wrapLongitude} from './projected-tile-selection';
 
+/**
+ * A tile whose north or south edge is past this latitude has no neighbor there: the Web Mercator tiles
+ * end at 85.05112878°. The next rows of tiles end before it, up to zoom 24.
+ */
+export const WORLD_EDGE_LATITUDE = 85.051128;
+
+/** How deep the flat faces between the edge of the world and a pole go below the globe, in meters. */
+const POLE_FACE_DEPTH = 5941;
+
 /** A screen rectangle in pixels, as deck.gl's `cullRect`. */
 type CullRect = {x: number; y: number; width: number; height: number};
 
@@ -70,8 +79,16 @@ function isTerrainTileInWorldCopy(
   ];
   const points: number[][] = [];
   const isBehindCamera = getBehindCameraTest(viewport);
+  const isGlobe = isGlobeViewport(viewport);
+  // The mesh of a tile at the edge of the world goes on to the pole of a globe, at sea level.
+  const [isAtSouth, isAtNorth] = [south < -WORLD_EDGE_LATITUDE, north > WORLD_EDGE_LATITUDE];
+  const [bottom, top] = [isAtSouth ? -90 : south, isAtNorth ? 90 : north];
+  const elevations =
+    isGlobe && (isAtSouth || isAtNorth)
+      ? [Math.min(minZ, 0) - POLE_FACE_DEPTH, Math.max(maxZ, 0)]
+      : [minZ, maxZ];
   const heights = [south, north].flatMap(latitude =>
-    [minZ, maxZ].map(elevation => elevation * getHeightScale(viewport, latitude))
+    elevations.map(elevation => elevation * getHeightScale(viewport, latitude))
   );
   for (const targetZ of [Math.min(...heights), Math.max(...heights)]) {
     for (const corner of corners) {
@@ -85,14 +102,13 @@ function isTerrainTileInWorldCopy(
   }
   // On a globe, the points can be on both sides of longitude 180. They get longitudes near that of the first
   // point, and the tile can be there in the next or the last turn.
-  const isGlobe = isGlobeViewport(viewport);
   const [firstLng] = points[0];
   const lngs = points.map(([lng]) => (isGlobe ? firstLng + wrapLongitude(lng - firstLng) : lng));
   const lats = points.map(([, lat]) => lat);
   const turns = isGlobe ? [-360, 0, 360] : [0];
   return (
-    south < Math.max(...lats) &&
-    north > Math.min(...lats) &&
+    bottom < Math.max(...lats) &&
+    top > Math.min(...lats) &&
     turns.some(turn => west + turn < Math.max(...lngs) && east + turn > Math.min(...lngs))
   );
 }

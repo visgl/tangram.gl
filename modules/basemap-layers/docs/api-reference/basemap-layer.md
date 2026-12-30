@@ -445,9 +445,9 @@ Draws the style's [`sky`](https://maplibre.org/maplibre-style-spec/sky/) as MapL
 
 Type: deck.gl `Color | null`
 
-Sets the fill color of the north-pole cap in globe mode. Pass RGB or RGBA with channels from 0 to 255. An omitted alpha defaults to 255.
+Draws a cap in one color at the north pole in globe mode, from latitude 85° to the pole. It covers the tiles. Pass RGB or RGBA with channels from 0 to 255. An omitted alpha defaults to 255.
 
-With the default `null`, the layer guesses the cap color from the `fill-color`, `fill-opacity` and `fill-layer-opacity` of the first `fill` layer whose `source-layer` contains `water`. If there is no such layer, it uses `[20, 40, 68, 255]`. MapLibre GL JS determines what appears at the poles by stretching its edge tiles to them.
+With the default `null`, there is no cap. The tiles at the edge of Web Mercator, at latitude 85.05°, go on to both poles, as in MapLibre GL JS. So a pole has the colors of the fills and of the images at this edge.
 
 ### `extrusionLighting`
 
@@ -869,11 +869,11 @@ import {ProjectedTileset2D} from '@tangram.gl/basemap-layers';
 new TileLayer({data: 'https://example.com/{z}/{x}/{y}.png', TilesetClass: ProjectedTileset2D});
 ```
 
-A deck.gl `Tileset2D` that selects tiles with `getProjectedTileIndices` in a projected view, and as `Tileset2D` does in other views. `BasemapLayer` uses it for raster sources.
+A deck.gl `Tileset2D` that selects tiles with `getProjectedTileIndices` in a projected view, and as `Tileset2D` does in other views. In a `GlobeView`, it also selects the tiles that show only between latitude 85.05° and a pole. `BasemapLayer` uses it for raster sources.
 
 ### `ProjectedBitmapLayer`
 
-A deck.gl `BitmapLayer` for one Web Mercator tile image. In a projected view it draws the image on the mesh described above. In other views it draws as `BitmapLayer` does. Pass `bounds` as `[west, south, east, north]`.
+A deck.gl `BitmapLayer` for one Web Mercator tile image. In a projected view it draws the image on the mesh described above. In a `GlobeView`, the image needs `_imageCoordinateSystem: 'cartesian'`. The mesh there is finer than that of `BitmapLayer`, and goes on to the pole from a tile at latitude 85.05°. In other views it draws as `BitmapLayer` does. Pass `bounds` as `[west, south, east, north]`.
 
 ### `getMercatorZoom(viewport)`
 

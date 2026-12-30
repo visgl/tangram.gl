@@ -6,8 +6,9 @@ import {LayerExtension, project} from '@deck.gl/core';
 import type {DefaultProps, Layer, Viewport} from '@deck.gl/core';
 import {PathLayer} from '@deck.gl/layers';
 import type {ShaderModule, ShaderPlugin} from '@luma.gl/shaders';
+import {FillOutlineLayer} from './fill-outline-layer';
 import {isGlobeViewport} from './is-globe-viewport';
-import {MERCATOR_WORLD_SIZE} from './projected-viewport';
+import {MAX_MERCATOR_LATITUDE, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {getScreenRays, type ScreenRays} from './screen-rays';
 import {FRAGMENT_STAGE} from './shader-stages';
 import {MAX_TILE_COVERS, type TileCovers, type WorldBox} from './tile-covers';
@@ -338,23 +339,26 @@ function getGlobeEdges({west, north, east, south}: WorldBox, radius: number): Ti
   };
 }
 
-/** The edges of tiles on a flat Web Mercator map. */
-function getFlatEdges({west, north, east, south}: WorldBox): TileEdges {
+/** The edges of tiles on a flat Web Mercator map, at least at a distance from the edges of the world. */
+function getFlatEdges({west, north, east, south}: WorldBox, worldMargin: number): TileEdges {
   return {
     edges: [
       west * MERCATOR_WORLD_SIZE,
-      MERCATOR_WORLD_SIZE - south * MERCATOR_WORLD_SIZE,
+      Math.max(MERCATOR_WORLD_SIZE - south * MERCATOR_WORLD_SIZE, worldMargin),
       east * MERCATOR_WORLD_SIZE,
-      MERCATOR_WORLD_SIZE - north * MERCATOR_WORLD_SIZE
+      Math.min(MERCATOR_WORLD_SIZE - north * MERCATOR_WORLD_SIZE, MERCATOR_WORLD_SIZE - worldMargin)
     ],
     limits: [0, 0, 0, 0]
   };
 }
 
-/** The edges of tiles in a view: on a globe, or on the flat map of a pass that has no globe. */
-function getTileEdges(box: WorldBox, viewport: Viewport): TileEdges {
+/**
+ * The edges of tiles in a view: on a globe, or on the flat map of a pass that has no globe, there at
+ * least at a distance from the edges of the world.
+ */
+function getTileEdges(box: WorldBox, viewport: Viewport, worldMargin = 0): TileEdges {
   const radius = getGlobeRadius(viewport);
-  return radius ? getGlobeEdges(box, radius) : getFlatEdges(box);
+  return radius ? getGlobeEdges(box, radius) : getFlatEdges(box, worldMargin);
 }
 
 function getGlobeRadius(viewport: Viewport): number {
@@ -384,20 +388,28 @@ const WORLD_TILE: GlobeTile = [0, 0, 0];
  * How far the triangles of a tile go on past the middle of the globe at its limb, as a share of the
  * radius. The corners of a triangle are on the sphere, so that is the radius of the circle through them:
  * for a cell of a polygon, half of its diagonal. Without cells, the tile and the buffer around it, of
- * one more tile on each side at most, are one cell.
+ * one more tile on each side at most, are one cell. In the first and the last row, so is the part of a
+ * polygon between the edge of the world and the pole (see `getFillRowsToPoles`).
  */
-function getLimbReach([, , z]: GlobeTile, cellSize: number): number {
-  return (Math.SQRT1_2 * (cellSize || (3 * 360) / 2 ** z) * Math.PI) / 180;
+function getLimbReach([, y, z]: GlobeTile, cellSize: number): number {
+  const count = 2 ** z;
+  const isAtPole = y <= 0 || y >= count - 1;
+  const tileReach = Math.max((3 * 360) / count, isAtPole ? 90 - MAX_MERCATOR_LATITUDE : 0);
+  return (Math.SQRT1_2 * (cellSize || tileReach) * Math.PI) / 180;
 }
 
 /**
  * Returns the uniforms for a tile in a view. With `isCut: false`, the tile is not cut at its edges. With
  * `isStroke: true`, the layer draws strokes: on the near side, none goes on past the middle of the globe.
+ *
+ * The surface of a terrain stretches the pixels at the edges of the world to the poles. The outline of a
+ * fill (`isFillOutline: true`) along such an edge would color them, so it does not draw these pixels.
  */
 export function getGlobeTileClipUniforms({
   tile,
   isCut = true,
   isStroke = false,
+  isFillOutline = false,
   cellSize = 0,
   viewport,
   pixelRatio = 1,
@@ -406,6 +418,7 @@ export function getGlobeTileClipUniforms({
   tile: GlobeTile;
   isCut?: boolean;
   isStroke?: boolean;
+  isFillOutline?: boolean;
   cellSize?: number;
   viewport: Viewport;
   pixelRatio?: number;
@@ -414,10 +427,12 @@ export function getGlobeTileClipUniforms({
   const cutTile = isCut ? tile : WORLD_TILE;
   const rays = getScreenRays(viewport);
   const [startDepth, depthStep] = rays.depths;
+  const viewportPixels = getViewportPixels(viewport, pixelRatio, isWebGPU);
+  const pixelHeight = Math.abs(rays.originY[1] / viewportPixels[3]);
   return {
     ...rays,
-    ...getTileEdges(getTileBox(cutTile), viewport),
-    viewport: getViewportPixels(viewport, pixelRatio, isWebGPU),
+    ...getTileEdges(getTileBox(cutTile), viewport, isFillOutline ? pixelHeight : 0),
+    viewport: viewportPixels,
     depths: [
       startDepth + (isStroke ? 0 : depthStep * getGlobeRadius(viewport) * getLimbReach(tile, cellSize)),
       depthStep
@@ -500,6 +515,7 @@ export class GlobeTileClipExtension extends LayerExtension {
           tile: globeTile,
           isCut: hasGlobeTileBuffer,
           isStroke: (this as Layer) instanceof PathLayer,
+          isFillOutline: (this as Layer) instanceof FillOutlineLayer,
           cellSize: globeCellSize,
           viewport: passViewport,
           pixelRatio: devicePixelRatio,

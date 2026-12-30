@@ -49,7 +49,6 @@ import {
   getBasemapLayers,
   getFillSourceLayers,
   getPathSourceLayers,
-  getPoleLayer,
   getInsertionError,
   getSourceLoadOptions,
   getStyleDefinitionZoomLimits,
@@ -246,8 +245,9 @@ export type BasemapLayerProps = {
    */
   atmosphere?: boolean;
   /**
-   * Colors the globe's north-pole cap with RGB or RGBA channels from 0 to 255. An omitted alpha
-   * defaults to 255. The default `null` uses a guess from the style.
+   * Draws a cap at the north pole of a globe, in a color with RGB or RGBA channels from 0 to 255. An
+   * omitted alpha defaults to 255. With the default `null`, the tiles go on to both poles, as in
+   * MapLibre GL JS.
    */
   poleColor?: Color | null;
   /**
@@ -1654,22 +1654,16 @@ export class BasemapLayer<ExtraPropsT extends {} = {}> extends CompositeLayer<
     const {extensions} = this.props;
     // The inserted layers are the app's: they do not take the extensions of the basemap, and stay
     // the same objects, which picking finds (see `getPickingInfo`).
-    const poleLayers: Layer[] = [];
     const basemapLayers = layers.map(layer => {
       if (this.state.insertedLayers.has(layer)) return layer;
       const separate = this.getSeparateLayer(layer);
       const extended = extensions.length ? this.addExtensions(separate) : separate;
-      if (!terrainLayer) return extended;
-      const poleLayer = getPoleLayer(extended, `${this.props.id}:poles:${extended.id}`);
-      if (poleLayer) poleLayers.push(poleLayer);
-      return addTerrainExtension(extended);
+      return terrainLayer ? addTerrainExtension(extended) : extended;
     });
     if (terrainLayer) {
       // The surface is drawn over the sky, which is the first layer of a style that has one, and
-      // under the other layers, as in MapLibre GL JS. The poles of a globe come before it: through a
-      // translucent background, the skirts inside the globe would show there.
-      const start = basemapLayers[0] instanceof BasemapSkyLayer ? 1 : 0;
-      basemapLayers.splice(start, 0, ...poleLayers, terrainLayer);
+      // under the other layers, as in MapLibre GL JS.
+      basemapLayers.splice(basemapLayers[0] instanceof BasemapSkyLayer ? 1 : 0, 0, terrainLayer);
     }
     return this.addTileCallbacks(basemapLayers);
   }

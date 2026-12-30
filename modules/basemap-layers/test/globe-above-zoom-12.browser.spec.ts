@@ -124,6 +124,8 @@ function basemap(
   return new BasemapLayer({
     id: 'basemap',
     mode: 'globe',
+    // The cap at the pole shows whether the basemap draws a globe.
+    poleColor: [10, 20, 30],
     fetch,
     style: {
       version: 8,

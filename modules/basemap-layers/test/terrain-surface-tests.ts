@@ -118,11 +118,11 @@ export function defineTerrainSurfaceTests(options: BackendPaintTestOptions): voi
       await expectOneLayer(camera, 0, flat);
     });
 
-    // The tiles end at the limit of Web Mercator. The view looks toward the pole, above its center. At
-    // this longitude, deck.gl selects the tiles that show beyond the pole.
+    // The tiles end at the limit of Web Mercator. The view looks toward the pole, above its center. The
+    // tiles beyond the pole show only the part between their edge and the pole.
     test('a globe draws its south pole as without a terrain', async () => {
       const view = new GlobeView({id: 'surface-pole', resolution: 1});
-      const viewState = {longitude: 45, latitude: -80, zoom: 1, pitch: 60, bearing: 180};
+      const viewState = {longitude: 0, latitude: -80, zoom: 1, pitch: 60, bearing: 180};
       const [x, y] = view.makeViewport({viewState, width: SIZE, height: SIZE})!.project([0, -90]);
       expect([x > 0, x < SIZE, y > 0, y < SIZE / 2]).toEqual([true, true, true, true]);
       const flat = await render([createBasemap(null)], {view, viewState});
