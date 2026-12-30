@@ -22,6 +22,9 @@ All notable changes to the Tangram layers packages are documented here.
   Before, TypeScript applications with these imports had type errors.
 - Update labels faster when the visible tiles change. The text of a label is
   built once, not each time that it is read.
+- Draw the symbols of `BasemapLayer` that can overlap in the order of
+  `symbol-z-order` and `symbol-sort-key`, as in MapLibre. Before, the first
+  symbol of the source was on top.
 - Release the old rows of the shared line and outline draws of `BasemapLayer`.
   Before, the memory grew by some megabytes each time the map moved away from
   its tiles and back.
