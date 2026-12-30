@@ -84,12 +84,12 @@ describe('line-translate', () => {
     expect(viewport.props.fillTranslateAnchor).toBe('viewport');
   });
 
-  test('is evaluated at the zoom', () => {
+  test('is evaluated at the zoom of each frame', () => {
     const paint = {
       'line-translate': ['interpolate', ['linear'], ['zoom'], 14, ['literal', [0, 0]], 16, ['literal', [6, 2]]]
     };
     const [layer] = render([{id: 'road', type: 'line', paint}], [LINE], 15);
-    expect(layer.props.fillTranslate).toEqual([3, 1]);
+    expect(layer.props.fillTranslateAtZoom(15.5)).toEqual([4.5, 1.5]);
   });
 
   test('a line without line-translate has no translation', () => {

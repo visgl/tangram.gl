@@ -22,8 +22,10 @@ import {isLayerDrawnIn} from './layer-visibility';
 import {RasterTileBitmapLayer} from './projected-bitmap-layer';
 import {basemapTilesetAdapter} from './projected-tileset';
 import {isProjectedViewport} from './projected-viewport';
+import type {RasterColorAdjustments} from './raster-color-extension';
 import {type RasterFade, RasterTileRefinement} from './raster-tile-refinement';
 import {getTerrainFilterContext} from './terrain-culling';
+import {getLayerPaintZoom} from './zoom-paint-extension';
 
 /** Returns the current time in milliseconds. `raster-fade-duration` is measured on this clock. */
 export type RasterFadeClock = () => number;
@@ -168,6 +170,9 @@ fn rasterFade_isCovered(uv: vec2<f32>, margin: vec2<f32>) -> bool {
   }]
 };
 
+/** Gives `raster-opacity`, 0 to 1, at the zoom of a frame. */
+export type GetRasterOpacity = (zoom: number) => number;
+
 /** How the views of a deck draw the tiles of a raster layer. The sublayers of its tiles share it. */
 export type RasterTileViews = {
   /** The tiles and the fades of each view, by the id of the view. */
@@ -182,13 +187,21 @@ export type RasterFadeExtensionProps = {
   rasterFadeClock?: RasterFadeClock;
   /** The views of the tile; `null` draws the tile without a fade. */
   rasterTileViews?: RasterTileViews | null;
+  /** Gives an opacity, 0 to 1, at the zoom of each frame, which multiplies that of the layer. */
+  getRasterOpacity?: GetRasterOpacity | null;
+  /** The zoom of the paint for a view in another zoom step (see `getZoomPaintZoom`). */
+  zoomPaintGeneration?: {zoom: number} | null;
 };
 
 /** The last fade that `RasterFadeExtension` drew on a layer in a view. */
 type DrawnRasterFade = {fade: RasterFade | null; isFinished: boolean};
 
 /** The state that `RasterFadeExtension` adds to a layer. */
-type RasterFadeState = {drawnRasterFades?: Map<string, DrawnRasterFade>};
+type RasterFadeState = {
+  drawnRasterFades?: Map<string, DrawnRasterFade>;
+  /** Whether the last draw set the opacity of the layer to that of `getRasterOpacity`. */
+  hasPaintOpacity?: boolean;
+};
 
 /**
  * Draws a raster tile's `BitmapLayer` during a change of its zoom level, as MapLibre GL JS does. The
@@ -204,15 +217,27 @@ export class RasterFadeExtension extends LayerExtension {
   static extensionName = 'RasterFadeExtension';
   static defaultProps = {
     rasterFadeClock: {type: 'function', value: defaultRasterFadeClock},
-    rasterTileViews: {type: 'object', value: null}
+    rasterTileViews: {type: 'object', value: null},
+    getRasterOpacity: {type: 'function', value: null, ignore: false, optional: true},
+    zoomPaintGeneration: {type: 'object', value: null, compare: 1}
   };
 
   getShaders(this: Layer<RasterFadeExtensionProps>) {
     return {plugins: [this.context.device.type === 'webgpu' ? rasterFadeWGSL : rasterFadePlugin]};
   }
 
-  draw(this: Layer<RasterFadeExtensionProps & {image?: unknown; tile?: Tile2D}>) {
-    const {rasterTileViews, tile, image} = this.props;
+  draw(
+    this: Layer<RasterFadeExtensionProps & {image?: unknown; tile?: Tile2D}>,
+    options: Parameters<typeof getLayerPaintZoom>[1]
+  ) {
+    const {rasterTileViews, tile, getRasterOpacity, image} = this.props;
+    const state = this.state as RasterFadeState;
+    if (getRasterOpacity || state.hasPaintOpacity) {
+      // The shader draws with `opacity ** (1 / 2.2)`, before it adds a `transparentColor`.
+      const paintOpacity = getRasterOpacity?.(getLayerPaintZoom(this, options)[0]) ?? 1;
+      this.setShaderModuleProps({layer: {opacity: this.props.opacity * paintOpacity ** 2.2}});
+      state.hasPaintOpacity = Boolean(getRasterOpacity);
+    }
     const viewId = this.context.viewport.id;
     const refinement = rasterTileViews?.refinements.get(viewId);
     const fade = (tile && refinement?.getFade(tile)) ?? null;
@@ -232,7 +257,6 @@ export class RasterFadeExtension extends LayerExtension {
       }
     } as any);
     const isFinished = !fade || time - fade.start >= fade.duration;
-    const state = this.state as RasterFadeState;
     state.drawnRasterFades ??= new Map();
     state.drawnRasterFades.set(viewId, {fade, isFinished});
     for (const id of state.drawnRasterFades.keys()) {
@@ -278,6 +302,12 @@ export type RasterFadeTileLayerProps = {
   rasterFadeClock?: RasterFadeClock;
   /** The filters of the tiles' textures. The layer adds an anisotropic filter to them. */
   textureParameters?: BitmapLayerProps['textureParameters'];
+  /** Gives `raster-opacity` at the zoom of each frame. `opacity` is then not that of the paint. */
+  getRasterOpacity?: GetRasterOpacity | null;
+  /** The zoom of the paint for a view in another zoom step (see `getZoomPaintZoom`). */
+  zoomPaintGeneration?: {zoom: number} | null;
+  /** The function of `RasterColorExtension`, if the layer has this extension. */
+  getRasterColorAdjustments?: ((zoom: number) => RasterColorAdjustments) | null;
 };
 
 /** The tiles in the cache for each selected tile, as in a deck.gl `TileLayer`. */
@@ -310,8 +340,21 @@ function canFilterAnisotropically(device: Device, textureParameters?: SamplerPro
   );
 }
 
+/** The sublayer props of a tile that do not come from `renderSubLayers`. */
+type TileSubLayerProps = Pick<LayerProps, 'opacity'> &
+  Required<Pick<RasterFadeTileLayerProps, 'getRasterColorAdjustments' | 'zoomPaintGeneration'>> &
+  Required<Pick<RasterFadeExtensionProps, 'getRasterOpacity' | 'rasterTileViews'>>;
+
 /** The props whose change keeps the tile sublayers (see `RasterFadeTileLayer.updateState`). */
-const TILE_KEEPING_PROPS = new Set(['opacity', 'hidden', 'rasterFadeDuration', 'updateTriggers']);
+const TILE_KEEPING_PROPS = new Set([
+  'opacity',
+  'getRasterOpacity',
+  'getRasterColorAdjustments',
+  'zoomPaintGeneration',
+  'hidden',
+  'rasterFadeDuration',
+  'updateTriggers'
+]);
 
 /**
  * Whether two prop sets differ only in `keys`. Functions are skipped, as deck.gl does not
@@ -378,7 +421,9 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
     adapter: {type: 'object', value: basemapTilesetAdapter},
     hidden: false,
     rasterFadeDuration: 0,
-    rasterFadeClock: {type: 'function', value: defaultRasterFadeClock}
+    rasterFadeClock: {type: 'function', value: defaultRasterFadeClock},
+    getRasterOpacity: {type: 'function', value: null, ignore: false, optional: true},
+    zoomPaintGeneration: {type: 'object', value: null, compare: 1}
   };
 
   declare state: Tile2DLayer<DataT>['state'] & {
@@ -392,6 +437,8 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
     rasterTileViews: RasterTileViews;
     /** Whether the deck has a map and a globe. The tiles' sublayers were made for this. */
     isOnMapAndGlobe: boolean;
+    /** The zoom of the paint, for the sublayers. */
+    zoomPaintGeneration: {zoom: number} | null;
     /** The most tiles in the cache, or null before the first selection. */
     cacheSize: number | null;
   };
@@ -412,6 +459,7 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
         }
       },
       isOnMapAndGlobe: false,
+      zoomPaintGeneration: null,
       cacheSize: null
     });
   }
@@ -438,11 +486,11 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
   }
 
   /**
-   * A change of `opacity` or `hidden` alone keeps the tiles' sublayers: `getSubLayerPropsByTile`
-   * gives them the new opacity, and `hidden` acts on the tile selection only. A zoom-dependent
-   * `raster-opacity` changes at each frame of a zoom, and deck.gl's `_Tile2DLayer` makes every
-   * tile's sublayers again on any prop change: a `ProjectedBitmapLayer` then builds its mesh
-   * again, on the main thread, for each tile at each frame.
+   * A change of `opacity`, `getRasterOpacity` or `hidden` alone keeps the tiles' sublayers:
+   * `getSubLayerPropsByTile` gives them the new paint, and `hidden` acts on the tile selection only.
+   * A transition of the paint changes it at each frame, and deck.gl's `_Tile2DLayer` makes every tile's
+   * sublayers again on any prop change: a `ProjectedBitmapLayer` then builds its mesh again, on the
+   * main thread, for each tile at each frame.
    */
   updateState(params: UpdateParameters<this>): void {
     const {props, oldProps, changeFlags} = params;
@@ -553,11 +601,27 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
   }
 
   /**
-   * The views of the tile and the layer's opacity. The tile sublayers keep the opacity that they were
-   * built with, as `updateState` does not build them again for a new opacity.
+   * The views of the tile and the layer's paint. The tile sublayers keep the paint that they were
+   * built with, as `updateState` does not build them again for a new paint.
    */
-  getSubLayerPropsByTile(): Partial<LayerProps> & Pick<RasterFadeExtensionProps, 'rasterTileViews'> {
-    return {opacity: this.props.opacity, rasterTileViews: this.state.rasterTileViews};
+  getSubLayerPropsByTile(): Partial<LayerProps> & TileSubLayerProps {
+    const {
+      opacity,
+      getRasterOpacity = null,
+      getRasterColorAdjustments = null,
+      zoomPaintGeneration = null
+    } = this.props;
+    // The same object while the zoom is equal: deck.gl clones the tile's layers for another one.
+    if (this.state.zoomPaintGeneration?.zoom !== zoomPaintGeneration?.zoom) {
+      this.state.zoomPaintGeneration = zoomPaintGeneration;
+    }
+    return {
+      opacity,
+      getRasterOpacity,
+      getRasterColorAdjustments,
+      zoomPaintGeneration: this.state.zoomPaintGeneration,
+      rasterTileViews: this.state.rasterTileViews
+    };
   }
 
   /**

@@ -40,8 +40,9 @@ import {SDF_ICON_EDGE} from './sdf-image';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {FRAGMENT_STAGE, VERTEX_STAGE} from './shader-stages';
 import {getZoomBucket, STYLE_ZOOM_STEP} from './style-accessor';
+import type {CompiledStyleProperty} from './style-expression';
 import {getDrawBearing, getDrawView, requestFadeFrame} from './terrain-cover';
-import {getLayerPaintZoom, type ZoomPaintExtensionProps} from './zoom-paint-extension';
+import {getLayerPaintZoom, keepLastValue, type ZoomPaintExtensionProps} from './zoom-paint-extension';
 
 /** Whether a layer's device runs the GLSL injections of these extensions. */
 function isGLSLDevice(layer: Layer): boolean {
@@ -184,6 +185,8 @@ export type FillTranslateExtensionProps = {
   fillTranslate?: [number, number];
   /** Gives the offset at the zoom of each frame, in place of `fillTranslate`. */
   fillTranslateAtZoom?: ((zoom: number) => [number, number]) | null;
+  /** The zooms at which `fillTranslateAtZoom` has its largest offsets (see `CompiledStyleProperty`). */
+  fillTranslateZoomStops?: readonly number[];
   /** `fill-translate-anchor`: `'map'` turns the offset with the map, `'viewport'` keeps it on screen. */
   fillTranslateAnchor?: FillTranslateAnchor;
 };
@@ -206,6 +209,52 @@ export function getFillTranslateOffset(
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
   return [x * cos - y * sin, x * sin + y * cos];
+}
+
+const translateFunctions = new WeakMap<CompiledStyleProperty, (zoom: number) => [number, number]>();
+
+/** The offset of a `*-translate` property as a function of the zoom, which stays the same for a property. */
+function getTranslateFunction(property: CompiledStyleProperty): (zoom: number) => [number, number] {
+  let getTranslate = translateFunctions.get(property);
+  if (!getTranslate) {
+    getTranslate = keepLastValue(zoom => property.evaluate(zoom) as [number, number]);
+    translateFunctions.set(property, getTranslate);
+  }
+  return getTranslate;
+}
+
+/**
+ * The offset of a `*-translate` property for `FillTranslateExtension`: a function if it depends on the
+ * zoom, or else a value. The function stays the same while the property does.
+ */
+export function getFillTranslateProps(
+  property: CompiledStyleProperty | null
+): Omit<FillTranslateExtensionProps, 'fillTranslateAnchor'> {
+  return property?.isZoomDependent
+    ? {
+        fillTranslateAtZoom: getTranslateFunction(property),
+        fillTranslateZoomStops: property.zoomStops
+      }
+    : {fillTranslate: (property?.evaluate(0) as [number, number] | undefined) ?? [0, 0]};
+}
+
+/** The offset of `FillTranslateExtension` at a zoom, before the turn for a `'viewport'` anchor. */
+export function getFillTranslateAtZoom(
+  {fillTranslate, fillTranslateAtZoom}: FillTranslateExtensionProps,
+  zoom: number
+): [number, number] {
+  return fillTranslateAtZoom?.(zoom) ?? fillTranslate ?? [0, 0];
+}
+
+/** Whether an offset is not 0 at some zoom in the zoom step of `zoom`. */
+export function isTranslated(props: FillTranslateExtensionProps, zoom: number): boolean {
+  const bucket = getZoomBucket(zoom);
+  const nextBucket = bucket + STYLE_ZOOM_STEP;
+  const stops = props.fillTranslateZoomStops?.filter(stop => stop > bucket && stop < nextBucket) ?? [];
+  // Just before the next step: the value of a `step` expression can change there.
+  return [bucket, ...stops, nextBucket - 1e-6].some(zoomInStep =>
+    getFillTranslateAtZoom(props, zoomInStep).some(offset => offset !== 0)
+  );
 }
 
 /** The part of a tile that deck.gl reads to find the covers of a terrain that a layer shows in. */
@@ -233,16 +282,13 @@ function getTranslatedTile(tile: TileBounds, distance: number): TileBounds {
   return translated!;
 }
 
-/** The largest distance in pixels that a sublayer moves by, up to the next zoom step. */
-function getTranslateDistance({
-  fillTranslate = [0, 0],
-  fillTranslateAtZoom,
-  zoomPaintGeneration
-}: FillTranslateExtensionProps & ZoomPaintExtensionProps): number {
-  const zoom = getZoomBucket(zoomPaintGeneration?.zoom ?? 0);
-  const translates = fillTranslateAtZoom
-    ? [zoom, zoom + STYLE_ZOOM_STEP].map(fillTranslateAtZoom)
-    : [fillTranslate];
+/**
+ * The largest distance in pixels that a sublayer moves by, at all zooms: a sublayer stays the same at
+ * the next zoom steps.
+ */
+function getTranslateDistance(props: FillTranslateExtensionProps): number {
+  const zooms = props.fillTranslateZoomStops ?? [0];
+  const translates = zooms.map(zoom => getFillTranslateAtZoom(props, Math.max(0, zoom)));
   return Math.max(...translates.map(([x, y]) => Math.hypot(x, y)));
 }
 
@@ -294,7 +340,8 @@ export class FillTranslateExtension extends LayerExtension {
   static extensionName = 'FillTranslateExtension';
   static defaultProps = {
     fillTranslate: {type: 'array', value: [0, 0], compare: true},
-    fillTranslateAtZoom: {type: 'function', value: null, compare: true, optional: true},
+    fillTranslateAtZoom: {type: 'function', value: null, ignore: false, optional: true},
+    zoomPaintGeneration: {type: 'object', value: null},
     fillTranslateAnchor: 'map'
   };
 
@@ -315,9 +362,8 @@ export class FillTranslateExtension extends LayerExtension {
   }
 
   draw(this: Layer<FillTranslateExtensionProps & ZoomPaintExtensionProps>, options: any) {
-    const {fillTranslateAtZoom, fillTranslateAnchor = 'map'} = this.props;
-    const fillTranslate =
-      fillTranslateAtZoom?.(getLayerPaintZoom(this, options)[0]) ?? this.props.fillTranslate ?? [0, 0];
+    const {fillTranslateAnchor = 'map'} = this.props;
+    const fillTranslate = getFillTranslateAtZoom(this.props, getLayerPaintZoom(this, options)[0]);
     // Only this anchor needs the bearing: a cover of a terrain draws again when the bearing changes.
     const bearing = fillTranslateAnchor === 'viewport' ? getDrawBearing(this, options) : 0;
     const offset = getFillTranslateOffset(fillTranslate, fillTranslateAnchor, bearing);
@@ -561,10 +607,18 @@ function scaleInProjectedViews(plugin: ShaderPlugin): ShaderPlugin {
 }
 
 /**
- * The uniforms of the cross-fade: the scale and the share of `getLayerFade`, and whether the images are
- * distance fields.
+ * The uniforms of the cross-fade: the scale and the share of `getLayerFade`, whether the images are
+ * distance fields, and the color that multiplies the pattern.
  */
-const FADE_UNIFORM_TYPES = {fadeFromScale: 'f32', fadeShare: 'f32', patternSdf: 'i32'} as const;
+const FADE_UNIFORM_TYPES = {
+  fadeFromScale: 'f32',
+  fadeShare: 'f32',
+  patternSdf: 'i32',
+  patternTint: 'vec4<f32>'
+} as const;
+
+/** The tint of a pattern without `fillPatternTintAtZoom`. */
+const NO_TINT = [1, 1, 1, 1];
 
 /**
  * Adds the uniforms of the cross-fade to the block of deck.gl's pattern. A block of their own would be
@@ -580,7 +634,7 @@ function addFadeUniforms(plugin: ShaderPlugin): ShaderPlugin {
   const addToBlock = (shader?: string) =>
     shader?.replace(
       '} fill;',
-      '  float fadeFromScale;\n  float fadeShare;\n  bool patternSdf;\n} fill;'
+      '  float fadeFromScale;\n  float fadeShare;\n  bool patternSdf;\n  vec4 patternTint;\n} fill;'
     );
   return {
     ...plugin,
@@ -590,7 +644,7 @@ function addFadeUniforms(plugin: ShaderPlugin): ShaderPlugin {
       fs: addToBlock(module.fs),
       source: module.source?.replace(
         /struct FillUniforms \{[^}]*/,
-        '$&  fadeFromScale: f32,\n  fadeShare: f32,\n  patternSdf: i32,\n'
+        '$&  fadeFromScale: f32,\n  fadeShare: f32,\n  patternSdf: i32,\n  patternTint: vec4<f32>,\n'
       ),
       uniformTypes: {...module.uniformTypes, ...FADE_UNIFORM_TYPES},
       getUniforms: (props?: any, previousUniforms?: any) => ({
@@ -788,6 +842,7 @@ float fillFade_getCoverage(float field) {
     vec3 fillFade_rgb = mix(fillFade_fromColor * fillFade_fromAlpha, color.rgb * color.a, fill.fadeShare);
     color = vec4(fillFade_alpha > 0.0 ? fillFade_rgb / fillFade_alpha : color.rgb, fillFade_alpha);
   }
+  color *= fill.patternTint;
 `
     }
   ]
@@ -878,6 +933,9 @@ if (fill.fadeShare < 1.0 && fill.patternEnabled != 0) {
   let rgb = mix(previous.rgb * previous.a, current.rgb * current.a, fill.fadeShare);
   fill_sampledPattern = vec4<f32>(select(current.rgb, rgb / alpha, alpha > 0.0), alpha);
 }
+`,
+    'wgsl:fs:DECKGL_FILTER_COLOR': /* wgsl */ `
+*color *= fill.patternTint;
 `
   }
 };
@@ -1049,6 +1107,11 @@ export type FillPatternFadeProps<DataT = any> = {
    * the alpha channel is 0.75. Use it with `fillPatternMask`.
    */
   fillPatternSdf?: boolean;
+  /**
+   * Gives a color in 0-1 at the zoom of each frame, which multiplies the pattern. It is for a paint
+   * that changes with the zoom.
+   */
+  fillPatternTintAtZoom?: ((zoom: number) => number[]) | null;
 };
 
 /** The options of `FillPatternExtension`. */
@@ -1099,7 +1162,9 @@ function getFrameMultiple(pixelRatios: number[]): number | null {
  */
 export class FillPatternExtension extends FillStyleExtension {
   static extensionName = 'FillPatternExtension';
-  static defaultProps: DefaultProps<FillStyleExtensionProps & FillPatternFadeProps> = {
+  static defaultProps: DefaultProps<
+    FillStyleExtensionProps & FillPatternFadeProps & ZoomPaintExtensionProps
+  > = {
     ...FillStyleExtension.defaultProps,
     getFillPatternFadeIn: {type: 'accessor', value: null},
     getFillPatternFadeOut: {type: 'accessor', value: null},
@@ -1109,7 +1174,9 @@ export class FillPatternExtension extends FillStyleExtension {
     fillPatternZoom: null,
     fillPatternFadeDuration: DEFAULT_PATTERN_FADE_DURATION,
     fillPatternFadeClock: {type: 'function', value: defaultPatternFadeClock},
-    fillPatternSdf: false
+    fillPatternSdf: false,
+    fillPatternTintAtZoom: {type: 'function', value: null, ignore: false, optional: true},
+    zoomPaintGeneration: {type: 'object', value: null}
   };
 
   /** Whether the pattern takes three vertex attributes. */
@@ -1238,7 +1305,7 @@ export class FillPatternExtension extends FillStyleExtension {
     return multiple === null ? null : [frame[0] * multiple, frame[1] * multiple];
   }
 
-  draw(this: Layer<FillPatternFadeProps>, params: any, extension: this): void {
+  draw(this: Layer<FillPatternFadeProps & ZoomPaintExtensionProps>, params: any, extension: this): void {
     super.draw.call(this as any, params, extension);
     if (!extension.isEnabled(this)) {
       return;
@@ -1263,7 +1330,8 @@ export class FillPatternExtension extends FillStyleExtension {
     const fade = {
       fadeFromScale: fromScale,
       fadeShare: hasFade ? share : 1,
-      patternSdf: Boolean(this.props.fillPatternSdf)
+      patternSdf: Boolean(this.props.fillPatternSdf),
+      patternTint: this.props.fillPatternTintAtZoom?.(getLayerPaintZoom(this, params)[0]) ?? NO_TINT
     };
     this.setShaderModuleProps({fill: {fade}} as any);
     if (hasFade && isFadeRunning(crossfade)) {

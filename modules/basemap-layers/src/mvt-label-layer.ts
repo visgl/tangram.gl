@@ -71,7 +71,10 @@ import {StretchIconLayer} from './stretch-icon-layer';
 import type {ResolvedSpriteIcon, SpriteAtlas} from './sprite';
 import {GlobeHorizonExtension, LabelIconLayer} from './globe-horizon-extension';
 import {
+  getFillTranslateAtZoom,
   getFillTranslateOffset,
+  getFillTranslateProps,
+  type FillTranslateAnchor,
   getGlobeTranslatedPosition,
   SymbolTranslateExtension
 } from './fill-style-extensions';
@@ -5610,21 +5613,21 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   }
 
   /**
-   * The style offset and anchor for the text or icon at the stepped zoom. The
-   * offset is independent of feature data. A missing offset returns `null`.
+   * The style offset and anchor for the text or icon. The offset is independent of feature data. If it
+   * depends on the zoom, `fillTranslateAtZoom` gives it at the zoom of each frame. The anchor is that of
+   * the stepped zoom. A missing offset returns `null`.
    */
   getSymbolTranslate(
     part: 'text' | 'icon'
-  ): Required<Omit<FillTranslateExtensionProps, 'fillTranslateAtZoom'>> | null {
-    const name = `${part}-translate`;
-    if (!this.getStyleProperty(name)) {
+  ): (FillTranslateExtensionProps & {fillTranslateAnchor: FillTranslateAnchor}) | null {
+    const property = this.getStyleProperty(`${part}-translate`);
+    if (!property) {
       return null;
     }
     const anchorName = `${part}-translate-anchor`;
-    const value = this.evaluateStyleProperty(name) as number[] | undefined;
     const anchor = this.evaluateStyleProperty(anchorName);
     return {
-      fillTranslate: [Number(value?.[0]) || 0, Number(value?.[1]) || 0],
+      ...getFillTranslateProps(property),
       fillTranslateAnchor: (anchor ?? getStylePropertyDefault(anchorName)) === 'viewport' ? 'viewport' : 'map'
     };
   }
@@ -5635,10 +5638,12 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
    */
   private getGroundOffset(part: 'text' | 'icon', viewport: any): [number, number] | null {
     const translate = this.getSymbolTranslate(part);
-    const offset =
-      translate &&
-      getFillTranslateOffset(translate.fillTranslate, translate.fillTranslateAnchor, viewport.bearing || 0);
-    return offset && (offset[0] || offset[1]) ? offset : null;
+    if (!translate) {
+      return null;
+    }
+    const pixels = getFillTranslateAtZoom(translate, getStyleZoom(viewport));
+    const offset = getFillTranslateOffset(pixels, translate.fillTranslateAnchor, viewport.bearing || 0);
+    return offset[0] || offset[1] ? offset : null;
   }
 
   /** The extension and props of `getSymbolTranslate` for a text or icon sublayer. */

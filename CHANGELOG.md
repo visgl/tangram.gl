@@ -108,6 +108,11 @@ All notable changes to the Tangram layers packages are documented here.
   while tiles wait for a zoom step. Before, for example, the width of a line went
   back for some frames.
 - Pick text along a line with an opacity of 0 on WebGPU, as on WebGL.
+- Draw the opacity and the color adjustments of raster layers, `circle-translate`,
+  `fill-extrusion-translate`, `text-translate`, `icon-translate`, and the opacity,
+  the translation and the SDF color of a `fill-pattern` in `BasemapLayer` at the
+  zoom of each frame, as MapLibre GL JS does. Before, they changed in steps of
+  0.25 zoom levels.
 - Release the old rows of the shared line and outline draws of `BasemapLayer`.
   Before, the memory grew by some megabytes each time the map moved away from
   its tiles and back.

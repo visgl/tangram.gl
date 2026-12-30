@@ -29,7 +29,12 @@ const STYLE: any = {
       paint: {'line-color': ['get', 'color']}
     },
     {id: 'place', type: 'symbol', source: 'tiles', 'source-layer': 'place', layout: {}},
-    {id: 'relief', type: 'raster', source: 'relief'}
+    {
+      id: 'relief',
+      type: 'raster',
+      source: 'relief',
+      paint: {'raster-opacity': ['interpolate', ['linear'], ['zoom'], 8, 0, 9, 1]}
+    }
   ]
 };
 
@@ -93,6 +98,13 @@ describe('per-style-layer sublayer props', () => {
       'tile-"place"'
     ]);
     expect(sublayers.every(layer => !(layer.props.extensions || []).includes(mask))).toBe(true);
+  });
+
+  test('an opacity replaces the opacity of a raster that depends on the zoom', () => {
+    const getRelief = (props: object | null) =>
+      render(({id}) => (id === 'relief' ? props : null)).layers.find(({id}) => id === 'test-relief').props;
+    expect(getRelief(null).getRasterOpacity(8.5)).toBe(0.5);
+    expect(getRelief({opacity: 0.8})).toMatchObject({opacity: 0.8, getRasterOpacity: null});
   });
 
   test('the sublayers of a style layer take its extensions and their props, and only its', () => {

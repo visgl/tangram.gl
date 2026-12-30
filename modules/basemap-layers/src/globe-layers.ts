@@ -111,7 +111,9 @@ import {
 } from './fill-pattern';
 import {
   FillPatternExtension,
+  type FillPatternFadeProps,
   FillTranslateExtension,
+  getFillTranslateProps,
   type FillTranslateAnchor,
   type FillTranslateExtensionProps
 } from './fill-style-extensions';
@@ -202,6 +204,7 @@ import {
   type ZoomPaintValues,
   createZoomPaintValues,
   getZoomPaintOffset,
+  keepLastValue,
   ZoomStepCache
 } from './zoom-paint-extension';
 import type {BasemapGlobeConfig, BasemapInsertion, BasemapLayerProps} from './basemap-layer';
@@ -362,6 +365,8 @@ function withStyleLayerProps<T>(layers: T, props: StyleLayerSubLayerProps | unde
   const ownProps = layer.props as {extensions?: LayerExtension[]; updateTriggers?: object};
   return layer.clone({
     ...rest,
+    // This function gives the opacity that the extra props replace.
+    ...('opacity' in rest && 'getRasterOpacity' in ownProps ? {getRasterOpacity: null} : {}),
     ...(extensions?.length ? {extensions: [...(ownProps.extensions || []), ...extensions]} : {}),
     ...(updateTriggers ? {updateTriggers: {...ownProps.updateTriggers, ...updateTriggers}} : {})
   }) as unknown as T;
@@ -561,6 +566,7 @@ const DEFAULT_TEXT_COLOR = [0, 0, 0, 1];
 // The style spec's default `line-color` and `fill-extrusion-color`.
 const DEFAULT_COLOR = [0, 0, 0, 1];
 const TRANSPARENT_COLOR: [number, number, number, number] = [0, 0, 0, 0];
+const OPAQUE_WHITE = [255, 255, 255, 255];
 
 /** `line-dasharray`, shared by every dashed sublayer so deck.gl does not see their extensions change. */
 const LINE_DASH_EXTENSION = new LineDashExtension();
@@ -780,6 +786,9 @@ const WEBGPU_DEVICE = 'webgpuDevice';
  * can need (see `countExtensionAttributes`).
  */
 const APPLICATION_ATTRIBUTES = 'applicationAttributes';
+
+/** The prop that tells whether a patterned fill can take its paint from a tint (see `getFillPatternTint`). */
+const CAN_USE_PATTERN_TINT = 'canUsePatternTint';
 
 /**
  * The props of `getStyleLayerProps` that `ZoomPaintExtension` would replace with the paint of the
@@ -1189,6 +1198,79 @@ function getRasterPaintValue(paint: Record<string, any>, propertyName: string): 
   return paint[propertyName] ?? getStylePropertyDefault(propertyName);
 }
 
+/** The paint properties that `getRasterColorAdjustments` reads. */
+const RASTER_COLOR_PROPERTIES = [
+  'raster-brightness-min',
+  'raster-brightness-max',
+  'raster-saturation',
+  'raster-contrast',
+  'raster-hue-rotate'
+];
+
+/** A function of the zoom, and the compiled properties that it evaluates. */
+type CachedZoomFunction = {properties: unknown[]; getValue: (zoom: number) => unknown};
+const rasterOpacityCache = new WeakMap<BasemapStyleLayer, CachedZoomFunction>();
+const rasterColorCache = new WeakMap<BasemapStyleLayer, CachedZoomFunction>();
+
+/**
+ * A function that gives what `combine` makes of the paint of a style layer at a zoom, or null if none
+ * of the properties depends on the zoom. The function stays the same while the properties do, so that
+ * the layers do not change.
+ */
+function getPaintByZoom<T>(
+  layer: BasemapStyleLayer,
+  names: string[],
+  combine: (paint: Record<string, any>) => T,
+  cache: WeakMap<BasemapStyleLayer, CachedZoomFunction>
+): ((zoom: number) => T) | null {
+  const properties = names.map(name => getCompiledStyleProperty(layer, name));
+  if (!properties.some(property => property?.isZoomDependent)) {
+    return null;
+  }
+  const cached = cache.get(layer);
+  if (cached?.properties.every((property, index) => property === properties[index])) {
+    return cached.getValue as (zoom: number) => T;
+  }
+  const getValue = keepLastValue(zoom =>
+    combine(Object.fromEntries(names.map((name, index) => [name, properties[index]?.evaluate(zoom)])))
+  );
+  cache.set(layer, {properties, getValue});
+  return getValue;
+}
+
+/** The props of a raster layer for its `raster-opacity` and its color adjustments. */
+function getRasterPaintProps(layer: BasemapStyleLayer, paint: Record<string, any>, zoom: number) {
+  const getRasterOpacity = getPaintByZoom(
+    layer,
+    ['raster-opacity'],
+    values => getRasterPaintValue(values, 'raster-opacity'),
+    rasterOpacityCache
+  );
+  const getRasterColors = getPaintByZoom(
+    layer,
+    RASTER_COLOR_PROPERTIES,
+    getRasterColorAdjustments,
+    rasterColorCache
+  );
+  const rasterColorAdjustments = getRasterColorAdjustments(paint);
+  return {
+    // deck.gl draws with `opacity ** (1 / 2.2)`. Undo that, so the alpha is `raster-opacity`, as
+    // in MapLibre.
+    opacity: getRasterOpacity ? 1 : getRasterPaintValue(paint, 'raster-opacity') ** 2.2,
+    getRasterOpacity,
+    // In another zoom step, as in a cover of a terrain of the application, the paint is that of this
+    // zoom. The change at a step also makes that terrain draw its covers again.
+    zoomPaintGeneration: getRasterOpacity || getRasterColors ? {zoom: getZoomBucket(zoom)} : null,
+    // The color adjustments are passed down to each tile's bitmap layer. Those that change with the
+    // zoom can have their default values at some zooms.
+    ...(getRasterColors
+      ? {extensions: [RASTER_COLOR_EXTENSION], getRasterColorAdjustments: getRasterColors}
+      : hasRasterColorAdjustments(rasterColorAdjustments)
+        ? {extensions: [RASTER_COLOR_EXTENSION], rasterColorAdjustments}
+        : {})
+  };
+}
+
 /** `raster-fade-duration` in milliseconds, or 0 if it is not a positive number. */
 function getRasterFadeDuration(paint: Record<string, any>): number {
   return Math.max(0, Number(getRasterPaintValue(paint, 'raster-fade-duration')) || 0);
@@ -1321,10 +1403,6 @@ function createRasterLayer({
   hidden?: boolean;
 }) {
   const paint = getPaint(layer, zoom);
-  const rasterColorAdjustments = getRasterColorAdjustments(paint);
-  // A zoom-interpolated adjustment that crosses its default value adds or removes the extension
-  // at that zoom step, which recompiles the tiles' shaders once.
-  const isColorAdjusted = hasRasterColorAdjustments(rasterColorAdjustments);
   // MapLibre magnifies with nearest-neighbour sampling when either property is `nearest`.
   const isNearest =
     getRasterPaintValue(paint, 'raster-resampling') === 'nearest' ||
@@ -1357,12 +1435,9 @@ function createRasterLayer({
       : {}),
     updateTriggers: {getTileData: rejectRasterTile || null},
     tileSize: source.tileSize || 512,
-    // deck.gl draws with `opacity ** (1 / 2.2)`. Undo that, so the alpha is `raster-opacity`, as
-    // in MapLibre.
-    opacity: getRasterPaintValue(paint, 'raster-opacity') ** 2.2,
-    // The color adjustments and texture filter are passed down to each tile's bitmap layer.
-    ...(isColorAdjusted ? {extensions: [RASTER_COLOR_EXTENSION], rasterColorAdjustments} : {}),
-    // `RasterFadeTileLayer` adds the anisotropic filter.
+    ...getRasterPaintProps(layer, paint, zoom),
+    // The texture filter is passed down to each tile's bitmap layer. `RasterFadeTileLayer` adds the
+    // anisotropic filter.
     textureParameters: isNearest ? NEAREST_TEXTURE_PARAMETERS : null,
     // MapLibre fades raster tiles into each other when the zoom changes.
     rasterFadeDuration: getRasterFadeDuration(paint),
@@ -1434,8 +1509,6 @@ function createImageLayer({
   depthTest: DepthTest;
 }) {
   const paint = getPaint(layer, zoom);
-  const rasterColorAdjustments = getRasterColorAdjustments(paint);
-  const isColorAdjusted = hasRasterColorAdjustments(rasterColorAdjustments);
   const isNearest =
     getRasterPaintValue(paint, 'raster-resampling') === 'nearest' ||
     getRasterPaintValue(paint, 'resampling') === 'nearest';
@@ -1456,9 +1529,7 @@ function createImageLayer({
     corners,
     fetch: fetchImage,
     ...(imageLoadOptions ? {loadOptions: imageLoadOptions} : {}),
-    // As for raster tiles: deck.gl draws with `opacity ** (1 / 2.2)`.
-    opacity: getRasterPaintValue(paint, 'raster-opacity') ** 2.2,
-    ...(isColorAdjusted ? {extensions: [RASTER_COLOR_EXTENSION], rasterColorAdjustments} : {}),
+    ...getRasterPaintProps(layer, paint, zoom),
     textureParameters: isNearest ? NEAREST_TEXTURE_PARAMETERS : null,
     rasterFadeDuration: getRasterFadeDuration(paint),
     onError: (error: Error) => {
@@ -3904,6 +3975,7 @@ function createStyledVectorSubLayer({
           zoom,
           depthTest,
           pattern: run.group,
+          patternTint: props[CAN_USE_PATTERN_TINT] ? getFillPatternTint(styleLayer, run.group.sdf) : null,
           featureState
         })
       );
@@ -4173,6 +4245,11 @@ function createVectorLayerGroup({
         [ZOOM_PAINT_CONTEXT]: ATTRIBUTE_PAINT_PROPS.some(name => ownProps?.[name] !== undefined)
           ? null
           : zoomPaintContext,
+        // A tint would also multiply a color of the application. On WebGPU, deck.gl mixes the color of
+        // a highlight into that of the fill before the tint.
+        [CAN_USE_PATTERN_TINT]:
+          !(highlights && styleProps[WEBGPU_DEVICE]) &&
+          ['getFillColor', 'getLineColor', '_subLayerProps'].every(name => ownProps?.[name] === undefined),
         [APPLICATION_ATTRIBUTES]: sharedAttributes + countExtensionAttributes(ownProps?.extensions)
       });
       // Consecutive fills and lines that can share a sublayer (see `getBatchKey`), and the index
@@ -4852,26 +4929,20 @@ function getLineShapeGroups(
 /**
  * The props of `FillTranslateExtension` from a style layer's `<prefix>-translate` and
  * `<prefix>-translate-anchor` (`fill`, `line`, `circle` or `fill-extrusion`): the style
- * specification does not let them depend on feature data. The offset is evaluated at the stepped
- * zoom or, for a sublayer with zoom paint, at the zoom of each frame.
+ * specification does not let them depend on feature data. An offset that depends on the zoom is
+ * evaluated at the zoom of each frame, and the anchor at the stepped zoom.
  */
 function getTranslateProps(
   styleLayer: BasemapStyleLayer,
   zoom: number,
-  prefix: 'fill' | 'line' | 'circle' | 'fill-extrusion',
-  hasZoomPaint = false
-): Pick<FillTranslateExtensionProps, 'fillTranslate' | 'fillTranslateAtZoom'> & {
+  prefix: 'fill' | 'line' | 'circle' | 'fill-extrusion'
+): FillTranslateExtensionProps & {
   fillTranslateAnchor: FillTranslateAnchor;
 } {
-  const paint = getPaint(styleLayer, zoom);
-  const translate = `${prefix}-translate`;
   const anchor = `${prefix}-translate-anchor`;
-  const property = hasZoomPaint ? getCompiledStyleProperty(styleLayer, translate) : null;
   return {
-    ...(property?.isZoomDependent
-      ? {fillTranslateAtZoom: property.evaluate as (zoom: number) => [number, number]}
-      : {fillTranslate: paint[translate] ?? getStylePropertyDefault(translate)}),
-    fillTranslateAnchor: paint[anchor] ?? getStylePropertyDefault(anchor)
+    ...getFillTranslateProps(getCompiledStyleProperty(styleLayer, `${prefix}-translate`)),
+    fillTranslateAnchor: getPaint(styleLayer, zoom)[anchor] ?? getStylePropertyDefault(anchor)
   };
 }
 
@@ -4884,7 +4955,7 @@ function getFillStyleProps(
   zoom: number,
   extensions: any[] | undefined,
   pattern: FillPatternGroup | undefined,
-  hasZoomPaint: boolean
+  patternTint: PatternTint | null
 ) {
   const hasTranslate = styleLayer.paint?.['fill-translate'] !== undefined;
   if (!pattern && !hasTranslate) {
@@ -4898,8 +4969,13 @@ function getFillStyleProps(
         : []),
       ...(hasTranslate ? [FILL_TRANSLATE_EXTENSION] : [])
     ],
-    ...(pattern ? getFillPatternProps(pattern, zoom) : {}),
-    ...(hasTranslate ? getTranslateProps(styleLayer, zoom, 'fill', hasZoomPaint) : {})
+    ...(pattern
+      ? {
+          ...getFillPatternProps(pattern, zoom),
+          fillPatternTintAtZoom: patternTint
+        }
+      : {}),
+    ...(hasTranslate ? getTranslateProps(styleLayer, zoom, 'fill') : {})
   };
 }
 
@@ -4935,6 +5011,8 @@ type GeometryStyle = {
   lineShape?: LineShape;
   /** The features' `fill-pattern` images; without it, a patterned fill draws no fill. */
   pattern?: FillPatternGroup;
+  /** The opacity and the color of the images at the zoom of each frame, if they are not attributes. */
+  patternTint: PatternTint | null;
   /** The line's `line-gradient` ramp, which replaces `line-color`. */
   lineGradient: LineGradientRamp | null;
   /**
@@ -5009,12 +5087,62 @@ function shouldDrawFillOutline(styleLayer: BasemapStyleLayer, antialias: unknown
   );
 }
 
+/** Gives the opacity and the color of a pattern, in 0-1, at a zoom. */
+type PatternTint = (zoom: number) => number[];
+/**
+ * The latest tint of each patterned style layer, for its images with colors and its SDF images, and the
+ * compiled properties that the tint evaluates.
+ */
+const patternTintCache = new WeakMap<
+  BasemapStyleLayer,
+  Map<boolean, {properties: unknown[]; tint: PatternTint | null}>
+>();
+
+/**
+ * The opacity of a patterned fill and, for an SDF image, its color, in 0-1 at a zoom, if they depend on
+ * the zoom only: `FillPatternExtension` then takes them at each frame, and the attribute is white. Or
+ * else null. The function stays the same while the paint does.
+ */
+function getFillPatternTint(styleLayer: BasemapStyleLayer, sdf: boolean): PatternTint | null {
+  const definition = getPatternPaintProperty(sdf);
+  const properties = definition.names.map(name => getCompiledStyleProperty(styleLayer, name));
+  let tints = patternTintCache.get(styleLayer);
+  if (!tints) {
+    tints = new Map();
+    patternTintCache.set(styleLayer, tints);
+  }
+  const cached = tints.get(sdf);
+  if (cached?.properties.every((property, index) => property === properties[index])) {
+    return cached.tint;
+  }
+  const property = compileZoomPaintProperty(styleLayer, definition);
+  const tint =
+    property.isZoomDependent && !property.isFeatureDependent
+      ? keepLastValue(zoom => property.evaluate(zoom)!.map(channel => channel / 255))
+      : null;
+  tints.set(sdf, {properties, tint});
+  return tint;
+}
+
+/**
+ * The color that multiplies the images of a patterned fill: the images supply their colors, and
+ * `fill-opacity` the opacity. An SDF image has the shape only, and `fill-color` colors it.
+ */
+function getPatternPaintProperty(sdf: boolean): PaintProperty<number[]> {
+  return {
+    names: sdf ? ['fill-opacity', 'fill-color'] : ['fill-opacity'],
+    combine: ([opacity, color]) =>
+      withOpacity(sdf ? (color ?? DEFAULT_FILL_COLOR) : [255, 255, 255, 1], opacity ?? 1)
+  };
+}
+
 function getGeometryPaint(
   styleLayer: BasemapStyleLayer,
   zoom: number,
   pattern?: FillPatternGroup,
   featureState?: FeatureStateLookup,
-  hasImageColors = false
+  hasImageColors = false,
+  patternTint: PatternTint | null = null
 ): GeometryPaint {
   const properties = getGeometryPaintProperties(styleLayer, hasImageColors);
   /** Builds the lower endpoint attribute for a width or color. */
@@ -5027,11 +5155,9 @@ function getGeometryPaint(
   const hasFillPattern = styleLayer.type === 'fill' && styleLayer.paint?.['fill-pattern'] !== undefined;
   const fillColor = hasFillPattern
     ? pattern
-      ? accessor({
-          names: pattern.sdf ? ['fill-opacity', 'fill-color'] : ['fill-opacity'],
-          combine: ([opacity, color]) =>
-            withOpacity(pattern.sdf ? (color ?? DEFAULT_FILL_COLOR) : [255, 255, 255, 1], opacity ?? 1)
-        })
+      ? patternTint
+        ? {value: OPAQUE_WHITE}
+        : accessor(getPatternPaintProperty(pattern.sdf))
       : {value: TRANSPARENT_COLOR}
     : accessor(properties.fillColor);
   // MapLibre draws a fill's outline only with `fill-antialias`, in `fill-outline-color` or, without
@@ -5127,6 +5253,7 @@ function getGeometryStyle({
   depthTest,
   lineShape,
   pattern,
+  patternTint = null,
   featureState,
   lineMetrics
 }: {
@@ -5136,6 +5263,7 @@ function getGeometryStyle({
   depthTest: DepthTest;
   lineShape?: LineShape;
   pattern?: FillPatternGroup;
+  patternTint?: PatternTint | null;
   /** The feature states the style layer's paint reads, if it reads any. */
   featureState?: FeatureStateLookup;
   lineMetrics?: boolean;
@@ -5149,7 +5277,7 @@ function getGeometryStyle({
   const lineGradient =
     isLine && !linePattern ? getLineGradient(styleLayer, lineMetrics) : null;
   const {fillColor, lineColor, lineWidth, hasOutline} = getGeometryPaint(
-    styleLayer, zoom, pattern, featureState, Boolean(lineGradient || linePattern)
+    styleLayer, zoom, pattern, featureState, Boolean(lineGradient || linePattern), patternTint
   );
   // Dashes, offsets, a gradient, a pattern and a per-feature blur each take vertex attributes, of
   // which WebGL2 guarantees room for three besides PathLayer's own (see
@@ -5206,6 +5334,7 @@ function getGeometryStyle({
     hasLineTranslate,
     lineShape,
     pattern,
+    patternTint,
     lineGradient,
     linePatternWidth: linePattern
       ? getStyleAccessor(
@@ -5307,15 +5436,20 @@ function getLineGradient(
  * Whether all features of a fill have an opacity of 0 in the whole style zoom step. MapLibre GL JS
  * does not draw this fill, whatever its colors are, but `queryRenderedFeatures` finds its features.
  */
-function isInvisibleFill({styleLayer, zoom}: GeometryStyle, useZoomPaint: boolean): boolean {
+function isInvisibleFill({styleLayer, zoom, patternTint}: GeometryStyle, useZoomPaint: boolean): boolean {
   const opacity = getCompiledStyleProperty(styleLayer, 'fill-opacity');
   if (!opacity || opacity.isFeatureDependent) {
     return false;
   }
   const bucket = getZoomBucket(zoom);
-  // Zoom paint changes to the value of the next step. Paint in attributes keeps the value of this step.
-  return opacity.evaluate(bucket) === 0 &&
-    (!useZoomPaint || opacity.evaluate(bucket + STYLE_ZOOM_STEP) === 0);
+  // Paint at the zoom of each frame changes to the value of the next step. Paint in attributes keeps the
+  // value of this step.
+  const nextBucket = bucket + STYLE_ZOOM_STEP;
+  const followsZoom = useZoomPaint || Boolean(patternTint);
+  const stops = opacity.zoomStops.filter(stop => stop > bucket && stop < nextBucket);
+  return [bucket, ...(followsZoom ? [...stops, nextBucket] : [])].every(
+    zoomInStep => opacity.evaluate(zoomInStep) === 0
+  );
 }
 
 /** Whether a fill or line needs paint, or its translation, at the viewport zoom. */
@@ -5852,7 +5986,7 @@ function createGeometrySubLayer({
           zoom,
           geometryExtensions ?? tileExtensions,
           pattern,
-          Boolean(zoomPaint)
+          first.patternTint
         )
       : {};
 
@@ -5934,7 +6068,7 @@ function createGeometrySubLayer({
       : {}),
     ...linePatternProps,
     ...(translatesLine
-      ? getTranslateProps(first.styleLayer, zoom, 'line', Boolean(zoomPaint))
+      ? getTranslateProps(first.styleLayer, zoom, 'line')
       : {}),
     ...(getOffset ? {getOffset: getOffset.value} : {}),
     ...(lineDash
@@ -5976,7 +6110,13 @@ function createGeometrySubLayer({
     pointRadiusMinPixels: 0,
     parameters: getTileParameters(mode, depthTest)
   };
-  const layer = getTileGeoJsonLayer(props, layerProps, zoomPaint ? zoom : undefined);
+  // The paint that these extensions evaluate at each frame changes with the zoom step in a terrain cover.
+  const followsZoom = Boolean(
+    zoomPaint ||
+      (layerProps as FillTranslateExtensionProps).fillTranslateAtZoom ||
+      (layerProps as FillPatternFadeProps).fillPatternTintAtZoom
+  );
+  const layer = getTileGeoJsonLayer(props, layerProps, followsZoom ? zoom : undefined);
   if (layer.props.mapFill) {
     props.mapFills.push(layer);
     return drawsLines ? layer : null;
@@ -6278,7 +6418,7 @@ function createExtrusionSubLayer(
 const FILL_EXTRUSION_LIGHTING_EXTENSION = new FillExtrusionLightingExtension();
 const EXTRUSION_DEPTH_EXTENSION = new ExtrusionDepthExtension();
 /** The color of a patterned extrusion, which the light shades and the pattern multiplies. */
-const PATTERN_EXTRUSION_COLOR = [255, 255, 255, 255];
+const PATTERN_EXTRUSION_COLOR = OPAQUE_WHITE;
 /** `fill-extrusion-pattern`'s walls and light, shared by every patterned extrusion. */
 const FILL_EXTRUSION_PATTERN_EXTENSION = new FillExtrusionPatternExtension();
 /** For buildings with rounded corners: the light goes smoothly around them. */

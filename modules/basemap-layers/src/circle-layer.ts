@@ -23,6 +23,7 @@ import type {ShaderPlugin} from '@luma.gl/shaders';
 import {recordOwnAttributes, updateExtensionState} from './extension-state';
 import {
   FillTranslateExtension,
+  getFillTranslateAtZoom,
   type FillTranslateExtensionProps,
   fillTranslateModuleWGSL
 } from './fill-style-extensions';
@@ -755,7 +756,7 @@ class ZoomPaintScatterplotLayer extends ScatterplotLayer<any, CircleProps> {
    */
   getReach(viewport: Viewport): number {
     const {circleZoomPaint, radiusScale, radiusMinPixels, lineWidthScale, lineWidthMinPixels} = this.props;
-    const {fillTranslate = [0, 0]} = this.props as FillTranslateExtensionProps;
+    const fillTranslate = getFillTranslateAtZoom(this.props as FillTranslateExtensionProps, getStyleZoom(viewport));
     if (this.props.radiusUnits !== 'pixels' || this.props.lineWidthUnits !== 'pixels') {
       return Infinity;
     }

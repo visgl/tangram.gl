@@ -59,6 +59,7 @@ let isUpdateNeeded: boolean;
 function createLayer(terrainDrawMode: string, prototype: object = Object.prototype, id = 'layer'): Layer {
   return Object.assign(Object.create(prototype), {
     id,
+    props: {},
     state: {terrainDrawMode},
     context,
     setShaderModuleProps: () => {}
@@ -226,6 +227,16 @@ describe('TerrainCoverUpdater', () => {
     await drawFrame(getView(12.8));
     await wait(1000);
     expect(takeFrames()).toEqual([[]]);
+  });
+
+  test('covers that hold an image whose paint depends on the zoom are drawn again when the map stops', async () => {
+    const image = Object.create(layers[2], {props: {value: {getRasterOpacity: () => 1}}});
+    layers.splice(0, layers.length, image);
+    await drawFrame();
+    takeFrames();
+    await drawFrame(getView(12.4));
+    await wait(1000);
+    expect(takeFrames()).toEqual([[], ['0/0'], ['1/0']]);
   });
 
   // For example, a line whose width is 0 at the first zoom.

@@ -62,11 +62,18 @@ describe('raster-opacity', () => {
     expect(getDrawnOpacity(renderTile(rasterLayer))).toBeCloseTo(0.4, 10);
   });
 
-  test('follows a zoom-dependent value', () => {
+  test('has a zoom-dependent value at the zoom of each frame', () => {
     const paint = {'raster-opacity': ['interpolate', ['linear'], ['zoom'], 4, 0, 8, 1]};
-    expect(getDrawnOpacity(getRasterLayer(paint, 4))).toBe(0);
-    expect(getDrawnOpacity(getRasterLayer(paint, 6))).toBeCloseTo(0.5, 10);
-    expect(getDrawnOpacity(getRasterLayer(paint, 9))).toBe(1);
+    const layer = getRasterLayer(paint, 6);
+    expect(layer.props.opacity).toBe(1);
+    // The zoom of the paint for a view, or a cover of a terrain, in another zoom step.
+    expect(getRasterLayer(paint, 6.1).props.zoomPaintGeneration).toEqual({zoom: 6});
+    expect(layer.props.extensions).toEqual([]);
+    expect([4, 6.1, 9].map(zoom => layer.props.getRasterOpacity(zoom))).toEqual([
+      0,
+      expect.closeTo(0.525, 10),
+      1
+    ]);
   });
 });
 
@@ -151,10 +158,25 @@ describe('raster color adjustments', () => {
     });
   });
 
-  test('follow zoom-dependent values', () => {
+  test('have zoom-dependent values at the zoom of each frame', () => {
     const paint = {'raster-contrast': ['interpolate', ['linear'], ['zoom'], 0, 0, 10, 0.5]};
-    expect(getRasterLayer(paint, 0).props.extensions).toEqual([]);
-    expect(getRasterLayer(paint, 4).props.rasterColorAdjustments.contrast).toBeCloseTo(0.2);
+    const {extensions, getRasterColorAdjustments} = getRasterLayer(paint, 0).props;
+    // Also where the value is the default: a zoom does not compile the shaders again.
+    expect(extensions).toHaveLength(1);
+    expect(getRasterColorAdjustments(4.1).contrast).toBeCloseTo(0.205);
+    // The other paint can change with the zoom.
+    const brighter = {'raster-opacity': paint['raster-contrast'], 'raster-contrast': 0.3};
+    const layer = getRasterLayer(brighter);
+    expect(layer.props.rasterColorAdjustments.contrast).toBe(0.3);
+    // The same function at the next zoom step, so that the layer does not change.
+    const layers = [{id: 'imagery', type: 'raster', source: 'raster', paint}];
+    const styleDefinition = {version: 8, sources: SOURCES, layers} as any;
+    const functions = [4, 4.25].map(
+      zoom =>
+        (getBasemapLayers({idPrefix: 'test', mode: 'map', zoom, styleDefinition}).at(-1) as any).props
+          .getRasterColorAdjustments
+    );
+    expect(functions[0]).toBe(functions[1]);
   });
 
   // The expected values follow MapLibre GL JS's `raster_program.ts`.

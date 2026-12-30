@@ -142,6 +142,31 @@ function createDrapedLayers(ids?: readonly string[]): BasemapLayer {
   } as any);
 }
 
+/** An image or a pattern, draped on a terrain, with an opacity. */
+function createOpacityBasemap(id: string, type: 'image' | 'pattern', opacity: unknown): BasemapLayer {
+  const square = [[-1, 1], [1, 1], [1, -1], [-1, -1]];
+  const url = 'https://dem.test/checks.png';
+  return new BasemapLayer({
+    id,
+    loadOptions: {fetch: fetchPatternResource},
+    style: {
+      version: 8,
+      sprite: 'https://dem.test/checks',
+      sources: {
+        image: {type: 'image', url, coordinates: square},
+        pattern: {type: 'geojson', data: {type: 'Polygon', coordinates: [[...square, square[0]]]}},
+        dem: DEM_SOURCE
+      },
+      terrain: {source: 'dem'},
+      layers: [
+        {id: 'background', type: 'background', paint: {'background-color': '#ff0000'}},
+        {id: 'image', type: 'raster', source: 'image', paint: {'raster-opacity': opacity, 'raster-fade-duration': 0}},
+        {id: 'pattern', type: 'fill', source: 'pattern', paint: {'fill-pattern': 'checks', 'fill-opacity': opacity}}
+      ].filter(({id: layerId}) => layerId === 'background' || layerId === type)
+    }
+  } as any);
+}
+
 /** A line to the north through the center of the view. */
 const createLine = (paint: object) => createBasemap('line', [[0, -9], [0, 9]], paint);
 
@@ -333,6 +358,24 @@ export function defineTerrainCoverTests(options: BackendPaintTestOptions): void 
         expect(Math.max(...errors), `box ${getDarkBox(image)}`).toBeLessThanOrEqual(1);
       }
     );
+
+    test.each(['image', 'pattern'] as const)('an %s takes the opacity of the zoom at which the map stops', async type => {
+      const viewState = getViewState(9.2);
+      const expected = await render([createOpacityBasemap('constant', type, 0.2)], {view: VIEWS.map(), viewState});
+      const byZoom = ['interpolate', ['linear'], ['zoom'], 9, 0, 10, 1];
+      const isSame = ({data}: ImageData) =>
+        data.every((value, index) => Math.abs(value - expected.data[index]) <= 3);
+      await render([createOpacityBasemap('by-zoom', type, byZoom)], {
+        update: true,
+        inspect: async deck => {
+          await moveView(deck, {...viewState, zoom: 9.02}, frame => expect(isSame(frame)).toBe(false));
+          await moveView(deck, viewState, frame => expect(isSame(frame)).toBe(true));
+        }
+      });
+      // White on red: the opacity shows.
+      const greens = Array.from({length: SIZE}, (_, x) => pixel(expected, x, SIZE / 2)[1]);
+      expect(Math.abs(Math.max(...greens) - 51)).toBeLessThanOrEqual(3);
+    });
 
     test('the light of a hillshade has its direction on the screen, also after the view turns', async () => {
       const viewState = {longitude: 0.7, latitude: 0.7, zoom: 7.5, bearing: 0};

@@ -61,15 +61,16 @@ function createViews(
 
 /** A stub bitmap sublayer that records its fade uniforms and its requests. */
 function createFadeSublayer(props: Record<string, unknown>, deviceType = 'webgl') {
-  const calls = {uniforms: null as any, redraws: 0, updates: 0};
+  const calls = {uniforms: null as any, opacity: NaN, redraws: 0, updates: 0};
   const layer = {
     context: {device: {type: deviceType}, viewport: {id: 'view'}},
-    props: {image: 'tile-texture', tile: {id: 'tile'}, ...props},
+    props: {image: 'tile-texture', tile: {id: 'tile'}, opacity: 1, ...props},
     state: {} as Record<string, unknown>,
     isLoaded: true,
     parent: {setNeedsUpdate: () => calls.updates++},
     setShaderModuleProps: (moduleProps: any) => {
-      calls.uniforms = moduleProps.rasterFade;
+      calls.uniforms = moduleProps.rasterFade ?? calls.uniforms;
+      calls.opacity = moduleProps.layer ? moduleProps.layer.opacity ** (1 / 2.2) : calls.opacity;
     },
     setNeedsRedraw: () => {
       calls.redraws++;
@@ -77,7 +78,7 @@ function createFadeSublayer(props: Record<string, unknown>, deviceType = 'webgl'
   };
   const draw = (viewId = 'view') => {
     layer.context.viewport = {id: viewId};
-    RasterFadeExtension.prototype.draw.call(layer as any);
+    RasterFadeExtension.prototype.draw.call(layer as any, {} as any);
   };
   return {layer, calls, draw};
 }
@@ -189,6 +190,25 @@ describe('RasterFadeExtension', () => {
     expect(redraws).toBe(1);
     clock.set(1300);
     expect(draw(props)).toMatchObject({redraws: 0, updates: 0});
+  });
+
+  test('gives the opacity of the paint to the layer, which adds a `transparentColor` after it', () => {
+    const fade = createFade({parent: null});
+    const {layer, calls, draw: drawLayer} = createFadeSublayer({
+      rasterFadeClock: createClock(1150),
+      rasterTileViews: createViews({view: fade}),
+      getRasterOpacity: () => 0.25
+    });
+    drawLayer();
+    expect(calls.uniforms.opacity).toBe(0.5);
+    expect(calls.opacity).toBeCloseTo(0.25);
+    // Without the function, the layer gets its own opacity again, one time.
+    Object.assign(layer.props, {opacity: 0.75 ** 2.2, getRasterOpacity: null});
+    drawLayer();
+    expect(calls.opacity).toBeCloseTo(0.75);
+    calls.opacity = NaN;
+    drawLayer();
+    expect(calls.opacity).toBeNaN();
   });
 
   test('draws a tile without a fade at once', () => {
@@ -325,7 +345,13 @@ describe('RasterFadeTileLayer', () => {
     expect(rasterTileViews!.refinements).toBe(layer.state.refinements);
     update({opacity: 0.5});
     const props = layer.getSubLayerPropsByTile();
-    expect(props).toEqual({opacity: 0.5, rasterTileViews});
+    expect(props).toEqual({
+      opacity: 0.5,
+      getRasterOpacity: null,
+      getRasterColorAdjustments: null,
+      zoomPaintGeneration: null,
+      rasterTileViews
+    });
     // The same object, so that a fade does not make the tile's layers again.
     expect(props.rasterTileViews).toBe(rasterTileViews);
   });
@@ -397,6 +423,19 @@ describe('RasterFadeTileLayer', () => {
     update();
     draw('view');
     expect(getViewIds()).toEqual(['view']);
+  });
+
+  test('the layers of a tile take new paint functions, and keep an equal zoom', () => {
+    const {layer, update} = zoomIn();
+    const props = layer.getSubLayerPropsByTile();
+    const paint = {getRasterOpacity: () => 1, getRasterColorAdjustments: () => null};
+    const zoomPaintGeneration = {zoom: 2.25};
+    update({...paint, zoomPaintGeneration} as any);
+    expect(layer.getSubLayerPropsByTile()).toEqual({...props, ...paint, zoomPaintGeneration});
+    update({zoomPaintGeneration: {zoom: 2.25}} as any);
+    expect(layer.getSubLayerPropsByTile().zoomPaintGeneration).toBe(zoomPaintGeneration);
+    update({zoomPaintGeneration: {zoom: 2.5}} as any);
+    expect(layer.getSubLayerPropsByTile().zoomPaintGeneration).toEqual({zoom: 2.5});
   });
 
   test('is loaded once the end of all fades has been drawn', () => {
