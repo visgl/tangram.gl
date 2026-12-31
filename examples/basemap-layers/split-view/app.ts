@@ -139,7 +139,7 @@ export function mountBasemapSplitViewExample(container: HTMLElement): () => void
   const previousWorkerUrl = getWorkerUrl();
   // A same-origin module bootstrap also avoids bundlers rewriting MapLibre's dynamic URL.
   const workerUrl = URL.createObjectURL(
-    new Blob(['import "https://unpkg.com/maplibre-gl@6.4.1/dist/maplibre-gl-worker.mjs";'], {
+    new Blob(['import "https://unpkg.com/maplibre-gl@6.23.1/dist/maplibre-gl-worker.mjs";'], {
       type: 'text/javascript'
     })
   );
