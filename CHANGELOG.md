@@ -25,6 +25,9 @@ All notable changes to the Tangram layers packages are documented here.
 - Read `fill-rounded-corner-distance` in `BasemapLayer`, on WebGL and WebGPU. An
   arc replaces each corner of a fill, of its holes and of its outline, as in
   MapLibre GL JS 6.23.
+- Draw the `multiply`, `screen`, `plus-lighter`, `exclusion` and `hard-light` modes of
+  `fill-layer-blend`, `line-layer-blend` and `raster-layer-blend` in `BasemapLayer`, as
+  MapLibre GL JS does. The other modes draw as `normal`.
 
 ## 10.0.0-beta.3
 

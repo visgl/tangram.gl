@@ -46,6 +46,7 @@ import type {
   DefaultProps,
   Layer,
   LayerContext,
+  LayersList,
   UpdateParameters
 } from '@deck.gl/core';
 import type {BitmapBoundingBox, BitmapLayer} from '@deck.gl/layers';
@@ -56,6 +57,16 @@ import {
   mercatorWorldToLngLat
 } from './projected-viewport';
 import type {BasemapTransformRequest} from './basemap-request';
+import type {LayerBlendMode} from './layer-blend';
+import type {LayerGroupFilterContext} from './layer-group';
+import {
+  createLayerBlending,
+  createLayerOpacityLayer,
+  isDrawnAsWhole,
+  isDrawnWithLayerOpacity,
+  type LayerBlending,
+  type LayerOpacityLayer
+} from './layer-opacity-layer';
 import {isLayerDrawn} from './layer-visibility';
 import {
   defaultRasterFadeClock,
@@ -397,6 +408,8 @@ export type ImageSourceLayerProps = CompositeLayerProps & {
   getRasterOpacity?: GetRasterOpacity | null;
   /** The zoom of the paint for a view in another zoom step (see `getZoomPaintZoom`). */
   zoomPaintGeneration?: {zoom: number} | null;
+  /** `raster-layer-blend`: how the image blends with the map below it. */
+  layerBlendMode?: LayerBlendMode;
 };
 
 const defaultProps: DefaultProps<ImageSourceLayerProps> = {
@@ -415,6 +428,7 @@ const defaultProps: DefaultProps<ImageSourceLayerProps> = {
     compare: 2
   },
   rasterFadeDuration: 0,
+  layerBlendMode: 'normal',
   rasterFadeClock: {type: 'function', value: defaultRasterFadeClock},
   getRasterOpacity: {type: 'function', value: null, ignore: false, optional: true},
   zoomPaintGeneration: {type: 'object', value: null, compare: 1},
@@ -448,6 +462,10 @@ export class ImageSourceLayer extends CompositeLayer<Required<ImageSourceLayerPr
     fadeStart?: number;
     /** Whether a draw of an image showed the end of the fade. */
     isFadeFinished?: boolean;
+    /** How the image blends with the map, or null with the blend mode `normal`. */
+    layerBlending?: LayerBlending | null;
+    /** The layer last rendered that blends the image with the map. */
+    layerOpacityLayer?: LayerOpacityLayer;
   };
 
   /** An image or a video that failed counts as loaded, as in MapLibre GL JS. */
@@ -469,7 +487,10 @@ export class ImageSourceLayer extends CompositeLayer<Required<ImageSourceLayerPr
   }
 
   updateState({props, oldProps}: UpdateParameters<this>): void {
-    const {image, loadOptions, transformRequest, textureParameters} = props;
+    const {image, loadOptions, transformRequest, textureParameters, layerBlendMode} = props;
+    if (layerBlendMode !== oldProps.layerBlendMode) {
+      this.state.layerBlending = layerBlendMode === 'normal' ? null : createLayerBlending(layerBlendMode);
+    }
     const isShown = this.isShown();
     const urls = isShown ? props.videoUrls : [];
     // An image that failed loads again with another URL, or with the options of another request.
@@ -511,9 +532,16 @@ export class ImageSourceLayer extends CompositeLayer<Required<ImageSourceLayerPr
     return !layer;
   }
 
-  renderLayers(): Layer | null {
+  /** The image draws on its own, or through the layer that blends it with the map. */
+  filterSubLayer(context: LayerGroupFilterContext): boolean {
+    const {layerBlending} = this.state;
+    return !layerBlending || isDrawnWithLayerOpacity(context, layerBlending, 0);
+  }
+
+  renderLayers(): Layer | LayersList | null {
     const {corners, getRasterOpacity, zoomPaintGeneration, textureParameters, loadOptions} = this.props;
-    const {video, isImageFailed, imageFailureCount} = this.state;
+    const {video, isImageFailed, imageFailureCount, layerBlending, layerOpacityLayer} = this.state;
+    this.state.layerOpacityLayer = undefined;
     const image = video ? video.texture : this.props.image;
     // A bitmap whose image failed would count as loading, and another filter would load it again.
     if (!image || isImageFailed) {
@@ -531,7 +559,7 @@ export class ImageSourceLayer extends CompositeLayer<Required<ImageSourceLayerPr
     if (JSON.stringify(bounds) !== JSON.stringify(this.state.bounds)) {
       this.state.bounds = bounds;
     }
-    return new ImageQuadLayer({
+    const quad = new ImageQuadLayer({
       ...subLayerProps,
       // A texture keeps the filter it was created with, so a filter change needs a new layer.
       id: textureParameters ? `${subLayerProps.id}-filtered` : subLayerProps.id,
@@ -553,6 +581,12 @@ export class ImageSourceLayer extends CompositeLayer<Required<ImageSourceLayerPr
         ? {...subLayerProps.parameters, ...blendParameters}
         : subLayerProps.parameters
     } as any);
+    if (!layerBlending || !isDrawnAsWhole(quad)) {
+      return quad;
+    }
+    const whole = createLayerOpacityLayer(this, [quad], layerBlending, 0, layerOpacityLayer);
+    this.state.layerOpacityLayer = whole;
+    return [quad, whole];
   }
 
   /**

@@ -4,7 +4,9 @@
 
 import {
   Layer,
+  type CompositeLayer,
   type DefaultProps,
+  type LayerExtension,
   type LayerDrawOptions,
   type LayerProps,
   type Viewport
@@ -20,7 +22,19 @@ import {Geometry, Model} from '@luma.gl/engine';
 import type {ShaderModule} from '@luma.gl/shaders';
 import {Matrix4} from '@math.gl/core/matrix';
 import {isGlobeViewport} from './is-globe-viewport';
-import {drawLayers, getDrawingLayers, getLayerTree, isDrawnInViewport} from './layer-group';
+import {
+  getLayerBlendMode,
+  LAYER_BLEND_DRAWS,
+  type LayerBlendMode,
+  type LayerBlendOutput
+} from './layer-blend';
+import {
+  drawLayers,
+  getDrawingLayers,
+  getLayerTree,
+  isDrawnInViewport,
+  type LayerGroupFilterContext
+} from './layer-group';
 import {getStyleZoom} from './projected-viewport';
 import {getZoomPaintZoom} from './style-accessor';
 import {getCompiledStyleProperty, type CompiledStyleProperty} from './style-expression';
@@ -29,12 +43,17 @@ import {COVER_PASS} from './terrain-culling';
 
 type RenderPass = LayerDrawOptions['renderPass'];
 
+/** How the style layers of a deck.gl layer draw on the map as a whole. */
+export type LayerBlending = Pick<LayerOpacities, 'has' | 'getOpacity' | 'getBlendMode'>;
+
 /**
- * The `fill-layer-opacity` and `line-layer-opacity` of the style layers of a tile layer. A style
- * layer without one, or with one that is always 1, has no layer opacity.
+ * The `fill-layer-opacity` and `line-layer-opacity`, and the `fill-layer-blend` and
+ * `line-layer-blend`, of the style layers of a tile layer. A style layer that has none of them, or
+ * only an opacity that is always 1 and the blend mode `normal`, does not draw as a whole.
  */
 export class LayerOpacities {
   private readonly properties = new Map<number, CompiledStyleProperty>();
+  private readonly blendModes = new Map<number, LayerBlendMode>();
 
   /** `zoom` is the zoom that the sublayers of `styleLayers` are generated at. */
   constructor(
@@ -50,17 +69,26 @@ export class LayerOpacities {
       if (property && (property.isZoomDependent || evaluateOpacity(property, zoom) !== 1)) {
         this.properties.set(index, property);
       }
+      const blendMode = getLayerBlendMode(styleLayer);
+      if (blendMode !== 'normal') {
+        this.blendModes.set(index, blendMode);
+      }
     });
   }
 
-  /** Whether any style layer has a layer opacity. */
+  /** Whether no style layer has a layer opacity or a blend mode. */
   get isEmpty(): boolean {
-    return this.properties.size === 0;
+    return this.properties.size === 0 && this.blendModes.size === 0;
   }
 
-  /** Whether the style layer with this index has a layer opacity. */
+  /** Whether the style layer with this index has a layer opacity or a blend mode. */
   has(styleLayerIndex: number): boolean {
-    return this.properties.has(styleLayerIndex);
+    return this.properties.has(styleLayerIndex) || this.blendModes.has(styleLayerIndex);
+  }
+
+  /** The mode that a style layer blends with the map below it. */
+  getBlendMode(styleLayerIndex: number): LayerBlendMode {
+    return this.blendModes.get(styleLayerIndex) ?? 'normal';
   }
 
   /**
@@ -87,6 +115,11 @@ export class LayerOpacities {
         : zoom
     );
   }
+}
+
+/** The blending of a deck.gl layer with one style layer, which has a blend mode and no layer opacity. */
+export function createLayerBlending(blendMode: LayerBlendMode): LayerBlending {
+  return {has: () => true, getOpacity: () => 1, getBlendMode: () => blendMode};
 }
 
 function evaluateOpacity(property: CompiledStyleProperty, zoom: number): number {
@@ -141,8 +174,21 @@ void main(void) {
 }
 `;
 
+/** The outputs in GLSL and in WGSL, from the premultiplied `color` (see `LayerBlendOutput`). */
+const OUTPUTS: Record<LayerBlendOutput, {glsl: string; wgsl: string}> = {
+  color: {glsl: 'color', wgsl: 'color'},
+  factor: {
+    glsl: 'vec4(1.0 - abs(2.0 * color.rgb - color.a), color.a)',
+    wgsl: 'vec4<f32>(1.0 - abs(2.0 * color.rgb - color.a), color.a)'
+  },
+  light: {
+    glsl: 'vec4(max(2.0 * color.rgb - color.a, 0.0), color.a)',
+    wgsl: 'vec4<f32>(max(2.0 * color.rgb - color.a, vec3<f32>(0.0)), color.a)'
+  }
+};
+
 // The texture has the pixels of the render target, at the same place.
-const FS = /* glsl */ `\
+const getFragmentShader = (output: LayerBlendOutput) => /* glsl */ `\
 #version 300 es
 #define SHADER_NAME basemap-layer-opacity-fragment-shader
 
@@ -153,11 +199,16 @@ uniform sampler2D layerTexture;
 out vec4 fragColor;
 
 void main(void) {
-  fragColor = texelFetch(layerTexture, ivec2(gl_FragCoord.xy), 0) * layerOpacity.opacity;
+  vec4 color = texelFetch(layerTexture, ivec2(gl_FragCoord.xy), 0) * layerOpacity.opacity;
+  // As MapLibre GL JS. The colors of a raster with a high contrast can be larger than their alpha.
+  if (color.a == 0.0) {
+    discard;
+  }
+  fragColor = ${OUTPUTS[output].glsl};
 }
 `;
 
-const SOURCE = /* wgsl */ `
+const getSource = (output: LayerBlendOutput) => /* wgsl */ `
 @group(0) @binding(auto) var layerTexture: texture_2d<f32>;
 
 @vertex
@@ -169,19 +220,17 @@ fn vertexMain(@location(0) positions: vec2<f32>) -> @builtin(position) vec4<f32>
 
 @fragment
 fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-  return textureLoad(layerTexture, vec2<i32>(position.xy), 0) * layerOpacity.opacity;
+  let color = textureLoad(layerTexture, vec2<i32>(position.xy), 0) * layerOpacity.opacity;
+  if (color.a == 0.0) {
+    discard;
+  }
+  return ${OUTPUTS[output].wgsl};
 }
 `;
 
 /** The texture holds premultiplied colors: it starts transparent, and the layers blend into it. */
 const COMPOSITE_PARAMETERS = {
   blend: true,
-  blendColorOperation: 'add',
-  blendColorSrcFactor: 'one',
-  blendColorDstFactor: 'one-minus-src-alpha',
-  blendAlphaOperation: 'add',
-  blendAlphaSrcFactor: 'one',
-  blendAlphaDstFactor: 'one-minus-src-alpha',
   depthWriteEnabled: false,
   cullMode: 'none'
 } as const;
@@ -270,14 +319,130 @@ export type LayerOpacityLayerProps = {
   layers: Layer[];
   /** The index of the style layer. */
   styleLayerIndex: number;
-  layerOpacities: LayerOpacities;
+  layerOpacities: LayerBlending;
 };
 
+/** The passes of deck.gl's effects that draw the shapes of layers, not their colors. */
+const SHAPE_PASSES: ReadonlySet<string> = new Set(['shadow', 'mask', 'terrain-height-map']);
+
+/** Whether an extension is deck.gl's `TerrainExtension`. The application can have its own copy. */
+export function isTerrainExtension(extension: LayerExtension): boolean {
+  return (extension.constructor as typeof LayerExtension).extensionName === 'TerrainExtension';
+}
+
 /**
- * Draws the layers of a style layer as one, with its `fill-layer-opacity` or `line-layer-opacity`,
- * as MapLibre GL JS does: the layers draw over each other in a transparent texture, and the texture
- * then draws on the map once, with that opacity. So the layer is not darker where two of its opaque
- * features overlap.
+ * Whether the colors of a sublayer can draw through a `LayerOpacityLayer`. Those of a surface that
+ * `TerrainExtension` drapes other layers on cannot: `TerrainEffect` needs the surface itself.
+ */
+export function isDrawnAsWhole({props: {operation}}: Layer): boolean {
+  return operation.includes('draw') && !operation.includes('terrain');
+}
+
+/**
+ * The props of the `extensions` in the props of a layer, such as a tile layer, which got them from
+ * the `BasemapLayer`: an extension reads them from the layer it draws, such as the `maskId` of
+ * `MaskExtension`. They are the props that the extension declares in its `defaultProps`.
+ */
+export function getExtensionProps(props: any): Record<string, unknown> {
+  const extensionProps: Record<string, unknown> = {};
+  for (const extension of props.extensions || []) {
+    for (const name in extension.constructor?.defaultProps) {
+      if (name in props) {
+        extensionProps[name] = props[name];
+      }
+    }
+  }
+  return extensionProps;
+}
+
+/**
+ * The layer that draws `layers`, the sublayers of a style layer in `parent`, as a whole. It returns
+ * `previous` while nothing changes: deck.gl compares new instances at every frame.
+ */
+export function createLayerOpacityLayer(
+  parent: CompositeLayer,
+  layers: Layer[],
+  layerOpacities: LayerBlending,
+  styleLayerIndex: number,
+  previous?: LayerOpacityLayer
+): LayerOpacityLayer {
+  if (
+    previous?.props.layerOpacities === layerOpacities &&
+    previous.props.layers.length === layers.length &&
+    previous.props.layers.every((layer, i) => layer === layers[i])
+  ) {
+    return previous;
+  }
+  const [{props}] = layers;
+  // Each of its layers has the extensions, and is picked, on its own. But deck.gl must drape
+  // this layer on a terrain as them.
+  const extensions = props.extensions.filter(isTerrainExtension);
+  return new LayerOpacityLayer({
+    ...(parent as any).getSubLayerProps({
+      // Another id on a terrain: deck.gl keeps the way that a layer draws there in its state.
+      id: `layer-opacity-${styleLayerIndex}${extensions.length > 0 ? '-draped' : ''}`
+    }),
+    // Its layers draw with what the deck's effects give it for these props, such as the
+    // collision map of a `collisionGroup`.
+    ...getExtensionProps(props),
+    // Its layers are masks on their own.
+    operation: 'draw',
+    layers,
+    layerOpacities,
+    styleLayerIndex,
+    // It draws where its layers draw.
+    parameters: props.parameters,
+    extensions,
+    pickable: false,
+    shadowEnabled: false
+  });
+}
+
+/**
+ * Whether a sublayer of the style layer with the index `styleLayerIndex` draws on its own in the pass
+ * of `context`, or is the `LayerOpacityLayer` that draws the sublayers of the style layer as a whole.
+ */
+export function isDrawnWithLayerOpacity(
+  context: LayerGroupFilterContext,
+  layerOpacities: LayerBlending | null | undefined,
+  styleLayerIndex: number
+): boolean {
+  const {layer, viewport, isPicking, renderPass} = context;
+  const isWhole = layer instanceof LayerOpacityLayer;
+  // Only the colors have an opacity. A pick finds a feature with any, as a query of MapLibre.
+  if (
+    !layerOpacities?.has(styleLayerIndex) ||
+    !isDrawnAsWhole(layer) ||
+    isPicking ||
+    SHAPE_PASSES.has(renderPass) ||
+    context.isLayerGroupDraw
+  ) {
+    return !isWhole;
+  }
+  // A layer keeps this state when the map loses its terrain.
+  const {terrainDrawMode} = layer.props.extensions.some(isTerrainExtension)
+    ? (layer.state as {terrainDrawMode?: string})
+    : {};
+  const opacity = layerOpacities.getOpacity(styleLayerIndex, viewport, terrainDrawMode);
+  const isSimple = opacity === 1 && layerOpacities.getBlendMode(styleLayerIndex) === 'normal';
+  if (isWhole) {
+    return opacity > 0 && !isSimple;
+  }
+  // `TerrainEffect` finds the layers that it drapes among those of the screen pass, in which
+  // they draw nothing, unless they are also a mask. It draws a texture of the terrain again when
+  // one of them changes.
+  const isDraped =
+    renderPass === 'screen' &&
+    terrainDrawMode === 'drape' &&
+    !layer.props.operation.includes('mask');
+  return isSimple || (opacity > 0 && isDraped);
+}
+
+/**
+ * Draws the layers of a style layer as one, with its `fill-layer-opacity` or `line-layer-opacity`, and
+ * with its `fill-layer-blend`, `line-layer-blend` or `raster-layer-blend`, as MapLibre GL JS does: the
+ * layers draw over each other in a transparent texture, and the texture then draws on the map, with
+ * that opacity and that blend mode. So the layer is not darker where two of its opaque features overlap.
  *
  * The layers stay in the layer tree, where deck.gl updates and picks them. Only their parent layer
  * leaves them out when it draws, and draws this layer after them.
@@ -292,7 +457,10 @@ export class LayerOpacityLayer extends Layer<Required<LayerOpacityLayerProps> & 
   } as any;
 
   declare state: {
-    model?: Model;
+    /** The models by their output. Most blend modes have only the one with the color. */
+    modelsByOutput?: Map<LayerBlendOutput, Model>;
+    /** The same models, for deck.gl. */
+    models?: Model[];
     /** Set by a `TerrainExtension`. */
     terrainDrawMode?: string;
   };
@@ -305,19 +473,28 @@ export class LayerOpacityLayer extends Layer<Required<LayerOpacityLayerProps> & 
       layerTextures.set(device, textures);
     }
     textures.userCount++;
-    this.state = {
-      model: new Model(device, {
-        id: `${this.props.id}-composite`,
-        source: SOURCE,
+    this.state = {modelsByOutput: new Map(), models: []};
+  }
+
+  private getModel(output: LayerBlendOutput): Model {
+    const {modelsByOutput, models} = this.state;
+    let model = modelsByOutput!.get(output);
+    if (!model) {
+      model = new Model(this.context.device, {
+        id: `${this.props.id}-composite-${output}`,
+        source: getSource(output),
         vs: VS,
-        fs: FS,
+        fs: getFragmentShader(output),
         modules: [layerOpacityUniforms],
         geometry: new Geometry({
           topology: 'triangle-strip',
           attributes: {positions: {size: 2, value: new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1])}}
         })
-      })
-    };
+      });
+      modelsByOutput!.set(output, model);
+      models!.push(model);
+    }
+    return model;
   }
 
   finalizeState(context: any): void {
@@ -328,7 +505,7 @@ export class LayerOpacityLayer extends Layer<Required<LayerOpacityLayerProps> & 
     }
   }
 
-  /** The model takes only the uniforms that `draw` sets: not deck.gl's shader modules. */
+  /** The models take only the uniforms that `draw` sets: not deck.gl's shader modules. */
   setShaderModuleProps(): void {}
 
   /**
@@ -356,10 +533,9 @@ export class LayerOpacityLayer extends Layer<Required<LayerOpacityLayerProps> & 
   }
 
   draw(options: LayerDrawOptions): void {
-    const {model} = this.state;
     const {renderPass, shaderModuleProps} = options;
     // On a terrain, the layers draw only in the textures of its tiles.
-    if (!model || shaderModuleProps.terrain?.terrainSkipRender) {
+    if (!this.state.modelsByOutput || shaderModuleProps.terrain?.terrainSkipRender) {
       return;
     }
     const {viewport} = this.context;
@@ -374,22 +550,25 @@ export class LayerOpacityLayer extends Layer<Required<LayerOpacityLayerProps> & 
     }
     const layerTexture = this.drawLayerTexture(layers, options);
     const groundDepth = getGroundDepthPlane(shaderModuleProps.project.viewport);
-    model.shaderInputs.setProps({
-      layerOpacity: {
-        groundDepth: groundDepth ?? [0, 0, 0],
-        opacity: layerOpacities.getOpacity(styleLayerIndex, viewport, terrainDrawMode)
-      }
-    });
-    model.setBindings({layerTexture});
-    const drawOptions = this.getModelDrawOptions(model, options);
-    model.draw(renderPass, {
-      ...drawOptions,
-      pipelineParameters: {
-        ...drawOptions?.pipelineParameters,
-        ...COMPOSITE_PARAMETERS,
-        ...(groundDepth ? {} : {depthCompare: 'always'})
-      }
-    });
+    const layerOpacity = {
+      groundDepth: groundDepth ?? ([0, 0, 0] as [number, number, number]),
+      opacity: layerOpacities.getOpacity(styleLayerIndex, viewport, terrainDrawMode)
+    };
+    for (const {output, parameters} of LAYER_BLEND_DRAWS[layerOpacities.getBlendMode(styleLayerIndex)]) {
+      const model = this.getModel(output);
+      model.shaderInputs.setProps({layerOpacity});
+      model.setBindings({layerTexture});
+      const drawOptions = this.getModelDrawOptions(model, options);
+      model.draw(renderPass, {
+        ...drawOptions,
+        pipelineParameters: {
+          ...drawOptions?.pipelineParameters,
+          ...COMPOSITE_PARAMETERS,
+          ...parameters,
+          ...(groundDepth ? {} : {depthCompare: 'always'})
+        }
+      });
+    }
   }
 
   /** Draws `layers` at their place on the screen into a transparent texture. */

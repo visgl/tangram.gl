@@ -130,7 +130,16 @@ import {
 import {FillOutlineLayer} from './fill-outline-layer';
 import {GlobeTileClipExtension, type GlobeTileClipExtensionProps} from './globe-tile-clip-extension';
 import {getFillRowsToPoles} from './globe-poles';
-import {LayerOpacities, LayerOpacityLayer} from './layer-opacity-layer';
+import {getLayerBlendMode} from './layer-blend';
+import {
+  createLayerOpacityLayer,
+  getExtensionProps,
+  isDrawnAsWhole,
+  isDrawnWithLayerOpacity,
+  isTerrainExtension,
+  LayerOpacities,
+  type LayerOpacityLayer
+} from './layer-opacity-layer';
 import type {LayerGroupFilterContext} from './layer-group';
 import {ProjectedTileClipExtension} from './projected-tile-clip-extension';
 import {TileCovers} from './tile-covers';
@@ -763,22 +772,6 @@ const STYLE_LAYER_PARTS = 'styleLayerParts';
 /** The view each label layer draws in, or `null` for every view (see `renderLabelLayers`). */
 const labelLayerViews = new WeakMap<Layer, string | null>();
 
-/**
- * Whether the colors of a sublayer can draw through a `LayerOpacityLayer`. Those of a surface that
- * `TerrainExtension` drapes other layers on cannot: `TerrainEffect` needs the surface itself.
- */
-function isDrawnAsWhole({props: {operation}}: Layer): boolean {
-  return operation.includes('draw') && !operation.includes('terrain');
-}
-
-/** Whether an extension is deck.gl's `TerrainExtension`. The application can have its own copy. */
-function isTerrainExtension(extension: LayerExtension): boolean {
-  return (extension.constructor as typeof LayerExtension).extensionName === 'TerrainExtension';
-}
-
-/** The passes of deck.gl's effects that draw the shapes of layers, not their colors. */
-const SHAPE_PASSES: ReadonlySet<string> = new Set(['shadow', 'mask', 'terrain-height-map']);
-
 /** The index of the style layer that a sublayer of a tile layer draws. */
 function getStyleLayerIndex(layer: Layer): number {
   return (layer.props as Record<string, any>)[STYLE_LAYER_INDEX];
@@ -1125,23 +1118,6 @@ function getSubLayerBaseProps(props: any) {
   };
 }
 
-/**
- * The props of the `extensions` in the props of a layer, such as a tile layer, which got them from
- * the `BasemapLayer`: an extension reads them from the layer it draws, such as the `maskId` of
- * `MaskExtension`. They are the props that the extension declares in its `defaultProps`.
- */
-function getExtensionProps(props: any): Record<string, unknown> {
-  const extensionProps: Record<string, unknown> = {};
-  for (const extension of props.extensions || []) {
-    for (const name in extension.constructor?.defaultProps) {
-      if (name in props) {
-        extensionProps[name] = props[name];
-      }
-    }
-  }
-  return extensionProps;
-}
-
 function getConfig(
   globe?: {config?: BasemapGlobeConfig},
   poleColor: Color | null = null
@@ -1483,6 +1459,7 @@ function createRasterLayer({
     updateTriggers: {getTileData: rejectRasterTile || null},
     tileSize: source.tileSize || 512,
     ...getRasterPaintProps(layer, paint, zoom),
+    layerBlendMode: getLayerBlendMode(layer),
     // The texture filter is passed down to each tile's bitmap layer. `RasterFadeTileLayer` adds the
     // anisotropic filter.
     textureParameters: isNearest ? NEAREST_TEXTURE_PARAMETERS : null,
@@ -1577,6 +1554,7 @@ function createImageLayer({
     fetch: fetchImage,
     ...(imageLoadOptions ? {loadOptions: imageLoadOptions} : {}),
     ...getRasterPaintProps(layer, paint, zoom),
+    layerBlendMode: getLayerBlendMode(layer),
     textureParameters: isNearest ? NEAREST_TEXTURE_PARAMETERS : null,
     rasterFadeDuration: getRasterFadeDuration(paint),
     onError: (error: Error) => {
@@ -1823,7 +1801,7 @@ const CLIP_BOUNDS = [0, 0, 1, 1] as const;
 type VectorProps = {
   uniqueIdProperty?: string;
   highlightedFeatureId?: string | number | null;
-  /** The opacities of the style layers that draw as a whole (see `LayerOpacityLayer`). */
+  /** The opacities and the blend modes of the style layers that draw as a whole (see `LayerOpacityLayer`). */
   layerOpacities?: LayerOpacities | null;
 };
 
@@ -2118,8 +2096,8 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
   }
 
   /**
-   * Adds, after the sublayers of each style layer with a `fill-layer-opacity` or
-   * `line-layer-opacity`, the layer that draws them as a whole. `layers` is in style order.
+   * Adds, after the sublayers of each style layer with a layer opacity or a blend mode (see
+   * `LayerOpacities`), the layer that draws them as a whole. `layers` is in style order.
    */
   private addLayerOpacityLayers(layers: Layer[]): Layer[] {
     const {layerOpacities} = this.props;
@@ -2148,79 +2126,13 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       if (indices[i + 1] === index || group.length === 0) {
         return layer;
       }
-      // The same instance while nothing changes: deck.gl compares new instances at every frame.
-      let whole = previous?.get(index);
-      if (
-        whole?.props.layerOpacities !== layerOpacities ||
-        !isSameList(whole.props.layers, group)
-      ) {
-        const [{props}] = group;
-        // Each of its layers has the extensions, and is picked, on its own. But deck.gl must drape
-        // this layer on a terrain as them.
-        const extensions = props.extensions.filter(isTerrainExtension);
-        whole = new LayerOpacityLayer({
-          ...this.getSubLayerProps({
-            // Another id on a terrain: deck.gl keeps the way that a layer draws there in its state.
-            id: `layer-opacity-${index}${extensions.length > 0 ? '-draped' : ''}`
-          }),
-          // Its layers draw with what the deck's effects give it for these props, such as the
-          // collision map of a `collisionGroup`.
-          ...getExtensionProps(props),
-          // Its layers are masks on their own.
-          operation: 'draw',
-          layers: group,
-          layerOpacities,
-          [STYLE_LAYER_INDEX]: index,
-          // It draws where its layers draw.
-          parameters: props.parameters,
-          extensions,
-          pickable: false,
-          shadowEnabled: false
-        });
-      }
+      const whole = createLayerOpacityLayer(this, group, layerOpacities, index, previous?.get(index));
       next.set(index, whole);
       group = [];
       return [layer, whole];
     });
     this.state.layerOpacityLayers = next;
     return result;
-  }
-
-  /**
-   * Whether a sublayer draws on its own in the pass of `context`, or is the `LayerOpacityLayer`
-   * that draws the sublayers of a style layer as a whole.
-   */
-  private isDrawnWithLayerOpacity(context: LayerGroupFilterContext): boolean {
-    const {layer, viewport, isPicking, renderPass} = context;
-    const {layerOpacities} = this.props;
-    const isWhole = layer instanceof LayerOpacityLayer;
-    const index = getStyleLayerIndex(layer);
-    // Only the colors have an opacity. A pick finds a feature with any, as a query of MapLibre.
-    if (
-      !layerOpacities?.has(index) ||
-      !isDrawnAsWhole(layer) ||
-      isPicking ||
-      SHAPE_PASSES.has(renderPass) ||
-      context.isLayerGroupDraw
-    ) {
-      return !isWhole;
-    }
-    // A layer keeps this state when the map loses its terrain.
-    const {terrainDrawMode} = layer.props.extensions.some(isTerrainExtension)
-      ? (layer.state as {terrainDrawMode?: string})
-      : {};
-    const opacity = layerOpacities.getOpacity(index, viewport, terrainDrawMode);
-    if (isWhole) {
-      return opacity > 0 && opacity < 1;
-    }
-    // `TerrainEffect` finds the layers that it drapes among those of the screen pass, in which
-    // they draw nothing, unless they are also a mask. It draws a texture of the terrain again when
-    // one of them changes.
-    const isDraped =
-      renderPass === 'screen' &&
-      terrainDrawMode === 'drape' &&
-      !layer.props.operation.includes('mask');
-    return opacity === 1 || (opacity > 0 && isDraped);
   }
 
   /**
@@ -2826,7 +2738,10 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
    */
   filterSubLayer(context: any): boolean {
     const {layer} = context;
-    if (shouldSkipShadowCaster(context) || !this.isDrawnWithLayerOpacity(context)) {
+    if (
+      shouldSkipShadowCaster(context) ||
+      !isDrawnWithLayerOpacity(context, this.props.layerOpacities, getStyleLayerIndex(layer))
+    ) {
       return false;
     }
     const {tile} = layer.props;
@@ -4414,7 +4329,7 @@ function createVectorLayerGroup({
             // A highlight colors one object of a sublayer: in a batch, a feature drawn by two
             // style layers would be highlighted only under the second one's copy.
             // A style layer with extra props draws in a sublayer of its own, which takes them, and
-            // so does one with a layer opacity, which `LayerOpacityLayer` draws as a whole.
+            // so does one with a layer opacity or a blend mode, which `LayerOpacityLayer` draws as a whole.
             const key =
               !isCutAtTileEdges(props, styleLayer) || highlights || styleLayerProps?.has(styleLayer) ||
               layerOpacities.has(styleLayerIndex) ||

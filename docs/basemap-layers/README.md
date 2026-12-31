@@ -364,6 +364,10 @@ the zoom of the view changes, the dashes of two integer zooms mix.
 draws into a texture as large as the view, which then draws on the map with the opacity. Each such
 layer adds this pass to the frame, except where its opacity is 0 or 1.
 
+`fill-layer-blend`, `line-layer-blend` and `raster-layer-blend` blend the layer with the map below it.
+The modes `multiply`, `screen`, `plus-lighter`, `exclusion` and `hard-light` draw as in MapLibre, and the
+other modes draw as `normal`. A layer with one of the five modes also draws into a texture first.
+
 Approximations:
 
 - Dash patterns have up to 32 dashes and share an atlas of 4,096 distinct patterns per loaded
