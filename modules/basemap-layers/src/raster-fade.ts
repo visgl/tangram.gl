@@ -18,6 +18,15 @@ import type {ShaderPlugin} from '@luma.gl/shaders';
 import {type Device, type SamplerProps, Texture} from '@luma.gl/core';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {isGlobeViewport} from './is-globe-viewport';
+import type {LayerBlendMode} from './layer-blend';
+import {
+  createLayerBlending,
+  createLayerOpacityLayer,
+  isDrawnAsWhole,
+  isDrawnWithLayerOpacity,
+  type LayerBlending,
+  LayerOpacityLayer
+} from './layer-opacity-layer';
 import {isLayerDrawnIn} from './layer-visibility';
 import {RasterTileBitmapLayer} from './projected-bitmap-layer';
 import {basemapTilesetAdapter} from './projected-tileset';
@@ -321,6 +330,8 @@ export type RasterFadeTileLayerProps = {
   zoomPaintGeneration?: {zoom: number} | null;
   /** The function of `RasterColorExtension`, if the layer has this extension. */
   getRasterColorAdjustments?: ((zoom: number) => RasterColorAdjustments) | null;
+  /** `raster-layer-blend`: how the tiles, drawn as one image, blend with the map below them. */
+  layerBlendMode?: LayerBlendMode;
 };
 
 /** The tiles in the cache for each selected tile, as in a deck.gl `TileLayer`. */
@@ -402,6 +413,7 @@ const TILE_KEEPING_PROPS = new Set([
   'zoomPaintGeneration',
   'hidden',
   'rasterFadeDuration',
+  'layerBlendMode',
   'updateTriggers'
 ]);
 
@@ -470,6 +482,7 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
     adapter: {type: 'object', value: basemapTilesetAdapter},
     hidden: false,
     rasterFadeDuration: 0,
+    layerBlendMode: 'normal',
     rasterFadeClock: {type: 'function', value: defaultRasterFadeClock},
     getRasterOpacity: {type: 'function', value: null, ignore: false, optional: true},
     zoomPaintGeneration: {type: 'object', value: null, compare: 1}
@@ -490,6 +503,10 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
     zoomPaintGeneration: {zoom: number} | null;
     /** The most tiles in the cache, or null before the first selection. */
     cacheSize: number | null;
+    /** How the tiles draw as a whole, or null with the blend mode `normal`. */
+    layerBlending: LayerBlending | null;
+    /** The layer last rendered that draws the tiles as a whole. */
+    layerOpacityLayer?: LayerOpacityLayer;
   };
 
   initializeState(): void {
@@ -509,7 +526,8 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
       },
       isOnMapAndGlobe: false,
       zoomPaintGeneration: null,
-      cacheSize: null
+      cacheSize: null,
+      layerBlending: null
     });
   }
 
@@ -547,6 +565,10 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
    */
   updateState(params: UpdateParameters<this>): void {
     const {props, oldProps, changeFlags} = params;
+    const layerBlendMode = props.layerBlendMode!;
+    if ((this.state.layerBlending?.getBlendMode(0) ?? 'normal') !== layerBlendMode) {
+      this.state.layerBlending = layerBlendMode === 'normal' ? null : createLayerBlending(layerBlendMode);
+    }
     const isOnMapAndGlobe = this.isOnMapAndGlobe();
     if (isOnMapAndGlobe !== this.state.isOnMapAndGlobe) {
       this.state.isOnMapAndGlobe = isOnMapAndGlobe;
@@ -616,6 +638,20 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
     }
   }
 
+  /** Adds the layer that draws the tiles as a whole, if the layer has a blend mode. */
+  renderLayers(): Layer | null | LayersList {
+    const layers = super.renderLayers();
+    const {layerBlending, layerOpacityLayer} = this.state;
+    const tiles = layerBlending
+      ? (([layers] as unknown[]).flat(Infinity).filter(Boolean) as Layer[]).filter(isDrawnAsWhole)
+      : [];
+    this.state.layerOpacityLayer =
+      layerBlending && tiles.length > 0
+        ? createLayerOpacityLayer(this, tiles, layerBlending, 0, layerOpacityLayer)
+        : undefined;
+    return this.state.layerOpacityLayer ? [layers, this.state.layerOpacityLayer] : layers;
+  }
+
   /** A map and a globe need a mesh for both, and the far side of the globe must not draw. */
   renderSubLayers(props: Parameters<Tile2DLayer<DataT>['renderSubLayers']>[0]): LayersList | Layer | null {
     const layer = super.renderSubLayers(props as any);
@@ -637,6 +673,13 @@ export class RasterFadeTileLayer<DataT = any, ExtraPropsT extends {} = {}> exten
   /** Whether a view draws a tile, by its `RasterTileRefinement`. */
   filterSubLayer(context: FilterContext): boolean {
     const {layer, viewport} = context;
+    const {layerBlending} = this.state;
+    if (layerBlending && !isDrawnWithLayerOpacity(context, layerBlending, 0)) {
+      return false;
+    }
+    if (layer instanceof LayerOpacityLayer) {
+      return true;
+    }
     const {tile} = layer.props as {tile?: Tile2D};
     if (!tile || !this.state.refinements.get(viewport.id)?.isTileVisible(tile)) {
       return false;

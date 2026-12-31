@@ -65,6 +65,57 @@ describe('addCornerVertices', () => {
     expect(addVertices([[0, 0], [100, 0], [20, 60]], {getReach: 6})[1]).toEqual([70, 0]);
   });
 
+  describe('of a line with an offset', () => {
+    /** The added vertices, and how far each is from the corner in the line's distance. */
+    const getShifts = (path: number[][], options: Partial<CornerOptions>) => {
+      const [row] = addCornerVertices(createRows(path), {...PIXELS, ...options});
+      const {coordinates} = row.geometry;
+      return (row as any).distanceShifts?.map(({vertex, segment, share}: any) => {
+        const [[ax, ay], [bx, by]] = coordinates.slice(segment, segment + 2);
+        return [vertex, Math.round(1e6 * share * Math.hypot(bx - ax, by - ay)) / 1e6];
+      });
+    };
+    // Down is south in a tile: a turn to the right, whose half has a tangent of 1.
+    const right = [[0, 0], [100, 0], [100, 100]];
+
+    test('keeps their distance along the line from the corner that the offset moves', () => {
+      // The corner of the line moves by 6 pixels into both segments.
+      expect(addVertices(right, {getOffset: 6})).toEqual([
+        [0, 0], [79, 0], [100, 0], [100, 21], [100, 100]
+      ]);
+      expect(getShifts(right, {getOffset: 6})).toEqual([[1, 6], [3, -6]]);
+      // Out of them, and in a turn to the left.
+      expect(getShifts(right, {getOffset: -6})).toEqual([[1, -6], [3, 6]]);
+      expect(getShifts([[0, 0], [100, 0], [100, -100]], {getOffset: 6})).toEqual([[1, -6], [3, 6]]);
+      expect(getShifts(right, {})).toBeUndefined();
+    });
+
+    test('has the same sides with longitudes and latitudes', () => {
+      const north = {getOffset: 6, pixelSize: 0.001, isGeographic: true};
+      const path = [[0, 0], [0.1, 0], [0.1, -0.1]];
+      expect(getShifts(path, north)).toEqual([[1, 0.006], [3, -0.006]]);
+    });
+
+    test('adds the vertices to the segments that have them without an offset', () => {
+      // 40 pixels have room for two vertices at 15 pixels, but not at 21.
+      const short = [[0, 0], [40, 0], [40, 40]];
+      expect(addVertices(short, {getOffset: 6})).toEqual([[0, 0], [20, 0], [40, 0], [40, 20], [40, 40]]);
+      expect(getShifts(short, {getOffset: 6})).toEqual([[1, 6], [3, -6]]);
+      // MapLibre measures the second segment from the vertex at 15 pixels.
+      const between = [[0, 0], [100, 0], [100, 50], [0, 50]];
+      expect(addVertices(between, {getOffset: 6}).slice(3, 5)).toEqual([[100, 21], [100, 35.5]]);
+      // A segment has no vertices where they would be in the join.
+      expect(addVertices(short, {getOffset: 18, getReach: 18})).toHaveLength(3);
+    });
+
+    test('makes new rows for another offset', () => {
+      const rows = createRows(right);
+      const previous = addCornerVertices(rows, {...PIXELS, getReach: 30, getOffset: 6});
+      expect(addCornerVertices(rows, {...PIXELS, getReach: 30, getOffset: 6}, previous)).toBe(previous);
+      expect(addCornerVertices(rows, {...PIXELS, getReach: 30, getOffset: -6}, previous)).not.toBe(previous);
+    });
+  });
+
   test('takes the reach of each feature', () => {
     const path = [[0, 0], [100, 0], [100, 100]];
     const rows = addCornerVertices(createRows(path, path), {

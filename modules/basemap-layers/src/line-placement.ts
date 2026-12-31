@@ -372,8 +372,8 @@ export function splitLine(
   });
 }
 
-/** A line to merge: its label text, or none, and its vertices. */
-export type MergeableLine = {text: string | null | undefined; line: number[][]};
+/** The lines of a feature to merge, and its label text, if it has one. */
+export type MergeableLines = {text: string | null | undefined; lines: number[][][]};
 
 /**
  * Joins lines with the same label text whose ends meet exactly, as MapLibre GL JS's `mergeLines`
@@ -381,24 +381,25 @@ export type MergeableLine = {text: string | null | undefined; line: number[][]};
  * features (one per block, bridge or name change), and a label longer than each piece fits on
  * none of them; MapLibre places it on the joined line.
  *
- * Returns one entry per input line: the joined line at the line that started each chain (whose
- * feature the labels belong to, as in MapLibre), `null` for a line merged into a chain started by
- * another, and the line unchanged when nothing joins it. Lines without text or vertices are
- * never merged. The work is linear in the number of vertices.
+ * Every line of a feature joins on its own, also to other lines of the same feature. Returns one
+ * entry per feature: the lines left to label, or `null` when all its lines joined those of other
+ * features. A joined line belongs to the feature of the line that started its chain, as in MapLibre.
+ * Lines without text or vertices are never merged. The work is linear in the number of vertices.
  */
-export function mergeLines(lines: MergeableLine[]): (number[][] | null)[] {
+export function mergeLines(features: MergeableLines[]): (number[][][] | null)[] {
   type Chunk = {line: number[][]; next: Chunk | null};
-  type Chain = {first: Chunk; last: Chunk; owner: number};
+  // `owner` is the place of the chain's first line in the results: its feature and line.
+  type Chain = {first: Chunk; last: Chunk; owner: [number, number]};
   const chains: (Chain | null)[] = [];
-  const result: (number[][] | null)[] = lines.map(({line}) => line);
+  const results: (number[][] | null)[][] = features.map(({lines}) => lines.slice());
   // Chains by `text` and the position of their first and last vertex.
   const byStart = new Map<string, number>();
   const byEnd = new Map<string, number>();
   const key = (text: string, [x, y]: number[]) => `${x},${y},${text}`;
 
-  lines.forEach(({text, line}, index) => {
-    // A single vertex joins too, as in MapLibre: it can carry a MultiLineString into a chain.
-    if (!text || !Array.isArray(line) || line.length === 0) {
+  const addLine = (text: string, line: number[][], feature: number, index: number) => {
+    // A single vertex joins too, as in MapLibre.
+    if (!Array.isArray(line) || line.length === 0) {
       return;
     }
     const startKey = key(text, line[0]);
@@ -407,6 +408,13 @@ export function mergeLines(lines: MergeableLine[]): (number[][] | null)[] {
     const before = byEnd.get(startKey);
     const after = byStart.get(endKey);
 
+    if (before === undefined && after === undefined) {
+      const chainIndex = chains.push({first: chunk, last: chunk, owner: [feature, index]}) - 1;
+      byStart.set(startKey, chainIndex);
+      byEnd.set(endKey, chainIndex);
+      return;
+    }
+    results[feature][index] = null;
     if (before !== undefined && after !== undefined && before !== after) {
       // Joins the chain ending where this line starts to the one starting where it ends.
       const head = chains[before]!;
@@ -414,31 +422,33 @@ export function mergeLines(lines: MergeableLine[]): (number[][] | null)[] {
       head.last.next = chunk;
       chunk.next = tail.first;
       head.last = tail.last;
-      byEnd.delete(startKey);
-      byStart.delete(endKey);
+      // Also takes out other chains that start or end at the ends of this line, as MapLibre does.
+      for (const joinedKey of [startKey, endKey]) {
+        byStart.delete(joinedKey);
+        byEnd.delete(joinedKey);
+      }
       byEnd.set(key(text, getLastPoint(tail.last.line)), before);
       chains[after] = null;
       // As in MapLibre, the joined line keeps the feature of the chain it was appended to.
-      result[index] = null;
-      result[tail.owner] = null;
+      results[tail.owner[0]][tail.owner[1]] = null;
     } else if (before !== undefined) {
       const head = chains[before]!;
       head.last.next = chunk;
       head.last = chunk;
       byEnd.delete(startKey);
       byEnd.set(endKey, before);
-      result[index] = null;
-    } else if (after !== undefined) {
-      const tail = chains[after]!;
+    } else {
+      const tail = chains[after!]!;
       chunk.next = tail.first;
       tail.first = chunk;
       byStart.delete(endKey);
-      byStart.set(startKey, after);
-      result[index] = null;
-    } else {
-      const chainIndex = chains.push({first: chunk, last: chunk, owner: index}) - 1;
-      byStart.set(startKey, chainIndex);
-      byEnd.set(endKey, chainIndex);
+      byStart.set(startKey, after!);
+    }
+  };
+
+  features.forEach(({text, lines}, feature) => {
+    if (text) {
+      lines.forEach((line, index) => addLine(text, line, feature, index));
     }
   });
 
@@ -451,10 +461,13 @@ export function mergeLines(lines: MergeableLine[]): (number[][] | null)[] {
           joined.push(chunk.line[i]);
         }
       }
-      result[chain.owner] = joined;
+      results[chain.owner[0]][chain.owner[1]] = joined;
     }
   }
-  return result;
+  return results.map(lines => {
+    const left = lines.filter(line => line !== null);
+    return left.length || !lines.length ? left : null;
+  });
 }
 
 function getLastPoint(line: number[][]): number[] {

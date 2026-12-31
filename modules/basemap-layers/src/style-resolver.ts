@@ -246,7 +246,8 @@ const TILEJSON_SOURCE_KEYS = [
   'bounds',
   'scheme',
   'tileSize',
-  'encoding'
+  'encoding',
+  'sparse'
 ] as const;
 
 /** Copies the TileJSON fields a source may take into a fresh object. */

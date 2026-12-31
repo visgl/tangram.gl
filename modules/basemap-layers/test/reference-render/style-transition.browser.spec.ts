@@ -39,10 +39,22 @@ const [before, after, withoutSky] = [BEFORE, AFTER, {light: BEFORE.light}].map(p
   createBuildingStyle(properties, BUILDING)
 );
 
+/**
+ * `before` with the default values of the fog. When a style adds a `sky` without them, MapLibre GL JS keeps
+ * the values of the style without `sky`, which have no fog, until the style loads again.
+ */
+const beforeWithFog = createBuildingStyle(
+  {
+    ...BEFORE,
+    sky: {...BEFORE.sky, 'fog-color': '#ffffff', 'fog-ground-blend': 0.5, 'horizon-fog-blend': 0.8}
+  },
+  BUILDING
+);
+
 const CASES: {id: string; style: object; changes: Change[]}[] = [
   {id: 'a new light and sky, after 100 ms', style: before, changes: [{style: after, duration: 100}]},
   {id: 'a sky that the style removes', style: before, changes: [{style: withoutSky, duration: 150}]},
-  {id: 'a sky that the style adds', style: withoutSky, changes: [{style: before, duration: 150}]},
+  {id: 'a sky that the style adds', style: withoutSky, changes: [{style: beforeWithFog, duration: 150}]},
   {
     id: 'a second global state in the transition of the first',
     style: createBuildingStyle(readGlobalState(BEFORE), BUILDING),

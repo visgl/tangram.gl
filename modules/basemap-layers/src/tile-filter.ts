@@ -5,6 +5,7 @@
 import {getFilterZoom} from './style-accessor';
 import {
   getBoundGlobalState,
+  getSymbolTileFilter,
   type StyleEvaluationFeature,
   type StyleFilterCondition,
   type StyleFilterEvaluator,
@@ -140,17 +141,37 @@ export type FilteredTile = {
  * layers are generated.
  */
 export class TileFilters {
-  private snapshots = new Map<BasemapStyleLayer, string>();
+  private filters = new Map<BasemapStyleLayer, {filter: unknown; snapshot: string}>();
   private geometryReaders = new Map<BasemapStyleLayer, boolean>();
 
-  /** The contents of the style layer's filter, as the filter cache compares them. */
-  getSnapshot(styleLayer: BasemapStyleLayer): string {
-    let snapshot = this.snapshots.get(styleLayer);
-    if (snapshot === undefined) {
-      snapshot = styleLayer.filter === undefined ? '' : JSON.stringify(styleLayer.filter);
-      this.snapshots.set(styleLayer, snapshot);
+  /**
+   * The filter that the style layer applies to a tile, and its contents: the style layer's filter, or
+   * for a symbol layer the part that does not read the camera (see `getSymbolTileFilter`).
+   */
+  private getEntry(styleLayer: BasemapStyleLayer): {filter: unknown; snapshot: string} {
+    let entry = this.filters.get(styleLayer);
+    if (!entry) {
+      const snapshot = styleLayer.filter === undefined ? '' : JSON.stringify(styleLayer.filter);
+      entry = {filter: styleLayer.filter, snapshot};
+      if (styleLayer.type === 'symbol') {
+        const filter = getSymbolTileFilter(styleLayer.filter, snapshot);
+        if (filter !== styleLayer.filter) {
+          entry = {filter, snapshot: filter === undefined ? '' : JSON.stringify(filter)};
+        }
+      }
+      this.filters.set(styleLayer, entry);
     }
-    return snapshot;
+    return entry;
+  }
+
+  /** The filter that the style layer applies to a tile. Undefined if it selects all features. */
+  getFilter(styleLayer: BasemapStyleLayer): unknown {
+    return this.getEntry(styleLayer).filter;
+  }
+
+  /** The contents of the style layer's tile filter, as the filter cache compares them. */
+  getSnapshot(styleLayer: BasemapStyleLayer): string {
+    return this.getEntry(styleLayer).snapshot;
   }
 
   /** Whether the filter or a property of the style layer reads the geometry of the features. */
@@ -236,7 +257,7 @@ export class TileFilterPass {
     const {content} = this;
     const tileFeatures = isTileFeatures(content) ? content : null;
     const sourceLayer = styleLayer['source-layer'];
-    const {filter} = styleLayer;
+    const filter = this.filters.getFilter(styleLayer);
     // `false` is a filter too: it selects no features.
     const hasFilter = filter !== undefined && filter !== null;
     if (!sourceLayer && !hasFilter) {

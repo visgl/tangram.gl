@@ -46,13 +46,16 @@ import {SharedTextureSet} from './shared-texture';
 import {TerrainVisibilityExtension} from './terrain-visibility-extension';
 import {getSymbolHeight} from './symbol-height';
 import {isSameList} from './util';
-import {getLayoutZoom, getZoomBucket, withOpacity} from './style-accessor';
+import {createCameraFilterTest} from './camera-filter';
+import {getFilterZoom, getLayoutZoom, getZoomBucket, withOpacity} from './style-accessor';
 import {
   colorToArray,
   getBoundGlobalStateId,
+  getCameraFilter,
   getCompiledStyleProperty,
   getStylePropertyDefault,
-  type CompiledStyleProperty
+  type CompiledStyleProperty,
+  type StyleFilterEvaluator
 } from './style-expression';
 import {
   getIconPartName,
@@ -289,6 +292,7 @@ export function areTileRowsEqual(previous: LabelRow[], rows: LabelRow[]): boolea
 }
 
 type StyleLayerLike = {
+  filter?: unknown;
   layout?: Record<string, any>;
   paint?: Record<string, any>;
 };
@@ -1057,6 +1061,8 @@ type MVTLabelLayerState = {
    * gives a data-driven `text-font` (see `getFont`), so that a pan does not change the font.
    */
   fontRow?: LabelRow;
+  /** The filter of a style layer if it reads the camera, else null: each placement applies it. */
+  cameraFilter?: {styleLayer: StyleLayerLike | undefined; evaluator: StyleFilterEvaluator | null};
   iconData?: {rows: LabelRow[]; trigger: string; atlas: SpriteAtlas; data: LabelRow[]};
 };
 
@@ -3969,7 +3975,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       {left, top, right: left + w, bottom: top + h},
       textFit,
       padding,
-      offset
+      offset,
+      this.getSymbolSize('icon').getLayoutSize(feature)
     );
   }
 
@@ -4013,7 +4020,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       const feature = (row as any).__source?.object ?? row;
       const iconSize = this.getIconScale(feature);
       const fitted = this.getFittedIcon(row, icon, textFit, measure, lineHeight);
-      const quads = getIconQuads(icon.entry, fitted);
+      const layoutSize = this.getSymbolSize('icon').getLayoutSize(feature);
+      const quads = getIconQuads(icon.entry, fitted, layoutSize);
       const stretchable = isStretchableIcon(icon.entry);
       return quads.map((quad, quadIndex): FittedIconPart => {
         const box = getIconQuadBox(quad, iconSize);
@@ -4243,15 +4251,19 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         ? getVerticalLine(text!, context.measureText, letterSpacing || 0, this.getTextCodec()).length *
           textSize
         : textLength;
-    // MapLibre measures the icon at `icon-size` 1, or stretched to the text by `icon-text-fit`, and
-    // scales it with the text: an icon has its own length at a `text-size` of 24 pixels.
+    // MapLibre measures the icon at `icon-size` 1, or stretched to the text by `icon-text-fit` for
+    // the `icon-size` of the layout, and scales it with the text: an icon has its own length at a
+    // `text-size` of 24 pixels.
     let iconWidth = icon ? icon.entry.width / icon.entry.pixelRatio : 0;
     const textFit = this.getStyleProperty('icon-text-fit')?.evaluate(zoom);
     if (icon && text && (textFit === 'width' || textFit === 'both')) {
       const [, right, , left] = (this.getStyleProperty('icon-text-fit-padding')?.evaluate(zoom) ??
         getStylePropertyDefault('icon-text-fit-padding')) as number[];
       const emWidth = textSize > 0 ? textLength / textSize : 0;
-      iconWidth = emWidth * evaluate('text-size', zoom + 1) + left + right;
+      const layoutIconSize = evaluate('icon-size', zoom + 1);
+      iconWidth =
+        (emWidth * evaluate('text-size', zoom + 1) + left + right) /
+        (layoutIconSize > 0 ? layoutIconSize : 1);
     }
     const iconLength = (iconWidth * textSize) / GLYPH_SIZE;
     const spacing = evaluate('symbol-spacing');
@@ -4408,24 +4420,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   /**
    * For `symbol-placement: line`, the line features with the same label text whose ends meet,
    * joined as MapLibre does (see `mergeLines`): per feature, the lines to place its labels along,
-   * or `null` for a feature joined into another. As in MapLibre, the rings of polygons join as
-   * lines do, a feature with several lines joins by its first line only, and a feature joined into
-   * another is dropped whole, with any other lines it has: MapLibre's `mergeLines` takes each
-   * feature's `geometry[0]` and keeps the feature of the chain it joins.
+   * or `null` for a feature with all its lines joined into others. As in MapLibre, the rings of
+   * polygons join as lines do, and each line of a feature joins on its own.
    */
   getMergedLines(features: FeatureLike[]): (number[][][] | null)[] {
-    const featureLines = features.map(getLabelLines);
-    const firstLines = features.map((feature, index) => {
-      const [line] = featureLines[index];
-      return line ? {text: this.getMergedLineText(feature), line} : {text: null, line: []};
-    });
-    return mergeLines(firstLines).map((line, index) => {
-      if (!line) {
-        return null;
-      }
-      const lines = featureLines[index];
-      return line === firstLines[index].line ? lines : [line, ...lines.slice(1)];
-    });
+    return mergeLines(
+      features.map(feature => {
+        const lines = getLabelLines(feature);
+        return {text: lines.length ? this.getMergedLineText(feature) : null, lines};
+      })
+    );
   }
 
   /**
@@ -4512,6 +4516,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             // zoom do not fit the next.
             this.getStyleUpdateTrigger(
               'text-size',
+              'icon-size',
               'icon-text-fit',
               'icon-text-fit-padding',
               'symbol-spacing',
@@ -5660,6 +5665,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         }
       });
     }
+    const {styleLayer} = this.props;
+    const {cameraFilter} = this.state;
+    // A filter that reads the camera is read again, because an edit in place can change it. The other
+    // filters are read once for each style layer: a large filter has a cost here.
+    if (!cameraFilter || cameraFilter.evaluator || cameraFilter.styleLayer !== styleLayer) {
+      this.state.cameraFilter = {styleLayer, evaluator: getCameraFilter(styleLayer?.filter)};
+    }
     this.updatePlacement();
   }
 
@@ -6366,6 +6378,27 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     return geometry;
   }
 
+  /**
+   * The integer zoom that the camera filter reads for the symbols of a tile (`__tile` of a row). As in
+   * MapLibre GL JS, this is the zoom of the tile, which is lower far from a tilted camera, and tiles at
+   * the source's `maxzoom` have the zoom of the view. deck.gl rounds the zoom of its tiles where MapLibre
+   * GL JS rounds down (at zoom 9.6: tiles of zoom 10, not 9), so it is at most the zoom of the view.
+   */
+  private getCameraFilterZooms(): (tile: unknown) => number {
+    const viewZoom = getFilterZoom(this.props.zoom || 0);
+    const getZoom = ({tileZoom, tileMaxZoom, tileSize}: ReturnType<MVTLabelLayer['getTileProps']>) =>
+      tileZoom == null || (tileMaxZoom != null && tileZoom >= tileMaxZoom)
+        ? viewZoom
+        : Math.min(viewZoom, getFilterZoom(tileZoom - Math.log2(512 / (tileSize || 512))));
+    const {tiles} = this.props;
+    if (!tiles) {
+      const zoom = getZoom(this.props);
+      return () => zoom;
+    }
+    const zooms = new Map(tiles.map(item => [item.tile, getZoom(item)]));
+    return tile => (tile ? zooms.get(tile) : undefined) ?? viewZoom;
+  }
+
   /** `PlacementLayer.getPlacementSymbols`: this layer's symbols, in MapLibre's order. */
   getPlacementSymbols(
     viewport: any,
@@ -6502,13 +6535,26 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       );
       return {box: [x + bx1, y + by1, x + bx2, y + by2]};
     };
+    const cameraFilter = this.state.cameraFilter?.evaluator;
+    const isShownByCamera = cameraFilter
+      ? createCameraFilterTest(cameraFilter, viewport, this.getCameraFilterZooms())
+      : null;
     for (const i of order) {
       const row = labelData[i];
       let anchor: SymbolAnchor;
       // The common-space position at sea level, where the view needs it.
       let seaCommon: number[] | null = null;
       const rise = rises ? rises[i] : 0;
-      if (commons || firstPerson || hasHeight || isGlobe || referenceDepth > 0 || isRepeated || rises) {
+      if (
+        commons ||
+        firstPerson ||
+        hasHeight ||
+        isGlobe ||
+        referenceDepth > 0 ||
+        isRepeated ||
+        rises ||
+        isShownByCamera
+      ) {
         seaCommon = commons
           ? [commons[i * 3], commons[i * 3 + 1], commons[i * 3 + 2]]
           : this.projectSymbolPosition(getPosition(row), viewport);
@@ -6528,6 +6574,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         y < -height ||
         x > 3 * width + 2 * padding ||
         y > 3 * height + 2 * padding
+      ) {
+        continue;
+      }
+      // As in MapLibre GL JS, a symbol that the camera filter hides does not collide.
+      if (
+        isShownByCamera &&
+        !isShownByCamera((row as any).__source?.object ?? row, anchor.depth, (row as any).__tile)
       ) {
         continue;
       }

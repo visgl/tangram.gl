@@ -334,6 +334,34 @@ describe('the sublayers of a style layer with a layer opacity', () => {
     expect(new Set(getDrawn('picking:hover').map(getStyleLayerIndex))).toEqual(new Set([0, 1, 2]));
   });
 
+  test.each(['draw', 'terrain+draw'])('of a raster with a blend mode draw as a whole: %s', async operation => {
+    const viewport = VIEWS.map;
+    const basemap = new BasemapLayer({
+      id: 'basemap',
+      pickable: true,
+      fetch: async () => ({width: 1, height: 1, data: new Uint8Array(4)}),
+      getStyleLayerProps: () => ({operation, pickable: true}),
+      style: {
+        version: 8,
+        sources: {tiles: {type: 'raster', tiles: ['https://tiles.example.com/{z}/{x}/{y}.png']}},
+        layers: [
+          {id: 'tiles', type: 'raster', source: 'tiles', paint: {'raster-layer-blend': 'multiply'}}
+        ]
+      }
+    } as any);
+    const getLayers = await mount(basemap, viewport);
+    const isTile = (layer: Layer) => 'tile' in layer.props && !isWhole(layer);
+    const getDrawn = (renderPass: string) =>
+      getLayers().filter(layer => isDrawn(layer, viewport, renderPass));
+    expect(getDrawn('picking:hover').some(isWhole)).toBe(false);
+    expect(getDrawn('picking:hover').filter(isTile).length).toBeGreaterThan(0);
+    // A surface for other layers draws on its own: `TerrainEffect` needs it.
+    const isSurface = operation !== 'draw';
+    expect(getDrawn('screen').some(isTile)).toBe(isSurface);
+    expect(getLayers().filter(isWhole)).toHaveLength(isSurface ? 0 : 1);
+    expect(getDrawn('screen').filter(isWhole)).toHaveLength(isSurface ? 0 : 1);
+  });
+
   test('draw on their own at 1, and not at all at 0', async () => {
     const opacity = ['step', ['zoom'], 0, 1.1, 0.5, 1.2, 1];
     const getLayers = await mount(

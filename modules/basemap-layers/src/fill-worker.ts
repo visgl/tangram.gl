@@ -14,7 +14,13 @@ import {
 } from './fill-triangles';
 import type {FillTaskResult} from './fill-task';
 import {flattenPaths, getTilePaths, setProjectedPaths} from './path-positions';
-import {TileTask, type TileTaskInput, type TileTaskResult} from './tile-task';
+import {
+  TileTask,
+  type TileSliceInput,
+  type TileSliceResult,
+  type TileTaskInput,
+  type TileTaskResult
+} from './tile-task';
 
 /**
  * The fewest and the most workers that triangulate fills (see `getFillWorkerCount`). Tiles arrive
@@ -240,6 +246,18 @@ export function getTileTaskPool(): {
 } | null {
   const pool = getTaskPool(TileTask);
   return pool && {run: (input, signal, getPriority) => pool.run<TileTaskResult>(input, signal, getPriority)};
+}
+
+/**
+ * Cuts a tile out of the bytes of its ancestor in a worker of the vector tile pool. Resolves with null
+ * where no worker can do it (see `getTileTaskPool`), or when `signal` cancels the tile.
+ */
+export async function sliceTileInWorker(
+  input: () => TileSliceInput,
+  signal?: AbortSignal,
+  getPriority?: () => number
+): Promise<TileSliceResult | null> {
+  return (await getTaskPool(TileTask)?.run<TileSliceResult>(input, signal, getPriority)) ?? null;
 }
 
 /**

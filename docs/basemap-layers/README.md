@@ -244,12 +244,13 @@ the style URL.
 
 As in MapLibre, the browser's fonts draw the characters of a range that does not load. Most servers
 have no ranges for emoji, for example. The browser's fonts also draw all CJK ideographs, hangul,
-hiragana and katakana, whose ranges are not requested, and each grapheme cluster of more than one
-code point: a letter with its marks, a syllable of Khmer, Devanagari or Burmese, or an emoji
-sequence, which a font draws as one shape. The font is the first one that `text-font` names and the
-browser has, then `sans-serif`, in the weight and the style that the first name gives. In the style
-spec's default font, ideographs use `sans-serif` (MapLibre's default `localIdeographFontFamily`).
-These glyphs have one em of 24 atlas pixels, where MapLibre draws them at twice that.
+hiragana and katakana, and the letters of the scripts of South and Southeast Asia that have
+clusters, such as Devanagari, Thai and Khmer. The ranges of these characters are not requested. The
+same fonts draw each grapheme cluster of more than one code point: a letter with its marks, a
+syllable of Khmer, Devanagari or Burmese, or an emoji sequence, which a font draws as one shape. The
+font is the first one that `text-font` names and the browser has, then `sans-serif`, in the weight
+and the style that the first name gives. These glyphs have one em of 24 atlas pixels, where MapLibre
+draws them at twice that.
 
 A cluster has at most 64 UTF-16 code units: a longer one is cut. The labels of a style with `glyphs`
 can have 131,070 different clusters and characters of a second font, and so can all the labels of a
@@ -333,11 +334,13 @@ Approximations:
 `fill-extrusion-color`, `fill-extrusion-height` and `fill-extrusion-base` are evaluated per
 feature; heights are in meters. The walls rise from the base, which is clamped to the height, so
 a feature with a base draws as a block raised off the ground. `fill-extrusion-opacity` applies to
-the whole layer, and the alpha of `fill-extrusion-color` is ignored, as in MapLibre. With an opacity
-below 1, only the closest surface draws: the walls and buildings behind a building do not show
-through it. `fill-extrusion-pattern` draws a sprite image on the roofs and the walls. The style's
-`light` and `fill-extrusion-vertical-gradient` shade the extrusions, or deck.gl lights with
-`extrusionLighting: 'deck'`. Extrusions with a pattern always keep the style's `light`.
+the whole layer or to each feature, and the alpha of `fill-extrusion-color` is ignored, as in
+MapLibre. With an opacity below 1, only the closest surface draws: the walls and buildings behind a
+building do not show through it. A feature with an opacity of 0 hides nothing.
+`fill-extrusion-pattern` draws a sprite image on the roofs and the walls. The style's `light`,
+`fill-extrusion-vertical-gradient` and `fill-extrusion-ambient-occlusion-wall-intensity` shade the
+extrusions, or deck.gl lights with `extrusionLighting: 'deck'`. Extrusions with a pattern always keep
+the style's `light`.
 
 Extrusions are depth-tested against each other. The other layers draw in style order, as in MapLibre:
 the buildings hide the layers before the `fill-extrusion` layer, and the layers after it draw over the
@@ -347,6 +350,9 @@ but not the circles.
 `fill-extrusion-rounded-corner-distance` replaces the corners of the buildings by arcs, and the
 light goes smoothly around them, as in MapLibre. The arcs are only drawn: a picked building has the
 corners of its source.
+
+`fill-rounded-corner-distance` replaces the corners of a fill, of its holes and of its outline by
+arcs, as in MapLibre.
 
 `line-dasharray` dashes lines as MapLibre does. Lengths are in line widths at the integer zoom, so
 the dashes scale with the map between integer zooms, and the pattern runs continuously along each
@@ -360,6 +366,10 @@ the zoom of the view changes, the dashes of two integer zooms mix.
 `fill-layer-opacity` and `line-layer-opacity` fade the layer as one image, as in MapLibre: the layer
 draws into a texture as large as the view, which then draws on the map with the opacity. Each such
 layer adds this pass to the frame, except where its opacity is 0 or 1.
+
+`fill-layer-blend`, `line-layer-blend` and `raster-layer-blend` blend the layer with the map below it.
+The modes `multiply`, `screen`, `plus-lighter`, `exclusion` and `hard-light` draw as in MapLibre, and the
+other modes draw as `normal`. A layer with one of the five modes also draws into a texture first.
 
 Approximations:
 

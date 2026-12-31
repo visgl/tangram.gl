@@ -13,10 +13,10 @@
  */
 
 import {describe, expect, test} from 'vitest';
-import {writeComparison} from './comparison-output';
+import {getEdgeTolerantDifference, writeComparison} from './comparison-output';
 import {createGlobeRenderer} from './globe-renderer';
 import {renderBasemapLayer, renderMapLibre, type RenderOptions} from './renderers';
-import {type ReferenceScene, VIEWPORT} from './scenes';
+import type {ReferenceScene} from './scenes';
 
 const env = (import.meta as any).env || {};
 const OUTPUT = env.VITE_ROUNDED_EXTRUSIONS_OUTPUT === '1';
@@ -144,48 +144,6 @@ function getStyle({distance, paint, isGlobe}: RoundedCase, isRounded: boolean): 
   };
 }
 
-/** The most that a color channel of a pixel may differ. */
-const CHANNEL_TOLERANCE = 8;
-
-/**
- * The share of the pixels of the buildings in either render whose color is not between the colors
- * around the same place in the other render: the renderers can put an edge a pixel apart, and
- * deck.gl's edges are antialiased.
- */
-function getDifference(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
-  const {width, height} = VIEWPORT;
-  let buildings = 0;
-  let different = 0;
-  for (const [from, to] of [
-    [a, b],
-    [b, a]
-  ]) {
-    for (let y = 1; y < height - 1; y++) {
-      for (let x = 1; x < width - 1; x++) {
-        const index = (y * width + x) * 4;
-        if (from[index] + from[index + 1] + from[index + 2] <= 24) {
-          continue;
-        }
-        buildings++;
-        const isBetween = [0, 1, 2].every(channel => {
-          const around = [-1, 0, 1].flatMap(row =>
-            [-1, 0, 1].map(column => to[index + (row * width + column) * 4 + channel])
-          );
-          const value = from[index + channel];
-          return (
-            value >= Math.min(...around) - CHANNEL_TOLERANCE &&
-            value <= Math.max(...around) + CHANNEL_TOLERANCE
-          );
-        });
-        if (!isBetween) {
-          different++;
-        }
-      }
-    }
-  }
-  return different / Math.max(buildings, 1);
-}
-
 describe('fill-extrusion-rounded-corner-distance', () => {
   // Each renderer keeps one deck until the end of a test.
   const renderGlobe = createGlobeRenderer();
@@ -211,10 +169,10 @@ describe('fill-extrusion-rounded-corner-distance', () => {
     const candidate = await renderLayer(style, roundedCase);
     const plain = await renderLayer(sharp, roundedCase, renderSharpGlobe);
     const measured = {
-      difference: getDifference(reference.pixels, candidate.pixels),
-      control: getDifference(reference.pixels, control.pixels),
+      difference: getEdgeTolerantDifference(reference.pixels, candidate.pixels),
+      control: getEdgeTolerantDifference(reference.pixels, control.pixels),
       // The difference of both renderers without the property.
-      plain: getDifference(control.pixels, plain.pixels)
+      plain: getEdgeTolerantDifference(control.pixels, plain.pixels)
     };
     if (OUTPUT) {
       await writeComparison(

@@ -108,6 +108,8 @@ type LineWalk = {
 type LineProjection = {
   vertex: (index: number, walk: LineWalk) => [number, number];
   count: number;
+  /** The line itself, see `LabelLine.points`. */
+  points: ArrayLike<number>;
 };
 
 /** A point on the screen, in pixels from the anchor of a label with y down. */
@@ -144,7 +146,8 @@ function getProjection(line: LabelLine, scale: number): LineProjection {
   const [ax, ay] = getLineAnchor(line);
   return {
     vertex: index => [(points[index * 2] - ax) * scale, (points[index * 2 + 1] - ay) * scale],
-    count: points.length / 2
+    count: points.length / 2,
+    points
   };
 }
 
@@ -161,6 +164,7 @@ function getScreenProjection(
   const vertices: [number, number][] = [];
   const projection = {
     count: points.length / 2,
+    points,
     isOccluded: false,
     vertex: (index: number, {direction, length, distance, previous}: LineWalk): [number, number] => {
       if (vertices[index]) {
@@ -327,6 +331,28 @@ function placeGlyph(
   };
 }
 
+/** The largest sine of the angle between two segments of a line that turns straight back. */
+const DOUBLING_BACK_TOLERANCE = 1e-6;
+
+/**
+ * `isLineDoublingBack`: whether the line turns straight back on itself at the vertex `index`. The
+ * line on the map decides: in the label plane, a rounding error would give the two segments a far
+ * intersection. The points here are not integers, as those of MapLibre are, hence the tolerance.
+ */
+function isDoublingBack(points: ArrayLike<number>, index: number, direction: number): boolean {
+  const previous = index - direction;
+  if (previous < 0 || previous * 2 >= points.length) {
+    return false;
+  }
+  const next = index + direction;
+  const inX = points[index * 2] - points[previous * 2];
+  const inY = points[index * 2 + 1] - points[previous * 2 + 1];
+  const outX = points[next * 2] - points[index * 2];
+  const outY = points[next * 2 + 1] - points[index * 2 + 1];
+  const dot = inX * outX + inY * outY;
+  return dot < 0 && Math.abs(inX * outY - inY * outX) <= -dot * DOUBLING_BACK_TOLERANCE;
+}
+
 /** `findOffsetIntersectionPoint`, with MapLibre's per-vertex cache of offset vertices. */
 function getOffsetIntersection(
   projection: LineProjection,
@@ -349,7 +375,13 @@ function getOffsetIntersection(
   ];
   let result = offsetCurrentVertex;
   const nextIndex = index + direction;
-  if (nextIndex >= 0 && nextIndex < projection.count) {
+  // At a turn straight back, the two offset segments are parallel. As in MapLibre, the glyphs then go
+  // from the end of the one to the start of the other.
+  if (
+    nextIndex >= 0 &&
+    nextIndex < projection.count &&
+    !isDoublingBack(projection.points, index, direction)
+  ) {
     const next = projection.vertex(nextIndex, walk);
     const nextNormal = getOffsetNormal(
       next[0] - currentVertex[0],

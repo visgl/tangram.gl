@@ -19,6 +19,7 @@ import {
   getSkyUniforms,
   getSunDirection
 } from '../src/atmosphere-layer';
+import {GroundFogLayer} from '../src/ground-fog-layer';
 import {getBasemapLayers} from '../src/index';
 import {evaluateStyleSky} from '../src/style-expression';
 
@@ -156,6 +157,82 @@ describe('the sky layers of getBasemapLayers', () => {
     expect(skyLayers(getLayers({firstPerson: true}))).toEqual([]);
   });
 
+  describe('the fog of a map', () => {
+    const [symbol, fill] = ['symbol', 'fill'].map(type => ({
+      id: type,
+      type,
+      source: 'data',
+      ...(type === 'symbol' && {layout: {'text-field': 'A'}})
+    }));
+    const sources = {data: {type: 'geojson', data: {type: 'FeatureCollection', features: []}}};
+    const getIds = (layers: object[], options: Record<string, unknown> = {}, style: object = {}) =>
+      getLayers({
+        mode: 'map',
+        styleDefinition: {...STYLE, sources, layers, ...style},
+        ...options
+      })
+        .flat()
+        .map((layer: any) => (layer instanceof GroundFogLayer ? 'fog' : layer.id));
+
+    test('is after the last flat layer of the style that is visible', () => {
+      const circle = {id: 'circle', type: 'circle', source: 'data'};
+      const layers = [...STYLE.layers, circle, {...fill, minzoom: 8}, symbol];
+      const getAfterFog = (zoom: number, options: object = {}) => {
+        const ids = getIds(layers, {zoom, ...options});
+        return ids.slice(ids.indexOf('fog') + 1);
+      };
+      expect(getAfterFog(9)).toHaveLength(1);
+      expect(getAfterFog(9)[0]).toContain('symbol');
+      // Before the layer that draws the circles.
+      expect(getAfterFog(5)).toHaveLength(2);
+      expect(getAfterFog(5)[0]).toBe('test-data');
+      expect(getIds([...STYLE.layers, symbol].reverse()).at(-1)).toBe('fog');
+    });
+
+    test('is after the last visible flat layer of one source, with the same layers at all zooms', () => {
+      const circle = {id: 'circle', type: 'circle', source: 'data'};
+      const line = {id: 'line', type: 'line', source: 'data', minzoom: 8};
+      const layers = [...STYLE.layers, fill, circle, line];
+      const circles = 'test-data-"circle"';
+      expect(getIds(layers, {zoom: 5}).slice(-3)).toEqual(['test-data', 'fog', circles]);
+      expect(getIds(layers, {zoom: 9}).slice(-3)).toEqual(['test-data', circles, 'fog']);
+      // Without a zoom limit, nothing can be after the fog.
+      expect(getIds([...STYLE.layers, fill, circle, {...line, minzoom: 0}]).slice(-2)).toEqual([
+        'test-data',
+        'fog'
+      ]);
+      // Without fog, the layers of a source stay together.
+      expect(getIds(layers, {zoom: 5}, {sky: undefined}).at(-1)).toBe('test-data');
+    });
+
+    test('is under the layers that an application inserts after it', () => {
+      const inserted = {id: 'inserted'};
+      const insertLayers = [{beforeId: 'symbol', layers: inserted}];
+      const ids = getIds([...STYLE.layers, symbol], {insertLayers});
+      expect(ids.slice(2, 4)).toEqual(['fog', 'inserted']);
+      const first = [{beforeId: 'background', layers: inserted}];
+      expect(getIds([...STYLE.layers, symbol], {insertLayers: first}).slice(1, 4)).toEqual([
+        'inserted',
+        'test-background',
+        'fog'
+      ]);
+    });
+
+    test('is not in a style without flat layers, on a terrain, on a globe or without `atmosphere`', () => {
+      const terrain = {
+        sources: {...sources, dem: {type: 'raster-dem', tiles: ['https://dem.test/{z}/{x}/{y}.png']}},
+        terrain: {source: 'dem'}
+      };
+      expect(getIds(STYLE.layers)).toContain('fog');
+      expect(getIds([symbol])).not.toContain('fog');
+      expect(getIds([{...fill, layout: {visibility: 'none'}}])).not.toContain('fog');
+      expect(getIds(STYLE.layers, {}, terrain)).not.toContain('fog');
+      expect(getIds(STYLE.layers, {mode: 'globe'})).not.toContain('fog');
+      expect(getIds(STYLE.layers, {globe: undefined})).not.toContain('fog');
+      expect(getIds(STYLE.layers, {}, {sky: undefined})).not.toContain('fog');
+    });
+  });
+
   test('draw the sky with basemap: false', () => {
     const layers = getLayers({mode: 'globe', globe: {config: {atmosphere: true, basemap: false}}});
     expect(skyLayers(layers)).toHaveLength(2);
@@ -187,6 +264,17 @@ describe('getSkyUniforms', () => {
     }
   });
 
+  test('starts the sky at the far plane of MapLibre GL JS where this is above the horizon line', () => {
+    const viewport = new WebMercatorViewport({width: 400, height: 300, latitude: 45, zoom: 19, pitch: 80});
+    const {screen} = getSkyUniforms(viewport, {pass: 'sky', sky, light: LIGHT})!;
+    // The far plane of MapLibre's camera, over the distance to the center (see `getFogDistances`).
+    const far = 81.71733109623611;
+    const [cameraToCenter, pitch] = [450, (80 * Math.PI) / 180];
+    const horizon = (cameraToCenter * Math.cos(pitch) * (1 - 1 / far)) / Math.sin(pitch) - 1;
+    expect(screen[2]).toBeCloseTo(150 + horizon, 2);
+    expect(horizon).toBeGreaterThan(cameraToCenter * Math.tan((10 * Math.PI) / 180) * 0.85 + 9);
+  });
+
   test('moves the horizon line of a map with top and bottom padding, as the ground moves', () => {
     for (const padding of [
       {top: 120, bottom: 0},
@@ -201,7 +289,13 @@ describe('getSkyUniforms', () => {
       // The point at the center of the map moves on the screen; screen[2] counts up from the bottom.
       const groundShift = padded.project([10, 45])[1] - plain.project([10, 45])[1];
       expect(groundShift).not.toBe(0);
-      expect(paddedY - plainY).toBeCloseTo(-groundShift, 3);
+      if (padding.top > padding.bottom) {
+        // MapLibre's far plane moves away with the top padding, to the end of the ground above the line.
+        expect(paddedY - plainY).toBeGreaterThan(-groundShift + 10);
+        expect(paddedY).toBeLessThan(plainY);
+      } else {
+        expect(paddedY - plainY).toBeCloseTo(-groundShift, 3);
+      }
     }
   });
 

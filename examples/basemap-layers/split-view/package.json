@@ -18,7 +18,7 @@
     "@luma.gl/shaders": "10.0.7",
     "@math.gl/geospatial": "5.0.7",
     "@tangram.gl/basemap-layers": "workspace:*",
-    "maplibre-gl": "6.4.1"
+    "maplibre-gl": "6.23.1"
   },
   "devDependencies": {
     "vite": "^7.3.8"

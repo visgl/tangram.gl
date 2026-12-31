@@ -16,14 +16,15 @@ import {SimpleMeshLayer} from '@deck.gl/mesh-layers';
 import {resolveShaderPlugins} from '@luma.gl/shaders';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {describe, expect, test} from 'vitest';
-import {getFogDistances, getTerrainFogUniforms, TerrainFogExtension} from '../src/terrain-fog-extension';
+import {getFogDistances} from '../src/map-horizon';
+import {getTerrainFogUniforms, TerrainFogExtension} from '../src/terrain-fog-extension';
 
 const VIEW = {width: 400, height: 300, longitude: 0, latitude: 0, zoom: 6};
 const SKY = {'fog-color': '#ff0000', 'horizon-color': '#0000ff80', 'fog-ground-blend': 0.25};
 
 describe('getFogDistances', () => {
-  // `_nearZ` of the fog matrix and `farZ`, over `cameraToCenterDistance`, of a `MercatorTransform`
-  // of MapLibre GL JS 6.13 with the same camera.
+  // `_nearZ` of the fog matrix and `farZ`, over `cameraToCenterDistance`, of the camera
+  // of MapLibre GL JS 6.23 with the same camera.
   test.each([
     ['pitch 62', {pitch: 62}, 1, 2.707113056986166],
     ['pitch 75', {pitch: 75}, 1, 6.733333333333371],
@@ -106,6 +107,12 @@ describe('getTerrainFogUniforms', () => {
     expect(fogStart).toBe(0.25);
     // The default of the style specification.
     expect(horizonStart).toBe(0.8);
+  });
+
+  test('keeps the fog color up to the horizon with a `horizon-fog-blend` of 1', () => {
+    const viewport = new WebMercatorViewport({...VIEW, pitch: 75});
+    const {fogColor, horizonColor} = getTerrainFogUniforms(viewport, {...SKY, 'horizon-fog-blend': 1});
+    expect(horizonColor).toEqual(fogColor);
   });
 
   test('evaluates the sky at the zoom of the view', () => {

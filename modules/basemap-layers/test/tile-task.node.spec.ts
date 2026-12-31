@@ -20,6 +20,7 @@ import {
   getTileFillPolygons,
   triangulateFillPolygons
 } from '../src/fill-triangles';
+import {getFillCornerDistance, roundFillCorners} from '../src/fill-corners';
 import {bindStyleGlobalState} from '../src/style-expression';
 import {querySourceFeaturesInTiles} from '../src/source-features';
 import {TileFeatures} from '../src/tile-features';
@@ -86,14 +87,18 @@ async function decodeOnMainThread(tile: FixtureTile, sourceLayers: string[]): Pr
 }
 
 /** The content that the tile worker gives a tile, through a structured clone as a worker does. */
-function loadWithTask(tile: FixtureTile, style: FixtureStyle): TileFeatures {
+function loadWithTask(
+  tile: FixtureTile,
+  style: FixtureStyle,
+  getCornerDistance?: (styleLayer: any) => number
+): TileFeatures {
   const mvt = getDecodeOptions(tile, style.sourceLayers);
   const zooms = [tile.index.z, tile.index.z + 1, tile.index.z + 2];
   const input: TileTaskInput = {
     bytes: tile.bytes.slice(0),
     mvt,
     // As `loadTileWithTask` does: without the style layers that do not draw at these zooms.
-    groups: getTileTaskGroups(style.layers, zooms),
+    groups: getTileTaskGroups(style.layers, zooms, getCornerDistance),
     zooms
   };
   const result = structuredClone(TileTask.process(structuredClone(input)));
@@ -278,6 +283,140 @@ describe('TileTask on the fixture tiles and styles', () => {
       }
     }
     expect(checked).toBeGreaterThan(20);
+  });
+});
+
+describe('fill-rounded-corner-distance in TileTask', () => {
+  const PROPERTY = 'fill-rounded-corner-distance';
+  const SOURCE = {type: 'vector', maxzoom: 14} as any;
+  /** The rows that a fill sublayer draws: one for each polygon. */
+  const getRows = (features: any[]) =>
+    features.flatMap(feature =>
+      getFeatureFillPolygons(feature).map(coordinates => ({geometry: {coordinates}}))
+    );
+  const getStyle = (distance: unknown): FixtureStyle => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-liberty')!;
+    return {
+      ...style,
+      layers: style.layers.map(layer =>
+        layer.type === 'fill'
+          ? {...layer, maxzoom: undefined, paint: {...layer.paint, [PROPERTY]: distance}}
+          : layer
+      )
+    };
+  };
+
+  test('makes the arcs and the triangles that the main thread makes', async () => {
+    const style = getStyle(['interpolate', ['linear'], ['zoom'], 0, 20000, 14, 3]);
+    let checked = 0;
+    let added = 0;
+    for (const tile of style.tiles) {
+      const {z} = tile.index;
+      const zoom = z + 0.5;
+      const content = loadWithTask(tile, style, layer => getFillCornerDistance(layer, z, zoom, SOURCE));
+      const expectedPass = new TileFilters().createTilePass(
+        await decodeOnMainThread(tile, style.sourceLayers)
+      );
+      const pass = new TileFilters().createTilePass(content);
+      const props = {tile: {index: tile.index}, coordinateSystem: 'cartesian'};
+      for (const layer of style.layers) {
+        if (layer.type !== 'fill' || !isDrawnAtZoom(layer, zoom)) continue;
+        const sharp = expectedPass.filter(layer, zoom);
+        const expected = roundFillCorners(sharp, layer, zoom, SOURCE, props);
+        const actual = roundFillCorners(pass.filter(layer, zoom), layer, zoom, SOURCE, props);
+        // The flat positions of the worker have 0 for -0, as those of the triangles.
+        expect(JSON.stringify(actual), `${layer.id} ${tile.name}`).toBe(JSON.stringify(expected));
+        if (getRows(actual).length === 0) continue;
+        const triangles = triangulateFillPolygons(flattenFillPolygons(getTileFillPolygons(expected, null)));
+        const data = getFillPolygonData(getRows(actual))!;
+        expect(data, `${layer.id} ${tile.name}`).not.toBeNull();
+        expect(data.attributes.getPolygon.value).toEqual(triangles.positions);
+        const {indices, indexStarts, vertexStarts} = triangles;
+        const rebased = vertexStarts.slice(0, -1).reduce<number[]>((list, start, polygon) => {
+          for (const index of indices.subarray(indexStarts[polygon], indexStarts[polygon + 1])) {
+            list.push(index + start);
+          }
+          return list;
+        }, []);
+        expect(Array.from(data.attributes.indices)).toEqual(rebased);
+        // The worker makes no triangles that this fill does not draw.
+        const sharpRows = getRows(pass.filter(layer, zoom));
+        expect(sharpRows.filter(row => getFillPolygonData([row]))).toEqual([]);
+        added += triangles.positions.length - flattenFillPolygons(getTileFillPolygons(sharp, null)).positions.length;
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(20);
+    expect(added).toBeGreaterThan(10000);
+  });
+
+  test('leaves other distances and other coordinates to the main thread', () => {
+    const style = getStyle(3);
+    const tile = {...style.tiles.find(({index}) => index.z === 14)!};
+    const {z} = tile.index;
+    const content = loadWithTask(tile, style, layer => getFillCornerDistance(layer, z, z, SOURCE));
+    const layer = style.layers.find(({id}) => id === 'building');
+    const features = new TileFilters().createTilePass(content).filter(layer, z);
+    expect(features.length).toBeGreaterThan(0);
+    const getData = (distance: number, coordinateSystem = 'cartesian') => {
+      const other = {...layer, paint: {[PROPERTY]: distance}};
+      const rounded = roundFillCorners(features, other, z, SOURCE, {
+        tile: {index: tile.index},
+        coordinateSystem
+      });
+      expect(rounded).not.toBe(features);
+      return getFillPolygonData(getRows(rounded));
+    };
+    expect(getData(3)).not.toBeNull();
+    expect(getData(4)).toBeNull();
+    expect(getData(3, 'lnglat')).toBeNull();
+    // The same features in a tile of another size.
+    tile.index = {...tile.index, y: 100};
+    expect(getData(3)).toBeNull();
+  });
+
+  test('does not change the messages of a style without the property', () => {
+    const style = fixtureStyles.find(({name}) => name === 'ofm-liberty')!;
+    const zooms = [14, 15];
+    const groups = getTileTaskGroups(style.layers, zooms, layer => getFillCornerDistance(layer, 14, 14, SOURCE));
+    expect(groups).toEqual(getTileTaskGroups(style.layers, zooms));
+    expect(groups.some(group => 'cornerDistances' in group)).toBe(false);
+    const tile = style.tiles.find(({index}) => index.z === 14)!;
+    const mvt = getDecodeOptions(tile, style.sourceLayers);
+    expect(processTileTask({bytes: tile.bytes.slice(0), mvt, groups, zooms})).not.toHaveProperty('corners');
+  });
+
+  test('prepares the fills of the same filter that draw at a later zoom', () => {
+    const [rounded, sharp, line] = [
+      {id: 'rounded', type: 'fill', paint: {[PROPERTY]: 5}},
+      {id: 'sharp', type: 'fill', paint: {}},
+      {id: 'line', type: 'line'}
+    ].map(layer => ({...layer, 'source-layer': 'building'})) as any[];
+    const later = {minzoom: 20};
+    const getDistance = (layer: any) => getFillCornerDistance(layer, 14, 14, SOURCE);
+    const getGroups = (...layers: any[]) =>
+      getTileTaskGroups(layers, [14, 15], getDistance).map(({fill, cornerDistances}) => ({fill, cornerDistances}));
+    expect(getGroups(rounded, {...sharp, ...later})).toEqual([{fill: true, cornerDistances: [5]}]);
+    expect(getGroups({...rounded, ...later}, sharp)).toEqual([{fill: true, cornerDistances: [5]}]);
+    // As before for fills without the property, and for a filter that nothing draws yet.
+    expect(getGroups(line, {...sharp, ...later})).toEqual([{fill: false, cornerDistances: undefined}]);
+    expect(getGroups({...rounded, ...later})).toEqual([]);
+  });
+
+  test('sends each distance of a filter once', () => {
+    const layers = [0, 5, 7, 5].map((distance, index) => ({
+      id: `${index}`,
+      type: 'fill',
+      'source-layer': 'building',
+      paint: {[PROPERTY]: distance}
+    })) as any[];
+    const getDistance = (layer: any) => getFillCornerDistance(layer, 14, 14, SOURCE);
+    expect(getTileTaskGroups(layers, [14], getDistance)).toMatchObject([
+      {fill: true, cornerDistances: [5, 7]}
+    ]);
+    expect(getTileTaskGroups(layers.slice(1), [14], getDistance)).toMatchObject([
+      {fill: false, cornerDistances: [5, 7]}
+    ]);
   });
 });
 

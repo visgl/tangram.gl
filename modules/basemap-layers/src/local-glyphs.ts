@@ -7,27 +7,35 @@
 // Copyright (c) vis.gl contributors
 // Copyright (c) 2023, MapLibre contributors
 
-// The glyphs that the fonts of the browser draw, as MapLibre GL JS 6.13 draws them in
+// The glyphs that the fonts of the browser draw, as MapLibre GL JS 6.23 draws them in
 // src/render/glyph_manager.ts. The characters of `isLocalGlyph` are those of
-// `codePointUsesLocalIdeographFontFamily` in its src/util/unicode_properties.g.ts.
+// `codePointUsesLocalIdeographFontFamily` and `codePointIsInComplexShapingScript` in its
+// src/util/unicode_properties.g.ts.
 import TinySDF from '@mapbox/tiny-sdf';
 import {GLYPH_BORDER, GLYPH_CUTOFF, GLYPH_EM, GLYPH_RADIUS} from './glyph-pbf';
 import type {Glyph} from './glyph-pbf';
 import {isCluster} from './graphemes';
-import {DEFAULT_TEXT_FONT} from './text-font';
 
 const LOCAL_GLYPH_REGEXP =
   /[\u02EA\u02EB\u1100-\u11FF\u2E80-\u2FDF\u3000-\u30FF\u3105-\u312F\u3131-\u318E\u31A0-\u4DBF\u4E00-\uA48C\uA490-\uA4C6\uA960-\uA97C\uAC00-\uD7C6\uD7CB-\uD7FB\uF900-\uFA6D\uFA70-\uFAD9\uFE10-\uFE1F\uFE30-\uFE4F\uFF00-\uFFEF]|\uD81B[\uDFE0-\uDFFF]|[\uD81C-\uD822\uD840-\uD868\uD86A-\uD86D\uD86F-\uD872\uD874-\uD879\uD880-\uD883\uD885-\uD88C][\uDC00-\uDFFF]|\uD823[\uDC00-\uDCD5\uDCFF-\uDD1E\uDD80-\uDDF2]|\uD82B[\uDFF0-\uDFFF]|\uD82C[\uDC00-\uDEFB]|\uD83C[\uDE00-\uDEFF]|\uD869[\uDC00-\uDEDF\uDF00-\uDFFF]|\uD86E[\uDC00-\uDC1D\uDC20-\uDFFF]|\uD873[\uDC00-\uDEAD\uDEB0-\uDFFF]|\uD87A[\uDC00-\uDFE0\uDFF0-\uDFFF]|\uD87B[\uDC00-\uDE5D]|\uD87E[\uDC00-\uDE1D]|\uD884[\uDC00-\uDF4A\uDF50-\uDFFF]|\uD88D[\uDC00-\uDC79]/;
+/** The scripts whose letters join in clusters, such as Devanagari, Thai and Khmer. */
+const COMPLEX_SCRIPT_REGEXP =
+  /[\u0900-\u109F\u1700-\u17FF\u1900-\u194F\u19E0-\u1AAF\u1B00-\u1C4F\u1CC0-\u1CCF\uA800-\uA82F\uA880-\uA8FF\uA930-\uA95F\uA980-\uAAFF\uABC0-\uABFF]|\uD802[\uDE00-\uDE5F]|\uD804[\uDC00-\uDCCF\uDD00-\uDD4F\uDD80-\uDE4F\uDEB0-\uDFFF]|\uD805[\uDC00-\uDCDF\uDD80-\uDE5F\uDE80-\uDF4F]|\uD806[\uDC00-\uDC4F\uDD00-\uDD5F\uDDA0-\uDEAF\uDF00-\uDF7F]|\uD807[\uDC00-\uDCBF\uDD00-\uDDAF\uDEE0-\uDF5F\uDFC0-\uDFFF]|\uD818[\uDD00-\uDD3F]/;
 /** The first of these characters: Latin text needs no test. */
 const FIRST_LOCAL_GLYPH = 0x2ea;
 
 /**
  * Whether MapLibre GL JS draws a character with the browser's fonts and never with the style's
  * glyphs, by default (`localIdeographFontFamily`): CJK ideographs, hangul, hiragana and katakana,
- * with their punctuation, its vertical forms and the full-width forms.
+ * with their punctuation, its vertical forms and the full-width forms. Also the letters of the
+ * scripts that have clusters, which only the browser's fonts can draw: a word has one font.
  */
 export function isLocalGlyph(codePoint: number): boolean {
-  return codePoint >= FIRST_LOCAL_GLYPH && LOCAL_GLYPH_REGEXP.test(String.fromCodePoint(codePoint));
+  if (codePoint < FIRST_LOCAL_GLYPH) {
+    return false;
+  }
+  const character = String.fromCodePoint(codePoint);
+  return LOCAL_GLYPH_REGEXP.test(character) || COMPLEX_SCRIPT_REGEXP.test(character);
 }
 
 /**
@@ -63,9 +71,6 @@ const LOCAL_GLYPH_WEIGHTS = (
 
 /** The last resort, and MapLibre GL JS's default `localIdeographFontFamily`. */
 const LOCAL_GLYPH_FAMILY = 'sans-serif';
-
-/** The default font stack of the style specification. */
-const DEFAULT_FONT_STACK = DEFAULT_TEXT_FONT.join(',');
 
 /** The generic font families of CSS, which are keywords: a quoted one is the name of a font. */
 const GENERIC_FONT_FAMILY =
@@ -235,10 +240,6 @@ export function getLocalGlyph(fontStack: string, grapheme: string): Glyph | null
   }
   watchFontLoads();
   const codePoint = grapheme.codePointAt(0)!;
-  // As in MapLibre, the characters of `isLocalGlyph` do not look for the default font stack.
-  if (fontStack === DEFAULT_FONT_STACK && isLocalGlyph(codePoint)) {
-    fontStack = LOCAL_GLYPH_FAMILY;
-  }
   let entry = LOCAL_GLYPH_FONTS.get(fontStack);
   if (entry) {
     // The font used last is the last to go.

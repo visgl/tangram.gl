@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
+import {setTaskCorners} from './fill-corners';
 import {getFeatureFillPolygons, setFillTriangles} from './fill-triangles';
 import {
   decodeTileFeatures,
@@ -195,10 +196,13 @@ export class TileFeatures {
     return undefined;
   }
 
-  /** Keeps `feature` as the object of column `local` of a part, with the worker's fill triangles. */
+  /** Keeps `feature` as the object of column `local` of a part, with the worker's fill triangles and arcs. */
   private adopt(part: TilePart, local: number, feature: unknown): void {
     part.objects[local] = feature;
-    const {fills} = part.result;
+    const {fills, corners} = part.result;
+    for (const taskCorners of corners ?? []) {
+      setTaskCorners(feature as object, taskCorners, local);
+    }
     if (fills) {
       const start = fills.fillPolygonStarts[local];
       const end = fills.fillPolygonStarts[local + 1];

@@ -4,7 +4,7 @@
 
 /**
  * `fill-extrusion-rounded-corner-distance`: the shape of the corners and the light on their walls,
- * against the values of MapLibre GL JS 6.13 (`round_polygon_corners.test.ts`), in its tile units.
+ * against the values of MapLibre GL JS (`round_polygon_corners.test.ts`), in its tile units.
  */
 
 import {
@@ -74,6 +74,27 @@ describe('roundPolygonCorners', () => {
       [1000, -100]
     ]);
   });
+
+  test.each(['globe', 'projected'] as const)(
+    'keeps the corners in the buffer of a tile at a pole, in a view of type %s',
+    view => {
+      for (const [y, outside, inside] of [[0, -256, 512], [63, 8448, 7680]]) {
+        const tile = {x: 32, y, z: 6};
+        const ring = [[3600, outside], [4400, outside], [4400, inside], [3600, inside], [3600, outside]];
+        const rounded = roundPolygonCorners([toLngLat(ring, view, tile)], {
+          distance: 600,
+          tile,
+          isLngLat: true
+        })[0];
+        // The corners in the buffer stay, and the corners in the tile do not.
+        const has = (vertex: number[]) => {
+          const [place] = toLngLat([vertex, vertex, vertex], null, tile);
+          return rounded.some(([x, y]) => Math.hypot(x - place[0], y - place[1]) < 1e-9);
+        };
+        expect(ring.slice(0, 4).map(has)).toEqual([true, true, false, false]);
+      }
+    }
+  );
 
   test('puts the corners on the tile grid before it looks for edges of the tile', () => {
     // The left side is half a unit outside the tile, as in a tile with a finer grid. MapLibre GL JS

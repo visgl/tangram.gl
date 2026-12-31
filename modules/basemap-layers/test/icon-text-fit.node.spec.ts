@@ -4,6 +4,8 @@
 
 import {afterEach, describe, expect, test, vi} from 'vitest';
 import {log} from '@deck.gl/core';
+// MapLibre GL JS's own function, from the source its package ships, to compare against.
+import {fitIconToText as mapLibreFitIconToText} from '@maplibre-test/shaping';
 import {IconLayer} from '@deck.gl/layers';
 import {PLACEMENT_VIEWPORT_PADDING} from '../src/label-placement.ts';
 import type {PlacementSymbol} from '../src/label-placement.ts';
@@ -78,6 +80,45 @@ describe('fitIconToText', () => {
   });
 });
 
+describe('at an icon-size other than 1', () => {
+  test('the icon still covers the padded label, as MapLibre GL JS fits it', () => {
+    for (const fit of ['both', 'width', 'height'] as const) {
+      for (const iconSize of [0.5, 1, 1.5, 2, 0]) {
+        const args = [fit, PADDING, [7, -3]] as const;
+        const image = {...SHIELD, content: [2, 2, 18, 18]} as StretchableImage;
+        const fitted = fitIconToText(image, TEXT, ...args, iconSize);
+        const {top, bottom, left, right} = mapLibreFitIconToText(
+          {image: {...image, displaySize: [20, 20]}, top: 0, left: 0, right: 20, bottom: 20} as any,
+          // `TEXT` at a `text-size` of twice the size of the glyphs.
+          {left: -15, top: -5, right: 15, bottom: 5} as any,
+          fit,
+          PADDING as [number, number, number, number],
+          [7, -3],
+          2,
+          iconSize
+        );
+        expect(asArray(fitted)).toEqual(
+          [left, top, right, bottom].map(value => expect.closeTo(value, 9))
+        );
+      }
+    }
+    const [left, top, right, bottom] = asArray(
+      fitIconToText(SHIELD, TEXT, 'both', PADDING, [0, 0], 2)
+    );
+    expect([left * 2, top * 2, right * 2, bottom * 2]).toEqual([-35, -12, 33, 14]);
+  });
+
+  test('the fixed zones have the size of the image times icon-size', () => {
+    const fitted = fitIconToText(SHIELD, TEXT, 'both', PADDING, [0, 0], 2);
+    const quads = getIconQuads(SHIELD, fitted, 2);
+    const boxes = getBoxes(quads, 2);
+    // Corners of 4 pixels, and the border of 1 pixel, are twice as large.
+    expect(boxes[0]).toEqual([-37, -14, -27, -4]);
+    expect(boxes[8]).toEqual([25, 6, 35, 16]);
+    expect(quads[0].minScale[0]).toBeCloseTo((8 * 2) / 34, 12);
+  });
+});
+
 describe('getIconQuads', () => {
   test('an image without stretch zones is one quad, all of it stretched over the box', () => {
     const image: StretchableImage = {width: 17, height: 13, pixelRatio: 1};
@@ -114,7 +155,8 @@ describe('getIconQuads', () => {
       [29, -8, 34, 10],
       [29, 10, 34, 15]
     ]);
-    // At `icon-size` 2 the box doubles, and the 5 pixel corners stay 5 pixels.
+    // Laid out at `icon-size` 1 and drawn at 2, as while the map zooms: the box doubles, and the 5
+    // pixel corners stay 5 pixels.
     const corners = getBoxes(quads, 2);
     expect(corners[0]).toEqual([-71, -25, -66, -20]);
     expect(corners[8]).toEqual([62, 24, 67, 29]);
@@ -365,10 +407,13 @@ describe('MVTLabelLayer icon-text-fit', () => {
   test('the icon collides by its box fitted to the text, padded by icon-padding', () => {
     const layout = {...FIT_LAYOUT, 'icon-image': 'shield', 'icon-padding': 0};
     expect(getIconBox(labelLayer(layout, [{name: 'abcd'}]))).toEqual([-14, -7, 12, 9]);
-    // `icon-size` scales the fitted box.
+    // `icon-size` does not change the box, but it scales `icon-offset`.
     expect(getIconBox(labelLayer({...layout, 'icon-size': 2}, [{name: 'abcd'}]))).toEqual([
-      -28, -14, 24, 18
+      -14, -7, 12, 9
     ]);
+    expect(
+      getIconBox(labelLayer({...layout, 'icon-size': 2, 'icon-offset': [3, 0]}, [{name: 'abcd'}]))
+    ).toEqual([-8, -7, 18, 9]);
     // Without icon-text-fit, the image at its own size.
     expect(
       getIconBox(labelLayer({...layout, 'icon-text-fit': 'none'}, [{name: 'abcd'}]))

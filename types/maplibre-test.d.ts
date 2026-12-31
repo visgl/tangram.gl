@@ -13,9 +13,9 @@ declare module '@maplibre-test/projection' {
     projectionContext: unknown, rotateToLine: boolean
   ): {point: Point; angle: number; path: Point[]} | null;
   export function updateLineLabels(
-    bucket: unknown, painter: unknown, isText: boolean, pitchedLabelPlaneMatrix: unknown,
-    pitchedLabelPlaneMatrixInverse: unknown, pitchWithMap: boolean, keepUpright: boolean,
-    rotateToLine: boolean, unwrappedTileID: unknown, viewportWidth: number, viewportHeight: number,
+    bucket: unknown, painter: unknown, projectedCamera: unknown, isText: boolean,
+    pitchedLabelPlaneMatrix: unknown, pitchedLabelPlaneMatrixInverse: unknown, pitchWithMap: boolean,
+    keepUpright: boolean, rotateToLine: boolean, unwrappedTileID: unknown,
     translation: [number, number], getElevation: unknown
   ): void;
   export function pathSlicedToLongestUnoccluded<T extends {isOccluded: boolean}>(path: T[]): T[];
@@ -60,6 +60,17 @@ declare module '@maplibre-test/shaping' {
     writingMode: number, allowVerticalPlacement: boolean, layoutTextSize: number,
     layoutTextSizeThisZoom: number
   ): {positionedLines: {positionedGlyphs: {x: number; vertical: boolean; grapheme: string}[]}[]} | false;
+  type FittedIcon = {
+    top: number; right: number; bottom: number; left: number; image: object;
+    collisionPadding?: [number, number, number, number];
+  };
+  export function fitIconToText(
+    shapedIcon: FittedIcon, shapedText: object, textFit: string,
+    padding: [number, number, number, number], iconOffset: [number, number], fontScale: number,
+    iconScale: number
+  ): FittedIcon;
+}
+declare module '@maplibre-test/writing-mode' {
   export const WritingMode: {horizontal: number; vertical: number};
 }
 declare module '@maplibre-test/zoom-history' {

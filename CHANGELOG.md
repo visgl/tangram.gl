@@ -8,6 +8,51 @@ Copyright (c) 2013-2016 Brett Camper and Mapzen
 
 All notable changes to the Tangram layers packages are documented here.
 
+## Unreleased
+
+- Draw the fog of the style's `sky` on the ground of a pitched `MapView` without
+  `terrain`, as MapLibre GL JS 6.23 does, with the `atmosphere` prop of
+  `BasemapLayer`. Set `fog-ground-blend` to 1 to remove it. The fog has new colors
+  on a `terrain` too: it is a layer over the ground.
+- Draw the atmosphere of a globe in `BasemapLayer` as light that adds to the
+  ground, and start the sky of a map where the ground ends when this is above the
+  horizon line, as MapLibre GL JS 6.23 does.
+- Interpolate the elevations of a `color-relief` layer in the shader. Before, the
+  filter of some GPUs, for example those of Apple, made teeth along the edges of
+  the colors.
+- Join every line of a feature for labels along lines, draw moved text on a line
+  that turns straight back, and fit an icon to its text at each `icon-size`, as
+  MapLibre GL JS 6.23 does.
+- Draw all letters of a script with clusters, such as Devanagari and Thai, in the
+  fonts of the browser, also with `glyphs`.
+- Use version 27 of `@maplibre/maplibre-gl-style-spec` in `BasemapLayer`, as
+  MapLibre GL JS 6.23 does. Styles can use the colors `oklab()`, `oklch()` and
+  `color(display-p3 …)`, and the expressions `interpolate-oklab` and
+  `interpolate-oklch`.
+- Draw a `fill-extrusion-opacity` that depends on the feature, on its state, or on
+  both the feature and the zoom, as MapLibre GL JS 6.20 does, on WebGL and WebGPU.
+- Draw `fill-extrusion-ambient-occlusion-wall-intensity` and
+  `fill-extrusion-ambient-occlusion-wall-radius` in `BasemapLayer`, as MapLibre
+  GL JS 6.23 does, on WebGL and WebGPU. Walls get dark near the ground.
+- Draw `ambient-color` and `ambient-intensity` of the style's `light` on the
+  extrusions of `BasemapLayer`, as MapLibre GL JS does, on WebGL and WebGPU. A
+  translucent `color` of the `light` gives less light. Before, its alpha had no
+  effect.
+- Apply `["pitch"]`, `["bearing"]` and `["distance-from-camera"]` in the `filter`
+  of a `symbol` layer of `BasemapLayer` with the camera of each view, as MapLibre
+  GL JS 6.23 does. A symbol that the filter hides does not collide. Before, the
+  filter read 0, 0 and 1.
+- Read `fill-rounded-corner-distance` in `BasemapLayer`, on WebGL and WebGPU. An
+  arc replaces each corner of a fill, of its holes and of its outline, as in
+  MapLibre GL JS 6.23.
+- Draw the `multiply`, `screen`, `plus-lighter`, `exclusion` and `hard-light` modes of
+  `fill-layer-blend`, `line-layer-blend` and `raster-layer-blend` in `BasemapLayer`, as
+  MapLibre GL JS does. The other modes draw as `normal`.
+- Read `sparse` of a `vector` source and of its TileJSON in `BasemapLayer`, as
+  MapLibre GL JS 6.23 does. A tile that answers 404 is cut from the nearest
+  ancestor that exists, at most 10 zoom levels up. Tiles share the requests of
+  their ancestors. A source without `sparse` has the same requests as before.
+
 ## 10.0.0-beta.3
 
 - Read `true` and `false` as the `filter` of a style layer in `BasemapLayer`, and

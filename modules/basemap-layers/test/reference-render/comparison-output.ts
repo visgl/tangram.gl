@@ -77,3 +77,45 @@ export function comparePixels(
   }
   return {drawn, different, largest};
 }
+
+/** The most that a color channel of a pixel may differ. */
+const CHANNEL_TOLERANCE = 8;
+
+/**
+ * The share of the pixels in either render, except those that are almost black, whose color is not
+ * between the colors around the same place in the other render: the renderers can put an edge a
+ * pixel apart, and deck.gl's edges are antialiased.
+ */
+export function getEdgeTolerantDifference(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
+  const {width, height} = VIEWPORT;
+  let drawn = 0;
+  let different = 0;
+  for (const [from, to] of [
+    [a, b],
+    [b, a]
+  ]) {
+    for (let y = 1; y < height - 1; y++) {
+      for (let x = 1; x < width - 1; x++) {
+        const index = (y * width + x) * 4;
+        if (from[index] + from[index + 1] + from[index + 2] <= 24) {
+          continue;
+        }
+        drawn++;
+        const isBetween = [0, 1, 2].every(channel => {
+          const around = [-1, 0, 1].flatMap(row =>
+            [-1, 0, 1].map(column => to[index + (row * width + column) * 4 + channel])
+          );
+          const value = from[index + channel];
+          return (
+            value >= Math.min(...around) - CHANNEL_TOLERANCE &&
+            value <= Math.max(...around) + CHANNEL_TOLERANCE
+          );
+        });
+        if (!isBetween) {
+          different++;
+        }
+      }
+    }
+  }
+  return different / Math.max(drawn, 1);
+}

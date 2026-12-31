@@ -2,7 +2,16 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {type Deck, MapView, _GlobeView as GlobeView, type View} from '@deck.gl/core';
+import {
+  AmbientLight,
+  type Deck,
+  DirectionalLight,
+  type Effect,
+  _GlobeView as GlobeView,
+  LightingEffect,
+  MapView,
+  type View
+} from '@deck.gl/core';
 import {afterEach, describe, expect, test} from 'vitest';
 import {BasemapLayer, type BasemapLayerProps} from '../src/basemap-layer';
 import {type BackendPaintTestOptions, createBackendRenderer, SIZE} from './backend-paint-tests';
@@ -233,6 +242,125 @@ export function defineExtrusionOpacityTests(options: BackendPaintTestOptions): v
       const both = await draw(['near', {...BLACK, 'fill-extrusion-opacity': 0}], ['far', BLACK]);
       const changed = both.data.filter((value, index) => value !== farAlone.data[index]);
       expect(changed.length).toBe(0);
+    });
+
+    /** Draws a near building and a higher one behind it in one style layer, with an opacity for each. */
+    function createFeatureDraw(buildingView: BuildingView) {
+      const {zoom, longitude, view, pitch, props} = buildingView;
+      const [near] = createBuildings(zoom, longitude);
+      const north = 0.0002 * 2 ** (ZOOM - zoom);
+      const far = {
+        ...near,
+        geometry: {
+          type: 'Polygon',
+          coordinates: [near.geometry.coordinates[0].map(([x, y]: number[]) => [x, y + north])]
+        },
+        properties: {height: 3 * near.properties.height}
+      };
+      const viewState = {longitude, latitude: -north, zoom, pitch, bearing: 0};
+      const withOpacity = (feature: any, id: number, opacity: number) => ({
+        ...feature,
+        id,
+        properties: {...feature.properties, opacity}
+      });
+      return (
+        [nearOpacity, farOpacity]: (number | null)[],
+        {paint = {}, layerProps = {}, inspect, effects}: {
+          paint?: Paint;
+          layerProps?: Partial<BasemapLayerProps>;
+          inspect?: (current: Deck<any>) => void | Promise<void>;
+          effects?: Effect[];
+        } = {}
+      ) => {
+        const features = [
+          ...(farOpacity === null ? [] : [withOpacity(far, 2, farOpacity)]),
+          ...(nearOpacity === null ? [] : [withOpacity(near, 1, nearOpacity)])
+        ];
+        const opacity = {...BLACK, 'fill-extrusion-opacity': ['get', 'opacity'], ...paint};
+        const layer = createBasemap(createSources({buildings: features}), [['buildings', opacity]], {
+          ...props,
+          ...layerProps
+        });
+        return render([layer], {view: view(), viewState, update: true, inspect, effects});
+      };
+    }
+
+    const countDifferent = (a: ImageData, b: ImageData) =>
+      a.data.filter((value, index) => Math.abs(value - b.data[index]) > 2).length;
+
+    test.each([MAP, GLOBE])('draws an opacity for each building on $name', async buildingView => {
+      const draw = createFeatureDraw(buildingView);
+      const far = await draw([null, 1]);
+      const near = await draw([1, null]);
+      const inNear = getInnerPixels(near.data);
+      const hidden = inNear.filter(index => far.data[index] <= 12);
+      expect(hidden.length, 'pixels of the far building behind the near one').toBeGreaterThan(50);
+
+      const half = await draw([0.5, 1]);
+      const wrong = inNear.filter(index => Math.abs(half.data[index] - 128) > 10);
+      expect(wrong.length, 'pixels of the near building with a wrong color').toBe(0);
+      const inFar = getInnerPixels(far.data).filter(index => near.data[index] === 255);
+      expect(inFar.length).toBeGreaterThan(200);
+      expect(inFar.filter(index => half.data[index] > 12).length, 'the far building').toBe(0);
+
+      // An opacity of 0 hides nothing, but one that rounds to 0 in 8 bits does.
+      expect(countDifferent(await draw([0, 1]), far), 'with an opacity of 0').toBe(0);
+      const faint = await draw([0.001, 1]);
+      expect(hidden.filter(index => faint.data[index] < 250).length, 'with a low opacity').toBe(0);
+    });
+
+    test('reads the opacity of each building from its state', async () => {
+      const draw = createFeatureDraw(MAP);
+      const paint = {'fill-extrusion-opacity': ['coalesce', ['feature-state', 'opacity'], 1]};
+      const drawState = (opacity: number) =>
+        draw([1, 1], {
+          paint,
+          layerProps: {featureState: {buildings: {1: {opacity}}}} as Partial<BasemapLayerProps>
+        });
+      const far = await draw([null, 1]);
+      const near = await draw([1, null]);
+      expect(countDifferent(await drawState(0), far)).toBe(0);
+      const half = await drawState(0.5);
+      const inNear = getInnerPixels(near.data);
+      expect(inNear.filter(index => Math.abs(half.data[index] - 128) > 10).length).toBe(0);
+    });
+
+    test('draws the opacity of each building with deck.gl lights and shadows', async () => {
+      const drawBuildings = createFeatureDraw(MAP);
+      const layerProps: Partial<BasemapLayerProps> = {extrusionLighting: 'deck'};
+      const light = new DirectionalLight({direction: [-1, 1, -1], castShadows: true});
+      const effects = [new LightingEffect({ambient: new AmbientLight({intensity: 0.5}), light})];
+      const draw = (opacities: (number | null)[]) =>
+        drawBuildings(opacities, {layerProps, effects});
+      const far = await draw([null, 1]);
+      const near = await draw([1, null]);
+      expect(countDifferent(await draw([0, 1]), far)).toBe(0);
+      const half = await draw([0.5, 1]);
+      const inNear = getInnerPixels(near.data);
+      expect(inNear.length).toBeGreaterThan(300);
+      // Through the building, the ground shows, which can be in a shadow, but not the building behind.
+      const isWrong = (value: number) => value < 20 || value > 138;
+      expect(inNear.filter(index => isWrong(half.data[index])).length).toBe(0);
+      const countGray = ({data}: ImageData) =>
+        data.filter((value, index) => index % 4 === 0 && value > 20 && value < 250).length;
+      expect(countGray(near), 'pixels in the shadow of a building').toBeGreaterThan(100);
+    });
+
+    test('picks a building with an opacity of 0', async () => {
+      const draw = createFeatureDraw(MAP);
+      const near = await draw([1, null]);
+      const inNear = getInnerPixels(near.data);
+      const index = inNear[Math.floor(inNear.length / 2)] / 4;
+      const picked: unknown[] = [];
+      await draw([0, 1], {
+        layerProps: {pickable: true} as Partial<BasemapLayerProps>,
+        inspect: async current => {
+          const position = {x: index % SIZE, y: Math.floor(index / SIZE), radius: 0};
+          const info: any = await current.pickObjectAsync(position);
+          picked.push(info?.object?.properties?.opacity);
+        }
+      });
+      expect(picked).toEqual([0]);
     });
   });
 }

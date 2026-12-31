@@ -3,7 +3,13 @@
 // Copyright (c) vis.gl contributors
 
 import {Buffer, type Device} from '@luma.gl/core';
-import {flattenFillPolygons, getFillPolygonData, triangulateFillPolygons} from './fill-triangles';
+import {getSharpFeature} from './fill-corners';
+import {
+  flattenFillPolygons,
+  getFillPolygonData,
+  setFillTriangles,
+  triangulateFillPolygons
+} from './fill-triangles';
 
 type Color = readonly number[];
 type FillFeature = {geometry?: {type: string; coordinates: number[][][] | number[][][][]}};
@@ -102,13 +108,23 @@ function getTriangles(data: FillFeature[]) {
       }
     }
   });
-  const prepared = getFillPolygonData(rows);
+  let prepared = getFillPolygonData(rows);
+  let result: ReturnType<typeof triangulateFillPolygons> | undefined;
+  if (!prepared) {
+    const polygons = rows.map(row => row.geometry.coordinates);
+    result = triangulateFillPolygons(flattenFillPolygons(polygons));
+    // Rounded polygons stay the same objects while their distance stays (see `roundFillCorners`).
+    // Keep their triangles: a new color, such as from a feature state, gives a new range.
+    if (data.some(feature => getSharpFeature(feature) !== feature)) {
+      setFillTriangles(polygons, result);
+      prepared = getFillPolygonData(rows);
+    }
+  }
   if (prepared) {
     const {startIndices, attributes} = prepared;
     return {rows, starts: startIndices, positions: attributes.getPolygon.value, indices: attributes.indices};
   }
-  const result = triangulateFillPolygons(flattenFillPolygons(rows.map(row => row.geometry.coordinates)));
-  const {vertexStarts: starts, positions, indices, indexStarts} = result;
+  const {vertexStarts: starts, positions, indices, indexStarts} = result!;
   for (let i = 0; i < rows.length; i++) {
     for (let j = indexStarts[i]; j < indexStarts[i + 1]; j++) indices[j] += starts[i];
   }

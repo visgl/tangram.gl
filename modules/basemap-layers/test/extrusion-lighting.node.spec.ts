@@ -13,7 +13,9 @@ import {testLayerAsync} from '@deck.gl/test-utils/vitest';
 import {
   DEFAULT_FILL_EXTRUSION_LIGHT,
   FillExtrusionLightingExtension,
-  getFillExtrusionLightDirection
+  getFillExtrusionAmbientLight,
+  getFillExtrusionLightDirection,
+  getWallOcclusion
 } from '../src/fill-extrusion-lighting-extension.ts';
 import {getBasemapLayers} from '../src/index.ts';
 import {BasemapLayer} from '../src/basemap-layer.ts';
@@ -140,10 +142,79 @@ describe('fill-extrusion lighting', () => {
     expect(renderExtrusion({light}).props.fillExtrusionLight).toBe(fillExtrusionLight);
   });
 
+  test("evaluates the style's ambient light, which is null where the style does not set it", () => {
+    const getLight = (light: object) => renderExtrusion({light}).props.fillExtrusionLight;
+    expect(getLight({color: '#ff8000'})).toMatchObject({ambientColor: null, ambientIntensity: null});
+    const light = getLight({
+      'ambient-color': '#0000ff',
+      'ambient-intensity': ['interpolate', ['linear'], ['zoom'], 15, 0.2, 16, 0.6]
+    });
+    expect(light.ambientColor).toEqual([0, 0, 1]);
+    expect(light.ambientIntensity).toBeCloseTo(0.4, 5);
+    expect(getLight({'ambient-color': 'rgba(0, 255, 0, 0)'}).ambientColor).toEqual([0, 0, 0]);
+    expect(getLight({'ambient-color': 5, 'ambient-intensity': 'bright'})).toMatchObject({
+      ambientColor: null,
+      ambientIntensity: null
+    });
+  });
+
   test('takes the default for a light property of the wrong type', () => {
     const sublayer = renderExtrusion({light: {intensity: 'bright', position: [1, 2]}});
     expect(sublayer.props.fillExtrusionLight.intensity).toBe(0.5);
     expect(sublayer.props.fillExtrusionLight.position).toEqual([1.15, 210, 30]);
+  });
+});
+
+describe('the ambient occlusion of walls', () => {
+  const INTENSITY = 'fill-extrusion-ambient-occlusion-wall-intensity';
+  const RADIUS = 'fill-extrusion-ambient-occlusion-wall-radius';
+  const byZoom = (from: number, to: number) => ['interpolate', ['linear'], ['zoom'], 15, from, 16, to];
+  const getProps = (paint: Record<string, unknown>, options = {}) =>
+    renderExtrusion({paint}, 15.6, options).props;
+  const getShaderText = ({extensions}: any, type: string) => {
+    const layer = {context: {device: {type}}, state: {polygonTesselator: {}}, props: {extruded: true}};
+    return JSON.stringify(extensions.map((extension: any) => extension.getShaders.call(layer, extension)));
+  };
+
+  test('takes the values of the style, with a radius of 3 meters by default', () => {
+    expect(getProps({[INTENSITY]: 0.4}).fillExtrusionWallOcclusion).toEqual([0.4, 3]);
+    expect(getProps({[INTENSITY]: 0.4, [RADIUS]: 8}).fillExtrusionWallOcclusion).toEqual([0.4, 8]);
+  });
+
+  test('takes the values at the zoom of the frame', () => {
+    const props = getProps({[INTENSITY]: byZoom(0, 1), [RADIUS]: byZoom(2, 6)});
+    expect(props.fillExtrusionWallOcclusion).toEqual([0.5, 4]);
+    const [intensity, radius] = props.fillExtrusionWallOcclusionAtZoom(15.75);
+    expect(intensity).toBeCloseTo(0.75);
+    expect(radius).toBeCloseTo(5);
+  });
+
+  test.each(['webgl', 'webgpu'])('without it, the shaders are the same on %s', type => {
+    const plain = getProps({});
+    expect(getShaderText(plain, type)).not.toMatch(/"fillExtrusionLighting_occluded"|WALL_OCCLUSION":1/);
+    for (const paint of [{[INTENSITY]: 0}, {[RADIUS]: 9}, {[INTENSITY]: 1, [RADIUS]: 0}, {[RADIUS]: byZoom(1, 2)}]) {
+      const props = getProps(paint);
+      expect(props.extensions).toEqual(plain.extensions);
+      props.extensions.forEach((extension: unknown, index: number) =>
+        expect(extension).toBe(plain.extensions[index])
+      );
+      expect(props.fillExtrusionWallOcclusion).toBe(plain.fillExtrusionWallOcclusion);
+    }
+    expect(getShaderText(getProps({[INTENSITY]: 1}), type)).toMatch(/WALL_OCCLUSION":1/);
+    // An intensity that is 0 at one zoom only keeps the shaders.
+    expect(getShaderText(getProps({[INTENSITY]: byZoom(0, 0)}), type)).toMatch(/WALL_OCCLUSION":1/);
+  });
+
+  test('changes nothing with deck.gl lights, which replace the light of the style', () => {
+    const {extensions} = getProps({[INTENSITY]: 1}, {extrusionLighting: 'deck'});
+    expect(extensions).toEqual(getProps({}, {extrusionLighting: 'deck'}).extensions);
+  });
+
+  test('has an intensity up to 1, and none without a radius', () => {
+    expect(getWallOcclusion([0.5, 4])).toEqual([0.5, 0.25]);
+    expect(getWallOcclusion([2, 4])).toEqual([1, 0.25]);
+    expect(getWallOcclusion([0.5, 0])).toEqual([0, 0]);
+    expect(getWallOcclusion([0, 4])).toEqual([0, 0]);
   });
 });
 
@@ -163,6 +234,21 @@ describe('getFillExtrusionLightDirection', () => {
     expect(viewport[1]).toBeCloseTo(0.2875, 4);
     const map = {...DEFAULT_FILL_EXTRUSION_LIGHT, anchor: 'map' as const};
     expect(getFillExtrusionLightDirection(map, 90)).toEqual(getFillExtrusionLightDirection(map, 0));
+  });
+});
+
+describe('getFillExtrusionAmbientLight', () => {
+  const light = {...DEFAULT_FILL_EXTRUSION_LIGHT, color: [1, 0.5, 0], intensity: 0.75} as const;
+
+  test("is the light's color times 1 - intensity by default, with a minimum color", () => {
+    expect(getFillExtrusionAmbientLight(light as any)).toEqual([0.25, 0.125, 0, 0.3]);
+  });
+
+  test('takes each of the two values that is set, without the minimum color', () => {
+    const ambient = (values: object) => getFillExtrusionAmbientLight({...light, ...values} as any);
+    expect(ambient({ambientColor: [0, 0, 1]})).toEqual([0, 0, 0.25, 0]);
+    expect(ambient({ambientIntensity: 1})).toEqual([1, 0.5, 0, 0]);
+    expect(ambient({ambientColor: [0, 0, 1], ambientIntensity: 0})).toEqual([0, 0, 0, 0]);
   });
 });
 

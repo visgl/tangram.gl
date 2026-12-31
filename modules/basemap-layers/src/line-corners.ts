@@ -22,7 +22,17 @@ const MAX_OVERZOOM = 4;
 const TILE_PIXELS = 512;
 
 /** A row of a path sublayer of `GeoJsonLayer`, with the feature that it draws. */
-type PathRow = {geometry: {coordinates: number[][]}; __source?: {object: any}};
+type PathRow = {
+  geometry: {coordinates: number[][]};
+  __source?: {object: any};
+  distanceShifts?: DistanceShift[];
+};
+
+/**
+ * How much farther along the line an added vertex of a line with an offset counts (see `addCornerVertices`):
+ * a share of the length of a segment, the one between the vertex and its corner.
+ */
+export type DistanceShift = {vertex: number; segment: number; share: number};
 
 export type CornerOptions = {
   /** The size of a pixel in the units of the path (see `getPathPixelSize`). */
@@ -31,6 +41,8 @@ export type CornerOptions = {
   isGeographic: boolean;
   /** How far the line of a feature reaches from its path, in pixels at the integer zoom. */
   getReach: number | ((feature: any) => number);
+  /** The `line-offset` of a feature, in pixels at the integer zoom. Default 0. */
+  getOffset?: number | ((feature: any) => number);
 };
 
 /**
@@ -61,6 +73,10 @@ export function getPathPixelSize(tileZoom: number, zoom: number, isGeographic: b
  * of the drawn line is farther away, they are at that distance: a segment that ends nearer would
  * draw over the join.
  *
+ * With a `line-offset`, the corner of the drawn line is before or behind the corner of the path. MapLibre
+ * moves the added vertices with it, but they keep their distance along the line. Here, they stay behind the
+ * inner corner, and `distanceShifts` has the difference: the drawn line then has the same values.
+ *
  * Rows without a sharp corner stay the same, and so do `previousRows`, the last result for the same
  * features, whose vertices do not move: deck.gl makes the buffers of new rows again.
  */
@@ -69,21 +85,26 @@ export function addCornerVertices<RowT extends PathRow>(
   options: CornerOptions,
   previousRows?: RowT[]
 ): RowT[] {
-  const {pixelSize, getReach} = options;
+  const {pixelSize, getReach, getOffset = 0} = options;
   if (!(pixelSize > 0)) {
     return rows;
   }
   const result = rows.map((row, index) => {
     const path = row.geometry.coordinates;
-    const reach = typeof getReach === 'function' ? getReach(row.__source?.object ?? row) : getReach;
-    const coordinates = addPathCorners(path, reach, options);
+    const [reach, offset] = [getReach, getOffset].map(value =>
+      typeof value === 'function' ? value(row.__source?.object ?? row) : value
+    );
+    const {coordinates, shifts} = addPathCorners(path, reach, offset, options);
     if (coordinates === path) {
       return row;
     }
     const previous = previousRows?.[index];
-    return previous && previous.__source === row.__source && isSamePath(previous.geometry.coordinates, coordinates)
+    return previous &&
+      previous.__source === row.__source &&
+      isSamePath(previous.geometry.coordinates, coordinates) &&
+      isSameShifts(previous.distanceShifts, shifts)
       ? previous
-      : {...row, geometry: {...row.geometry, coordinates}};
+      : {...row, geometry: {...row.geometry, coordinates}, ...(shifts && {distanceShifts: shifts})};
   });
   const isResult = (other?: RowT[]) =>
     other?.length === result.length && result.every((row, index) => row === other[index]);
@@ -98,11 +119,16 @@ function isSamePath(a: number[][], b: number[][]): boolean {
   return a.length === b.length && a.every((point, index) => isSamePoint(point, b[index]));
 }
 
+function isSameShifts(a: DistanceShift[] = [], b: DistanceShift[] = []): boolean {
+  return a.length === b.length && a.every(({share}, index) => share === b[index].share);
+}
+
 function addPathCorners(
   path: number[][],
   reach: number,
+  offset: number,
   {pixelSize, isGeographic}: CornerOptions
-): number[][] {
+): {coordinates: number[][]; shifts?: DistanceShift[]} {
   // A repeated point would hide a corner.
   const isRepeated = (point: number[], index: number) => index > 0 && isSamePoint(point, path[index - 1]);
   const vertices = path.some(isRepeated)
@@ -110,38 +136,56 @@ function addPathCorners(
     : path;
   const last = vertices.length - 1;
   if (last < 2) {
-    return path;
+    return {coordinates: path};
   }
   const isClosed = isSamePoint(vertices[0], vertices[last]);
   const points: number[][] = [];
+  const shifts: DistanceShift[] = [];
+  // How much farther from the last corner the offset puts the vertex after it.
+  let moved = 0;
   for (let index = 0; index <= last; index++) {
     const corner = vertices[index];
     const before = vertices[index - 1] ?? (isClosed ? vertices[last - 1] : undefined);
     const after = vertices[index + 1] ?? (isClosed ? vertices[1] : undefined);
-    const slope = before && after ? getSharpTurnSlope(before, corner, after, isGeographic) : 0;
-    const distance = Math.max(SHARP_CORNER_PIXELS, (reach + REACH_MARGIN) * slope) * pixelSize;
+    const turn = before && after ? getSharpTurnSlope(before, corner, after, isGeographic) : 0;
+    const slope = Math.abs(turn);
+    // How far the offset moves the corner into both segments: at the right of the line, it does in a turn to
+    // the right.
+    const shift = offset * turn;
+    const reachDistance = (reach + REACH_MARGIN) * slope * pixelSize;
+    const options = {
+      reachDistance,
+      minDistance: Math.max(SHARP_CORNER_PIXELS * pixelSize, reachDistance),
+      distance: Math.max((SHARP_CORNER_PIXELS + shift) * pixelSize, reachDistance)
+    };
     if (slope > 0 && index > 0) {
       // From the vertex after the corner before, as MapLibre measures the segment.
-      const point = getCornerPoint(corner, points[points.length - 1], distance, isGeographic);
-      if (point) {
-        points.push(point);
+      const vertex = getCornerVertex(corner, points[points.length - 1], options, isGeographic, moved);
+      if (vertex) {
+        points.push(vertex.point);
+        const segment = points.length - 1;
+        shifts.push({vertex: segment, segment, share: (shift * pixelSize) / vertex.distance});
       }
     }
     points.push(corner);
+    moved = 0;
     if (slope > 0 && index < last) {
-      const point = getCornerPoint(corner, after!, distance, isGeographic);
-      if (point) {
-        points.push(point);
+      const vertex = getCornerVertex(corner, after!, options, isGeographic);
+      if (vertex) {
+        points.push(vertex.point);
+        const segment = points.length - 2;
+        shifts.push({vertex: segment + 1, segment, share: (-shift * pixelSize) / vertex.distance});
+        moved = Math.max(vertex.distance - options.minDistance, 0);
       }
     }
   }
   if (points.length === vertices.length) {
-    return path;
+    return {coordinates: path};
   }
   if (isClosed) {
     setLastVertex(points, getLastVertex(path));
   }
-  return points;
+  return {coordinates: points, shifts: offset === 0 ? undefined : shifts};
 }
 
 /** The vector between two points. Longitude and latitude are scaled as in Web Mercator. */
@@ -150,7 +194,7 @@ function getDelta(from: number[], to: number[], isGeographic: boolean): [number,
   return [to[0] - from[0], (to[1] - from[1]) * scale];
 }
 
-/** The tangent of half the turn at a corner, or 0 for a corner that is not sharp. */
+/** The tangent of half the turn at a corner, positive to the right, or 0 for a corner that is not sharp. */
 function getSharpTurnSlope(
   before: number[],
   corner: number[],
@@ -162,20 +206,29 @@ function getSharpTurnSlope(
   const [bx, by] = getDelta(corner, after, isGeographic);
   const lengths = Math.hypot(ax, ay) * Math.hypot(bx, by);
   const cosine = -(ax * bx + ay * by);
+  // The y of a tile points down, and latitudes point up.
+  const sine = (ay * bx - ax * by) * (isGeographic ? -1 : 1);
   return cosine < SHARP_TURN_COSINE * lengths
-    ? Math.abs(ax * by - ay * bx) / Math.max(lengths + cosine, Number.MIN_VALUE)
+    ? sine / Math.max(lengths + cosine, Number.MIN_VALUE)
     : 0;
 }
 
-/** The point at a distance from a corner towards another point, if the segment has room for two. */
-function getCornerPoint(
+/**
+ * The vertex at a distance from a corner towards another point, if the segment has room for two at
+ * `minDistance`, where they are without an offset. An offset can move them to the middle of the segment.
+ */
+function getCornerVertex(
   corner: number[],
   towards: number[],
-  distance: number,
-  isGeographic: boolean
-): number[] | null {
+  options: {distance: number; minDistance: number; reachDistance: number},
+  isGeographic: boolean,
+  moved = 0
+): {point: number[]; distance: number} | null {
   const length = Math.hypot(...getDelta(corner, towards, isGeographic));
-  return length > 2 * distance
-    ? corner.map((value, axis) => value + ((towards[axis] - value) * distance) / length)
-    : null;
+  if (length + moved <= 2 * options.minDistance || length <= 2 * options.reachDistance) {
+    return null;
+  }
+  const distance = Math.min(options.distance, length / 2);
+  const point = corner.map((value, axis) => value + ((towards[axis] - value) * distance) / length);
+  return {point, distance};
 }

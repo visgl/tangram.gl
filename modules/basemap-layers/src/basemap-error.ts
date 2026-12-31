@@ -63,6 +63,16 @@ export function isAbortError(error: unknown): boolean {
 }
 
 /**
+ * The HTTP status of a failed response: of a {@link BasemapFetchError}, of a loaders.gl `FetchError`, or
+ * of the error of a protocol handler or a `fetch` that has a `status`.
+ */
+export function getErrorStatus(error: unknown): number | undefined {
+  const cause = error as {status?: unknown; response?: {status?: unknown}} | null | undefined;
+  const status = cause?.status ?? cause?.response?.status;
+  return typeof status === 'number' ? status : undefined;
+}
+
+/**
  * The load error of a failure. The URL and status come from `error` when it has them, such as a
  * {@link BasemapFetchError} or a loaders.gl `FetchError`.
  */
@@ -71,12 +81,12 @@ export function getBasemapLoadError(
   error: unknown,
   details: BasemapLoadErrorDetails = {}
 ): BasemapLoadError {
-  const cause = error as {url?: unknown; status?: unknown; response?: {status?: unknown}} | null;
+  const cause = error as {url?: unknown} | null;
   const url = typeof cause?.url === 'string' && cause.url ? cause.url : details.url;
-  const status = cause?.status ?? cause?.response?.status;
+  const status = getErrorStatus(error);
   return new BasemapLoadError(kind, error instanceof Error ? error : new Error(String(error)), {
     ...details,
     ...(url ? {url} : {}),
-    ...(typeof status === 'number' ? {status} : {})
+    ...(status === undefined ? {} : {status})
   });
 }

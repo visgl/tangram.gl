@@ -5,7 +5,8 @@
 import {Formatted} from '@maplibre/maplibre-gl-style-spec';
 import {describe, expect, test} from 'vitest';
 // MapLibre GL JS's own function, from the source its package ships, to compare against.
-import {shapeText, WritingMode} from '@maplibre-test/shaping';
+import {shapeText} from '@maplibre-test/shaping';
+import {WritingMode} from '@maplibre-test/writing-mode';
 import {GridIndex} from '../src/grid-index';
 import {placeSymbol, ANCHOR_SHIFT, type PlacementShape} from '../src/label-placement';
 import {

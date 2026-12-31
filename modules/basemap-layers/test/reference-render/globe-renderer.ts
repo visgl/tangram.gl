@@ -18,7 +18,8 @@ const SIZE = VIEWPORT.width;
  */
 export function createGlobeRenderer(): (
   style: any,
-  viewState: Record<string, unknown>
+  viewState: Record<string, unknown>,
+  layerProps?: Record<string, unknown>
 ) => Promise<Uint8ClampedArray> {
   let deck: Deck<any> | null = null;
   let parent: HTMLDivElement | null = null;
@@ -48,7 +49,7 @@ export function createGlobeRenderer(): (
   };
   afterEach(release);
 
-  return (style, viewState) => {
+  return (style, viewState, layerProps) => {
     release();
     parent = document.createElement('div');
     parent.style.cssText = `position: absolute; left: 0; top: 0; width: ${SIZE}px; height: ${SIZE}px;`;
@@ -66,7 +67,9 @@ export function createGlobeRenderer(): (
         onDeviceInitialized: device => expect(device.type).toBe('webgl'),
         views: new GlobeView({resolution: 10} as any),
         initialViewState: viewState as any,
-        layers: [new BasemapLayer({id: 'basemap', style: structuredClone(style), mode: 'globe'})],
+        layers: [
+          new BasemapLayer({id: 'basemap', style: structuredClone(style), mode: 'globe', ...layerProps})
+        ],
         ...stableFrames.deckProps,
         onError: error => {
           stableFrames.cancel();

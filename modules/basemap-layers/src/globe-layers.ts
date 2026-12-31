@@ -5,6 +5,7 @@
 import {shouldSkipShadowCaster} from './shadow-props';
 import type {GlyphStore} from './glyph-store';
 import {_getURLFromTemplate as getURLFromTemplate, _Tile2DLayer as Tile2DLayer} from '@deck.gl/geo-layers';
+import {parse} from '@loaders.gl/core';
 import type {Tileset2D, Tile2D, TileLoadProps} from '@loaders.gl/tiles/tileset-2d';
 import {isGlobeViewport} from './is-globe-viewport';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport, MERCATOR_WORLD_SIZE} from './projected-viewport';
@@ -20,6 +21,7 @@ import {
 import {MapPathBatches, getPathOwner, getPathDraw} from './map-path-batches';
 import {pathRangeClip} from './path-range-clip';
 import {PersistentFillLayer} from './persistent-fill-layer';
+import {getSharpFeature, roundFillCorners} from './fill-corners';
 import {type CornerRounding, roundPolygonCorners} from './rounded-corners';
 import type {FillTile} from './fill-ranges';
 import {getFillOutlineRows, getFillRings} from './fill-rings';
@@ -33,7 +35,8 @@ import {getExtrusionRowsInTile, getTileBoxInLngLat, type TileBox} from './extrus
 import {getPathPositionData} from './path-positions';
 import {getFillProjection} from './fill-projection';
 import {getTileTaskPool, triangulateTileFills} from './fill-worker';
-import {isTileBytes, loadTileWithTask, VectorTileLoader} from './tile-task-loader';
+import {isTileBytes, loadTileWithTask, TileBytesLoader, VectorTileLoader} from './tile-task-loader';
+import {isMissingTileError, SparseTileLoader} from './sparse-tile-loader';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getPassZoom, redrawCovers} from './terrain-cover';
@@ -67,6 +70,7 @@ import {
   type ImageSourceCorners
 } from './image-source-layer';
 import {BasemapSkyLayer, type BasemapSkyLayerProps} from './atmosphere-layer';
+import {GroundFogLayer} from './ground-fog-layer';
 import {isCircleTileInCullRect} from './circle-culling';
 import {EXTRUSION_HEIGHTS, isExtrusionTileInCullRect, VectorSourceTileset} from './extrusion-heights';
 import {
@@ -129,7 +133,16 @@ import {
 import {FillOutlineLayer} from './fill-outline-layer';
 import {GlobeTileClipExtension, type GlobeTileClipExtensionProps} from './globe-tile-clip-extension';
 import {getFillRowsToPoles} from './globe-poles';
-import {LayerOpacities, LayerOpacityLayer} from './layer-opacity-layer';
+import {getLayerBlendMode} from './layer-blend';
+import {
+  createLayerOpacityLayer,
+  getExtensionProps,
+  isDrawnAsWhole,
+  isDrawnWithLayerOpacity,
+  isTerrainExtension,
+  LayerOpacities,
+  type LayerOpacityLayer
+} from './layer-opacity-layer';
 import type {LayerGroupFilterContext} from './layer-group';
 import {ProjectedTileClipExtension} from './projected-tile-clip-extension';
 import {TileCovers} from './tile-covers';
@@ -161,7 +174,7 @@ import {
 import {ColorReliefTileLayer, createColorRamp, isColorRampVisible} from './color-relief-layer';
 import type {LabelPlacement} from './label-placement';
 import {MVTLabelLayer, type LabelTile} from './mvt-label-layer';
-import {hasTerrainExtension} from './terrain-layer';
+import {getStyleTerrain, hasTerrainExtension} from './terrain-layer';
 import {hasTerrainVisibility} from './terrain-visibility-extension';
 import {isSameList} from './util';
 import {
@@ -720,6 +733,52 @@ export function getStyleZoomLimits(styleLayers: BasemapStyleLayer[]): (number | 
   return styleLayers.flatMap(layer => [layer.minzoom, layer.maxzoom]);
 }
 
+/** The types of the layers that MapLibre GL JS draws on a terrain, and under its fog. */
+const GROUND_LAYER_TYPES = new Set([
+  'background',
+  'fill',
+  'line',
+  'raster',
+  'hillshade',
+  'color-relief'
+]);
+
+/** The index after the last visible style layer that is flat on the ground, or 0 for a style without one. */
+function getFogIndex(
+  styleLayers: BasemapStyleLayer[],
+  isVisible: (styleLayer: BasemapStyleLayer) => boolean
+): number {
+  let index = styleLayers.length;
+  while (
+    index > 0 &&
+    !(GROUND_LAYER_TYPES.has(styleLayers[index - 1].type) && isVisible(styleLayers[index - 1]))
+  ) {
+    index--;
+  }
+  return index;
+}
+
+/**
+ * The style layers that the fog can be before: at each zoom, the first visible one after the last visible flat
+ * layer. They are the same at all zooms, because other runs would make new tile layers.
+ */
+function getFogCuts(
+  styleLayers: BasemapStyleLayer[],
+  isVisible: (styleLayer: BasemapStyleLayer, zoom: number) => boolean
+): Set<BasemapStyleLayer> {
+  const cuts = new Set<BasemapStyleLayer>();
+  // Between two limits, the same layers are visible.
+  for (const zoom of new Set([0, ...getStyleZoomLimits(styleLayers)])) {
+    const isVisibleAtZoom = (layer: BasemapStyleLayer) => isVisible(layer, zoom ?? 0);
+    const fogIndex = getFogIndex(styleLayers, isVisibleAtZoom);
+    const cut = fogIndex > 0 && styleLayers.slice(fogIndex).find(isVisibleAtZoom);
+    if (cut) {
+      cuts.add(cut);
+    }
+  }
+  return cuts;
+}
+
 /**
  * A style layer is visible unless its `layout.visibility` is `"none"`, and within its own
  * `minzoom`/`maxzoom` only, as in MapLibre. A source's `maxzoom` limits which tiles exist, not
@@ -761,22 +820,6 @@ const STYLE_LAYER_IDS = 'styleLayerIds';
 const STYLE_LAYER_PARTS = 'styleLayerParts';
 /** The view each label layer draws in, or `null` for every view (see `renderLabelLayers`). */
 const labelLayerViews = new WeakMap<Layer, string | null>();
-
-/**
- * Whether the colors of a sublayer can draw through a `LayerOpacityLayer`. Those of a surface that
- * `TerrainExtension` drapes other layers on cannot: `TerrainEffect` needs the surface itself.
- */
-function isDrawnAsWhole({props: {operation}}: Layer): boolean {
-  return operation.includes('draw') && !operation.includes('terrain');
-}
-
-/** Whether an extension is deck.gl's `TerrainExtension`. The application can have its own copy. */
-function isTerrainExtension(extension: LayerExtension): boolean {
-  return (extension.constructor as typeof LayerExtension).extensionName === 'TerrainExtension';
-}
-
-/** The passes of deck.gl's effects that draw the shapes of layers, not their colors. */
-const SHAPE_PASSES: ReadonlySet<string> = new Set(['shadow', 'mask', 'terrain-height-map']);
 
 /** The index of the style layer that a sublayer of a tile layer draws. */
 function getStyleLayerIndex(layer: Layer): number {
@@ -1124,23 +1167,6 @@ function getSubLayerBaseProps(props: any) {
   };
 }
 
-/**
- * The props of the `extensions` in the props of a layer, such as a tile layer, which got them from
- * the `BasemapLayer`: an extension reads them from the layer it draws, such as the `maskId` of
- * `MaskExtension`. They are the props that the extension declares in its `defaultProps`.
- */
-function getExtensionProps(props: any): Record<string, unknown> {
-  const extensionProps: Record<string, unknown> = {};
-  for (const extension of props.extensions || []) {
-    for (const name in extension.constructor?.defaultProps) {
-      if (name in props) {
-        extensionProps[name] = props[name];
-      }
-    }
-  }
-  return extensionProps;
-}
-
 function getConfig(
   globe?: {config?: BasemapGlobeConfig},
   poleColor: Color | null = null
@@ -1482,6 +1508,7 @@ function createRasterLayer({
     updateTriggers: {getTileData: rejectRasterTile || null},
     tileSize: source.tileSize || 512,
     ...getRasterPaintProps(layer, paint, zoom),
+    layerBlendMode: getLayerBlendMode(layer),
     // The texture filter is passed down to each tile's bitmap layer. `RasterFadeTileLayer` adds the
     // anisotropic filter.
     textureParameters: isNearest ? NEAREST_TEXTURE_PARAMETERS : null,
@@ -1576,6 +1603,7 @@ function createImageLayer({
     fetch: fetchImage,
     ...(imageLoadOptions ? {loadOptions: imageLoadOptions} : {}),
     ...getRasterPaintProps(layer, paint, zoom),
+    layerBlendMode: getLayerBlendMode(layer),
     textureParameters: isNearest ? NEAREST_TEXTURE_PARAMETERS : null,
     rasterFadeDuration: getRasterFadeDuration(paint),
     onError: (error: Error) => {
@@ -1822,7 +1850,7 @@ const CLIP_BOUNDS = [0, 0, 1, 1] as const;
 type VectorProps = {
   uniqueIdProperty?: string;
   highlightedFeatureId?: string | number | null;
-  /** The opacities of the style layers that draw as a whole (see `LayerOpacityLayer`). */
+  /** The opacities and the blend modes of the style layers that draw as a whole (see `LayerOpacityLayer`). */
   layerOpacities?: LayerOpacities | null;
 };
 
@@ -2117,8 +2145,8 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
   }
 
   /**
-   * Adds, after the sublayers of each style layer with a `fill-layer-opacity` or
-   * `line-layer-opacity`, the layer that draws them as a whole. `layers` is in style order.
+   * Adds, after the sublayers of each style layer with a layer opacity or a blend mode (see
+   * `LayerOpacities`), the layer that draws them as a whole. `layers` is in style order.
    */
   private addLayerOpacityLayers(layers: Layer[]): Layer[] {
     const {layerOpacities} = this.props;
@@ -2147,79 +2175,13 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       if (indices[i + 1] === index || group.length === 0) {
         return layer;
       }
-      // The same instance while nothing changes: deck.gl compares new instances at every frame.
-      let whole = previous?.get(index);
-      if (
-        whole?.props.layerOpacities !== layerOpacities ||
-        !isSameList(whole.props.layers, group)
-      ) {
-        const [{props}] = group;
-        // Each of its layers has the extensions, and is picked, on its own. But deck.gl must drape
-        // this layer on a terrain as them.
-        const extensions = props.extensions.filter(isTerrainExtension);
-        whole = new LayerOpacityLayer({
-          ...this.getSubLayerProps({
-            // Another id on a terrain: deck.gl keeps the way that a layer draws there in its state.
-            id: `layer-opacity-${index}${extensions.length > 0 ? '-draped' : ''}`
-          }),
-          // Its layers draw with what the deck's effects give it for these props, such as the
-          // collision map of a `collisionGroup`.
-          ...getExtensionProps(props),
-          // Its layers are masks on their own.
-          operation: 'draw',
-          layers: group,
-          layerOpacities,
-          [STYLE_LAYER_INDEX]: index,
-          // It draws where its layers draw.
-          parameters: props.parameters,
-          extensions,
-          pickable: false,
-          shadowEnabled: false
-        });
-      }
+      const whole = createLayerOpacityLayer(this, group, layerOpacities, index, previous?.get(index));
       next.set(index, whole);
       group = [];
       return [layer, whole];
     });
     this.state.layerOpacityLayers = next;
     return result;
-  }
-
-  /**
-   * Whether a sublayer draws on its own in the pass of `context`, or is the `LayerOpacityLayer`
-   * that draws the sublayers of a style layer as a whole.
-   */
-  private isDrawnWithLayerOpacity(context: LayerGroupFilterContext): boolean {
-    const {layer, viewport, isPicking, renderPass} = context;
-    const {layerOpacities} = this.props;
-    const isWhole = layer instanceof LayerOpacityLayer;
-    const index = getStyleLayerIndex(layer);
-    // Only the colors have an opacity. A pick finds a feature with any, as a query of MapLibre.
-    if (
-      !layerOpacities?.has(index) ||
-      !isDrawnAsWhole(layer) ||
-      isPicking ||
-      SHAPE_PASSES.has(renderPass) ||
-      context.isLayerGroupDraw
-    ) {
-      return !isWhole;
-    }
-    // A layer keeps this state when the map loses its terrain.
-    const {terrainDrawMode} = layer.props.extensions.some(isTerrainExtension)
-      ? (layer.state as {terrainDrawMode?: string})
-      : {};
-    const opacity = layerOpacities.getOpacity(index, viewport, terrainDrawMode);
-    if (isWhole) {
-      return opacity > 0 && opacity < 1;
-    }
-    // `TerrainEffect` finds the layers that it drapes among those of the screen pass, in which
-    // they draw nothing, unless they are also a mask. It draws a texture of the terrain again when
-    // one of them changes.
-    const isDraped =
-      renderPass === 'screen' &&
-      terrainDrawMode === 'drape' &&
-      !layer.props.operation.includes('mask');
-    return opacity === 1 || (opacity > 0 && isDraped);
   }
 
   /**
@@ -2825,7 +2787,10 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
    */
   filterSubLayer(context: any): boolean {
     const {layer} = context;
-    if (shouldSkipShadowCaster(context) || !this.isDrawnWithLayerOpacity(context)) {
+    if (
+      shouldSkipShadowCaster(context) ||
+      !isDrawnWithLayerOpacity(context, this.props.layerOpacities, getStyleLayerIndex(layer))
+    ) {
       return false;
     }
     const {tile} = layer.props;
@@ -2978,7 +2943,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       // The object has the geometry of the tile, without the vertices and the cuts of a view. The picked
       // sublayer can still belong to the previous view.
       const {index: tileIndex, content} = info.sourceTile;
-      const picked = getCircleFeature(info.object);
+      const picked = getSharpFeature(getCircleFeature(info.object));
       const feature =
         coordinateSystem === 'cartesian' ? picked : getSourceFeature(getAllTileFeatures(content), picked);
       if (feature) {
@@ -3267,6 +3232,8 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
   linePixelSize?: number;
   /** How far the line of a feature reaches from its path: `CornerOptions`. */
   getLineReach?: number | ((feature: any) => number);
+  /** The offset of the line of a feature, at the integer zoom: `CornerOptions`. */
+  getLineCornerOffset?: number | ((feature: any) => number);
   /** Whether the fill has an opacity of 0 (see `isInvisibleFill`): the screen shows only its highlight. */
   isInvisible?: boolean;
 }> {
@@ -3387,6 +3354,7 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
       pathProjection?: string | null;
       linePixelSize?: number;
       lineReach?: number;
+      lineCornerOffset?: number;
     };
     const {binary, layerProps} = state;
     if (binary || !layerProps?.polygons) {
@@ -3427,29 +3395,37 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
     }
     // A projected view of another projection draws the same rows from other positions.
     const projection = this.getWorkerTrianglesProjection();
-    if (!this.props.mapFill && (dataChanged || projection !== state.fillProjection)) {
+    if (this.props.mapFill && !this.isPickedWithOutline()) {
+      // Another layer draws the fill. This one gets the triangles when it needs them for picking.
+      state.fillProjection = undefined;
+    } else if (dataChanged || projection !== state.fillProjection) {
       state.fillProjection = projection;
       this.updateFillTriangles(layerProps.polygons, state.fillRows, projection);
     }
     const pathProjection = this.getWorkerPathsProjection();
-    const {linePixelSize = 0, getLineReach = 0, coordinateSystem} = this.props;
+    const {linePixelSize = 0, getLineReach = 0, getLineCornerOffset = 0, coordinateSystem} = this.props;
     // The accessors of a style are new functions at each update. Their trigger tells a change.
-    const lineReach = typeof getLineReach === 'function' ? undefined : getLineReach;
+    const [lineReach, lineCornerOffset] = [getLineReach, getLineCornerOffset].map(value =>
+      typeof value === 'function' ? undefined : value
+    );
     const {updateTriggersChanged} = params.changeFlags;
     if (
       outlineChanged ||
       pathProjection !== state.pathProjection ||
       linePixelSize !== state.linePixelSize ||
       lineReach !== state.lineReach ||
+      lineCornerOffset !== state.lineCornerOffset ||
       (updateTriggersChanged && (updateTriggersChanged.all || updateTriggersChanged.getLineReach))
     ) {
       state.pathProjection = pathProjection;
       state.linePixelSize = linePixelSize;
       state.lineReach = lineReach;
+      state.lineCornerOffset = lineCornerOffset;
       const corners = {
         pixelSize: linePixelSize,
         isGeographic: coordinateSystem === 'lnglat',
-        getReach: getLineReach
+        getReach: getLineReach,
+        getOffset: getLineCornerOffset
       };
       for (const key of ['lines', 'polygonsOutline'] as const) {
         if (layerProps[key]) {
@@ -3556,11 +3532,15 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
     return getFillProjection(this.context.viewport)?.crs;
   }
 
+  /** Whether a fill that another layer draws (`mapFill`) is still in this layer, for picking. */
+  private isPickedWithOutline(): boolean {
+    return Boolean(this.props.pickable && this.props.stroked);
+  }
+
   protected shouldRenderSubLayer(subLayerId: string, data: any): boolean {
-    const pickWithOutline = this.props.pickable && this.props.stroked;
     if (
       subLayerId.startsWith('points-') ||
-      (subLayerId === 'polygons-fill' && (!this.props.filled || (this.props.mapFill && !pickWithOutline))) ||
+      (subLayerId === 'polygons-fill' && (!this.props.filled || (this.props.mapFill && !this.isPickedWithOutline()))) ||
       (subLayerId === 'polygons-stroke' && !this.props.stroked) ||
       (subLayerId === 'linestrings' && !this.props.drawsLineStrings)
     ) {
@@ -4376,7 +4356,13 @@ function createVectorLayerGroup({
           styleLayer.type === 'line'
             ? sortFeaturesByKey(filteredData, styleLayer, 'line-sort-key', zoom)
             : styleLayer.type === 'fill'
-              ? sortFeaturesByKey(filteredData, styleLayer, 'fill-sort-key', zoom)
+              ? roundFillCorners(
+                  sortFeaturesByKey(filteredData, styleLayer, 'fill-sort-key', zoom),
+                  styleLayer,
+                  zoom,
+                  source,
+                  props as Parameters<typeof roundFillCorners>[4]
+                )
               : filteredData;
         const style = getBatchableGeometryStyle(
           styleLayer,
@@ -4407,7 +4393,7 @@ function createVectorLayerGroup({
             // A highlight colors one object of a sublayer: in a batch, a feature drawn by two
             // style layers would be highlighted only under the second one's copy.
             // A style layer with extra props draws in a sublayer of its own, which takes them, and
-            // so does one with a layer opacity, which `LayerOpacityLayer` draws as a whole.
+            // so does one with a layer opacity or a blend mode, which `LayerOpacityLayer` draws as a whole.
             const key =
               !isCutAtTileEdges(props, styleLayer) || highlights || styleLayerProps?.has(styleLayer) ||
               layerOpacities.has(styleLayerIndex) ||
@@ -4575,7 +4561,9 @@ export function getBasemapLayers({
         firstPerson,
         projectedMaxStretch,
         styleLayerProps,
-        insertions
+        insertions,
+        // On a terrain, the surface has the fog.
+        fog: sky && mode === 'map' && !getStyleTerrain(styleDefinition) ? sky.sky : null
       })
     );
   } else {
@@ -5083,6 +5071,8 @@ type GeometryStyle = {
   linePatternWidth: StyleAccessor<number> | null;
   /** How far the line reaches from its path, for a gradient and a pattern: see `getLineReach`. */
   lineReach: StyleAccessor<number> | null;
+  /** The `line-offset` at the integer zoom, for the same lines. */
+  lineCornerOffset: StyleAccessor<number> | null;
   depthTest: DepthTest;
 };
 
@@ -5407,6 +5397,16 @@ function getGeometryStyle({
         )
       : null,
     lineReach: lineGradient || linePattern ? getLineReach(styleLayer, zoom, featureState) : null,
+    lineCornerOffset:
+      (lineGradient || linePattern) && styleLayer.paint?.['line-offset'] !== undefined
+        ? getStyleAccessor(
+            styleLayer,
+            ['line-offset'],
+            Math.floor(zoom),
+            ([offset]) => Number(offset ?? 0),
+            featureState
+          )
+        : null,
     depthTest
   };
 }
@@ -5888,6 +5888,7 @@ function createGeometrySubLayer({
     lineGradient,
     linePatternWidth,
     lineReach,
+    lineCornerOffset,
     zoom
   } = first;
   const linePattern = isFill ? undefined : pattern;
@@ -6125,7 +6126,8 @@ function createGeometrySubLayer({
           linePixelSize: getPathPixelSize(
             props.tile.index.z, zoom, baseProps.coordinateSystem === 'lnglat'
           ),
-          getLineReach: lineReach.value
+          getLineReach: lineReach.value,
+          ...(lineCornerOffset && {getLineCornerOffset: lineCornerOffset.value})
         }
       : {}),
     ...linePatternProps,
@@ -6160,6 +6162,7 @@ function createGeometrySubLayer({
       getLinePattern: linePattern ? Math.floor(zoom) : undefined,
       getLinePatternFades: linePattern ? Math.floor(zoom) : undefined,
       getLinePatternWidth: linePatternWidth?.updateTrigger,
+      // The reach reads the offset too.
       getLineReach: lineReach?.updateTrigger
     },
     lineWidthUnits: 'pixels',
@@ -6334,9 +6337,10 @@ function createExtrusionSubLayers(options: ExtrusionSubLayerOptions) {
 
 /**
  * Draws a `fill-extrusion` style layer as extruded polygons, from `fill-extrusion-base` to
- * `fill-extrusion-height`, in meters. `fill-extrusion-opacity` applies to the whole layer, as in
- * MapLibre, and the alpha of `fill-extrusion-color` is ignored. With a `pattern`, the roofs and
- * walls draw its images in place of `fill-extrusion-color`, shaded by the light.
+ * `fill-extrusion-height`, in meters. A `fill-extrusion-opacity` that depends on the feature is the
+ * alpha of the fill color; another one is that of the layer. As in MapLibre, the alpha of
+ * `fill-extrusion-color` is ignored. With a `pattern`, the roofs and walls draw its images in place of
+ * `fill-extrusion-color`, shaded by the light.
  *
  * As in MapLibre, only the closest surface gets a color with an opacity below 1 and with a
  * pattern, whose images can be translucent (see `ExtrusionDepthExtension`): through a transparent
@@ -6356,12 +6360,8 @@ function createExtrusionSubLayer(
   pattern?: FillPatternGroup
 ) {
   const paint = getPaint(styleLayer, zoom);
-  const color = getStyleAccessor(
-    styleLayer,
-    ['fill-extrusion-color'],
-    zoom,
-    ([value]) => withOpacity([...(value ?? DEFAULT_COLOR).slice(0, 3), 1]),
-    featureState
+  const hasFeatureOpacity = Boolean(
+    getCompiledStyleProperty(styleLayer, 'fill-extrusion-opacity')?.isFeatureDependent
   );
   const base = getStyleAccessor(
     styleLayer,
@@ -6398,24 +6398,49 @@ function createExtrusionSubLayer(
   // A pattern's colors come from the style light's shading (see `FILL_EXTRUSION_PATTERN`), so a
   // patterned extrusion keeps the style light, also with deck.gl lights.
   const styleLighting = !deckLighting || Boolean(pattern);
-  const lightingExtension = cornerRounding
-    ? pattern
-      ? SMOOTH_PATTERN_LIGHTING_EXTENSION
-      : SMOOTH_EXTRUSION_LIGHTING_EXTENSION
-    : FILL_EXTRUSION_LIGHTING_EXTENSION;
+  const wallOcclusion = getWallOcclusionValues(WALL_OCCLUSION_PROPERTIES.map(name => paint[name]));
+  // As in MapLibre, the shaders have the ambient occlusion only if it can show. A value that depends on the
+  // zoom can show at another zoom: another extension makes deck.gl compute all attributes again.
+  const hasWallOcclusion = WALL_OCCLUSION_PROPERTIES.every(
+    (name, index) =>
+      wallOcclusion[index] > 0 || getCompiledStyleProperty(styleLayer, name)?.isZoomDependent
+  );
+  const lightingExtension = getLightingExtension({
+    smoothWalls: Boolean(cornerRounding),
+    hasPattern: Boolean(cornerRounding && pattern),
+    wallOcclusion: hasWallOcclusion
+  });
   const opacityByZoom = getExtrusionOpacityByZoom(styleLayer);
   // In a step in which the opacity does not change, opaque extrusions need no depth pass.
   const changesOpacity =
     opacityByZoom &&
     new Set(getZoomsInStep(styleLayer, 'fill-extrusion-opacity', zoom).map(opacityByZoom)).size > 1;
   // As for raster tiles: deck.gl draws with `opacity ** (1 / 2.2)`.
-  const opacity =
-    (baseProps.opacity ?? 1) * (changesOpacity ? 1 : (paint['fill-extrusion-opacity'] ?? 1) ** 2.2);
+  const layerOpacity = changesOpacity || hasFeatureOpacity ? 1 : paint['fill-extrusion-opacity'] ?? 1;
+  const opacity = (baseProps.opacity ?? 1) * layerOpacity ** 2.2;
   // The light shades the color of the zoom.
   const colorAtZoom =
     pattern || !styleLighting || !props[CAN_USE_EXTRUSION_TINT] ? null : getExtrusionColorByZoom(styleLayer);
+  // A pattern's images supply the colors, and the light multiplies them. A color that depends on the
+  // zoom multiplies white.
+  const isWhite = Boolean(pattern || colorAtZoom);
+  const color = getStyleAccessor(
+    styleLayer,
+    [
+      ...(isWhite ? [] : ['fill-extrusion-color']),
+      ...(hasFeatureOpacity ? ['fill-extrusion-opacity'] : [])
+    ],
+    zoom,
+    values => {
+      const rgb = isWhite ? OPAQUE_WHITE : values[0] ?? DEFAULT_COLOR;
+      return getExtrusionColor(rgb, hasFeatureOpacity ? values[values.length - 1] : 1);
+    },
+    featureState
+  );
+  // The colors of a style layer that can be translucent draw on the closest surface only.
+  const isTranslucent = Boolean(pattern) || hasFeatureOpacity;
   let parameters = EXTRUSION_PARAMETERS;
-  if (opacity < 1 || pattern || changesOpacity) {
+  if (opacity < 1 || isTranslucent || changesOpacity) {
     parameters = mirrored ? MIRRORED_CLOSEST_SURFACE_PARAMETERS : CLOSEST_SURFACE_PARAMETERS;
   }
   if (mode === 'map' && depthTest !== 'ordered') {
@@ -6433,7 +6458,7 @@ function createExtrusionSubLayer(
     extrusionOpacityAtZoom: changesOpacity ? opacityByZoom : null,
     zoomPaintGeneration: {zoom},
     extrusionGroup: styleLayer.id,
-    isExtrusionTranslucent: Boolean(pattern),
+    isExtrusionTranslucent: isTranslucent,
     extruded: true,
     filled: true,
     stroked: false,
@@ -6441,12 +6466,10 @@ function createExtrusionSubLayer(
     wireframe: false,
     // On a map, `ClipExtension` cuts the extrusions of a tile.
     ...(props.globeTile ? {tileBox: getTileBoxInLngLat(props.globeTile)} : {}),
-    // A pattern's images supply the colors, and the light multiplies them. A color that depends on the
-    // zoom multiplies white.
-    getFillColor: pattern || colorAtZoom ? OPAQUE_WHITE : (color.value as any),
+    getFillColor: color.value as any,
     getElevation: elevation.value as any,
     updateTriggers: {
-      getFillColor: pattern || colorAtZoom ? undefined : color.updateTrigger,
+      getFillColor: color.updateTrigger,
       // The raised features stay the same data while a height transition changes the paint at
       // each frame (see `getRaisedFeatures`): the paint values make deck.gl update elevations.
       getElevation: [
@@ -6465,7 +6488,7 @@ function createExtrusionSubLayer(
     extensions: [
       // Always present: a new list of extensions makes deck.gl compute all attributes again, and
       // the opacity can change with the zoom.
-      EXTRUSION_DEPTH_EXTENSION,
+      hasFeatureOpacity ? FEATURE_OPACITY_DEPTH_EXTENSION : EXTRUSION_DEPTH_EXTENSION,
       ...(baseProps.extensions || []),
       ...(props.projectedTile ? [PROJECTED_TILE_CLIP_EXTENSION] : []),
       // The pattern before the light, which shades it in the fragment stage on WebGPU.
@@ -6483,10 +6506,25 @@ function createExtrusionSubLayer(
       ? {
           fillExtrusionLight: light,
           fillExtrusionColorAtZoom: colorAtZoom,
-          fillExtrusionVerticalGradient: paint['fill-extrusion-vertical-gradient'] ?? true
+          fillExtrusionVerticalGradient: paint['fill-extrusion-vertical-gradient'] ?? true,
+          ...(hasWallOcclusion
+            ? {
+                fillExtrusionWallOcclusion: wallOcclusion,
+                fillExtrusionWallOcclusionAtZoom: getWallOcclusionByZoom(styleLayer)
+              }
+            : {})
         }
       : {})
   });
+}
+
+/**
+ * The fill color of an extrusion, with its opacity as the alpha. Only an opacity of 0 gives an alpha of 0:
+ * such an extrusion hides nothing (see `ExtrusionDepthExtension`).
+ */
+function getExtrusionColor([r, g, b]: number[], opacity: unknown): [number, number, number, number] {
+  const share = Math.min(Math.max(Number(opacity ?? 1), 0), 1);
+  return [r, g, b, share > 0 ? Math.max(1, Math.round(share * 255)) : 0];
 }
 
 /** `fill-extrusion-color` in 0-1. Its alpha is ignored, as in MapLibre. */
@@ -6498,17 +6536,39 @@ const getExtrusionOpacityByZoom = createPaintByZoom(
   ([opacity]) => opacity ?? 1
 );
 
-/** Shared by every extrusion sublayer, so deck.gl does not see their extensions change. */
-const FILL_EXTRUSION_LIGHTING_EXTENSION = new FillExtrusionLightingExtension();
+const WALL_OCCLUSION_PROPERTIES = [
+  'fill-extrusion-ambient-occlusion-wall-intensity',
+  'fill-extrusion-ambient-occlusion-wall-radius'
+];
+/** The intensity, 0-1, and the radius in meters, or their defaults. */
+const getWallOcclusionValues = ([intensity, radius]: any[]): number[] => [intensity ?? 0, radius ?? 3];
+const getWallOcclusionByZoom = createPaintByZoom(WALL_OCCLUSION_PROPERTIES, getWallOcclusionValues);
+
+const lightingExtensions = new Map<string, FillExtrusionLightingExtension>();
+
+/**
+ * The light of extrusions with these options. Every extrusion sublayer shares it, so deck.gl does not see
+ * their extensions change. For rounded corners (`smoothWalls`), the light goes smoothly around them.
+ */
+function getLightingExtension(
+  options: FillExtrusionLightingExtension['opts']
+): FillExtrusionLightingExtension {
+  const key = JSON.stringify(options);
+  let extension = lightingExtensions.get(key);
+  if (!extension) {
+    extension = new FillExtrusionLightingExtension(options);
+    lightingExtensions.set(key, extension);
+  }
+  return extension;
+}
+
+/** Shared as the extensions of the light. */
 const EXTRUSION_DEPTH_EXTENSION = new ExtrusionDepthExtension();
+/** For a `fill-extrusion-opacity` that depends on the feature. */
+const FEATURE_OPACITY_DEPTH_EXTENSION = new ExtrusionDepthExtension({hidesTransparent: true});
 /** `fill-extrusion-pattern`'s walls and light, shared by every patterned extrusion. */
 const FILL_EXTRUSION_PATTERN_EXTENSION = new FillExtrusionPatternExtension();
-/** For buildings with rounded corners: the light goes smoothly around them. */
-const SMOOTH_EXTRUSION_LIGHTING_EXTENSION = new FillExtrusionLightingExtension({smoothWalls: true});
-const SMOOTH_PATTERN_LIGHTING_EXTENSION = new FillExtrusionLightingExtension({
-  smoothWalls: true,
-  hasPattern: true
-});
+/** For buildings with rounded corners. */
 const SMOOTH_EXTRUSION_PATTERN_EXTENSION = new FillExtrusionPatternExtension({smoothWalls: true});
 
 /** The latest evaluated `light` per style `light` object, reused within one zoom step. */
@@ -6534,20 +6594,31 @@ export function getFillExtrusionLight(
   if (cached && cached.zoomBucket === zoomBucket) {
     return cached.light;
   }
-  const {anchor, position, color, intensity} = evaluateStyleLight(styleLight, zoomBucket);
+  const evaluated = evaluateStyleLight(styleLight, zoomBucket);
+  const {anchor, position} = evaluated;
   const isNumbers = (value: unknown, length: number): value is number[] =>
     Array.isArray(value) &&
     value.length >= length &&
     value.slice(0, length).every(entry => Number.isFinite(entry));
+  // As in MapLibre, a translucent color gives less light.
+  const getColor = (value: unknown): [number, number, number] | null => {
+    if (!isNumbers(value, 4)) {
+      return null;
+    }
+    const scale = value[3] / 255;
+    return [value[0] * scale, value[1] * scale, value[2] * scale];
+  };
+  const getIntensity = (value: unknown): number | null =>
+    Number.isFinite(value) ? Math.min(Math.max(value as number, 0), 1) : null;
   const defaults = DEFAULT_FILL_EXTRUSION_LIGHT;
   // Values of the wrong type (the expression engine passes a constant through) take the default.
   const light: FillExtrusionLight = {
     anchor: anchor === 'map' ? 'map' : 'viewport',
     position: isNumbers(position, 3) ? [position[0], position[1], position[2]] : defaults.position,
-    color: isNumbers(color, 3) ? [color[0] / 255, color[1] / 255, color[2] / 255] : defaults.color,
-    intensity: Number.isFinite(intensity)
-      ? Math.min(Math.max(intensity as number, 0), 1)
-      : defaults.intensity
+    color: getColor(evaluated.color) ?? defaults.color,
+    intensity: getIntensity(evaluated.intensity) ?? defaults.intensity,
+    ambientColor: getColor(evaluated['ambient-color']),
+    ambientIntensity: getIntensity(evaluated['ambient-intensity'])
   };
   fillExtrusionLightCache.set(styleLight, {zoomBucket, light});
   return light;
@@ -6610,6 +6681,62 @@ export function isVectorTileSource(source: BasemapSource | undefined): boolean {
     : Boolean(source?.tiles) && source?.type === 'vector';
 }
 
+/** Loads a tile with one of the loaders of its source. */
+type LoadVectorTile = (
+  tileLoader: StyledMVTLayer,
+  tile: TileLoadProps,
+  getPriority?: () => number
+) => Promise<any>;
+
+/**
+ * Loads the tiles of a `sparse` source. A tile that the server does not have is cut from its nearest
+ * ancestor (see `SparseTileLoader`). It is then as another tile of the same loader: bytes for the tile
+ * worker, or features. `loader` is the loader of the source that gives features.
+ */
+function getSparseTileLoad(source: BasemapSource, loader: StyledMVTLayer): LoadVectorTile {
+  let sparseTiles: SparseTileLoader | undefined;
+  const mvtOptions = (loader.props.loadOptions as {mvt?: Record<string, unknown>} | undefined)?.mvt;
+  const workerUrl = mvtOptions?.workerUrl;
+  const createSparseTiles = () => {
+    // The same requests, but the bytes of the tiles. The worker of the app would decode them.
+    const bytesLoader = new StyledMVTLayer({
+      ...loader.props,
+      loaders: [TileBytesLoader],
+      loadOptions: {...loader.props.loadOptions, mvt: {...mvtOptions, workerUrl: undefined}}
+    } as any);
+    bytesLoader.context = loader.context;
+    return new SparseTileLoader(source.minzoom ?? 0, tile => bytesLoader.getTileData(tile as TileLoadProps));
+  };
+  return async (tileLoader, tile, getPriority) => {
+    try {
+      const data = await tileLoader.getTileData(tile);
+      // The server can have a tile now that was missing for an earlier search.
+      sparseTiles?.setExists(tile.index);
+      return data;
+    } catch (error) {
+      if (!isMissingTileError(error)) {
+        throw error;
+      }
+      sparseTiles ??= createSparseTiles();
+      const sparseTile = await sparseTiles.load(tile.index, tile.signal, getPriority);
+      // Without an ancestor, the tile is empty.
+      const content = sparseTile?.content ?? null;
+      if (!content || (tileLoader !== loader && !workerUrl)) {
+        return content;
+      }
+      if (content.bytes.byteLength === 0) {
+        return [];
+      }
+      const {options} = content;
+      const table: any = await parse(content.bytes, VectorTileLoader as any, {
+        ...options,
+        mvt: {...options.mvt, ...(workerUrl ? {workerUrl} : {})}
+      } as any);
+      return table.features;
+    }
+  };
+}
+
 /**
  * The `getTileData` of a vector tile source's tileset: `loader` fetches and decodes a vector
  * source's tiles, and a GeoJSON source's tiles are cut from its data, in the same tile-local
@@ -6626,8 +6753,10 @@ export function getVectorTileLoader(
   if (source.type === 'geojson') {
     return tile => getGeoJsonTileFeatures(source, tile.index, geoJson);
   }
+  const loadTile: LoadVectorTile =
+    source.sparse === true ? getSparseTileLoad(source, loader) : (tileLoader, tile) => tileLoader.getTileData(tile);
   if (!fills && !tileTask) {
-    return tile => loader.getTileData(tile);
+    return tile => loadTile(loader, tile);
   }
   return async tile => {
     const getPriority =
@@ -6636,14 +6765,15 @@ export function getVectorTileLoader(
     // In a map view, the tile worker decodes the tile, runs its filters and triangulates its
     // fills, where it can start (see `TileTask`).
     if (tileTask?.enabled() && fills?.target()?.projection === null && getTileTaskPool()) {
-      const data = await tileTask.loader.getTileData(tile);
+      const data = await loadTile(tileTask.loader, tile, getPriority);
       if (!isTileBytes(data)) {
         // A `fetch` of the app's that decodes the tile itself.
         features = data;
       } else {
         const content = await loadTileWithTask(data, tileTask.styleLayers, tile.signal, getPriority, {
           viewZoom: tileTask.zoom?.(),
-          sourceMaxZoom: source.maxzoom
+          sourceMaxZoom: source.maxzoom,
+          source
         });
         if (!Array.isArray(content)) {
           return content;
@@ -6651,7 +6781,7 @@ export function getVectorTileLoader(
         features = content;
       }
     } else {
-      features = await loader.getTileData(tile);
+      features = await loadTile(loader, tile, getPriority);
     }
     // In a map view and a projected view, the fills of the tile are triangulated in a worker
     // before it is drawn.
@@ -6986,7 +7116,8 @@ function getStyleLayers({
   firstPerson,
   projectedMaxStretch,
   styleLayerProps,
-  insertions = []
+  insertions = [],
+  fog = null
 }: {
   featureState?: BasemapFeatureState | null;
   pickable?: LayerProps['pickable'];
@@ -6998,6 +7129,8 @@ function getStyleLayers({
   styleLayerProps?: StyleLayerPropsMap | null;
   /** deck.gl layers to draw between the runs, sorted by index (see `getStyleInsertions`). */
   insertions?: StyleInsertion[];
+  /** The style's `sky` if its fog is on the flat ground. */
+  fog?: unknown;
   idPrefix: string;
   styleLayers: BasemapStyleLayer[];
   styleDefinition: ResolvedBasemapStyle;
@@ -7025,6 +7158,15 @@ function getStyleLayers({
   const cutBefore = new Set(
     insertions.map(insertion => styleLayers[insertion.index]).filter(layer => Boolean(layer))
   );
+  let fogIndex = 0;
+  if (fog) {
+    const isVisible = (layer: BasemapStyleLayer, layerZoom: number) =>
+      isStyleLayerVisibleAtZoom(layer, layerZoom) && styleLayerProps?.get(layer)?.visible !== false;
+    fogIndex = getFogIndex(styleLayers, layer => isVisible(layer, zoom));
+    for (const layer of getFogCuts(styleLayers, isVisible)) {
+      cutBefore.add(layer);
+    }
+  }
   const allRuns = getStyleLayerRuns(styleLayers, styleDefinition, config, cutBefore);
   const runs = allRuns.filter(
     run =>
@@ -7225,13 +7367,26 @@ function getStyleLayers({
   };
 
   const layers: LayersList = [];
+  let hasFog = fogIndex > 0;
+  // The fog is before the style layer of an index, and before the layers inserted there.
+  const addFogBefore = (index: number) => {
+    if (hasFog && fogIndex <= index) {
+      hasFog = false;
+      const fogLayer = new GroundFogLayer({id: `${idPrefix}:root-fog`, sky: fog});
+      layers.push(
+        extrusionLighting === 'deck' ? withStyleLayerProps(fogLayer, {shadowEnabled: false}) : fogLayer
+      );
+    }
+  };
   let nextInsertion = 0;
   for (const run of runs) {
     // No run spans an insertion: runs are cut at each insertion's style layer.
     const runIndex = styleLayerIndex.get(run.styleLayers[0])!;
     while (nextInsertion < insertions.length && insertions[nextInsertion].index <= runIndex) {
+      addFogBefore(insertions[nextInsertion].index);
       layers.push(insertions[nextInsertion++].layers);
     }
+    addFogBefore(runIndex);
     layers.push(
       withStyleLayerProps(
         // With deck.gl lights, only extrusions cast deck.gl shadows (see `ExtrusionLighting`).
@@ -7244,8 +7399,10 @@ function getStyleLayers({
     );
   }
   for (const insertion of insertions.slice(nextInsertion)) {
+    addFogBefore(insertion.index);
     layers.push(insertion.layers);
   }
+  addFogBefore(Infinity);
   return layers;
 }
 
