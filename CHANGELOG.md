@@ -15,7 +15,9 @@ All notable changes to the Tangram layers packages are documented here.
   `color(display-p3 …)`, and the expressions `interpolate-oklab` and
   `interpolate-oklch`.
 - Draw `ambient-color` and `ambient-intensity` of the style's `light` on the
-  extrusions of `BasemapLayer`, as MapLibre GL JS does, on WebGL and WebGPU.
+  extrusions of `BasemapLayer`, as MapLibre GL JS does, on WebGL and WebGPU. A
+  translucent `color` of the `light` gives less light. Before, its alpha had no
+  effect.
 
 ## 10.0.0-beta.3
 

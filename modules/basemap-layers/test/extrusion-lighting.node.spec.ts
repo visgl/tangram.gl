@@ -150,6 +150,7 @@ describe('fill-extrusion lighting', () => {
     });
     expect(light.ambientColor).toEqual([0, 0, 1]);
     expect(light.ambientIntensity).toBeCloseTo(0.4, 5);
+    expect(getLight({'ambient-color': 'rgba(0, 255, 0, 0)'}).ambientColor).toEqual([0, 0, 0]);
     expect(getLight({'ambient-color': 5, 'ambient-intensity': 'bright'})).toMatchObject({
       ambientColor: null,
       ambientIntensity: null

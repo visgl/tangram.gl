@@ -6540,8 +6540,14 @@ export function getFillExtrusionLight(
     Array.isArray(value) &&
     value.length >= length &&
     value.slice(0, length).every(entry => Number.isFinite(entry));
-  const getColor = (value: unknown): [number, number, number] | null =>
-    isNumbers(value, 3) ? [value[0] / 255, value[1] / 255, value[2] / 255] : null;
+  // As in MapLibre, a translucent color gives less light.
+  const getColor = (value: unknown): [number, number, number] | null => {
+    if (!isNumbers(value, 4)) {
+      return null;
+    }
+    const scale = value[3] / 255;
+    return [value[0] * scale, value[1] * scale, value[2] * scale];
+  };
   const getIntensity = (value: unknown): number | null =>
     Number.isFinite(value) ? Math.min(Math.max(value as number, 0), 1) : null;
   const defaults = DEFAULT_FILL_EXTRUSION_LIGHT;

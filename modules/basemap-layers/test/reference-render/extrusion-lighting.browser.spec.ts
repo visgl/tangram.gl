@@ -68,6 +68,10 @@ const CASES: LightingCase[] = [
   // The walls away from a saturated light take its complementary color, but not with ambient light.
   {id: 'a red light', light: {color: '#ff2000', intensity: 0.8}},
   {id: 'an ambient color', light: {'ambient-color': '#4060ff'}},
+  {
+    id: 'translucent colors of the light',
+    light: {color: 'rgba(255, 200, 100, 0.6)', 'ambient-color': 'rgba(64, 96, 255, 0.5)'}
+  },
   {id: 'an ambient intensity', light: {color: '#ff2000', intensity: 0.8, 'ambient-intensity': 0.1}},
   {
     id: 'an ambient color and intensity, saturated color, half opacity',
