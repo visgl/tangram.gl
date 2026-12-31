@@ -16,8 +16,21 @@ import {box} from './fill-style-tests';
 /** A light from straight above: a wall gets the ambient light only. */
 const LIGHT = {anchor: 'map', position: [1, 0, 0], color: '#ff0000', intensity: 1};
 
+type LightCase = {
+  name: string;
+  light: Record<string, unknown>;
+  roof: number[];
+  wall: number[];
+  /** The intensity of the ambient occlusion of the walls, and its radius in heights of the building. */
+  occlusion?: [number, number];
+  /** The base in heights of the building. */
+  base?: number;
+};
+
+const GREEN = {'ambient-color': '#00ff00', 'ambient-intensity': 0.5};
+
 /** The colors of a white roof and of a white wall without a vertical gradient (see `shade` in MapLibre). */
-const CASES: {name: string; light: Record<string, unknown>; roof: number[]; wall: number[]}[] = [
+const CASES: LightCase[] = [
   // The complementary color of the light: 0.3.
   {name: 'no ambient light', light: {}, roof: [255, 77, 77], wall: [0, 77, 77]},
   {
@@ -38,6 +51,17 @@ const CASES: {name: string; light: Record<string, unknown>; roof: number[]; wall
     light: {'ambient-color': '#0000ff', intensity: 0.75},
     roof: [197, 0, 66],
     wall: [0, 0, 66]
+  },
+  // With a very large radius, all of a wall is near the ground. The roof keeps its ambient light.
+  {name: 'a full occlusion', light: GREEN, occlusion: [1, 1e5], roof: [255, 131, 0], wall: [0, 0, 0]},
+  {name: 'a half occlusion', light: GREEN, occlusion: [0.5, 1e5], roof: [255, 131, 0], wall: [0, 66, 0]},
+  {
+    name: 'an occlusion below the walls',
+    light: GREEN,
+    occlusion: [1, 0.5],
+    base: 0.5,
+    roof: [255, 131, 0],
+    wall: [0, 131, 0]
   }
 ];
 
@@ -76,7 +100,7 @@ export function defineExtrusionLightTests(options: BackendPaintTestOptions): voi
         longitude + size,
         latitude + size
       );
-      for (const {name, light, roof, wall} of CASES) {
+      for (const {name, light, roof, wall, occlusion, base = 0} of CASES) {
         const layer = new BasemapLayer({
           id: 'basemap',
           style: {
@@ -93,6 +117,11 @@ export function defineExtrusionLightTests(options: BackendPaintTestOptions): voi
                 paint: {
                   'fill-extrusion-color': '#ffffff',
                   'fill-extrusion-height': 40 * scale,
+                  'fill-extrusion-base': base * 40 * scale,
+                  ...(occlusion && {
+                    'fill-extrusion-ambient-occlusion-wall-intensity': occlusion[0],
+                    'fill-extrusion-ambient-occlusion-wall-radius': occlusion[1] * 40 * scale
+                  }),
                   'fill-extrusion-vertical-gradient': false
                 }
               }

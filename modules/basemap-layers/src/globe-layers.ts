@@ -6317,11 +6317,18 @@ function createExtrusionSubLayer(
   // A pattern's colors come from the style light's shading (see `FILL_EXTRUSION_PATTERN`), so a
   // patterned extrusion keeps the style light, also with deck.gl lights.
   const styleLighting = !deckLighting || Boolean(pattern);
-  const lightingExtension = cornerRounding
-    ? pattern
-      ? SMOOTH_PATTERN_LIGHTING_EXTENSION
-      : SMOOTH_EXTRUSION_LIGHTING_EXTENSION
-    : FILL_EXTRUSION_LIGHTING_EXTENSION;
+  const wallOcclusion = getWallOcclusionValues(WALL_OCCLUSION_PROPERTIES.map(name => paint[name]));
+  // As in MapLibre, the shaders have the ambient occlusion only if it can show. A value that depends on the
+  // zoom can show at another zoom: another extension makes deck.gl compute all attributes again.
+  const hasWallOcclusion = WALL_OCCLUSION_PROPERTIES.every(
+    (name, index) =>
+      wallOcclusion[index] > 0 || getCompiledStyleProperty(styleLayer, name)?.isZoomDependent
+  );
+  const lightingExtension = getLightingExtension({
+    smoothWalls: Boolean(cornerRounding),
+    hasPattern: Boolean(cornerRounding && pattern),
+    wallOcclusion: hasWallOcclusion
+  });
   const opacityByZoom = getExtrusionOpacityByZoom(styleLayer);
   // In a step in which the opacity does not change, opaque extrusions need no depth pass.
   const changesOpacity =
@@ -6418,7 +6425,13 @@ function createExtrusionSubLayer(
       ? {
           fillExtrusionLight: light,
           fillExtrusionColorAtZoom: colorAtZoom,
-          fillExtrusionVerticalGradient: paint['fill-extrusion-vertical-gradient'] ?? true
+          fillExtrusionVerticalGradient: paint['fill-extrusion-vertical-gradient'] ?? true,
+          ...(hasWallOcclusion
+            ? {
+                fillExtrusionWallOcclusion: wallOcclusion,
+                fillExtrusionWallOcclusionAtZoom: getWallOcclusionByZoom(styleLayer)
+              }
+            : {})
         }
       : {})
   });
@@ -6442,19 +6455,39 @@ const getExtrusionOpacityByZoom = createPaintByZoom(
   ([opacity]) => opacity ?? 1
 );
 
-/** Shared by every extrusion sublayer, so deck.gl does not see their extensions change. */
-const FILL_EXTRUSION_LIGHTING_EXTENSION = new FillExtrusionLightingExtension();
+const WALL_OCCLUSION_PROPERTIES = [
+  'fill-extrusion-ambient-occlusion-wall-intensity',
+  'fill-extrusion-ambient-occlusion-wall-radius'
+];
+/** The intensity, 0-1, and the radius in meters, or their defaults. */
+const getWallOcclusionValues = ([intensity, radius]: any[]): number[] => [intensity ?? 0, radius ?? 3];
+const getWallOcclusionByZoom = createPaintByZoom(WALL_OCCLUSION_PROPERTIES, getWallOcclusionValues);
+
+const lightingExtensions = new Map<string, FillExtrusionLightingExtension>();
+
+/**
+ * The light of extrusions with these options. Every extrusion sublayer shares it, so deck.gl does not see
+ * their extensions change. For rounded corners (`smoothWalls`), the light goes smoothly around them.
+ */
+function getLightingExtension(
+  options: FillExtrusionLightingExtension['opts']
+): FillExtrusionLightingExtension {
+  const key = JSON.stringify(options);
+  let extension = lightingExtensions.get(key);
+  if (!extension) {
+    extension = new FillExtrusionLightingExtension(options);
+    lightingExtensions.set(key, extension);
+  }
+  return extension;
+}
+
+/** Shared as the extensions of the light. */
 const EXTRUSION_DEPTH_EXTENSION = new ExtrusionDepthExtension();
 /** For a `fill-extrusion-opacity` that depends on the feature. */
 const FEATURE_OPACITY_DEPTH_EXTENSION = new ExtrusionDepthExtension({hidesTransparent: true});
 /** `fill-extrusion-pattern`'s walls and light, shared by every patterned extrusion. */
 const FILL_EXTRUSION_PATTERN_EXTENSION = new FillExtrusionPatternExtension();
-/** For buildings with rounded corners: the light goes smoothly around them. */
-const SMOOTH_EXTRUSION_LIGHTING_EXTENSION = new FillExtrusionLightingExtension({smoothWalls: true});
-const SMOOTH_PATTERN_LIGHTING_EXTENSION = new FillExtrusionLightingExtension({
-  smoothWalls: true,
-  hasPattern: true
-});
+/** For buildings with rounded corners. */
 const SMOOTH_EXTRUSION_PATTERN_EXTENSION = new FillExtrusionPatternExtension({smoothWalls: true});
 
 /** The latest evaluated `light` per style `light` object, reused within one zoom step. */

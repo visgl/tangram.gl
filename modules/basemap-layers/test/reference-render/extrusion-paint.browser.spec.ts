@@ -4,7 +4,7 @@
 
 /**
  * The paint of `fill-extrusion` layers with GeoJSON buildings, as MapLibre GL JS draws it: an opacity for
- * each building.
+ * each building, and walls that get dark near the ground (ambient occlusion).
  *
  * Each case measures the share of the buildings' pixels whose color differs. As a control, the same style
  * without the property under test must differ much more. With `VITE_EXTRUSION_PAINT_OUTPUT=1`, the renders
@@ -35,6 +35,22 @@ const GLOBE_SCENE: ReferenceScene = {
   center: [8.4375, 38.8],
   zoom: 6
 };
+/** On Mount Rainier, inside one tile of the buildings and one of the elevation. */
+const TERRAIN_SCENE: ReferenceScene = {
+  id: 'extrusion-paint-terrain-z13',
+  style: 'ofm-positron',
+  center: [-121.772, 46.836],
+  zoom: 13
+};
+const TERRAIN_SCALE = 2 ** (SCENE.zoom - TERRAIN_SCENE.zoom);
+const TERRAIN_SOURCE = {
+  type: 'raster-dem',
+  tiles: [toFixtureUrl('https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png')],
+  encoding: 'terrarium',
+  tileSize: 256,
+  minzoom: 11,
+  maxzoom: 11
+};
 const GLOBE_SOURCE = {maxzoom: 6, buffer: 0};
 const GLOBE_SCALE = 2 ** (SCENE.zoom - GLOBE_SCENE.zoom);
 
@@ -59,7 +75,13 @@ const BUILDINGS: Building[] = [
   {box: [30, -18, 75, 2], height: 60, opacity: 0.9}
 ];
 
-/** The buildings around the center of a scene. Their units are `scale` meters. */
+/**
+ * How far the buildings are turned, in radians. MapLibre keeps the corners of an edge that runs along a
+ * side of the tile.
+ */
+const TURN = 0.3;
+
+/** The buildings around the center of a scene, turned by `TURN`. Their units are `scale` meters. */
 function getFeatures({center: [longitude, latitude]}: ReferenceScene, scale: number) {
   const north = scale / 111_195;
   const east = north / Math.cos((latitude * Math.PI) / 180);
@@ -70,8 +92,8 @@ function getFeatures({center: [longitude, latitude]}: ReferenceScene, scale: num
       type: 'Polygon',
       coordinates: [
         [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]].map(([x, y]) => [
-          longitude + x * east,
-          latitude + y * north
+          longitude + (x * Math.cos(TURN) - y * Math.sin(TURN)) * east,
+          latitude + (x * Math.sin(TURN) + y * Math.cos(TURN)) * north
         ])
       ]
     }
@@ -85,12 +107,21 @@ type PaintCase = {
   control: Record<string, unknown>;
   isGlobe?: boolean;
   light?: Record<string, unknown>;
-  /** The largest share of the buildings' pixels that may differ from MapLibre. */
+  layout?: Record<string, unknown>;
+  /** Whether the buildings stand on the slope of a mountain. */
+  hasTerrain?: boolean;
+  /**
+   * The largest share of the buildings' pixels that may differ from MapLibre. On a terrain, how much more
+   * may differ than without the property.
+   */
   limit: number;
 };
 
 const OPACITY = ['get', 'opacity'];
 const PATTERN = {'fill-extrusion-pattern': 'quarters'};
+const INTENSITY = 'fill-extrusion-ambient-occlusion-wall-intensity';
+const RADIUS = 'fill-extrusion-ambient-occlusion-wall-radius';
+const OCCLUSION = {[INTENSITY]: 0.8, [RADIUS]: 40};
 
 const CASES: PaintCase[] = [
   {name: 'opacity', paint: {'fill-extrusion-opacity': OPACITY}, control: {}, limit: 0.001},
@@ -118,25 +149,80 @@ const CASES: PaintCase[] = [
     control: {},
     isGlobe: true,
     limit: 0.005
+  },
+  {name: 'wall occlusion', paint: OCCLUSION, control: {}, limit: 0.001},
+  {
+    name: 'wall occlusion by zoom',
+    paint: {
+      [INTENSITY]: ['interpolate', ['linear'], ['zoom'], 17, 0, 17.4, 1],
+      [RADIUS]: ['interpolate', ['linear'], ['zoom'], 17, 10, 17.4, 60]
+    },
+    control: {},
+    limit: 0.001
+  },
+  {
+    name: 'wall occlusion with an ambient light and an opacity',
+    paint: {...OCCLUSION, 'fill-extrusion-opacity': OPACITY},
+    control: {'fill-extrusion-opacity': OPACITY},
+    light: {'ambient-color': '#80ffff', 'ambient-intensity': 0.7},
+    limit: 0.001
+  },
+  {
+    name: 'wall occlusion of a pattern',
+    paint: {...PATTERN, ...OCCLUSION},
+    control: PATTERN,
+    limit: 0.01
+  },
+  {
+    name: 'wall occlusion of rounded corners',
+    paint: OCCLUSION,
+    control: {},
+    layout: {'fill-extrusion-rounded-corner-distance': 5},
+    limit: 0.001
+  },
+  {
+    name: 'wall occlusion on a globe',
+    paint: {...OCCLUSION, [RADIUS]: 40 * GLOBE_SCALE},
+    control: {},
+    isGlobe: true,
+    limit: 0.005
+  },
+  {
+    name: 'wall occlusion on a terrain',
+    paint: {...OCCLUSION, [RADIUS]: 40 * TERRAIN_SCALE},
+    control: {},
+    hasTerrain: true,
+    limit: 0.01
   }
 ];
 
-const MAP_CAMERA = {pitch: 55, bearing: 20};
+const MAP_CAMERA = {pitch: 55, bearing: 3};
 /** With this pitch, the globe fills the view. */
-const GLOBE_CAMERA = {pitch: 40, bearing: 20};
+const GLOBE_CAMERA = {pitch: 40, bearing: 3};
 
-function getStyle({isGlobe, light}: PaintCase, paint: Record<string, unknown>): any {
-  const features = isGlobe ? getFeatures(GLOBE_SCENE, GLOBE_SCALE) : getFeatures(SCENE, 1);
+function getScene({name, isGlobe, hasTerrain}: PaintCase): ReferenceScene {
+  if (isGlobe) return GLOBE_SCENE;
+  if (hasTerrain) return TERRAIN_SCENE;
+  return name === 'opacity by zoom' ? {...SCENE, zoom: 17.25} : SCENE;
+}
+
+function getStyle(paintCase: PaintCase, paint: Record<string, unknown>): any {
+  const {isGlobe, light, layout = {}, hasTerrain} = paintCase;
+  const scale = (isGlobe && GLOBE_SCALE) || (hasTerrain && TERRAIN_SCALE) || 1;
+  const features = getFeatures(getScene(paintCase), scale);
   return {
     version: 8,
     sprite: toFixtureUrl('https://sprites/quarters'),
     ...(isGlobe && {projection: {type: 'globe'}}),
     // On a globe, MapLibre reads only the direction of the light: its length is 1.
     light: {anchor: 'map', position: [1, 200, 40], intensity: 0.4, ...light},
+    ...(hasTerrain && {terrain: {source: 'dem', exaggeration: 0.3}}),
     sources: {
+      ...(hasTerrain && {dem: TERRAIN_SOURCE}),
       buildings: {
         type: 'geojson',
         ...(isGlobe && GLOBE_SOURCE),
+        ...(hasTerrain && {maxzoom: 11}),
         data: {type: 'FeatureCollection', features}
       }
     },
@@ -146,6 +232,7 @@ function getStyle({isGlobe, light}: PaintCase, paint: Record<string, unknown>): 
         id: 'buildings',
         type: 'fill-extrusion',
         source: 'buildings',
+        layout,
         paint: {
           'fill-extrusion-color': '#c08040',
           'fill-extrusion-height': ['get', 'height'],
@@ -161,19 +248,26 @@ describe('the paint of fill-extrusion', () => {
   const renderGlobe = createGlobeRenderer();
 
   test.each(CASES)('$name', async paintCase => {
-    const {name, isGlobe, paint, control, limit} = paintCase;
-    const scene = isGlobe ? GLOBE_SCENE : {...SCENE, zoom: name.endsWith('by zoom') ? 17.25 : SCENE.zoom};
+    const {name, isGlobe, hasTerrain, paint, control, limit} = paintCase;
+    const scene = getScene(paintCase);
     const camera = isGlobe ? GLOBE_CAMERA : MAP_CAMERA;
     const style = getStyle(paintCase, paint);
-    const reference = await renderMapLibre(structuredClone(style), scene, camera);
-    const without = await renderMapLibre(getStyle(paintCase, control), scene, camera);
+    // The same camera: deck.gl has the center of the view at sea level.
+    const mapLibreCamera = {...camera, ...(hasTerrain && {elevation: 0})};
+    const reference = await renderMapLibre(structuredClone(style), scene, mapLibreCamera);
+    const without = await renderMapLibre(getStyle(paintCase, control), scene, mapLibreCamera);
     const {center, zoom} = scene;
     const pixels = isGlobe
       ? await renderGlobe(style, {longitude: center[0], latitude: center[1], zoom, ...camera})
       : (await renderBasemapLayer(style, scene, {}, camera)).pixels;
+    // On a slope, the roofs of MapLibre are flat, and those of deck.gl follow the ground.
+    const plain =
+      hasTerrain && (await renderBasemapLayer(getStyle(paintCase, control), scene, {}, camera));
     const measured = {
       difference: getEdgeTolerantDifference(reference.pixels, pixels),
-      control: getEdgeTolerantDifference(reference.pixels, without.pixels)
+      control: getEdgeTolerantDifference(reference.pixels, without.pixels),
+      // The difference of both renderers without the property.
+      ...(plain && {plain: getEdgeTolerantDifference(without.pixels, plain.pixels)})
     };
     if (OUTPUT) {
       const renders = [reference.pixels, pixels, without.pixels];
@@ -182,6 +276,8 @@ describe('the paint of fill-extrusion', () => {
     expect(reference.problems).toEqual([]);
     const message = JSON.stringify(measured);
     expect(measured.control, `without the property: ${message}`).toBeGreaterThan(0.2);
-    expect(measured.difference, message).toBeLessThan(limit);
+    // The buildings are there without the property too.
+    expect(measured.plain ?? 0, message).toBeLessThan(0.1);
+    expect(measured.difference, message).toBeLessThan(limit + (measured.plain ?? 0));
   }, 600_000);
 });

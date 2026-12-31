@@ -16,6 +16,9 @@ All notable changes to the Tangram layers packages are documented here.
   `interpolate-oklch`.
 - Draw a `fill-extrusion-opacity` that depends on the feature, on its state, or on
   both the feature and the zoom, as MapLibre GL JS 6.20 does, on WebGL and WebGPU.
+- Draw `fill-extrusion-ambient-occlusion-wall-intensity` and
+  `fill-extrusion-ambient-occlusion-wall-radius` in `BasemapLayer`, as MapLibre
+  GL JS 6.23 does, on WebGL and WebGPU. Walls get dark near the ground.
 - Draw `ambient-color` and `ambient-intensity` of the style's `light` on the
   extrusions of `BasemapLayer`, as MapLibre GL JS does, on WebGL and WebGPU. A
   translucent `color` of the `light` gives less light. Before, its alpha had no

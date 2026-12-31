@@ -8,10 +8,11 @@
 
 import {LayerExtension} from '@deck.gl/core';
 import type {Layer} from '@deck.gl/core';
-import type {ShaderPlugin} from '@luma.gl/shaders';
+import type {ShaderInjection, ShaderPlugin} from '@luma.gl/shaders';
 import {getLayerWallDistances} from './fill-extrusion-pattern-extension';
 import {FILL_PATTERN_BUFFER_GROUP} from './fill-style-extensions';
 import {getFlatPositionProjector} from './flat-positions';
+import type {PaintByZoom} from './paint-by-zoom';
 import {type CornerRounding, getTileWallPlane, getWallTurns} from './rounded-corners';
 import {createShaderInjectionPlugin} from './shader-injection-plugin';
 import {getLayerPaintZoom} from './zoom-paint-extension';
@@ -54,6 +55,8 @@ type FillExtrusionLightingProps = {
   lightAmbient: [number, number, number, number];
   /** Multiplies the color of the extrusions. The alpha is not used. */
   colorTint: number[];
+  /** See `getWallOcclusion`. Only with the option `wallOcclusion`. */
+  wallOcclusion?: [number, number];
 };
 
 /**
@@ -103,12 +106,21 @@ export function getFillExtrusionAmbientLight({
   return [r * strength, g * strength, b * strength, hasAmbientLight ? 0 : 0.3];
 }
 
+/**
+ * How much ambient light the ground takes from the foot of a wall, 0-1, and the inverse of the height
+ * in meters where this ends. As in MapLibre GL JS, an intensity or a radius of 0 changes nothing.
+ */
+export function getWallOcclusion([intensity, radius]: readonly number[]): [number, number] {
+  return intensity > 0 && radius > 0 ? [Math.min(intensity, 1), 1 / radius] : [0, 0];
+}
+
 const UNIFORM_TYPES = {
   lightDirectionIntensity: 'vec4<f32>',
   lightColorGradient: 'vec4<f32>',
   lightAmbient: 'vec4<f32>',
   colorTint: 'vec4<f32>'
 } as const;
+const OCCLUSION_UNIFORM_TYPES = {...UNIFORM_TYPES, wallOcclusion: 'vec2<f32>'} as const;
 
 const UNIFORMS = /* glsl */ `\
 layout(std140) uniform fillExtrusionLightingUniforms {
@@ -116,6 +128,9 @@ layout(std140) uniform fillExtrusionLightingUniforms {
   vec4 lightColorGradient;
   vec4 lightAmbient;
   vec4 colorTint;
+#ifdef FILL_EXTRUSION_WALL_OCCLUSION
+  vec2 wallOcclusion;
+#endif
 } fillExtrusionLighting;
 `;
 
@@ -126,8 +141,14 @@ layout(std140) uniform fillExtrusionLightingUniforms {
  * and 0 at its bottom; `base` and `height` are the extrusion's, in meters. With
  * `FILL_EXTRUSION_PATTERN` (`fill_extrusion_pattern.vertex.glsl`), the color is a pattern's: it is
  * multiplied by the light of a white surface whose brightness counts as 0.5.
+ *
+ * With `FILL_EXTRUSION_WALL_OCCLUSION`, `fillExtrusionLighting_ambientShare` multiplies the ambient light.
  */
 const SHADE = /* glsl */ `\
+#ifdef FILL_EXTRUSION_WALL_OCCLUSION
+float fillExtrusionLighting_ambientShare = 1.0;
+#endif
+
 vec3 fillExtrusionLighting_shade(vec3 color, vec3 normal, bool isWall, float t, float base, float height) {
   vec3 lightDirection = fillExtrusionLighting.lightDirectionIntensity.xyz;
   float intensity = fillExtrusionLighting.lightDirectionIntensity.w;
@@ -144,7 +165,11 @@ vec3 fillExtrusionLighting_shade(vec3 color, vec3 normal, bool isWall, float t, 
 #endif
   float directional = clamp(dot(normal, lightDirection), 0.0, 1.0);
   directional *= max(1.0 - colorValue + intensity, 1.0) - (1.0 - intensity);
-  vec3 lighting = fillExtrusionLighting.lightAmbient.rgb + directional * lightColor;
+  vec3 ambient = fillExtrusionLighting.lightAmbient.rgb;
+#ifdef FILL_EXTRUSION_WALL_OCCLUSION
+  ambient *= fillExtrusionLighting_ambientShare;
+#endif
+  vec3 lighting = ambient + directional * lightColor;
   if (isWall) {
     float gradient = clamp(
       (t + max(0.0, base)) * pow(max(0.0, height) / 150.0, 0.5),
@@ -164,6 +189,26 @@ vec3 fillExtrusionLighting_shade(vec3 color, vec3 normal, bool isWall, float t, 
   return light;
 #endif
 }
+`;
+
+/** The color of a vertex, from the extrusion's own color. */
+const SHADE_VERTEX = /* glsl */ `fillExtrusionLighting_shade(
+    color.rgb * fillExtrusionLighting.colorTint.rgb,
+    fillExtrusionLighting_normal,
+    fillExtrusionLighting_isWall,
+    fillExtrusionLighting_t,
+    fillExtrusionLighting_base,
+    fillExtrusionLighting_height
+  )`;
+
+/**
+ * The share of its intensity that the wall occlusion has at a height over the ground, in radii:
+ * `(1 - height) ^ 1.5`, as in MapLibre GL JS.
+ */
+const getOcclusionShare = (height: string, declare: 'float' | 'let') => `
+  ${declare} fillExtrusionLighting_nearness = 1.0 - clamp(${height}, 0.0, 1.0);
+  ${declare} fillExtrusionLighting_occlusion =
+    fillExtrusionLighting_nearness * sqrt(fillExtrusionLighting_nearness);
 `;
 
 /**
@@ -227,18 +272,49 @@ float fillExtrusionLighting_turn;
       fillExtrusionLighting_normal.xy;
   }
 #endif
-  color.rgb = fillExtrusionLighting_shade(
-    color.rgb * fillExtrusionLighting.colorTint.rgb,
-    fillExtrusionLighting_normal,
-    fillExtrusionLighting_isWall,
-    fillExtrusionLighting_t,
-    fillExtrusionLighting_base,
-    fillExtrusionLighting_height
+#ifdef FILL_EXTRUSION_WALL_OCCLUSION
+  fillExtrusionLighting_ambientShare = 0.0;
+  vec3 fillExtrusionLighting_direct = ${SHADE_VERTEX};
+  fillExtrusionLighting_ambientShare = 1.0;
+#endif
+  color.rgb = ${SHADE_VERTEX};
+#ifdef FILL_EXTRUSION_WALL_OCCLUSION
+  fillExtrusionLighting_occluded = vec4(
+    (fillExtrusionLighting_direct - color.rgb) * fillExtrusionLighting.wallOcclusion.x,
+    fillExtrusionLighting_isWall
+      ? fillExtrusionLighting.wallOcclusion.y *
+        mix(fillExtrusionLighting_base, fillExtrusionLighting_height, fillExtrusionLighting_t)
+      : 1.0
   );
+#endif
 `
   },
   uniformTypes: UNIFORM_TYPES
 });
+
+/**
+ * `fill-extrusion-ambient-occlusion-wall-intensity` and `-radius` (`WALL_AMBIENT_OCCLUSION` in the shaders
+ * of MapLibre GL JS): near the ground, the walls lose the ambient part of their light. The vertex stage gives
+ * the change of the color at the ground, and the height over the ground in radii. On a terrain, deck.gl
+ * raises each vertex by the ground below it, so the height is that of the extrusion too.
+ */
+const occludedFillExtrusionLighting: ShaderPlugin = {
+  ...fillExtrusionLighting,
+  module: {...fillExtrusionLighting.module!, uniformTypes: OCCLUSION_UNIFORM_TYPES},
+  interStageVariables: {fillExtrusionLighting_occluded: {type: 'vec4<f32>'}},
+  injections: [
+    ...(fillExtrusionLighting.injections as ShaderInjection[]),
+    {
+      stage: 'fragment',
+      target: 'DECKGL_FILTER_COLOR',
+      // Before `FillExtrusionPatternExtension` keeps the light for its image.
+      order: -2,
+      glsl: `${getOcclusionShare('fillExtrusionLighting_occluded.a', 'float')}
+  color.rgb += fillExtrusionLighting_occluded.rgb * fillExtrusionLighting_occlusion;
+`
+    }
+  ]
+};
 
 /**
  * What smooth walls read at their two ends: in x and y, how far the normal turns there (see
@@ -261,8 +337,21 @@ const DIRECTIONAL_WGSL = (normal: string) =>
  * as the vertex colors of a wall are interpolated. A face has one color. It has one normal too, but
  * with `smoothWalls`, a wall has one at each side, and the fragment stage interpolates between the
  * colors of three corners.
+ *
+ * With `wallOcclusion`, the gradients have a fourth value, the height over the ground in radii, so that
+ * no location is added. The fragment stage shades the color with and without the ambient light (see
+ * `occludedFillExtrusionLighting`).
  */
-function createLightingWGSL(smoothWalls: boolean): ShaderPlugin {
+function createLightingWGSL({
+  smoothWalls,
+  wallOcclusion
+}: Pick<LightingOptions, 'smoothWalls' | 'wallOcclusion'>): ShaderPlugin {
+  const gradientsType = wallOcclusion ? 'vec4<f32>' : 'vec3<f32>';
+  const shadeFace = /* wgsl */ `fillExtrusionLighting_shadeFace(
+      (*color).rgb * fillExtrusionLighting.colorTint.rgb,
+      fillExtrusionLighting_directional,
+      fillExtrusionLighting_gradients.xyz
+    )`;
   return {
     name: 'fillExtrusionLighting',
     module: {
@@ -273,6 +362,9 @@ struct FillExtrusionLightingUniforms {
   lightColorGradient: vec4<f32>,
   lightAmbient: vec4<f32>,
   colorTint: vec4<f32>,
+#ifdef FILL_EXTRUSION_WALL_OCCLUSION
+  wallOcclusion: vec2<f32>,
+#endif
 };
 
 @group(0) @binding(auto) var<uniform> fillExtrusionLighting: FillExtrusionLightingUniforms;
@@ -282,6 +374,9 @@ var<private> fillExtrusionLighting_base: f32;
 var<private> fillExtrusionLighting_height: f32;
 #ifdef FILL_EXTRUSION_SMOOTH_WALLS
 var<private> fillExtrusionLighting_turns: vec2<f32>;
+#endif
+#ifdef FILL_EXTRUSION_WALL_OCCLUSION
+var<private> fillExtrusionLighting_ambientShare: f32 = 1.0;
 #endif
 
 // The vertical gradient factor of the GLSL shade function, at a height t up the wall.
@@ -318,7 +413,11 @@ fn fillExtrusionLighting_shade(color: vec3<f32>, directionalAngle: f32, gradient
   let surface = color + vec3<f32>(0.03);
 #endif
   let directional = (max(1.0 - colorValue + intensity, 1.0) - (1.0 - intensity)) * directionalAngle;
-  let lighting = (fillExtrusionLighting.lightAmbient.rgb + directional * lightColor) * gradient;
+  var ambient = fillExtrusionLighting.lightAmbient.rgb;
+#ifdef FILL_EXTRUSION_WALL_OCCLUSION
+  ambient *= fillExtrusionLighting_ambientShare;
+#endif
+  let lighting = (ambient + directional * lightColor) * gradient;
   let light = clamp(
     surface * lighting,
     fillExtrusionLighting.lightAmbient.a * (1.0 - lightColor),
@@ -367,14 +466,15 @@ fn fillExtrusionLighting_shadeFace(
 }
 #endif
 `,
-      uniformTypes: UNIFORM_TYPES
+      uniformTypes: wallOcclusion ? OCCLUSION_UNIFORM_TYPES : UNIFORM_TYPES
     },
     interStageVariables: {
       // The light's angle to the face. With smooth walls, at the two sides of the face (x and y), and
       // the place between them (z).
       fillExtrusionLighting_directional: {type: smoothWalls ? 'vec3<f32>' : 'f32'},
-      // The gradient factors at the bottom (x) and top (y) of the face, and the height up it (z).
-      fillExtrusionLighting_gradients: {type: 'vec3<f32>'}
+      // The gradient factors at the bottom (x) and top (y) of the face, and the height up it (z). With
+      // `wallOcclusion`, the height over the ground in radii (w).
+      fillExtrusionLighting_gradients: {type: gradientsType}
     },
     injections: [
       {
@@ -384,7 +484,7 @@ fn fillExtrusionLighting_shadeFace(
         wgsl: /* wgsl */ `
 #ifdef NON_INSTANCED_MODEL
   fillExtrusionLighting_isWall = false;
-  fillExtrusionLighting_gradients = vec3<f32>(1.0, 1.0, 1.0);
+  fillExtrusionLighting_gradients = ${gradientsType}(1.0);
 #else
   fillExtrusionLighting_isWall = true;
   fillExtrusionLighting_gradients.z = attributes.positions.y;
@@ -435,6 +535,13 @@ fn fillExtrusionLighting_shadeFace(
   if (fillExtrusionLighting_isWall) {
     fillExtrusionLighting_gradients.x = fillExtrusionLighting_gradient(0.0);
     fillExtrusionLighting_gradients.y = fillExtrusionLighting_gradient(1.0);
+#ifdef FILL_EXTRUSION_WALL_OCCLUSION
+    fillExtrusionLighting_gradients.w = fillExtrusionLighting.wallOcclusion.y * mix(
+      fillExtrusionLighting_base,
+      fillExtrusionLighting_height,
+      fillExtrusionLighting_gradients.z
+    );
+#endif
   }
 `
       },
@@ -442,13 +549,24 @@ fn fillExtrusionLighting_shadeFace(
         stage: 'fragment',
         target: 'DECKGL_FILTER_COLOR',
         // The layer is drawn unlit (see `draw`), so color is the extrusion's own.
-        wgsl: /* wgsl */ `
+        wgsl: wallOcclusion
+          ? /* wgsl */ `
+  let fillExtrusionLighting_lit = ${shadeFace};
+  fillExtrusionLighting_ambientShare = 0.0;
+  let fillExtrusionLighting_direct = ${shadeFace};
+${getOcclusionShare('fillExtrusionLighting_gradients.w', 'let')}
   *color = vec4<f32>(
-    fillExtrusionLighting_shadeFace(
-      (*color).rgb * fillExtrusionLighting.colorTint.rgb,
-      fillExtrusionLighting_directional,
-      fillExtrusionLighting_gradients
+    mix(
+      fillExtrusionLighting_lit,
+      fillExtrusionLighting_direct,
+      fillExtrusionLighting_occlusion * fillExtrusionLighting.wallOcclusion.x
     ),
+    (*color).a
+  );
+`
+          : /* wgsl */ `
+  *color = vec4<f32>(
+    ${shadeFace},
     (*color).a
   );
 `
@@ -457,8 +575,27 @@ fn fillExtrusionLighting_shadeFace(
   };
 }
 
-const fillExtrusionLightingWGSL = createLightingWGSL(false);
-const smoothFillExtrusionLightingWGSL = createLightingWGSL(true);
+const fillExtrusionLightingWGSL = createLightingWGSL({smoothWalls: false, wallOcclusion: false});
+const smoothFillExtrusionLightingWGSL = createLightingWGSL({smoothWalls: true, wallOcclusion: false});
+const occludedFillExtrusionLightingWGSL = createLightingWGSL({smoothWalls: false, wallOcclusion: true});
+const smoothOccludedFillExtrusionLightingWGSL = createLightingWGSL({
+  smoothWalls: true,
+  wallOcclusion: true
+});
+
+/** The plugin for a device, without the vertex inputs of smooth walls. */
+function getLightingPlugin(
+  deviceType: string,
+  {smoothWalls, wallOcclusion}: LightingOptions
+): ShaderPlugin {
+  if (deviceType !== 'webgpu') {
+    return wallOcclusion ? occludedFillExtrusionLighting : fillExtrusionLighting;
+  }
+  if (wallOcclusion) {
+    return smoothWalls ? smoothOccludedFillExtrusionLightingWGSL : occludedFillExtrusionLightingWGSL;
+  }
+  return smoothWalls ? smoothFillExtrusionLightingWGSL : fillExtrusionLightingWGSL;
+}
 
 /**
  * The material the extension draws with: deck.gl's lighting leaves the color as it is, for the
@@ -498,6 +635,8 @@ type LightingOptions = {
   smoothWalls: boolean;
   /** Whether the layer has a `FillExtrusionPatternExtension`. */
   hasPattern: boolean;
+  /** Whether the walls can get dark near the ground (see `fillExtrusionWallOcclusion`). */
+  wallOcclusion: boolean;
 };
 
 /**
@@ -512,6 +651,10 @@ type LightingOptions = {
  * With `smoothWalls`, the light goes smoothly around the corners that `fillExtrusionCornerRounding`
  * rounds, as `fill-extrusion-rounded-corner-distance` does in MapLibre. With `hasPattern` too, its
  * attribute has the distances that a `FillExtrusionPatternExtension` with `smoothWalls` reads.
+ *
+ * With `wallOcclusion`, the walls lose the ambient light near the ground, as
+ * `fill-extrusion-ambient-occlusion-wall-intensity` and `-radius` do in MapLibre:
+ * `fillExtrusionWallOcclusion` has the two values, or `fillExtrusionWallOcclusionAtZoom` gives them.
  */
 export class FillExtrusionLightingExtension extends LayerExtension<LightingOptions> {
   static extensionName = 'FillExtrusionLightingExtension';
@@ -519,12 +662,18 @@ export class FillExtrusionLightingExtension extends LayerExtension<LightingOptio
     fillExtrusionLight: {type: 'object', value: DEFAULT_FILL_EXTRUSION_LIGHT},
     fillExtrusionVerticalGradient: true,
     fillExtrusionColorAtZoom: {type: 'function', value: null, ignore: false, optional: true},
+    fillExtrusionWallOcclusion: {type: 'array', value: [0, 3], compare: true},
+    fillExtrusionWallOcclusionAtZoom: {type: 'function', value: null, ignore: false, optional: true},
     zoomPaintGeneration: {type: 'object', value: null, compare: 1},
     fillExtrusionCornerRounding: {type: 'object', value: null, optional: true}
   };
 
-  constructor({smoothWalls = false, hasPattern = false}: Partial<LightingOptions> = {}) {
-    super({smoothWalls, hasPattern});
+  constructor({
+    smoothWalls = false,
+    hasPattern = false,
+    wallOcclusion = false
+  }: Partial<LightingOptions> = {}) {
+    super({smoothWalls, hasPattern, wallOcclusion});
   }
 
   isEnabled(layer: Layer): boolean {
@@ -535,15 +684,16 @@ export class FillExtrusionLightingExtension extends LayerExtension<LightingOptio
     if (!extension.isEnabled(this)) {
       return null;
     }
-    const {smoothWalls, hasPattern} = extension.opts;
-    const wgsl = smoothWalls ? smoothFillExtrusionLightingWGSL : fillExtrusionLightingWGSL;
-    const plugin = this.context.device.type === 'webgpu' ? wgsl : fillExtrusionLighting;
-    return smoothWalls
-      ? {
-          plugins: [{...plugin, vertexInputs: getWallEndsInput(hasPattern)}],
-          defines: {FILL_EXTRUSION_SMOOTH_WALLS: 1}
-        }
-      : {plugins: [plugin]};
+    const {smoothWalls, hasPattern, wallOcclusion} = extension.opts;
+    const plugin = getLightingPlugin(this.context.device.type, extension.opts);
+    const defines = {
+      ...(smoothWalls ? {FILL_EXTRUSION_SMOOTH_WALLS: 1} : {}),
+      ...(wallOcclusion ? {FILL_EXTRUSION_WALL_OCCLUSION: 1} : {})
+    };
+    return {
+      plugins: [smoothWalls ? {...plugin, vertexInputs: getWallEndsInput(hasPattern)} : plugin],
+      ...(smoothWalls || wallOcclusion ? {defines} : {})
+    };
   }
 
   initializeState(this: Layer, _context: unknown, extension: this) {
@@ -570,12 +720,19 @@ export class FillExtrusionLightingExtension extends LayerExtension<LightingOptio
     const light: FillExtrusionLight = this.props.fillExtrusionLight || DEFAULT_FILL_EXTRUSION_LIGHT;
     const bearing = (this.context.viewport as {bearing?: number}).bearing || 0;
     const [x, y, z] = getFillExtrusionLightDirection(light, bearing);
+    const [zoom] = getLayerPaintZoom(this, params);
     const fillExtrusionLightingProps: FillExtrusionLightingProps = {
       lightDirectionIntensity: [x, y, z, light.intensity],
       lightColorGradient: [...light.color, this.props.fillExtrusionVerticalGradient ? 1 : 0],
       lightAmbient: getFillExtrusionAmbientLight(light),
-      colorTint: this.props.fillExtrusionColorAtZoom?.(getLayerPaintZoom(this, params)[0]) ?? NO_TINT
+      colorTint: this.props.fillExtrusionColorAtZoom?.(zoom) ?? NO_TINT
     };
+    if (extension.opts.wallOcclusion) {
+      const getOcclusion: PaintByZoom<number[]> | null = this.props.fillExtrusionWallOcclusionAtZoom;
+      fillExtrusionLightingProps.wallOcclusion = getWallOcclusion(
+        getOcclusion?.(zoom) ?? this.props.fillExtrusionWallOcclusion
+      );
+    }
     // After the lighting effect has set the layer's material (see `LayersPass`).
     this.setShaderModuleProps({
       fillExtrusionLighting: fillExtrusionLightingProps,
