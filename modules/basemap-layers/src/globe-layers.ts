@@ -20,6 +20,7 @@ import {
 import {MapPathBatches, getPathOwner, getPathDraw} from './map-path-batches';
 import {pathRangeClip} from './path-range-clip';
 import {PersistentFillLayer} from './persistent-fill-layer';
+import {getSharpFeature, roundFillCorners} from './fill-corners';
 import {type CornerRounding, roundPolygonCorners} from './rounded-corners';
 import type {FillTile} from './fill-ranges';
 import {getFillOutlineRows, getFillRings} from './fill-rings';
@@ -2978,7 +2979,7 @@ export class StyledMVTLayer extends Tile2DLayer<any[], VectorProps> {
       // The object has the geometry of the tile, without the vertices and the cuts of a view. The picked
       // sublayer can still belong to the previous view.
       const {index: tileIndex, content} = info.sourceTile;
-      const picked = getCircleFeature(info.object);
+      const picked = getSharpFeature(getCircleFeature(info.object));
       const feature =
         coordinateSystem === 'cartesian' ? picked : getSourceFeature(getAllTileFeatures(content), picked);
       if (feature) {
@@ -4376,7 +4377,13 @@ function createVectorLayerGroup({
           styleLayer.type === 'line'
             ? sortFeaturesByKey(filteredData, styleLayer, 'line-sort-key', zoom)
             : styleLayer.type === 'fill'
-              ? sortFeaturesByKey(filteredData, styleLayer, 'fill-sort-key', zoom)
+              ? roundFillCorners(
+                  sortFeaturesByKey(filteredData, styleLayer, 'fill-sort-key', zoom),
+                  styleLayer,
+                  zoom,
+                  source,
+                  props as Parameters<typeof roundFillCorners>[4]
+                )
               : filteredData;
         const style = getBatchableGeometryStyle(
           styleLayer,

@@ -22,6 +22,9 @@ All notable changes to the Tangram layers packages are documented here.
   of a `symbol` layer of `BasemapLayer` with the camera of each view, as MapLibre
   GL JS 6.23 does. A symbol that the filter hides does not collide. Before, the
   filter read 0, 0 and 1.
+- Read `fill-rounded-corner-distance` in `BasemapLayer`, on WebGL and WebGPU. An
+  arc replaces each corner of a fill, of its holes and of its outline, as in
+  MapLibre GL JS 6.23.
 
 ## 10.0.0-beta.3
 

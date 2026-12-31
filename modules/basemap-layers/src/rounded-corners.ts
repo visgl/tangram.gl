@@ -14,7 +14,10 @@ import {MERCATOR_WORLD_SIZE, lngLatToMercatorWorld} from './projected-viewport';
 
 type TileIndex = {x: number; y: number; z: number};
 
-/** How `fill-extrusion-rounded-corner-distance` rounds the corners of the polygons of a tile. */
+/**
+ * How `fill-extrusion-rounded-corner-distance` or `fill-rounded-corner-distance` rounds the corners
+ * of the polygons of a tile.
+ */
 export type CornerRounding = {
   /** The length of each edge at a corner that an arc replaces, in meters. */
   distance: number;
@@ -53,6 +56,11 @@ type TileGrid = {
   fromTile: (x: number, y: number) => number[];
   /** The x where the world of a projected view starts and ends, or infinity outside the tile. */
   worldEdges: [number, number];
+  /**
+   * The y where the longitudes and latitudes of a tile at a pole end, or infinity. A buffer past it
+   * has its edges there.
+   */
+  poleEdges?: [number, number];
 };
 
 function getTileGrid({tile, isLngLat, isProjected}: CornerRounding): TileGrid {
@@ -74,7 +82,11 @@ function getTileGrid({tile, isLngLat, isProjected}: CornerRounding): TileGrid {
       return [toUnits(x * scale - tile.x), toUnits((MERCATOR_WORLD_SIZE - y) * scale - tile.y)];
     },
     fromTile: (x, y) => toLngLat([x / TILE_SIZE, y / TILE_SIZE]),
-    worldEdges
+    worldEdges,
+    poleEdges: [
+      tile.y === 0 ? 0 : -Infinity,
+      tile.y === 2 ** tile.z - 1 ? TILE_SIZE : Infinity
+    ]
   };
 }
 
@@ -87,12 +99,17 @@ function getTileUnits(meters: number, tile: TileIndex): number {
 
 /**
  * Whether an edge, in tile units, runs along a line that the tile was cut at: outside the tile, or
- * at one of `worldEdges`. The polygon goes on in the next tile, where an arc would not meet it.
+ * at one of `worldEdges` or `poleEdges`. The polygon goes on in the next tile, where an arc would not meet it.
  */
-function isCutEdge([x0, y0]: Point, [x1, y1]: Point, worldEdges: number[] = []): boolean {
+function isCutEdge(
+  [x0, y0]: Point,
+  [x1, y1]: Point,
+  worldEdges: number[] = [],
+  poleEdges: number[] = []
+): boolean {
   return (
     (x0 === x1 && (x0 < 0 || x0 > TILE_SIZE || worldEdges.includes(x0))) ||
-    (y0 === y1 && (y0 < 0 || y0 > TILE_SIZE))
+    (y0 === y1 && (y0 < 0 || y0 > TILE_SIZE || poleEdges.includes(y0)))
   );
 }
 
@@ -123,21 +140,23 @@ function getArc(previous: Point, [x, y]: Point, next: Point, distance: number): 
   const sweep = Math.atan2(startX * endY - startY * endX, startX * endX + startY * endY);
   // A rounding error must not add a segment at a multiple of the step.
   const count = Math.max(2, Math.ceil(Math.abs(sweep) / ARC_STEP - 1e-6));
-  return Array.from({length: count + 1}, (_, i) => {
+  const arc: Point[] = [];
+  for (let i = 0; i <= count; i++) {
     const cosine = Math.cos((sweep * i) / count);
     const sine = Math.sin((sweep * i) / count);
-    return [
+    arc.push([
       centerX + startX * cosine - startY * sine,
       centerY + startX * sine + startY * cosine
-    ];
-  });
+    ]);
+  }
+  return arc;
 }
 
 /** Rounds the corners of a ring, closed or open, by a distance in tile units. */
 function roundRing(
   ring: number[][],
   distance: number,
-  {toTile, fromTile, worldEdges}: TileGrid
+  {toTile, fromTile, worldEdges, poleEdges}: TileGrid
 ): number[][] {
   const corners = ring.map(toTile);
   const last = corners.length - 1;
@@ -156,7 +175,10 @@ function roundRing(
     const gridY = Math.round(y);
     const previous = vertices[vertices.length - 1];
     if (previous?.x !== gridX || previous.y !== gridY) {
-      const position = isCorner ? corner : [...fromTile(gridX, gridY), ...corner.slice(2)];
+      const position = isCorner ? corner : fromTile(gridX, gridY);
+      if (!isCorner && corner.length > 2) {
+        position.push(...corner.slice(2));
+      }
       vertices.push({x: gridX, y: gridY, position});
     }
   };
@@ -165,7 +187,8 @@ function roundRing(
     const corner = corners[i];
     const next = corners[(i + 1) % count];
     const arc =
-      isCutEdge(previous, corner, worldEdges) || isCutEdge(corner, next, worldEdges)
+      isCutEdge(previous, corner, worldEdges, poleEdges) ||
+      isCutEdge(corner, next, worldEdges, poleEdges)
         ? null
         : getArc(previous, corner, next, distance);
     if (arc) {
@@ -195,8 +218,8 @@ function roundRing(
 }
 
 /**
- * The rings of a polygon with the corners rounded as MapLibre GL JS rounds those of
- * `fill-extrusion` layers with a `fill-extrusion-rounded-corner-distance`: an arc of segments that
+ * The rings of a polygon with the corners rounded as MapLibre GL JS rounds those of `fill` and
+ * `fill-extrusion` layers with a rounded corner distance: an arc of segments that
  * turn 30 degrees or less replaces the corner, over at most a fifth of each edge. Corners at an
  * edge that the tile was cut at stay sharp. `budget` is the count of vertices that the long edges
  * can still get in this polygon and the next ones, in a projected view and on a globe.

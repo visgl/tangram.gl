@@ -348,6 +348,9 @@ but not the circles.
 light goes smoothly around them, as in MapLibre. The arcs are only drawn: a picked building has the
 corners of its source.
 
+`fill-rounded-corner-distance` replaces the corners of a fill, of its holes and of its outline by
+arcs, as in MapLibre.
+
 `line-dasharray` dashes lines as MapLibre does. Lengths are in line widths at the integer zoom, so
 the dashes scale with the map between integer zooms, and the pattern runs continuously along each
 line in a tile. Zoom-dependent patterns are evaluated at integer zooms, as the style specification says. While
