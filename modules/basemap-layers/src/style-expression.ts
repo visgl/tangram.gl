@@ -16,6 +16,7 @@ import {
   createExpression,
   expression,
   featureFilter,
+  getCameraIndependentFilter,
   latest
 } from '@maplibre/maplibre-gl-style-spec';
 import {getTileGeometry, isReadingGeometry, type TileGeometry} from './tile-geometry';
@@ -133,6 +134,11 @@ export type StyleFilterEvaluator = {
   ) => boolean;
   /** Whether the filter reads the geometry (see `getTileGeometry`), which `evaluate` then takes. */
   readsGeometry: boolean;
+  /**
+   * Whether the filter reads `["pitch"]`, `["bearing"]` or `["distance-from-camera"]`. Without a value
+   * they are 0, 0 and 1, as in the tiles of MapLibre GL JS.
+   */
+  readsCamera: boolean;
   /** Conditions that each selected feature meets (see `StyleFilterCondition`). Can be empty. */
   conditions: readonly StyleFilterCondition[];
 };
@@ -583,6 +589,52 @@ export function compileStyleFilterEvaluator(
   return getCompiledFilter(filter, snapshot).evaluator;
 }
 
+/** Finds the names of the expressions that read the camera in the JSON of a filter. */
+const CAMERA_EXPRESSION_PATTERN = /"(?:pitch|bearing|distance-from-camera)"/;
+
+/**
+ * The compiled filter of a symbol layer if it reads the camera, else null. A filter without the names of
+ * the camera expressions is not compiled for this. `snapshot` is `JSON.stringify(filter)`.
+ */
+export function getCameraFilter(
+  filter: unknown,
+  snapshot: string = JSON.stringify(filter)
+): StyleFilterEvaluator | null {
+  if (!Array.isArray(filter) || !CAMERA_EXPRESSION_PATTERN.test(snapshot)) {
+    return null;
+  }
+  const evaluator = compileStyleFilterEvaluator(filter, snapshot);
+  return evaluator.readsCamera ? evaluator : null;
+}
+
+const symbolTileFilters = new WeakMap<object, {snapshot: string; filter: unknown}>();
+
+/**
+ * The part of a symbol layer's filter that a tile applies, as in MapLibre GL JS: the filter itself, or
+ * for a filter that reads the camera, the conditions of its outer `all` that do not read it. Undefined
+ * if no condition is left. A placement of the labels applies the complete filter (see
+ * `getCameraFilter`). `snapshot` is `JSON.stringify(filter)`. The result is the same array while the
+ * contents of the filter do not change, and reads the global state that the filter reads.
+ */
+export function getSymbolTileFilter(filter: unknown, snapshot: string): unknown {
+  if (!getCameraFilter(filter, snapshot)) {
+    return filter;
+  }
+  const key = filter as object;
+  const cached = symbolTileFilters.get(key);
+  if (cached?.snapshot === snapshot) {
+    return cached.filter;
+  }
+  // A copy, so that an edit of a condition in place does not change the filter of this snapshot.
+  const tileFilter = getCameraIndependentFilter(JSON.parse(snapshot), 'filter');
+  const globalState = getBoundGlobalState(filter);
+  if (tileFilter && globalState) {
+    bindStyleGlobalState(tileFilter as object, globalState);
+  }
+  symbolTileFilters.set(key, {snapshot, filter: tileFilter});
+  return tileFilter;
+}
+
 function getCompiledFilter(
   filter: unknown,
   knownSnapshot?: string
@@ -598,7 +650,7 @@ function getCompiledFilter(
   let evaluator: StyleFilterEvaluator;
   try {
     const globalState = isCacheable ? boundGlobalStates.get(filter as object) : undefined;
-    const {filter: filterFn, needGeometry} = featureFilter(
+    const {filter: filterFn, needGeometry, needCamera} = featureFilter(
       filter as any,
       'filter',
       globalState as Record<string, unknown>
@@ -627,11 +679,11 @@ function getCompiledFilter(
       );
     const conditions: StyleFilterCondition[] = [];
     collectFilterConditions(filter, isExpression, conditions);
-    evaluator = {evaluate, conditions, readsGeometry: needGeometry};
+    evaluator = {evaluate, conditions, readsGeometry: needGeometry, readsCamera: needCamera};
   } catch (error) {
     warnInvalidValue('filter', filter, error);
     compiled = () => false;
-    evaluator = {evaluate: () => false, conditions: [], readsGeometry: false};
+    evaluator = {evaluate: () => false, conditions: [], readsGeometry: false, readsCamera: false};
   }
 
   const entry = {snapshot, compiled, evaluator};

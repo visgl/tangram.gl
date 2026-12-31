@@ -110,10 +110,13 @@ export function getTileTaskGroups(
       if (styleLayer['source-layer'] !== undefined) {
         group.sourceLayer = styleLayer['source-layer'];
       }
-      if (styleLayer.filter !== undefined) {
+      if (filters.getFilter(styleLayer) !== undefined) {
         // The contents that the filter cache compares, which a worker can always receive.
         group.filter = JSON.parse(snapshot);
-        const globalState = getBoundGlobalState(styleLayer.filter);
+        // The key checks the state only for a filter that reads it (see `getTileFilterKey`).
+        const globalState = snapshot.includes('"global-state"')
+          ? getBoundGlobalState(styleLayer.filter)
+          : undefined;
         if (globalState) {
           group.globalState = JSON.parse(JSON.stringify(globalState));
         }

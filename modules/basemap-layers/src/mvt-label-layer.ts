@@ -46,13 +46,16 @@ import {SharedTextureSet} from './shared-texture';
 import {TerrainVisibilityExtension} from './terrain-visibility-extension';
 import {getSymbolHeight} from './symbol-height';
 import {isSameList} from './util';
-import {getLayoutZoom, getZoomBucket, withOpacity} from './style-accessor';
+import {createCameraFilterTest} from './camera-filter';
+import {getFilterZoom, getLayoutZoom, getZoomBucket, withOpacity} from './style-accessor';
 import {
   colorToArray,
   getBoundGlobalStateId,
+  getCameraFilter,
   getCompiledStyleProperty,
   getStylePropertyDefault,
-  type CompiledStyleProperty
+  type CompiledStyleProperty,
+  type StyleFilterEvaluator
 } from './style-expression';
 import {
   getIconPartName,
@@ -289,6 +292,7 @@ export function areTileRowsEqual(previous: LabelRow[], rows: LabelRow[]): boolea
 }
 
 type StyleLayerLike = {
+  filter?: unknown;
   layout?: Record<string, any>;
   paint?: Record<string, any>;
 };
@@ -1057,6 +1061,8 @@ type MVTLabelLayerState = {
    * gives a data-driven `text-font` (see `getFont`), so that a pan does not change the font.
    */
   fontRow?: LabelRow;
+  /** The filter of a style layer if it reads the camera, else null: each placement applies it. */
+  cameraFilter?: {styleLayer: StyleLayerLike | undefined; evaluator: StyleFilterEvaluator | null};
   iconData?: {rows: LabelRow[]; trigger: string; atlas: SpriteAtlas; data: LabelRow[]};
 };
 
@@ -5660,6 +5666,13 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         }
       });
     }
+    const {styleLayer} = this.props;
+    const {cameraFilter} = this.state;
+    // A filter that reads the camera is read again, because an edit in place can change it. The other
+    // filters are read once for each style layer: a large filter has a cost here.
+    if (!cameraFilter || cameraFilter.evaluator || cameraFilter.styleLayer !== styleLayer) {
+      this.state.cameraFilter = {styleLayer, evaluator: getCameraFilter(styleLayer?.filter)};
+    }
     this.updatePlacement();
   }
 
@@ -6502,13 +6515,26 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       );
       return {box: [x + bx1, y + by1, x + bx2, y + by2]};
     };
+    const cameraFilter = this.state.cameraFilter?.evaluator;
+    const isShownByCamera = cameraFilter
+      ? createCameraFilterTest(cameraFilter, viewport, getFilterZoom(this.props.zoom || 0))
+      : null;
     for (const i of order) {
       const row = labelData[i];
       let anchor: SymbolAnchor;
       // The common-space position at sea level, where the view needs it.
       let seaCommon: number[] | null = null;
       const rise = rises ? rises[i] : 0;
-      if (commons || firstPerson || hasHeight || isGlobe || referenceDepth > 0 || isRepeated || rises) {
+      if (
+        commons ||
+        firstPerson ||
+        hasHeight ||
+        isGlobe ||
+        referenceDepth > 0 ||
+        isRepeated ||
+        rises ||
+        isShownByCamera
+      ) {
         seaCommon = commons
           ? [commons[i * 3], commons[i * 3 + 1], commons[i * 3 + 2]]
           : this.projectSymbolPosition(getPosition(row), viewport);
@@ -6529,6 +6555,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         x > 3 * width + 2 * padding ||
         y > 3 * height + 2 * padding
       ) {
+        continue;
+      }
+      // As in MapLibre GL JS, a symbol that the camera filter hides does not collide.
+      if (isShownByCamera && !isShownByCamera((row as any).__source?.object ?? row, anchor.depth)) {
         continue;
       }
       const t = i * 4;

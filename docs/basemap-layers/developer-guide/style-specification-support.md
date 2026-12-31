@@ -55,8 +55,6 @@ The colors are drawn in sRGB. These parts are not supported yet:
 
 - `fill-extrusion-opacity` can depend on the data. `BasemapLayer` uses one opacity for the whole layer.
 - `["elevation"]` in `fill-extrusion-color` is always 0, so a building has the color of the ground level.
-- `["pitch"]`, `["bearing"]` and `["distance-from-camera"]` in the `filter` of a symbol layer do not
-  follow the camera. Do not use them.
 
 ## Layer types
 
@@ -211,6 +209,8 @@ See [Expressions][expressions].
 | `feature-state`                 | Supported | Read in the paint properties of `fill`, `line`, `circle`, `symbol`, `fill-extrusion` and `heatmap` layers, from `BasemapLayer`'s `featureState` prop (see [Feature state](../api-reference/basemap-layer.md#featurestate)). A state change computes the paint attributes again, not the geometry or the text. Only `fill-extrusion-height` and `fill-extrusion-base` build the extrusions again. The specification allows it in paint properties only. |
 | `global-state`                  | Partial   | Read in the paint, layout and filter of each style layer, in the style's `light` and `sky`, and in the `filter` of `querySourceFeatures`. The values come from the `default` of each entry of the style's [`state`][state], and from `BasemapLayer`'s `globalState` prop over them (see [`globalState`](../api-reference/basemap-layer.md#globalstate)). A value that is not set evaluates to `null`. A change updates only the style layers that read a changed value. A filter applies again to the loaded tiles: no tile loads again. A paint, `light` or `sky` value that changes goes to its new value over the style's `transition`. The colors of `color-relief-color` read it too, and change at once. The specification allows this, but MapLibre GL JS 6.13 does not support it. |
 | `filter`                        | Supported | Evaluated per feature. `["zoom"]` in a filter uses the integer zoom, as the specification says.                                                                                                                                                                                                                                                              |
+| `pitch`, `bearing`              | Supported | In the `filter` of a `symbol` layer, the camera of each view, in degrees. A symbol that the filter hides does not collide. In a layer of another type, which MapLibre GL JS refuses, and in the `filter` of `querySourceFeatures`, they are 0. A first-person view that looks at the horizon has the pitch 90.                                               |
+| `distance-from-camera`          | Supported | As `pitch`. The depth of the anchor of the symbol, at its height, divided by the depth of the center of the view: 1 at the center, less for nearer symbols. It is 1 in a layer of another type, in `querySourceFeatures` and in an orthographic view.                                                                                                        |
 | Legacy `ref` layers             | Supported | Resolved when the style loads.                                                                                                                                                                                                                                                                                                                               |
 
 ### Zoom-dependent values

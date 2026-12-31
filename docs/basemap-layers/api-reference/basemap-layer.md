@@ -553,7 +553,7 @@ const places = basemap.querySourceFeatures('openmaptiles', {
 `options`:
 
 - `sourceLayer` (`string`): the source layer to read. Required for a `vector` source, where no features are returned without it. Ignored for a `geojson` source.
-- `filter` (`unknown[] | boolean`): a style-spec filter expression. `false` matches no features. `["zoom"]` in it is the zoom of the tile. A filter that the style spec rejects logs a warning and matches no features.
+- `filter` (`unknown[] | boolean`): a style-spec filter expression. `false` matches no features. `["zoom"]` in it is the zoom of the tile. `["pitch"]`, `["bearing"]` and `["distance-from-camera"]` do not follow the camera: they are 0, 0 and 1. A filter that the style spec rejects logs a warning and matches no features.
 
 Each returned feature is a GeoJSON `Feature` in longitude and latitude, with:
 

@@ -18,6 +18,10 @@ All notable changes to the Tangram layers packages are documented here.
   extrusions of `BasemapLayer`, as MapLibre GL JS does, on WebGL and WebGPU. A
   translucent `color` of the `light` gives less light. Before, its alpha had no
   effect.
+- Apply `["pitch"]`, `["bearing"]` and `["distance-from-camera"]` in the `filter`
+  of a `symbol` layer of `BasemapLayer` with the camera of each view, as MapLibre
+  GL JS 6.23 does. A symbol that the filter hides does not collide. Before, the
+  filter read 0, 0 and 1.
 
 ## 10.0.0-beta.3
 
