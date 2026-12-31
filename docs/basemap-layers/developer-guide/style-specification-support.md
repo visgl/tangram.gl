@@ -502,7 +502,7 @@ changes only a property that is not read does not change the map. A new `version
 | `name`, `metadata`                                             | Supported     | Kept in the resolved style. They have no effect on drawing, as in MapLibre.                                                                                                                                                                                                                                                                             |
 | `center`, `centerAltitude`, `zoom`, `bearing`, `pitch`, `roll` | Partial       | The deck.gl view state sets the camera. [`getStyleView`][get-style-view] returns `center`, `zoom`, `bearing` and `pitch` for `initialViewState`; a missing value is `0`. `roll` and `centerAltitude` are not read. `MapView` has no roll.                                                                                                               |
 | [`light`][light]                                               | Partial       | `anchor`, `position`, `color`, `intensity`, `ambient-color` and `ambient-intensity`, with zoom expressions in steps of 0.25 zoom, shade `fill-extrusion` layers as in MapLibre. On a globe, the light keeps its position relative to the ground under each building. On WebGL and WebGPU. With `extrusionLighting: 'deck'`, deck.gl lights shade the extrusions without a pattern. A translucent color gives less light, as in MapLibre.            |
-| [`sky`][sky]                                                   | Supported     | The sky, the horizon, the fog on a [`terrain`][terrain] and the globe's atmosphere are drawn as in MapLibre, on WebGL and WebGPU. See [Sky](#sky).                                                                                                                                                                                                      |
+| [`sky`][sky]                                                   | Supported     | The sky, the horizon, the fog on the ground of a map and the globe's atmosphere are drawn as in MapLibre, on WebGL and WebGPU. See [Sky](#sky).                                                                                                                                                                                                         |
 | [`projection`][projection]                                     | Partial       | The layer does not apply it: the deck.gl view sets the projection, and the default `mode: 'auto'` follows the view. [`getStyleView`][get-style-view] reads it, so the app can choose `MapView` or `GlobeView`. `globe`, `vertical-perspective` and an expression that names one of them give `GlobeView`. For `["global-state", name]`, the `default` in the style's `state` counts, not the `globalState` prop. Other values give `MapView`. `GlobeView` changes to a flat map above zoom 12. MapLibre's `globe` changes slowly between zooms 11 and 12, and `vertical-perspective` stays a globe. A transition between two projections is not drawn. With `mode: 'auto'`, the layer logs one warning if the style asks for a globe and the view is a map, or the other way around. There is no warning in a projected view, or for a globe style above zoom 12. |
 | [`terrain`][terrain]                                           | Partial       | The basemap is drawn on a 3D surface from a `raster-dem` source, with `exaggeration` (default 1), in `MapView` and `GlobeView`, on WebGL and WebGPU. See [Terrain](#terrain).                                                                                                                                                                           |
 | `sources`                                                      | Partial       | See [Sources](#sources).                                                                                                                                                                                                                                                                                                                                |
@@ -578,18 +578,18 @@ draw it. The prop defaults to `false`. A style without `sky` draws no sky, as in
   shows when the camera is far from the globe. The sun of the atmosphere is opposite the `light`
   position, as in MapLibre.
 - In a `MapView`, `fog-color`, `fog-ground-blend` and `horizon-fog-blend` draw the fog on the
-  style's [`terrain`](#root-properties). The ground goes to `fog-color` and then to
-  `horizon-color` with its distance from the camera. As in MapLibre, a map without `terrain` has no
-  fog, and neither has a `GlobeView` below zoom 12. The fog starts at a pitch of 60 degrees and has
-  its full strength from 70 degrees. The controller of a `MapView` stops at 60 degrees by default:
-  set `maxPitch` in the view state. The fog is on the ground and on the layers that are draped on
-  it, not on labels, circles and extrusions. Three differences from MapLibre:
-  - MapLibre draws the fog again for each group of draped layers between two symbol layers, so its
-    fog can be denser. `BasemapLayer` draws it one time.
+  ground: on the style's [`terrain`](#root-properties), or at the sea level in a style without one. The
+  ground goes to `fog-color` and then to `horizon-color` with its distance from the camera. The fog
+  starts at a pitch of 60 degrees and has its full strength from 70 degrees. The controller of a
+  `MapView` stops at 60 degrees by default: set `maxPitch` in the view state. As in MapLibre, the fog is
+  on the flat layers (`background`, `fill`, `line`, `raster`, `hillshade` and `color-relief`), and not
+  on extrusions, nor on the labels and circles after the last flat layer. Differences from MapLibre:
+  - MapLibre draws the fog on the ground of a globe too. `BasemapLayer` draws no fog in a `GlobeView`
+    below zoom 12.
   - Where the ground is below the sea level, MapLibre's fog can change suddenly when the center of
     the view moves to another DEM tile. The fog of `BasemapLayer` changes smoothly.
-  - When `BasemapLayer` has [`extensions`][extensions], the fog is as transparent as the draped
-    layers. An extension, such as a `MaskExtension`, can hide a part of the basemap.
+  - When `BasemapLayer` has [`extensions`][extensions], the fog is as transparent as what is below it.
+    An extension, such as a `MaskExtension`, can hide a part of the basemap.
 - A change of the sky takes the time of the style's [`transition`](#root-properties), as in MapLibre.
   A sky that the style adds or removes fades in or out.
 - The sky is not drawn in projected and first-person views.

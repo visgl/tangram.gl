@@ -10,6 +10,10 @@ All notable changes to the Tangram layers packages are documented here.
 
 ## Unreleased
 
+- Draw the fog of the style's `sky` on the ground of a pitched `MapView` without
+  `terrain`, as MapLibre GL JS 6.23 does, with the `atmosphere` prop of
+  `BasemapLayer`. Set `fog-ground-blend` to 1 to remove it. The fog has new colors
+  on a `terrain` too: it is a layer over the ground.
 - Use version 27 of `@maplibre/maplibre-gl-style-spec` in `BasemapLayer`, as
   MapLibre GL JS 6.23 does. Styles can use the colors `oklab()`, `oklch()` and
   `color(display-p3 …)`, and the expressions `interpolate-oklab` and

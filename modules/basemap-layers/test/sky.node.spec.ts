@@ -19,6 +19,7 @@ import {
   getSkyUniforms,
   getSunDirection
 } from '../src/atmosphere-layer';
+import {GroundFogLayer} from '../src/ground-fog-layer';
 import {getBasemapLayers} from '../src/index';
 import {evaluateStyleSky} from '../src/style-expression';
 
@@ -154,6 +155,66 @@ describe('the sky layers of getBasemapLayers', () => {
     expect(skyLayers(getLayers({mode: 'globe', globe: {config: {atmosphere: false}}}))).toEqual([]);
     expect(skyLayers(getLayers({projected: true}))).toEqual([]);
     expect(skyLayers(getLayers({firstPerson: true}))).toEqual([]);
+  });
+
+  describe('the fog of a map', () => {
+    const [symbol, fill] = ['symbol', 'fill'].map(type => ({
+      id: type,
+      type,
+      source: 'data',
+      ...(type === 'symbol' && {layout: {'text-field': 'A'}})
+    }));
+    const sources = {data: {type: 'geojson', data: {type: 'FeatureCollection', features: []}}};
+    const getIds = (layers: object[], options: Record<string, unknown> = {}, style: object = {}) =>
+      getLayers({
+        mode: 'map',
+        styleDefinition: {...STYLE, sources, layers, ...style},
+        ...options
+      })
+        .flat()
+        .map((layer: any) => (layer instanceof GroundFogLayer ? 'fog' : layer.id));
+
+    test('is after the last flat layer of the style that is visible', () => {
+      const circle = {id: 'circle', type: 'circle', source: 'data'};
+      const layers = [...STYLE.layers, circle, {...fill, minzoom: 8}, symbol];
+      const getAfterFog = (zoom: number, options: object = {}) => {
+        const ids = getIds(layers, {zoom, ...options});
+        return ids.slice(ids.indexOf('fog') + 1);
+      };
+      expect(getAfterFog(9)).toHaveLength(1);
+      expect(getAfterFog(9)[0]).toContain('symbol');
+      // Before the layer that draws the circles.
+      expect(getAfterFog(5)).toHaveLength(2);
+      expect(getAfterFog(5)[0]).toBe('test-data');
+      expect(getIds([...STYLE.layers, symbol].reverse()).at(-1)).toBe('fog');
+    });
+
+    test('is under the layers that an application inserts after it', () => {
+      const inserted = {id: 'inserted'};
+      const insertLayers = [{beforeId: 'symbol', layers: inserted}];
+      const ids = getIds([...STYLE.layers, symbol], {insertLayers});
+      expect(ids.slice(2, 4)).toEqual(['fog', 'inserted']);
+      const first = [{beforeId: 'background', layers: inserted}];
+      expect(getIds([...STYLE.layers, symbol], {insertLayers: first}).slice(1, 4)).toEqual([
+        'inserted',
+        'test-background',
+        'fog'
+      ]);
+    });
+
+    test('is not in a style without flat layers, on a terrain, on a globe or without `atmosphere`', () => {
+      const terrain = {
+        sources: {...sources, dem: {type: 'raster-dem', tiles: ['https://dem.test/{z}/{x}/{y}.png']}},
+        terrain: {source: 'dem'}
+      };
+      expect(getIds(STYLE.layers)).toContain('fog');
+      expect(getIds([symbol])).not.toContain('fog');
+      expect(getIds([{...fill, layout: {visibility: 'none'}}])).not.toContain('fog');
+      expect(getIds(STYLE.layers, {}, terrain)).not.toContain('fog');
+      expect(getIds(STYLE.layers, {mode: 'globe'})).not.toContain('fog');
+      expect(getIds(STYLE.layers, {globe: undefined})).not.toContain('fog');
+      expect(getIds(STYLE.layers, {}, {sky: undefined})).not.toContain('fog');
+    });
   });
 
   test('draw the sky with basemap: false', () => {

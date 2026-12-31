@@ -82,6 +82,34 @@ function createBasemap(sky: Record<string, unknown>, props: Record<string, unkno
   } as any);
 }
 
+/** The style of `createBasemap` without a `terrain`, with some more layers after its background. */
+function createFlatBasemap(
+  sky: Record<string, unknown> | undefined,
+  props: Record<string, unknown> = {},
+  layers: object[] = [],
+  opacity = 1
+) {
+  const {style} = createBasemap(sky ?? {}, {}, opacity).props as any;
+  return new BasemapLayer({
+    id: 'flat-fog-basemap',
+    atmosphere: true,
+    ...props,
+    style: {
+      ...style,
+      sources: {area: {type: 'geojson', data: getBox(-0.05, 0.02, 0.05, 0.03)}},
+      terrain: undefined,
+      sky,
+      layers: [...style.layers, ...layers]
+    }
+  } as any);
+}
+
+/** A box in degrees. */
+function getBox(west: number, south: number, east: number, north: number) {
+  const ring = [[west, south], [east, south], [east, north], [west, north], [west, south]];
+  return {type: 'Feature', properties: {}, geometry: {type: 'Polygon', coordinates: [ring]}};
+}
+
 /**
  * The distance along the axis of the view of the ground in a pixel row, over the distance of the
  * center of the view.
@@ -201,6 +229,99 @@ export function defineTerrainFogTests(options: BackendPaintTestOptions): void {
         const expected = getReferenceColor(getGroundDistance(row), 1, opacity);
         for (const x of [4, SIZE / 2, SIZE - 5]) {
           expectColor(pixel(image, x, row), expected, 3);
+        }
+      }
+    });
+  });
+
+  describe(`${deviceType}: fog on a map without terrain`, () => {
+    const clear = {...SKY, 'fog-ground-blend': 1};
+
+    test('blends the ground into the fog and the horizon color, as MapLibre does', async () => {
+      const image = await render([createFlatBasemap(SKY)], getView());
+      for (const row of ROWS) {
+        const expected = getReferenceColor(getGroundDistance(row));
+        for (const x of [4, SIZE / 2, SIZE - 5]) {
+          expectColor(pixel(image, x, row), expected, 3);
+        }
+      }
+      expectColor(pixel(image, SIZE / 2, SIZE - 1), GROUND_COLOR);
+    });
+
+    test('is over a flat layer, and not over an extrusion or a circle', async () => {
+      const paint = (type: string) => ({[`${type}-color`]: '#ff0000'});
+      const row = Math.ceil(HORIZON_ROW) + 12;
+      const drawLayer = async (type: string, sky: Record<string, unknown>, extra: object = {}) => {
+        const layer = {id: type, type, source: 'area', paint: {...paint(type), ...extra}};
+        // A flat layer after the others: the fog is drawn after it.
+        const last = {id: 'last', type: 'fill', source: 'area', paint: {'fill-opacity': 0}};
+        const layers = type === 'circle' ? [layer] : [layer, last];
+        return render([createFlatBasemap(sky, {}, layers)], getView(-0.1));
+      };
+      const changed = async (type: string, extra?: object) => {
+        const [foggy, plain] = [await drawLayer(type, SKY, extra), await drawLayer(type, clear, extra)];
+        let count = 0;
+        let red = 0;
+        for (let y = row; y < SIZE; y++) {
+          for (let x = 0; x < SIZE; x++) {
+            const [r, g, b] = pixel(plain, x, y);
+            if (r > 150 && g < 60 && b < 60) {
+              red++;
+              const color = pixel(foggy, x, y);
+              count += Math.abs(color[0] - r) + Math.abs(color[1] - g) + Math.abs(color[2] - b) > 6 ? 1 : 0;
+            }
+          }
+        }
+        expect(red, type).toBeGreaterThan(20);
+        return count / red;
+      };
+      expect(await changed('fill')).toBe(1);
+      // The smooth edges show some of the ground.
+      expect(await changed('fill-extrusion', {'fill-extrusion-height': 3000})).toBeLessThan(0.06);
+      expect(await changed('circle', {'circle-radius': 12})).toBeLessThan(0.06);
+    });
+
+    test('is on each copy of the world of a repeated map', async () => {
+      const view = new MapView({id: 'fog-map', repeat: true});
+      const drawAt = (longitude: number) =>
+        render([createFlatBasemap(SKY)], {view, viewState: {...getView().viewState, longitude}});
+      const [image, expected] = [await drawAt(179.99), await drawAt(0)];
+      for (const row of ROWS) {
+        for (const x of [4, SIZE / 2, SIZE - 5]) {
+          expectColor(pixel(image, x, row), pixel(expected, x, row), 2);
+        }
+      }
+    });
+
+    test('is opaque on a translucent ground', async () => {
+      const opacity = 0.5;
+      const image = await render([createFlatBasemap(SKY, {}, [], opacity)], getView());
+      for (const row of ROWS) {
+        const expected = getReferenceColor(getGroundDistance(row), opacity);
+        expectColor(pixel(image, SIZE / 2, row), expected, 3);
+      }
+    });
+
+    test('is not where an extension of the app cuts the basemap', async () => {
+      const mask = new SolidPolygonLayer({
+        id: 'west',
+        operation: 'mask',
+        data: [[[-5, -5], [0, -5], [0, 5], [-5, 5]]],
+        getPolygon: (ring: any) => ring
+      } as any);
+      const props = {extensions: [new MaskExtension()], maskId: 'west'};
+      const image = await render([mask, createFlatBasemap(SKY, props)], getView());
+      for (const row of ROWS) {
+        expectColor(pixel(image, SIZE / 2 - 4, row), getReferenceColor(getGroundDistance(row)), 3);
+        expectColor(pixel(image, SIZE / 2 + 4, row), [255, 255, 255]);
+      }
+    });
+
+    test('a style without `sky`, or a basemap without `atmosphere`, has no fog', async () => {
+      for (const basemap of [createFlatBasemap(undefined), createFlatBasemap(SKY, {atmosphere: false})]) {
+        const image = await render([basemap], getView());
+        for (const row of ROWS) {
+          expectColor(pixel(image, SIZE / 2, row), GROUND_COLOR);
         }
       }
     });

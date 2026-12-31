@@ -70,6 +70,7 @@ import {
   type ImageSourceCorners
 } from './image-source-layer';
 import {BasemapSkyLayer, type BasemapSkyLayerProps} from './atmosphere-layer';
+import {GroundFogLayer} from './ground-fog-layer';
 import {isCircleTileInCullRect} from './circle-culling';
 import {EXTRUSION_HEIGHTS, isExtrusionTileInCullRect, VectorSourceTileset} from './extrusion-heights';
 import {
@@ -173,7 +174,7 @@ import {
 import {ColorReliefTileLayer, createColorRamp, isColorRampVisible} from './color-relief-layer';
 import type {LabelPlacement} from './label-placement';
 import {MVTLabelLayer, type LabelTile} from './mvt-label-layer';
-import {hasTerrainExtension} from './terrain-layer';
+import {getStyleTerrain, hasTerrainExtension} from './terrain-layer';
 import {hasTerrainVisibility} from './terrain-visibility-extension';
 import {isSameList} from './util';
 import {
@@ -730,6 +731,31 @@ function getPaint(layer: BasemapStyleLayer, zoom: number): Record<string, any> {
 /** The `minzoom`/`maxzoom` limits that `isStyleLayerVisibleAtZoom` compares against. */
 export function getStyleZoomLimits(styleLayers: BasemapStyleLayer[]): (number | undefined)[] {
   return styleLayers.flatMap(layer => [layer.minzoom, layer.maxzoom]);
+}
+
+/** The types of the layers that MapLibre GL JS draws on a terrain, and under its fog. */
+const GROUND_LAYER_TYPES = new Set([
+  'background',
+  'fill',
+  'line',
+  'raster',
+  'hillshade',
+  'color-relief'
+]);
+
+/** The index after the last visible style layer that is flat on the ground, or 0 for a style without one. */
+function getFogIndex(
+  styleLayers: BasemapStyleLayer[],
+  isVisible: (styleLayer: BasemapStyleLayer) => boolean
+): number {
+  let index = styleLayers.length;
+  while (
+    index > 0 &&
+    !(GROUND_LAYER_TYPES.has(styleLayers[index - 1].type) && isVisible(styleLayers[index - 1]))
+  ) {
+    index--;
+  }
+  return index;
 }
 
 /**
@@ -4506,7 +4532,9 @@ export function getBasemapLayers({
         firstPerson,
         projectedMaxStretch,
         styleLayerProps,
-        insertions
+        insertions,
+        // On a terrain, the surface has the fog.
+        fog: sky && mode === 'map' && !getStyleTerrain(styleDefinition) ? sky.sky : null
       })
     );
   } else {
@@ -7044,7 +7072,8 @@ function getStyleLayers({
   firstPerson,
   projectedMaxStretch,
   styleLayerProps,
-  insertions = []
+  insertions = [],
+  fog = null
 }: {
   featureState?: BasemapFeatureState | null;
   pickable?: LayerProps['pickable'];
@@ -7056,6 +7085,8 @@ function getStyleLayers({
   styleLayerProps?: StyleLayerPropsMap | null;
   /** deck.gl layers to draw between the runs, sorted by index (see `getStyleInsertions`). */
   insertions?: StyleInsertion[];
+  /** The style's `sky` if its fog is on the flat ground. */
+  fog?: unknown;
   idPrefix: string;
   styleLayers: BasemapStyleLayer[];
   styleDefinition: ResolvedBasemapStyle;
@@ -7083,6 +7114,19 @@ function getStyleLayers({
   const cutBefore = new Set(
     insertions.map(insertion => styleLayers[insertion.index]).filter(layer => Boolean(layer))
   );
+  // The cut does not change with the zoom: other runs would make new tile layers. The fog is there, or before
+  // it when the last flat layers are hidden: at the next start of a run.
+  const fogCutIndex = fog ? getFogIndex(styleLayers, layer => layer.layout?.visibility !== 'none') : 0;
+  if (fogCutIndex > 0 && fogCutIndex < styleLayers.length) {
+    cutBefore.add(styleLayers[fogCutIndex]);
+  }
+  const fogIndex = fog
+    ? getFogIndex(
+        styleLayers,
+        layer =>
+          isStyleLayerVisibleAtZoom(layer, zoom) && styleLayerProps?.get(layer)?.visible !== false
+      )
+    : 0;
   const allRuns = getStyleLayerRuns(styleLayers, styleDefinition, config, cutBefore);
   const runs = allRuns.filter(
     run =>
@@ -7283,13 +7327,26 @@ function getStyleLayers({
   };
 
   const layers: LayersList = [];
+  let hasFog = fogIndex > 0;
+  // The fog is before the style layer of an index, and before the layers inserted there.
+  const addFogBefore = (index: number) => {
+    if (hasFog && fogIndex <= index) {
+      hasFog = false;
+      const fogLayer = new GroundFogLayer({id: `${idPrefix}:root-fog`, sky: fog});
+      layers.push(
+        extrusionLighting === 'deck' ? withStyleLayerProps(fogLayer, {shadowEnabled: false}) : fogLayer
+      );
+    }
+  };
   let nextInsertion = 0;
   for (const run of runs) {
     // No run spans an insertion: runs are cut at each insertion's style layer.
     const runIndex = styleLayerIndex.get(run.styleLayers[0])!;
     while (nextInsertion < insertions.length && insertions[nextInsertion].index <= runIndex) {
+      addFogBefore(insertions[nextInsertion].index);
       layers.push(insertions[nextInsertion++].layers);
     }
+    addFogBefore(runIndex);
     layers.push(
       withStyleLayerProps(
         // With deck.gl lights, only extrusions cast deck.gl shadows (see `ExtrusionLighting`).
@@ -7302,8 +7359,10 @@ function getStyleLayers({
     );
   }
   for (const insertion of insertions.slice(nextInsertion)) {
+    addFogBefore(insertion.index);
     layers.push(insertion.layers);
   }
+  addFogBefore(Infinity);
   return layers;
 }
 

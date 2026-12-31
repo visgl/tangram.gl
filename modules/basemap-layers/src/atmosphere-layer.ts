@@ -473,7 +473,7 @@ fn fragmentMain(input: Varyings) -> @location(0) vec4<f32> {
 `;
 
 /** The shader writes premultiplied color, as MapLibre GL JS draws its sky and atmosphere. */
-const SKY_PARAMETERS = {
+export const SKY_PARAMETERS = {
   blend: true,
   blendColorOperation: 'add',
   blendColorSrcFactor: 'one',
