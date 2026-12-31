@@ -244,12 +244,13 @@ the style URL.
 
 As in MapLibre, the browser's fonts draw the characters of a range that does not load. Most servers
 have no ranges for emoji, for example. The browser's fonts also draw all CJK ideographs, hangul,
-hiragana and katakana, whose ranges are not requested, and each grapheme cluster of more than one
-code point: a letter with its marks, a syllable of Khmer, Devanagari or Burmese, or an emoji
-sequence, which a font draws as one shape. The font is the first one that `text-font` names and the
-browser has, then `sans-serif`, in the weight and the style that the first name gives. In the style
-spec's default font, ideographs use `sans-serif` (MapLibre's default `localIdeographFontFamily`).
-These glyphs have one em of 24 atlas pixels, where MapLibre draws them at twice that.
+hiragana and katakana, and the letters of the scripts of South and Southeast Asia that have
+clusters, such as Devanagari, Thai and Khmer. The ranges of these characters are not requested. The
+same fonts draw each grapheme cluster of more than one code point: a letter with its marks, a
+syllable of Khmer, Devanagari or Burmese, or an emoji sequence, which a font draws as one shape. The
+font is the first one that `text-font` names and the browser has, then `sans-serif`, in the weight
+and the style that the first name gives. These glyphs have one em of 24 atlas pixels, where MapLibre
+draws them at twice that.
 
 A cluster has at most 64 UTF-16 code units: a longer one is cut. The labels of a style with `glyphs`
 can have 131,070 different clusters and characters of a second font, and so can all the labels of a

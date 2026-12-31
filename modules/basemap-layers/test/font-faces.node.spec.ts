@@ -168,7 +168,7 @@ describe('GlyphStore with font-faces', () => {
   const FILE = 'https://style.example.com/fonts/devanagari.woff2';
   const RANGES = 'https://glyphs.example.com/{fontstack}/{range}.pbf';
   const LATIN_RANGE = 'https://glyphs.example.com/Noto%20Sans%20Regular/0-255.pbf';
-  const DEVANAGARI_RANGE = 'https://glyphs.example.com/Noto%20Sans%20Regular/2304-2559.pbf';
+  const HEBREW_RANGE = 'https://glyphs.example.com/Noto%20Sans%20Regular/1280-1535.pbf';
 
   function createStore(getFile: () => Response, url = RANGES) {
     const requests: unknown[] = [];
@@ -185,7 +185,7 @@ describe('GlyphStore with font-faces', () => {
       onError: error => errors.push(error)
     });
     store.setFontFaces({
-      [REGULAR]: [{url: 'fonts/devanagari.woff2', 'unicode-range': ['U+900-97F']}]
+      [REGULAR]: [{url: 'fonts/devanagari.woff2', 'unicode-range': ['U+900-97F', 'U+590-5FF']}]
     });
     return {store, requests, errors};
   }
@@ -206,9 +206,11 @@ describe('GlyphStore with font-faces', () => {
 
   test('loads the range of a character when its file fails, and reports the file', async () => {
     const {store, requests, errors} = createStore(() => new Response(null, {status: 404}));
-    await store.load(REGULAR, ['क', 'ख']);
-    expect(requests).toEqual([`Glyphs ${FILE}`, `Glyphs ${DEVANAGARI_RANGE}`]);
-    expect(store.hasGlyphs(REGULAR, 'क')).toBe(true);
+    // As MapLibre GL JS, the store has no request for the range of Devanagari: these letters join in
+    // clusters, which the browser's fonts draw.
+    await store.load(REGULAR, ['א', 'ב', 'क']);
+    expect(requests).toEqual([`Glyphs ${FILE}`, `Glyphs ${HEBREW_RANGE}`]);
+    expect(store.hasGlyphs(REGULAR, 'אक')).toBe(true);
     expect(errors.map(({kind, status, url}) => [kind, status, url])).toEqual([['glyphs', 404, FILE]]);
     // A new store finds no file either.
     expect(store.failed).toBe(false);

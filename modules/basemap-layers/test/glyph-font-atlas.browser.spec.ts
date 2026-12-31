@@ -200,12 +200,10 @@ describe("glyphs of the browser's fonts", () => {
     }
   });
 
-  test('use sans-serif for the ideographs of the default font, as MapLibre GL JS', () => {
+  test('use the fonts of the layer for ideographs, also the default font, as MapLibre GL JS', () => {
     const store = new GlyphStore({url: URL_TEMPLATE});
     const glyph = getStyleGlyph(store, 'sans-serif', '東');
-    const getGlyph = (font: string) => getStyleGlyph(store, font, '東');
-    expect(getGlyph('Open Sans Regular,Arial Unicode MS Regular')).toBe(glyph);
-    expect(getGlyph('Open Sans Regular')).not.toBe(glyph);
+    expect(getStyleGlyph(store, 'Open Sans Regular,Arial Unicode MS Regular', '東')).not.toBe(glyph);
   });
 
   test('are drawn again after the page has loaded a font', () => {

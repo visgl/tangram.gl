@@ -131,6 +131,11 @@ describe('GlyphStore', () => {
     expect(isLocalGlyph('、'.codePointAt(0)!)).toBe(true);
     expect(isLocalGlyph('︑'.codePointAt(0)!)).toBe(true);
     expect(isLocalGlyph('﹁'.codePointAt(0)!)).toBe(true);
+    // The letters of the scripts that have clusters.
+    for (const letter of 'नကខทᜀ𑀅') {
+      expect(isLocalGlyph(letter.codePointAt(0)!)).toBe(true);
+    }
+    expect(isLocalGlyph('ა'.codePointAt(0)!)).toBe(false);
     expect(isLocalGlyph('A'.codePointAt(0)!)).toBe(false);
     expect(isLocalGlyph('🙂'.codePointAt(0)!)).toBe(false);
     expect(store.load('Noto Sans Regular', ['東京', 'アキバ'])).toBeNull();
