@@ -8,6 +8,15 @@ Copyright (c) 2013-2016 Brett Camper and Mapzen
 
 All notable changes to the Tangram layers packages are documented here.
 
+## Unreleased
+
+- Use version 27 of `@maplibre/maplibre-gl-style-spec` in `BasemapLayer`, as
+  MapLibre GL JS 6.23 does. Styles can use the colors `oklab()`, `oklch()` and
+  `color(display-p3 …)`, and the expressions `interpolate-oklab` and
+  `interpolate-oklch`.
+- Draw `ambient-color` and `ambient-intensity` of the style's `light` on the
+  extrusions of `BasemapLayer`, as MapLibre GL JS does, on WebGL and WebGPU.
+
 ## 10.0.0-beta.3
 
 - Read `true` and `false` as the `filter` of a style layer in `BasemapLayer`, and

@@ -13,6 +13,7 @@ import {testLayerAsync} from '@deck.gl/test-utils/vitest';
 import {
   DEFAULT_FILL_EXTRUSION_LIGHT,
   FillExtrusionLightingExtension,
+  getFillExtrusionAmbientLight,
   getFillExtrusionLightDirection
 } from '../src/fill-extrusion-lighting-extension.ts';
 import {getBasemapLayers} from '../src/index.ts';
@@ -140,6 +141,21 @@ describe('fill-extrusion lighting', () => {
     expect(renderExtrusion({light}).props.fillExtrusionLight).toBe(fillExtrusionLight);
   });
 
+  test("evaluates the style's ambient light, which is null where the style does not set it", () => {
+    const getLight = (light: object) => renderExtrusion({light}).props.fillExtrusionLight;
+    expect(getLight({color: '#ff8000'})).toMatchObject({ambientColor: null, ambientIntensity: null});
+    const light = getLight({
+      'ambient-color': '#0000ff',
+      'ambient-intensity': ['interpolate', ['linear'], ['zoom'], 15, 0.2, 16, 0.6]
+    });
+    expect(light.ambientColor).toEqual([0, 0, 1]);
+    expect(light.ambientIntensity).toBeCloseTo(0.4, 5);
+    expect(getLight({'ambient-color': 5, 'ambient-intensity': 'bright'})).toMatchObject({
+      ambientColor: null,
+      ambientIntensity: null
+    });
+  });
+
   test('takes the default for a light property of the wrong type', () => {
     const sublayer = renderExtrusion({light: {intensity: 'bright', position: [1, 2]}});
     expect(sublayer.props.fillExtrusionLight.intensity).toBe(0.5);
@@ -163,6 +179,21 @@ describe('getFillExtrusionLightDirection', () => {
     expect(viewport[1]).toBeCloseTo(0.2875, 4);
     const map = {...DEFAULT_FILL_EXTRUSION_LIGHT, anchor: 'map' as const};
     expect(getFillExtrusionLightDirection(map, 90)).toEqual(getFillExtrusionLightDirection(map, 0));
+  });
+});
+
+describe('getFillExtrusionAmbientLight', () => {
+  const light = {...DEFAULT_FILL_EXTRUSION_LIGHT, color: [1, 0.5, 0], intensity: 0.75} as const;
+
+  test("is the light's color times 1 - intensity by default, with a minimum color", () => {
+    expect(getFillExtrusionAmbientLight(light as any)).toEqual([0.25, 0.125, 0, 0.3]);
+  });
+
+  test('takes each of the two values that is set, without the minimum color', () => {
+    const ambient = (values: object) => getFillExtrusionAmbientLight({...light, ...values} as any);
+    expect(ambient({ambientColor: [0, 0, 1]})).toEqual([0, 0, 0.25, 0]);
+    expect(ambient({ambientIntensity: 1})).toEqual([1, 0.5, 0, 0]);
+    expect(ambient({ambientColor: [0, 0, 1], ambientIntensity: 0})).toEqual([0, 0, 0, 0]);
   });
 });
 

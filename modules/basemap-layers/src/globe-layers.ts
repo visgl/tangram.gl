@@ -6534,20 +6534,25 @@ export function getFillExtrusionLight(
   if (cached && cached.zoomBucket === zoomBucket) {
     return cached.light;
   }
-  const {anchor, position, color, intensity} = evaluateStyleLight(styleLight, zoomBucket);
+  const evaluated = evaluateStyleLight(styleLight, zoomBucket);
+  const {anchor, position} = evaluated;
   const isNumbers = (value: unknown, length: number): value is number[] =>
     Array.isArray(value) &&
     value.length >= length &&
     value.slice(0, length).every(entry => Number.isFinite(entry));
+  const getColor = (value: unknown): [number, number, number] | null =>
+    isNumbers(value, 3) ? [value[0] / 255, value[1] / 255, value[2] / 255] : null;
+  const getIntensity = (value: unknown): number | null =>
+    Number.isFinite(value) ? Math.min(Math.max(value as number, 0), 1) : null;
   const defaults = DEFAULT_FILL_EXTRUSION_LIGHT;
   // Values of the wrong type (the expression engine passes a constant through) take the default.
   const light: FillExtrusionLight = {
     anchor: anchor === 'map' ? 'map' : 'viewport',
     position: isNumbers(position, 3) ? [position[0], position[1], position[2]] : defaults.position,
-    color: isNumbers(color, 3) ? [color[0] / 255, color[1] / 255, color[2] / 255] : defaults.color,
-    intensity: Number.isFinite(intensity)
-      ? Math.min(Math.max(intensity as number, 0), 1)
-      : defaults.intensity
+    color: getColor(evaluated.color) ?? defaults.color,
+    intensity: getIntensity(evaluated.intensity) ?? defaults.intensity,
+    ambientColor: getColor(evaluated['ambient-color']),
+    ambientIntensity: getIntensity(evaluated['ambient-intensity'])
   };
   fillExtrusionLightCache.set(styleLight, {zoomBucket, light});
   return light;

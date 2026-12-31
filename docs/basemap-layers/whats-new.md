@@ -8,6 +8,8 @@ Copyright (c) vis.gl contributors
 
 ## December 2026
 
+- `BasemapLayer` uses version 27 of `@maplibre/maplibre-gl-style-spec`, as MapLibre GL JS 6.23 does. Styles can use the colors `oklab()`, `oklch()` and `color(display-p3 …)`, and the expressions `interpolate-oklab` and `interpolate-oklch`. For the new properties of this version, see [Style specification support](./developer-guide/style-specification-support.md#newer-versions-of-the-specification).
+- The style's `light` can have an `ambient-color` and an `ambient-intensity`: the light that reaches all faces of a building, as in MapLibre GL JS. Use them to make the dark walls lighter or to give them another color. On WebGL and WebGPU.
 - `circle` and `heatmap` layers draw at each vertex of the lines and polygons of their source, as MapLibre GL JS does. Before, they drew only points. If a layer must draw only points, give it the filter `["match", ["geometry-type"], ["Point", "MultiPoint"], true, false]`.
 - `heatmap` layers move to the height of the style's `terrain`. Before, they drew at sea level, away from their points in a pitched view. `heatmap-radius` and `heatmap-weight` read `["feature-state", key]` from the `featureState` prop.
 - `symbol` layers read `["feature-state", key]` from the `featureState` prop in their colors, opacities and halos, as MapLibre GL JS does. An application can highlight the label or the icon under the pointer. Before, each state was empty there. See [`featureState`](./api-reference/basemap-layer.md#featurestate).

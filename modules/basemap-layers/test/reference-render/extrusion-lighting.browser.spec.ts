@@ -64,6 +64,15 @@ const CASES: LightingCase[] = [
     id: 'a map-anchored light, map turned 120°',
     light: {anchor: 'map', position: [1.5, 90, 80], intensity: 0.8, color: '#ffe0c0'},
     bearing: 120
+  },
+  // The walls away from a saturated light take its complementary color, but not with ambient light.
+  {id: 'a red light', light: {color: '#ff2000', intensity: 0.8}},
+  {id: 'an ambient color', light: {'ambient-color': '#4060ff'}},
+  {id: 'an ambient intensity', light: {color: '#ff2000', intensity: 0.8, 'ambient-intensity': 0.1}},
+  {
+    id: 'an ambient color and intensity, saturated color, half opacity',
+    light: {color: '#ffe0c0', intensity: 0.4, 'ambient-color': '#80a0ff', 'ambient-intensity': 0.9},
+    paint: {'fill-extrusion-color': '#c04020', 'fill-extrusion-opacity': 0.5}
   }
 ];
 

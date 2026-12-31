@@ -799,9 +799,20 @@ export type EvaluatedStyleLight = {
   position: unknown;
   color: unknown;
   intensity: unknown;
+  /** Undefined where the style does not set it: the specification has no default. */
+  'ambient-color': unknown;
+  /** As `ambient-color`. */
+  'ambient-intensity': unknown;
 };
 
-const LIGHT_PROPERTIES = ['anchor', 'position', 'color', 'intensity'] as const;
+const LIGHT_PROPERTIES = [
+  'anchor',
+  'position',
+  'color',
+  'intensity',
+  'ambient-color',
+  'ambient-intensity'
+] as const;
 
 /** The compiled properties per `light` or `sky` object, `null` where it does not set a valid value. */
 const compiledRootCache = new WeakMap<object, Map<string, CompiledStyleProperty | null>>();

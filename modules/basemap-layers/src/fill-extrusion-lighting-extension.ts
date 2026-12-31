@@ -29,6 +29,10 @@ export type FillExtrusionLight = {
   color: [number, number, number];
   /** 0-1. */
   intensity: number;
+  /** RGB in 0-1, or null for `color`. */
+  ambientColor: [number, number, number] | null;
+  /** 0-1, or null for `1 - intensity`. */
+  ambientIntensity: number | null;
 };
 
 /** The style spec's default `light`. */
@@ -36,7 +40,9 @@ export const DEFAULT_FILL_EXTRUSION_LIGHT: FillExtrusionLight = Object.freeze({
   anchor: 'viewport',
   position: Object.freeze([1.15, 210, 30]),
   color: Object.freeze([1, 1, 1]),
-  intensity: 0.5
+  intensity: 0.5,
+  ambientColor: null,
+  ambientIntensity: null
 }) as FillExtrusionLight;
 
 type FillExtrusionLightingProps = {
@@ -44,6 +50,8 @@ type FillExtrusionLightingProps = {
   lightDirectionIntensity: [number, number, number, number];
   /** The light's color, and 1 when the walls darken toward the ground, else 0. */
   lightColorGradient: [number, number, number, number];
+  /** See `getFillExtrusionAmbientLight`. */
+  lightAmbient: [number, number, number, number];
   /** Multiplies the color of the extrusions. The alpha is not used. */
   colorTint: number[];
 };
@@ -77,9 +85,28 @@ export function getFillExtrusionLightDirection(
   return [-x, y, z];
 }
 
+/**
+ * Returns the light that reaches all faces, RGB, and how much of the complementary color of the
+ * light the faces show at least. As in MapLibre GL JS, `ambient-color` is `color` and
+ * `ambient-intensity` is `1 - intensity` where the style does not set them, and only a style that
+ * sets neither has the minimum color.
+ */
+export function getFillExtrusionAmbientLight({
+  color,
+  intensity,
+  ambientColor,
+  ambientIntensity
+}: FillExtrusionLight): [number, number, number, number] {
+  const [r, g, b] = ambientColor ?? color;
+  const strength = ambientIntensity ?? 1 - intensity;
+  const hasAmbientLight = Boolean(ambientColor) || Number.isFinite(ambientIntensity);
+  return [r * strength, g * strength, b * strength, hasAmbientLight ? 0 : 0.3];
+}
+
 const UNIFORM_TYPES = {
   lightDirectionIntensity: 'vec4<f32>',
   lightColorGradient: 'vec4<f32>',
+  lightAmbient: 'vec4<f32>',
   colorTint: 'vec4<f32>'
 } as const;
 
@@ -87,17 +114,18 @@ const UNIFORMS = /* glsl */ `\
 layout(std140) uniform fillExtrusionLightingUniforms {
   vec4 lightDirectionIntensity;
   vec4 lightColorGradient;
+  vec4 lightAmbient;
   vec4 colorTint;
 } fillExtrusionLighting;
 `;
 
 /**
  * MapLibre GL JS's `fill-extrusion` shading (`fill_extrusion.vertex.glsl`): a directional light
- * whose strength rises with the color's darkness, a small ambient term, and walls that darken
+ * whose strength rises with the color's darkness, an ambient light, and walls that darken
  * toward the ground when `fill-extrusion-vertical-gradient` is on. `t` is 1 at the top of a wall
  * and 0 at its bottom; `base` and `height` are the extrusion's, in meters. With
  * `FILL_EXTRUSION_PATTERN` (`fill_extrusion_pattern.vertex.glsl`), the color is a pattern's: it is
- * multiplied by the light of a surface whose brightness counts as 0.5, without the ambient term.
+ * multiplied by the light of a white surface whose brightness counts as 0.5.
  */
 const SHADE = /* glsl */ `\
 vec3 fillExtrusionLighting_shade(vec3 color, vec3 normal, bool isWall, float t, float base, float height) {
@@ -115,16 +143,21 @@ vec3 fillExtrusionLighting_shade(vec3 color, vec3 normal, bool isWall, float t, 
   color += vec3(0.03);
 #endif
   float directional = clamp(dot(normal, lightDirection), 0.0, 1.0);
-  directional = mix(1.0 - intensity, max(1.0 - colorValue + intensity, 1.0), directional);
+  directional *= max(1.0 - colorValue + intensity, 1.0) - (1.0 - intensity);
+  vec3 lighting = fillExtrusionLighting.lightAmbient.rgb + directional * lightColor;
   if (isWall) {
     float gradient = clamp(
       (t + max(0.0, base)) * pow(max(0.0, height) / 150.0, 0.5),
       mix(0.7, 0.98, 1.0 - intensity),
       1.0
     );
-    directional *= (1.0 - verticalGradient) + verticalGradient * gradient;
+    lighting *= (1.0 - verticalGradient) + verticalGradient * gradient;
   }
-  vec3 light = clamp(color * directional * lightColor, mix(vec3(0.0), vec3(0.3), 1.0 - lightColor), vec3(1.0));
+  vec3 light = clamp(
+    color * lighting,
+    fillExtrusionLighting.lightAmbient.a * (1.0 - lightColor),
+    vec3(1.0)
+  );
 #ifdef FILL_EXTRUSION_PATTERN
   return pattern * light;
 #else
@@ -238,6 +271,7 @@ function createLightingWGSL(smoothWalls: boolean): ShaderPlugin {
 struct FillExtrusionLightingUniforms {
   lightDirectionIntensity: vec4<f32>,
   lightColorGradient: vec4<f32>,
+  lightAmbient: vec4<f32>,
   colorTint: vec4<f32>,
 };
 
@@ -283,11 +317,11 @@ fn fillExtrusionLighting_shade(color: vec3<f32>, directionalAngle: f32, gradient
   let colorValue = color.r * 0.2126 + color.g * 0.7152 + color.b * 0.0722;
   let surface = color + vec3<f32>(0.03);
 #endif
-  var directional = mix(1.0 - intensity, max(1.0 - colorValue + intensity, 1.0), directionalAngle);
-  directional *= gradient;
+  let directional = (max(1.0 - colorValue + intensity, 1.0) - (1.0 - intensity)) * directionalAngle;
+  let lighting = (fillExtrusionLighting.lightAmbient.rgb + directional * lightColor) * gradient;
   let light = clamp(
-    surface * directional * lightColor,
-    mix(vec3<f32>(0.0), vec3<f32>(0.3), 1.0 - lightColor),
+    surface * lighting,
+    fillExtrusionLighting.lightAmbient.a * (1.0 - lightColor),
     vec3<f32>(1.0)
   );
 #ifdef FILL_EXTRUSION_PATTERN
@@ -539,6 +573,7 @@ export class FillExtrusionLightingExtension extends LayerExtension<LightingOptio
     const fillExtrusionLightingProps: FillExtrusionLightingProps = {
       lightDirectionIntensity: [x, y, z, light.intensity],
       lightColorGradient: [...light.color, this.props.fillExtrusionVerticalGradient ? 1 : 0],
+      lightAmbient: getFillExtrusionAmbientLight(light),
       colorTint: this.props.fillExtrusionColorAtZoom?.(getLayerPaintZoom(this, params)[0]) ?? NO_TINT
     };
     // After the lighting effect has set the layer's material (see `LayersPass`).
