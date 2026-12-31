@@ -8,6 +8,7 @@ import {Matrix4} from '@math.gl/core/matrix';
 import type {ShaderModule} from '@luma.gl/shaders';
 import type {FillExtrusionLight} from './fill-extrusion-lighting-extension';
 import {isGlobeViewport} from './is-globe-viewport';
+import {getSkyHorizon, transformVector} from './map-horizon';
 import type {PaintByZoom} from './paint-by-zoom';
 import {getStyleZoom} from './projected-viewport';
 import {getZoomPaintZoom} from './style-accessor';
@@ -84,8 +85,6 @@ export const SKY_MODE_GLOBE = 1;
 /** The atmosphere of a globe. */
 export const SKY_MODE_ATMOSPHERE = 2;
 
-/** MapLibre GL JS's maximum angle of the horizon line on a map, in degrees from the vertical. */
-export const MAX_MAP_HORIZON_ANGLE = 89.25;
 /** The height of the atmosphere, as a fraction of the globe radius: 100 km on Earth. */
 const ATMOSPHERE_HEIGHT = 100000 / 6371000;
 
@@ -309,7 +308,9 @@ void main(void) {
   vec4 light = scatter(origin, ray, normalize(basemapSky.sun.xyz));
   vec3 color = pow(1.0 - exp(-light.rgb), vec3(1.0 / 2.2));
   float transmittance = pow(light.a, 1.0 / 2.2);
-  fragColor = vec4(color, 1.0 - transmittance) * basemapSky.sun.w;
+  // Where the light is stronger than what the air hides, the page shows less.
+  float alpha = max(1.0 - transmittance, max(color.r, max(color.g, color.b)));
+  fragColor = vec4(color, alpha) * basemapSky.sun.w;
 }
 `;
 
@@ -468,7 +469,8 @@ fn fragmentMain(input: Varyings) -> @location(0) vec4<f32> {
   let light = scatter(origin, ray, normalize(basemapSky.sun.xyz));
   let color = pow(1.0 - exp(-light.rgb), vec3<f32>(1.0 / 2.2));
   let transmittance = pow(light.a, 1.0 / 2.2);
-  return vec4<f32>(color, 1.0 - transmittance) * basemapSky.sun.w;
+  let alpha = max(1.0 - transmittance, max(color.r, max(color.g, color.b)));
+  return vec4<f32>(color, alpha) * basemapSky.sun.w;
 }
 `;
 
@@ -486,16 +488,15 @@ export const SKY_PARAMETERS = {
   cullMode: 'none'
 } as const;
 
+/** The air adds its light to the globe, up to white: MapLibre GL JS's `ColorMode.screen`. */
+const ATMOSPHERE_PARAMETERS = {
+  ...SKY_PARAMETERS,
+  blendColorDstFactor: 'one-minus-src'
+} as const;
+
 /** A color of an evaluated `sky`, premultiplied, in 0-1. */
 export function premultiplyColor([r, g, b, a]: number[]): [number, number, number, number] {
   return [(r / 255) * a, (g / 255) * a, (b / 255) * a, a];
-}
-
-/** A column-major 4x4 matrix times a point (`w` 1) or a direction (`w` 0). */
-export function transformVector(matrix: ArrayLike<number>, [x, y, z]: number[], w: number): number[] {
-  return [0, 1, 2].map(
-    row => matrix[row] * x + matrix[row + 4] * y + matrix[row + 8] * z + matrix[row + 12] * w
-  );
 }
 
 function getVectorLength([x, y, z]: number[]): number {
@@ -535,17 +536,6 @@ export function getAtmosphereAltitudeBlend(altitude: number, globeRadius: number
 }
 
 /**
- * The height of MapLibre GL JS's horizon line above the center of a map with a pitch in radians, at
- * a distance of 1 (its `getMercatorHorizon`).
- */
-export function getMapHorizonSlope(pitch: number): number {
-  return Math.min(
-    Math.tan(Math.PI / 2 - pitch) * 0.85,
-    Math.tan((MAX_MAP_HORIZON_ANGLE * Math.PI) / 180 - pitch)
-  );
-}
-
-/**
  * The uniforms that draw a pass of the sky in a view, or null when the view does not draw it: the
  * sky of a map draws in a Web Mercator view; the sky and the atmosphere of a globe draw in a
  * `GlobeView` below zoom 12.
@@ -580,7 +570,7 @@ export function getSkyUniforms(
 
   if (!isGlobe) {
     // MapLibre GL JS's horizon line, above the center of the view.
-    const horizon = focalLength * getMapHorizonSlope(((pitch as number) * Math.PI) / 180);
+    const horizon = getSkyHorizon(viewport as Viewport & {pitch: number}, focalLength);
     // The horizon is above the center of the projection. Top or bottom padding moves that center
     // by `-projectionMatrix[9]` in clip space, as it moves the ground.
     uniforms.screen[2] = (height / 2) * (1 - projectionMatrix[9]) + horizon;
@@ -642,7 +632,7 @@ export class BasemapSkyLayer extends Layer<Required<BasemapSkyLayerProps> & Laye
           topology: 'triangle-strip',
           attributes: {positions: {size: 2, value: new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1])}}
         }),
-        parameters: SKY_PARAMETERS
+        parameters: this.props.pass === 'atmosphere' ? ATMOSPHERE_PARAMETERS : SKY_PARAMETERS
       })
     };
   }
@@ -670,7 +660,7 @@ export class BasemapSkyLayer extends Layer<Required<BasemapSkyLayerProps> & Laye
     }
     model.shaderInputs.setProps({basemapSky: uniforms});
     // deck.gl gives the layer's models the layer's parameters before each draw.
-    model.setParameters(SKY_PARAMETERS);
+    model.setParameters(pass === 'atmosphere' ? ATMOSPHERE_PARAMETERS : SKY_PARAMETERS);
     model.draw(this.context.renderPass);
   }
 }

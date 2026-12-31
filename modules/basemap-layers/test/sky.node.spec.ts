@@ -248,6 +248,17 @@ describe('getSkyUniforms', () => {
     }
   });
 
+  test('starts the sky at the far plane of MapLibre GL JS where this is above the horizon line', () => {
+    const viewport = new WebMercatorViewport({width: 400, height: 300, latitude: 45, zoom: 19, pitch: 80});
+    const {screen} = getSkyUniforms(viewport, {pass: 'sky', sky, light: LIGHT})!;
+    // The far plane of MapLibre's camera, over the distance to the center (see `getFogDistances`).
+    const far = 81.71733109623611;
+    const [cameraToCenter, pitch] = [450, (80 * Math.PI) / 180];
+    const horizon = (cameraToCenter * Math.cos(pitch) * (1 - 1 / far)) / Math.sin(pitch) - 1;
+    expect(screen[2]).toBeCloseTo(150 + horizon, 2);
+    expect(horizon).toBeGreaterThan(cameraToCenter * Math.tan((10 * Math.PI) / 180) * 0.85 + 9);
+  });
+
   test('moves the horizon line of a map with top and bottom padding, as the ground moves', () => {
     for (const padding of [
       {top: 120, bottom: 0},
@@ -262,7 +273,13 @@ describe('getSkyUniforms', () => {
       // The point at the center of the map moves on the screen; screen[2] counts up from the bottom.
       const groundShift = padded.project([10, 45])[1] - plain.project([10, 45])[1];
       expect(groundShift).not.toBe(0);
-      expect(paddedY - plainY).toBeCloseTo(-groundShift, 3);
+      if (padding.top > padding.bottom) {
+        // MapLibre's far plane moves away with the top padding, to the end of the ground above the line.
+        expect(paddedY - plainY).toBeGreaterThan(-groundShift + 10);
+        expect(paddedY).toBeLessThan(plainY);
+      } else {
+        expect(paddedY - plainY).toBeCloseTo(-groundShift, 3);
+      }
     }
   });
 

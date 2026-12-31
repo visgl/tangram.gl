@@ -16,7 +16,8 @@ import {SimpleMeshLayer} from '@deck.gl/mesh-layers';
 import {resolveShaderPlugins} from '@luma.gl/shaders';
 import {NullDevice} from '@luma.gl/core/test-utils';
 import {describe, expect, test} from 'vitest';
-import {getFogDistances, getTerrainFogUniforms, TerrainFogExtension} from '../src/terrain-fog-extension';
+import {getFogDistances} from '../src/map-horizon';
+import {getTerrainFogUniforms, TerrainFogExtension} from '../src/terrain-fog-extension';
 
 const VIEW = {width: 400, height: 300, longitude: 0, latitude: 0, zoom: 6};
 const SKY = {'fog-color': '#ff0000', 'horizon-color': '#0000ff80', 'fog-ground-blend': 0.25};

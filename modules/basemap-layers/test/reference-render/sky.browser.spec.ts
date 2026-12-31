@@ -30,6 +30,8 @@ type SkyCase = {
   /** The style's `sky`. */
   sky: Record<string, unknown>;
   options: RenderOptions;
+  /** Default 4. */
+  zoom?: number;
 };
 
 const CASES: SkyCase[] = [
@@ -50,6 +52,13 @@ const CASES: SkyCase[] = [
     },
     options: {pitch: 85}
   },
+  {
+    // MapLibre's far plane is behind its horizon line, so the sky starts at the end of the ground.
+    id: 'close to the ground, pitch 80',
+    sky: {'sky-color': '#2a62c9', 'horizon-color': '#f7c873', 'sky-horizon-blend': 0.3},
+    options: {pitch: 80},
+    zoom: 19
+  },
   {id: 'no sky in view, pitch 60', sky: {}, options: {pitch: 60}}
 ];
 
@@ -66,7 +75,8 @@ function getSkyStyle({sky}: SkyCase): any {
   return {
     version: 8,
     sources: {},
-    sky,
+    // Without the fog, the ends of the ground have its color.
+    sky: {'fog-ground-blend': 1, ...sky},
     layers: [{id: 'background', type: 'background', paint: {'background-color': '#4f7a4f'}}]
   };
 }
@@ -88,8 +98,8 @@ function getHorizonRow(pitch: number): number {
  * The row where deck.gl's ground ends, from the top of the view: where the ground meets the far
  * plane of the view's projection, below the center of the view.
  */
-function getGroundEndRow(pitch: number): number {
-  const {projectionMatrix} = new WebMercatorViewport({...VIEWPORT, zoom: SCENE.zoom, pitch});
+function getGroundEndRow(pitch: number, zoom: number): number {
+  const {projectionMatrix} = new WebMercatorViewport({...VIEWPORT, zoom, pitch});
   const far = projectionMatrix[14] / (projectionMatrix[10] + 1);
   // deck.gl's camera is 1.5 view heights from the center of the view.
   const height = 1.5 * Math.cos((pitch * Math.PI) / 180);
@@ -115,9 +125,9 @@ function getReferenceGroundEndRow(pixels: Uint8ClampedArray): number {
  * The median and the 99th percentile summed RGB differences, away from the rows between the ends
  * of the ground.
  */
-function compare(reference: Uint8ClampedArray, candidate: Uint8ClampedArray, pitch: number) {
+function compare(reference: Uint8ClampedArray, candidate: Uint8ClampedArray, pitch: number, zoom: number) {
   const horizonRow = getHorizonRow(pitch);
-  const groundEndRow = getGroundEndRow(pitch);
+  const groundEndRow = getGroundEndRow(pitch, zoom);
   const referenceGroundEndRow = getReferenceGroundEndRow(reference);
   const top = Math.min(horizonRow, groundEndRow, referenceGroundEndRow) - HORIZON_MARGIN;
   const bottom = Math.max(horizonRow, groundEndRow, referenceGroundEndRow) + HORIZON_MARGIN;
@@ -179,15 +189,16 @@ const measured: Record<string, unknown> = {};
 describe('sky', () => {
   test.each(CASES)('$id', async skyCase => {
     const style = getSkyStyle(skyCase);
-    const reference = await renderMapLibre(structuredClone(style), SCENE, skyCase.options);
-    const candidate = await renderBasemapLayer(structuredClone(style), SCENE, {atmosphere: true}, skyCase.options);
+    const scene = {...SCENE, zoom: skyCase.zoom ?? SCENE.zoom};
+    const reference = await renderMapLibre(structuredClone(style), scene, skyCase.options);
+    const candidate = await renderBasemapLayer(structuredClone(style), scene, {atmosphere: true}, skyCase.options);
     if (OUTPUT) {
       await writeComparison(skyCase.id, reference.pixels, candidate.pixels);
     }
     expect(reference.problems).toEqual([]);
     expect(candidate.problems).toEqual([]);
 
-    const colors = compare(reference.pixels, candidate.pixels, skyCase.options.pitch ?? 0);
+    const colors = compare(reference.pixels, candidate.pixels, skyCase.options.pitch ?? 0, scene.zoom);
     measured[skyCase.id] = colors;
     expect(colors.medianDifference, 'median pixel difference from MapLibre').toBeLessThanOrEqual(
       MEDIAN_PIXEL_TOLERANCE

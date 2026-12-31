@@ -5,8 +5,9 @@
 import {LayerExtension} from '@deck.gl/core';
 import type {Layer, Viewport} from '@deck.gl/core';
 import type {ShaderPlugin} from '@luma.gl/shaders';
-import {getMapHorizonSlope, MAX_MAP_HORIZON_ANGLE, premultiplyColor, transformVector} from './atmosphere-layer';
+import {premultiplyColor} from './atmosphere-layer';
 import {isGlobeViewport} from './is-globe-viewport';
+import {getFogDistances} from './map-horizon';
 import {isGeographicFirstPersonViewport} from './projected-background-layer';
 import {getStyleZoom} from './projected-viewport';
 import {getZoomBucket, STYLE_ZOOM_STEP} from './style-accessor';
@@ -41,11 +42,6 @@ const NO_FOG: TerrainFogUniforms = {
 
 /** The pitch where MapLibre GL JS's fog starts, and the pitch where it has its full strength. */
 const FOG_PITCH_RANGE = [60, 70];
-
-/** MapLibre GL JS draws at least this many meters below the camera. */
-const MIN_RENDER_DISTANCE_BELOW_CAMERA = 100;
-
-const DEGREES_TO_RADIANS = Math.PI / 180;
 
 const FOG_GLSL = /* glsl */ `\
 layout(std140) uniform terrainFogUniforms {
@@ -160,61 +156,6 @@ const terrainFogPlugin: ShaderPlugin = {
     }
   ]
 };
-
-/** The law of sines of MapLibre GL JS's far plane: the ground from the center to `angle` above it. */
-function getGroundDistance(angle: number, pitch: number, cameraDistance: number): number {
-  const farAngle = Math.min(Math.max(Math.PI / 2 - pitch - angle, 0.01), Math.PI - 0.01);
-  return (Math.sin(angle) * cameraDistance) / Math.sin(farAngle);
-}
-
-/**
- * The distances along the view axis where the fog of MapLibre GL JS starts and ends, in view space
- * units: from the sea level at the center of the view to the far plane of MapLibre's camera (see
- * its `_calcMatrices` and `_calculateNearFarZ`), which is not the far plane of deck.gl.
- *
- * One difference, on purpose: in an area below the sea level, MapLibre moves its far plane to the
- * lowest point of the DEM tile at the center of the view. So its fog changes suddenly when the
- * center moves to another tile. Here the fog depends only on the camera, and changes smoothly.
- */
-export function getFogDistances(viewport: Viewport & {pitch: number}): [near: number, far: number] {
-  const {projectionMatrix, viewMatrix, center, pitch, distanceScales} = viewport;
-  // From the camera to the center of the view, also in the other copies of the world of a repeated map.
-  const cameraDistance = viewport.focalDistance;
-  const pitchRadians = pitch * DEGREES_TO_RADIANS;
-  const limitedPitch = Math.min(pitch, MAX_MAP_HORIZON_ANGLE) * DEGREES_TO_RADIANS;
-  // Heights above the sea level, in view space units.
-  const unitScale = Math.hypot(...transformVector(viewMatrix, [0, 0, 1], 0));
-  const centerHeight = center[2] * unitScale;
-  const cameraHeight = Math.cos(pitchRadians) * cameraDistance + centerHeight;
-  const lowestHeight = Math.min(
-    centerHeight,
-    cameraHeight - MIN_RENDER_DISTANCE_BELOW_CAMERA * distanceScales.unitsPerMeter[2] * unitScale
-  );
-
-  const near = Math.max(cameraDistance / 2, cameraDistance + centerHeight / Math.cos(limitedPitch));
-  const lowestDistance = near - Math.min(lowestHeight, 0) / Math.cos(limitedPitch);
-
-  // The angles from the center of the view to its top and to the horizon line. The padding of the
-  // view moves the center. Without the minimum, a large bottom padding would put the far plane before
-  // the center, as in MapLibre, which then draws no map behind the center.
-  const centerOffset = projectionMatrix[9] / projectionMatrix[5];
-  const fieldOfView = 2 * Math.atan(1 / projectionMatrix[5]);
-  const topAngle = fieldOfView * (0.5 + projectionMatrix[9] / 2);
-  const horizonSlope = getMapHorizonSlope(pitchRadians);
-  const minHorizonAngle = (90 - MAX_MAP_HORIZON_ANGLE) * DEGREES_TO_RADIANS;
-  const horizonAngle = Math.atan(horizonSlope);
-  const groundDistance = Math.min(
-    getGroundDistance(topAngle, pitchRadians, lowestDistance),
-    getGroundDistance(
-      horizonAngle > minHorizonAngle
-        ? Math.max(horizonAngle * (1 + centerOffset / horizonSlope), minHorizonAngle)
-        : minHorizonAngle,
-      pitchRadians,
-      lowestDistance
-    )
-  );
-  return [near, (Math.sin(limitedPitch) * groundDistance + lowestDistance) * 1.01];
-}
 
 /** A color of an evaluated `sky`, premultiplied, in linear light. */
 function getLinearColor(color: number[]): [number, number, number, number] {

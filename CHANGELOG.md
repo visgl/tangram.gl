@@ -14,6 +14,9 @@ All notable changes to the Tangram layers packages are documented here.
   `terrain`, as MapLibre GL JS 6.23 does, with the `atmosphere` prop of
   `BasemapLayer`. Set `fog-ground-blend` to 1 to remove it. The fog has new colors
   on a `terrain` too: it is a layer over the ground.
+- Draw the atmosphere of a globe in `BasemapLayer` as light that adds to the
+  ground, and start the sky of a map where the ground ends when this is above the
+  horizon line, as MapLibre GL JS 6.23 does.
 - Use version 27 of `@maplibre/maplibre-gl-style-spec` in `BasemapLayer`, as
   MapLibre GL JS 6.23 does. Styles can use the colors `oklab()`, `oklch()` and
   `color(display-p3 …)`, and the expressions `interpolate-oklab` and

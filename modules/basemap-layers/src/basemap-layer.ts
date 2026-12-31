@@ -260,8 +260,8 @@ export type BasemapLayerProps = {
   labels?: boolean;
   /**
    * Draws the style's `sky`, as MapLibre GL JS does: the sky and the horizon above a pitched map,
-   * the fog on its ground, and the sky and the atmosphere around a globe. Default `false`. A style without `sky` draws no
-   * sky; add `sky: {}` to the style to draw the default sky and atmosphere.
+   * the fog on its ground, and the sky and the atmosphere around a globe. Default `false`. A style
+   * without `sky` draws no sky; add `sky: {}` to the style to draw the default sky and atmosphere.
    */
   atmosphere?: boolean;
   /**

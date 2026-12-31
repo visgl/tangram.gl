@@ -568,7 +568,8 @@ draw it. The prop defaults to `false`. A style without `sky` draws no sky, as in
 
 - In a `MapView`, `sky-color`, `horizon-color` and `sky-horizon-blend` draw the sky above
   MapLibre's horizon line, behind the style layers. The sky shows when the pitch is more than
-  about 69 degrees. Away from the horizon line, the pixels are the same as MapLibre's. Near the
+  about 69 degrees. Close to the ground, and with a top padding, MapLibre's ground can end above the
+  line, and the sky starts there. Away from the horizon line, the pixels are the same as MapLibre's. Near the
   line, the ground ends at a different row: deck.gl's far plane ends it up to 3% of the view
   height above the line, and MapLibre's tiles can end it below the line, with a band of neither
   sky nor ground. Where the ground of `BasemapLayer` ends below the line, the gap takes
