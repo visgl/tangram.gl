@@ -216,10 +216,17 @@ export class SparseTileLoader {
     }
   }
 
-  /** Keeps that the server does not have a tile, if there is no entry. */
+  /**
+   * Keeps that the server does not have a tile. This answer replaces an earlier one, and the answer of a
+   * request that runs: only the tiles that wait for that request get it.
+   */
   private keepMissing(index: SourceTileIndex): void {
     const id = getTileId(index);
-    if (!this.entries.has(id)) {
+    const previous = this.entries.get(id);
+    if (previous?.ancestor !== 'missing') {
+      if (previous) {
+        this.remove(id, previous);
+      }
       const entry: AncestorEntry = {
         promise: Promise.resolve<Ancestor>('missing'),
         controller: new AbortController(),

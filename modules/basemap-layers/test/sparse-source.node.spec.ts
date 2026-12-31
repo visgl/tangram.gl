@@ -191,6 +191,45 @@ test('an ancestor with data stays when the source loads the same tile itself', a
   expect(requests).toEqual(['6/33/21', '5/16/10', '5/16/10', '6/32/21']);
 });
 
+test('a kept ancestor that the server does not have any more is not an ancestor for the next tile', async () => {
+  let hasTile = true;
+  const {requests, load} = createSource(
+    {
+      '5/16/10': () => (hasTile ? new Response(createTile()) : notFound()),
+      // An ancestor without data, so that the two ancestors give different features.
+      '4/8/5': () => new Response(null, {status: 204})
+    },
+    {sparse: true}
+  );
+  expect(await load(TARGET)).toHaveLength(1);
+  hasTile = false;
+  expect((await load({x: 16, y: 10, z: 5})) ?? []).toHaveLength(0);
+  const count = requests.length;
+  expect(requests).toEqual(['6/33/21', '5/16/10', '5/16/10', '4/8/5']);
+  // Both kept results are used: `5/16/10` is missing, and `4/8/5` is the ancestor.
+  expect((await load({...TARGET, x: 32})) ?? []).toHaveLength(0);
+  expect(requests.slice(count)).toEqual(['6/32/21']);
+});
+
+test('a tile that waits for an ancestor gets it, also if the source then finds this ancestor missing', async () => {
+  const answers: ((response: Response) => void)[] = [];
+  const {requests, load} = createSource(
+    {'5/16/10': () => new Promise<Response>(resolve => answers.push(resolve))},
+    {sparse: true, minzoom: 5}
+  );
+  const first = load(TARGET);
+  await vi.waitFor(() => expect(answers).toHaveLength(1));
+  const direct = load({x: 16, y: 10, z: 5});
+  await vi.waitFor(() => expect(answers).toHaveLength(2));
+  answers[1](notFound());
+  expect(await direct).toBeNull();
+  answers[0](new Response(createTile()));
+  expect(await first).toHaveLength(1);
+  // The answer for the tile itself stays.
+  expect(await load({...TARGET, x: 32})).toBeNull();
+  expect(requests).toEqual(['6/33/21', '5/16/10', '5/16/10', '6/32/21']);
+});
+
 test('features that the `fetch` of an application decoded are not cut and not kept, with one warning', async () => {
   const warn = vi.spyOn(log, 'warn').mockImplementation(() => () => {});
   const requestTile = vi.fn(async () => [{type: 'Feature'}]);
