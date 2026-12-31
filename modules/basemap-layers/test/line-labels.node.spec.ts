@@ -1534,30 +1534,30 @@ describe('mergeLines', () => {
       [3, 1]
     ];
     // Appended, prepended, and a line that joins two chains.
-    expect(mergeLines([a, b, c].map(line => ({text: 'Main', line})))).toEqual([joined, null, null]);
-    expect(mergeLines([c, b, a].map(line => ({text: 'Main', line})))).toEqual([joined, null, null]);
-    expect(mergeLines([a, c, b].map(line => ({text: 'Main', line})))).toEqual([joined, null, null]);
+    expect(mergeLines([a, b, c].map(line => ({text: 'Main', lines: [line]})))).toEqual([[joined], null, null]);
+    expect(mergeLines([c, b, a].map(line => ({text: 'Main', lines: [line]})))).toEqual([[joined], null, null]);
+    expect(mergeLines([a, c, b].map(line => ({text: 'Main', lines: [line]})))).toEqual([[joined], null, null]);
   });
 
   test('keeps lines apart that have other text, no text or ends that do not meet', () => {
     expect(
       mergeLines([
-        {text: 'Main', line: a},
-        {text: 'High', line: b}
+        {text: 'Main', lines: [a]},
+        {text: 'High', lines: [b]}
       ])
-    ).toEqual([a, b]);
+    ).toEqual([[a], [b]]);
     expect(
       mergeLines([
-        {text: '', line: a},
-        {text: '', line: b}
+        {text: '', lines: [a]},
+        {text: '', lines: [b]}
       ])
-    ).toEqual([a, b]);
+    ).toEqual([[a], [b]]);
     expect(
       mergeLines([
-        {text: 'Main', line: a},
-        {text: 'Main', line: c}
+        {text: 'Main', lines: [a]},
+        {text: 'Main', lines: [c]}
       ])
-    ).toEqual([a, c]);
+    ).toEqual([[a], [c]]);
   });
 
   test('places a label along a street split into pieces shorter than the label', () => {
@@ -1633,9 +1633,9 @@ describe('mergeLines', () => {
     ]
   );
 
-  test('joins a MultiLineString by its first line, and drops a feature joined into another', () => {
+  test('joins each line of a MultiLineString on its own', () => {
     // MapLibre keeps the feature of the chain a line joins: `single` takes `multi`'s first line,
-    // and `multi`, with its other line, is not labelled.
+    // and `multi` keeps its other line.
     for (const features of [
       [single, multi],
       [multi, single]
@@ -1643,11 +1643,62 @@ describe('mergeLines', () => {
       expect(getMergedGeometry(features)).toEqual(getMapLibreMergedGeometry(features));
     }
     const rows = lineLayer().getLabelData([single, multi], false) as any[];
-    expect(rows.length).toBeGreaterThan(0);
-    expect(rows.every(row => row.position[1] === 0.5)).toBe(true);
+    expect(new Set(rows.map(row => row.position[1]))).toEqual(new Set([0.5, 0.8]));
   });
 
-  test('joins the first ring of a polygon as a line', () => {
+  test('joins the lines of one MultiLineString', () => {
+    // The pieces of a street that a tile gives as one feature, in no order.
+    const street = feature(
+      'Main',
+      [
+        [0.3, 0.5],
+        [0.4, 0.5]
+      ],
+      [
+        [0.1, 0.8],
+        [0.2, 0.8]
+      ],
+      [
+        [0.2, 0.5],
+        [0.3, 0.5]
+      ]
+    );
+    expect(getMergedGeometry([street])).toEqual(getMapLibreMergedGeometry([street]));
+    expect(getMergedGeometry([street])).toEqual([
+      [
+        [
+          [0.2, 0.5],
+          [0.3, 0.5],
+          [0.4, 0.5]
+        ],
+        [
+          [0.1, 0.8],
+          [0.2, 0.8]
+        ]
+      ]
+    ]);
+  });
+
+  test('joins random features as MapLibre GL JS', () => {
+    let seed = 1;
+    const random = (count: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % count;
+    };
+    for (let round = 0; round < 300; round++) {
+      const features = Array.from({length: 1 + random(6)}, () =>
+        feature(
+          ['Main', 'High', ''][random(8) % 3],
+          ...Array.from({length: 1 + random(4)}, () =>
+            Array.from({length: 1 + random(4)}, () => [random(3), random(3)])
+          )
+        )
+      );
+      expect(getMergedGeometry(features)).toEqual(getMapLibreMergedGeometry(features));
+    }
+  });
+
+  test('joins the rings of a polygon as lines', () => {
     const hole = [
       [0.55, 0.3],
       [0.6, 0.35],
@@ -1676,7 +1727,9 @@ describe('mergeLines', () => {
     ]) {
       expect(getMergedGeometry(features)).toEqual(getMapLibreMergedGeometry(features));
     }
+    // The hole joins no line, and stays with its polygon.
     expect(getMergedGeometry([area, single])).toHaveLength(1);
+    expect(getMergedGeometry([single, area])).toEqual([[expect.anything()], [hole]]);
 
     // The joined feature keeps its own geometry type, as in MapLibre.
     const getRowCount = (textSize: unknown) =>
@@ -1687,7 +1740,7 @@ describe('mergeLines', () => {
   });
 
   test('joins a MultiLineString whose first line is a single vertex', () => {
-    // MapLibre joins the vertex to the line ending there, and drops the feature it belongs to.
+    // MapLibre joins the vertex to the line ending there. The other line stays.
     const point = feature(
       'Main',
       [[0.3, 0.5]],
@@ -1698,7 +1751,15 @@ describe('mergeLines', () => {
     );
     const features = [single, point];
     expect(getMergedGeometry(features)).toEqual(getMapLibreMergedGeometry(features));
-    expect(getMergedGeometry(features)).toEqual([single.geometry.coordinates].map(line => [line]));
+    expect(getMergedGeometry(features)).toEqual([
+      [single.geometry.coordinates],
+      [
+        [
+          [0.1, 0.8],
+          [0.9, 0.8]
+        ]
+      ]
+    ]);
   });
 
   test('keeps the other lines of a MultiLineString that a line joins', () => {

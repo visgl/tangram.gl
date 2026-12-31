@@ -4414,24 +4414,16 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
   /**
    * For `symbol-placement: line`, the line features with the same label text whose ends meet,
    * joined as MapLibre does (see `mergeLines`): per feature, the lines to place its labels along,
-   * or `null` for a feature joined into another. As in MapLibre, the rings of polygons join as
-   * lines do, a feature with several lines joins by its first line only, and a feature joined into
-   * another is dropped whole, with any other lines it has: MapLibre's `mergeLines` takes each
-   * feature's `geometry[0]` and keeps the feature of the chain it joins.
+   * or `null` for a feature with all its lines joined into others. As in MapLibre, the rings of
+   * polygons join as lines do, and each line of a feature joins on its own.
    */
   getMergedLines(features: FeatureLike[]): (number[][][] | null)[] {
-    const featureLines = features.map(getLabelLines);
-    const firstLines = features.map((feature, index) => {
-      const [line] = featureLines[index];
-      return line ? {text: this.getMergedLineText(feature), line} : {text: null, line: []};
-    });
-    return mergeLines(firstLines).map((line, index) => {
-      if (!line) {
-        return null;
-      }
-      const lines = featureLines[index];
-      return line === firstLines[index].line ? lines : [line, ...lines.slice(1)];
-    });
+    return mergeLines(
+      features.map(feature => {
+        const lines = getLabelLines(feature);
+        return {text: lines.length ? this.getMergedLineText(feature) : null, lines};
+      })
+    );
   }
 
   /**
