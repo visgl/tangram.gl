@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) vis.gl contributors
 
-import {describe, expect, test} from 'vitest';
+import {describe, expect, test, vi} from 'vitest';
 import Point from '@mapbox/point-geometry';
 import {
   FirstPersonViewport,
@@ -22,6 +22,13 @@ import {MVTLabelLayer} from '../src/mvt-label-layer';
 import {getSymbolReferenceDepth} from '../src/symbol-perspective-extension';
 import {FALLBACK_CHARACTER_WIDTH} from '../src/text-layout';
 import {getTurnCenters} from '../src/text-sections';
+
+// Its camera projects the points with the view of a test: `projectTileCoordinates` of the camera.
+vi.mock('@maplibre-test/camera-math-factory', () => ({
+  getCameraMath: () => ({
+    projectTileCoordinates: (camera: any, x: number, y: number) => camera.projectTileCoordinates(x, y)
+  })
+}));
 
 const [WIDTH, HEIGHT] = [500, 400];
 /** `WritingMode.horizontalOnly` of MapLibre GL JS: a text without glyphs for vertical writing. */
@@ -44,7 +51,7 @@ function getMapLibreContext(line: LabelLine, view: View) {
     projectionCache: {projections: {}, offsets: {}, anyProjectionOccluded: false},
     tileAnchorPoint: new Point(...getAnchor(line)),
     lineVertexArray: {getx: (i: number) => points[i * 2], gety: (i: number) => points[i * 2 + 1]},
-    transform: {
+    projectedCamera: {
       width: WIDTH,
       height: HEIGHT,
       zoom: 0,
@@ -114,7 +121,8 @@ function drawMapLibreLabel(line: LabelLine, label: Label, view: View): number[][
   };
   updateLineLabels(
     bucket,
-    {width: WIDTH, height: HEIGHT, frameRenderContext: {transform: context.transform}},
+    {width: WIDTH, height: HEIGHT},
+    context.projectedCamera,
     true,
     null,
     null,
@@ -122,8 +130,6 @@ function drawMapLibreLabel(line: LabelLine, label: Label, view: View): number[][
     label.keepUpright,
     true,
     null,
-    WIDTH,
-    HEIGHT,
     [0, 0],
     undefined
   );

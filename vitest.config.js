@@ -43,6 +43,10 @@ const config = getVitestConfig({
           replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/util/unicode_properties.g.ts', import.meta.url))},
         {find: '@maplibre-test/shaping',
           replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/symbol/shaping.ts', import.meta.url))},
+        {find: '@maplibre-test/writing-mode',
+          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/symbol/writing_mode.ts', import.meta.url))},
+        {find: '@maplibre-test/camera-math-factory',
+          replacement: fileURLToPath(new URL('./node_modules/maplibre-gl/src/camera/camera_math_factory.ts', import.meta.url))},
         // The cross-fade of `*-pattern` images: MapLibre's zoom history, evaluation and the
         // pattern positions a fill draws with.
         {find: '@maplibre-test/zoom-history',
