@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import {LayerExtension, type Layer, type LayerDrawOptions, type Viewport} from '@deck.gl/core';
+import type {ShaderPlugin} from '@luma.gl/shaders';
 import type {PaintByZoom} from './paint-by-zoom';
 import {getLayerPaintZoom} from './zoom-paint-extension';
 import {drawLayers, getDrawingLayers, isDrawnInViewport} from './layer-group';
@@ -10,7 +11,10 @@ import {drawLayers, getDrawingLayers, isDrawnInViewport} from './layer-group';
 export type ExtrusionDepthExtensionProps = {
   /** The id of the style layer of an extrusion. Its extrusions in all tiles are one group. */
   extrusionGroup?: string | null;
-  /** Whether the colors can be translucent with an `opacity` of 1, as those of a pattern can. */
+  /**
+   * Whether the colors can be translucent with an `opacity` of 1, as those of a pattern and those of
+   * extrusions with an opacity of their own can.
+   */
   isExtrusionTranslucent?: boolean;
   /** Gives an opacity, 0 to 1, at the zoom of each frame, which multiplies that of the layer. */
   extrusionOpacityAtZoom?: PaintByZoom<number> | null;
@@ -57,6 +61,50 @@ const depthPassCounts = new WeakMap<RenderPass, number>();
  */
 const DEPTH_BIAS_STEP = 4;
 const DEPTH_BIAS_SLOPE_STEP = 0.001;
+
+/** A place outside the view in each graphics API, for all corners of a face. */
+const OUTSIDE = '(-2.0, -2.0, -2.0, 1.0)';
+
+/**
+ * Moves the extrusions whose fill color has an alpha of 0 out of the view, as MapLibre GL JS does for an
+ * opacity of 0: in the depth pass, they must not hide what is behind them, and they have no shadow. They
+ * stay pickable, as in `queryRenderedFeatures`.
+ */
+const hideTransparentPlugin: ShaderPlugin = {
+  name: 'hideTransparentExtrusions',
+  injections: [
+    {
+      stage: 'vertex',
+      target: '#main-start',
+      // The attributes are declared in the layer's own shaders, which only `main` follows.
+      glsl: /* glsl */ `
+  if (fillColors.a <= 0.0 && !bool(picking.isActive)) {
+    gl_Position = vec4${OUTSIDE};
+    return;
+  }
+`,
+      wgsl: /* wgsl */ `
+  hideTransparentExtrusions_isHidden = attributes.fillColors.a <= 0.0 && picking.isActive < 0.5;
+`
+    },
+    {
+      stage: 'vertex',
+      target: '#decl',
+      wgsl: 'var<private> hideTransparentExtrusions_isHidden: bool;'
+    },
+    {
+      stage: 'vertex',
+      target: 'DECKGL_FILTER_GL_POSITION',
+      // After the extensions that set the position.
+      order: 10,
+      wgsl: /* wgsl */ `
+  if (hideTransparentExtrusions_isHidden) {
+    *position = vec4<f32>${OUTSIDE};
+  }
+`
+    }
+  ]
+};
 
 /** Whether `drawGroupDepth` draws now: the layers that it draws must not start it again. */
 let isDrawingDepth = false;
@@ -166,8 +214,11 @@ function drawGroupDepth(
  * draws only in front of the depth in the buffer: the first surface passes, and it leaves its own
  * depth, which stops the next one. Each depth pass moves all later extrusions one more step, so
  * that a style layer still draws over the same buildings of an earlier one, such as a highlight.
+ *
+ * With `hidesTransparent`, for extrusions with an opacity of their own in the alpha of `getFillColor`, those
+ * with an opacity of 0 hide nothing. Another opacity hides what is behind it, as in MapLibre.
  */
-export class ExtrusionDepthExtension extends LayerExtension {
+export class ExtrusionDepthExtension extends LayerExtension<{hidesTransparent: boolean}> {
   static extensionName = 'ExtrusionDepthExtension';
   static defaultProps = {
     extrusionGroup: null,
@@ -175,6 +226,15 @@ export class ExtrusionDepthExtension extends LayerExtension {
     extrusionOpacityAtZoom: {type: 'function', value: null, ignore: false, optional: true},
     zoomPaintGeneration: {type: 'object', value: null, compare: 1}
   };
+
+  constructor({hidesTransparent = false}: {hidesTransparent?: boolean} = {}) {
+    super({hidesTransparent});
+  }
+
+  getShaders(this: Layer, extension: this): {plugins: ShaderPlugin[]} | null {
+    const isPolygonLayer = Boolean(this.state && 'polygonTesselator' in this.state);
+    return extension.opts.hidesTransparent && isPolygonLayer ? {plugins: [hideTransparentPlugin]} : null;
+  }
 
   draw(this: Layer<ExtrusionDepthExtensionProps>, options: LayerDrawOptions): void {
     const {renderPass, shaderModuleProps, parameters} = options;

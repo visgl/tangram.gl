@@ -14,6 +14,8 @@ All notable changes to the Tangram layers packages are documented here.
   MapLibre GL JS 6.23 does. Styles can use the colors `oklab()`, `oklch()` and
   `color(display-p3 …)`, and the expressions `interpolate-oklab` and
   `interpolate-oklch`.
+- Draw a `fill-extrusion-opacity` that depends on the feature, on its state, or on
+  both the feature and the zoom, as MapLibre GL JS 6.20 does, on WebGL and WebGPU.
 - Draw `ambient-color` and `ambient-intensity` of the style's `light` on the
   extrusions of `BasemapLayer`, as MapLibre GL JS does, on WebGL and WebGPU. A
   translucent `color` of the `light` gives less light. Before, its alpha had no

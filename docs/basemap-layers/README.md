@@ -333,10 +333,11 @@ Approximations:
 `fill-extrusion-color`, `fill-extrusion-height` and `fill-extrusion-base` are evaluated per
 feature; heights are in meters. The walls rise from the base, which is clamped to the height, so
 a feature with a base draws as a block raised off the ground. `fill-extrusion-opacity` applies to
-the whole layer, and the alpha of `fill-extrusion-color` is ignored, as in MapLibre. With an opacity
-below 1, only the closest surface draws: the walls and buildings behind a building do not show
-through it. `fill-extrusion-pattern` draws a sprite image on the roofs and the walls. The style's
-`light` and `fill-extrusion-vertical-gradient` shade the extrusions, or deck.gl lights with
+the whole layer or to each feature, and the alpha of `fill-extrusion-color` is ignored, as in
+MapLibre. With an opacity below 1, only the closest surface draws: the walls and buildings behind a
+building do not show through it. A feature with an opacity of 0 hides nothing.
+`fill-extrusion-pattern` draws a sprite image on the roofs and the walls. The style's `light` and
+`fill-extrusion-vertical-gradient` shade the extrusions, or deck.gl lights with
 `extrusionLighting: 'deck'`. Extrusions with a pattern always keep the style's `light`.
 
 Extrusions are depth-tested against each other. The other layers draw in style order, as in MapLibre:

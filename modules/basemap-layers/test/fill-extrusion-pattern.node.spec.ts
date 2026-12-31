@@ -285,6 +285,39 @@ describe('fill-extrusion-pattern', () => {
     expect(draw({'fill-extrusion-opacity': 0.9}, {extrusionGroup: ''}).depthFirst).toBe(true);
   });
 
+  test('an opacity for each feature is the alpha of its color, below the opacity of the layer', () => {
+    const opacity = ['get', 'opacity'];
+    const features = [0, 0.001, 0.5, 1, undefined, 7].map(value => building({opacity: value}));
+    const getProps = (paint: Record<string, unknown>) =>
+      renderExtrusions({'fill-extrusion-opacity': opacity, ...paint}, features)[0].props;
+    const getColors = (props: any) => props.data.map(props.getFillColor);
+    const alphas = [0, 1, 128, 255, 255, 255];
+    const plain = getProps({'fill-extrusion-color': 'rgba(255, 0, 0, 0.2)'});
+    expect(getColors(plain)).toEqual(alphas.map(alpha => [255, 0, 0, alpha]));
+    expect(plain.opacity).toBe(1);
+    expect(plain.parameters.cullMode).toBe('back');
+    expect(plain.isExtrusionTranslucent).toBe(true);
+    expect(getColors(getProps({'fill-extrusion-pattern': 'bricks'}))).toEqual(
+      alphas.map(alpha => [255, 255, 255, alpha])
+    );
+    // The light multiplies white by a color that depends on the zoom.
+    const byZoom = ['interpolate', ['linear'], ['zoom'], 15, '#000000', 16, '#ffffff'];
+    const tinted = getProps({'fill-extrusion-color': byZoom});
+    expect(tinted.data.map(tinted.getFillColor)[2].slice(3)).toEqual([128]);
+    expect(tinted.updateTriggers.getFillColor).toContain('opacity');
+  });
+
+  test('only an opacity for each feature adds a shader to the depth pass', () => {
+    const getPlugins = (paint: Record<string, unknown>) => {
+      const [extension] = renderExtrusions(paint)[0].props.extensions;
+      return extension.getShaders.call({state: {polygonTesselator: {}}}, extension);
+    };
+    expect(getPlugins({'fill-extrusion-opacity': 0.5})).toBeNull();
+    const byZoom = ['interpolate', ['linear'], ['zoom'], 15, 0, 16, 1];
+    expect(getPlugins({'fill-extrusion-opacity': byZoom})).toBeNull();
+    expect(getPlugins({'fill-extrusion-opacity': ['get', 'opacity']}).plugins).toHaveLength(1);
+  });
+
   test('a patterned extrusion has an id of its own, also with one sprite', () => {
     // deck.gl initializes an extension's attributes only on a new layer: a style that adds a
     // pattern to an extrusion must not hand the pattern to the extrusion's earlier sublayer.

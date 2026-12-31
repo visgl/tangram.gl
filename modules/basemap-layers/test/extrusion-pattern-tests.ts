@@ -335,6 +335,32 @@ export function defineExtrusionPatternTests(options: BackendPaintTestOptions): v
       }
     });
 
+    test('draws the image with the opacity of each building', async () => {
+      const sprite = await createSolidSprite([0, 0, 0]);
+      const paint = {
+        'fill-extrusion-pattern': 'solid',
+        'fill-extrusion-opacity': ['get', 'opacity'],
+        'fill-extrusion-height': ['get', 'height']
+      };
+      const near = (opacity: number) => ({...BUILDING, properties: {opacity, height: HEIGHT}});
+      const far = {
+        ...box(-0.00005, 0.0002, 0.00005, 0.0003),
+        properties: {opacity: 1, height: 3 * HEIGHT}
+      };
+      const draw = (features: any[]) =>
+        render(extrusionTile(paint, [sprite], getMapTileProps(features)));
+      const nearAlone = await draw([near(1)]);
+      const farAlone = await draw([far]);
+      expect((await draw([near(0), far])).data).toEqual(farAlone.data);
+      const half = await draw([near(0.5), far]);
+      const isBlack = (image: ImageData, index: number) => image.data[index * 4] === 0;
+      const nearPixels = [...getDrawnPixels(nearAlone)].filter(index => isBlack(nearAlone, index));
+      expect(nearPixels.filter(index => isBlack(farAlone, index)).length).toBeGreaterThan(200);
+      const wrong = nearPixels.filter(index => Math.abs(half.data[index * 4] - 128) > 4);
+      // Edge pixels can differ by antialiasing.
+      expect(wrong.length).toBeLessThan(0.02 * nearPixels.length);
+    });
+
     test('does not draw a building whose image the shader cannot read, also not its depth', async () => {
       const warn = vi.spyOn(log, 'warn').mockReturnValue(() => {});
       const sprite = await createWideSprite([200, 160, 120]);

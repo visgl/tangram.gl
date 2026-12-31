@@ -6256,9 +6256,10 @@ function createExtrusionSubLayers(options: ExtrusionSubLayerOptions) {
 
 /**
  * Draws a `fill-extrusion` style layer as extruded polygons, from `fill-extrusion-base` to
- * `fill-extrusion-height`, in meters. `fill-extrusion-opacity` applies to the whole layer, as in
- * MapLibre, and the alpha of `fill-extrusion-color` is ignored. With a `pattern`, the roofs and
- * walls draw its images in place of `fill-extrusion-color`, shaded by the light.
+ * `fill-extrusion-height`, in meters. A `fill-extrusion-opacity` that depends on the feature is the
+ * alpha of the fill color; another one is that of the layer. As in MapLibre, the alpha of
+ * `fill-extrusion-color` is ignored. With a `pattern`, the roofs and walls draw its images in place of
+ * `fill-extrusion-color`, shaded by the light.
  *
  * As in MapLibre, only the closest surface gets a color with an opacity below 1 and with a
  * pattern, whose images can be translucent (see `ExtrusionDepthExtension`): through a transparent
@@ -6278,12 +6279,8 @@ function createExtrusionSubLayer(
   pattern?: FillPatternGroup
 ) {
   const paint = getPaint(styleLayer, zoom);
-  const color = getStyleAccessor(
-    styleLayer,
-    ['fill-extrusion-color'],
-    zoom,
-    ([value]) => withOpacity([...(value ?? DEFAULT_COLOR).slice(0, 3), 1]),
-    featureState
+  const hasFeatureOpacity = Boolean(
+    getCompiledStyleProperty(styleLayer, 'fill-extrusion-opacity')?.isFeatureDependent
   );
   const base = getStyleAccessor(
     styleLayer,
@@ -6331,13 +6328,31 @@ function createExtrusionSubLayer(
     opacityByZoom &&
     new Set(getZoomsInStep(styleLayer, 'fill-extrusion-opacity', zoom).map(opacityByZoom)).size > 1;
   // As for raster tiles: deck.gl draws with `opacity ** (1 / 2.2)`.
-  const opacity =
-    (baseProps.opacity ?? 1) * (changesOpacity ? 1 : (paint['fill-extrusion-opacity'] ?? 1) ** 2.2);
+  const layerOpacity = changesOpacity || hasFeatureOpacity ? 1 : paint['fill-extrusion-opacity'] ?? 1;
+  const opacity = (baseProps.opacity ?? 1) * layerOpacity ** 2.2;
   // The light shades the color of the zoom.
   const colorAtZoom =
     pattern || !styleLighting || !props[CAN_USE_EXTRUSION_TINT] ? null : getExtrusionColorByZoom(styleLayer);
+  // A pattern's images supply the colors, and the light multiplies them. A color that depends on the
+  // zoom multiplies white.
+  const isWhite = Boolean(pattern || colorAtZoom);
+  const color = getStyleAccessor(
+    styleLayer,
+    [
+      ...(isWhite ? [] : ['fill-extrusion-color']),
+      ...(hasFeatureOpacity ? ['fill-extrusion-opacity'] : [])
+    ],
+    zoom,
+    values => {
+      const rgb = isWhite ? OPAQUE_WHITE : values[0] ?? DEFAULT_COLOR;
+      return getExtrusionColor(rgb, hasFeatureOpacity ? values[values.length - 1] : 1);
+    },
+    featureState
+  );
+  // The colors of a style layer that can be translucent draw on the closest surface only.
+  const isTranslucent = Boolean(pattern) || hasFeatureOpacity;
   let parameters = EXTRUSION_PARAMETERS;
-  if (opacity < 1 || pattern || changesOpacity) {
+  if (opacity < 1 || isTranslucent || changesOpacity) {
     parameters = mirrored ? MIRRORED_CLOSEST_SURFACE_PARAMETERS : CLOSEST_SURFACE_PARAMETERS;
   }
   if (mode === 'map' && depthTest !== 'ordered') {
@@ -6355,7 +6370,7 @@ function createExtrusionSubLayer(
     extrusionOpacityAtZoom: changesOpacity ? opacityByZoom : null,
     zoomPaintGeneration: {zoom},
     extrusionGroup: styleLayer.id,
-    isExtrusionTranslucent: Boolean(pattern),
+    isExtrusionTranslucent: isTranslucent,
     extruded: true,
     filled: true,
     stroked: false,
@@ -6363,12 +6378,10 @@ function createExtrusionSubLayer(
     wireframe: false,
     // On a map, `ClipExtension` cuts the extrusions of a tile.
     ...(props.globeTile ? {tileBox: getTileBoxInLngLat(props.globeTile)} : {}),
-    // A pattern's images supply the colors, and the light multiplies them. A color that depends on the
-    // zoom multiplies white.
-    getFillColor: pattern || colorAtZoom ? OPAQUE_WHITE : (color.value as any),
+    getFillColor: color.value as any,
     getElevation: elevation.value as any,
     updateTriggers: {
-      getFillColor: pattern || colorAtZoom ? undefined : color.updateTrigger,
+      getFillColor: color.updateTrigger,
       // The raised features stay the same data while a height transition changes the paint at
       // each frame (see `getRaisedFeatures`): the paint values make deck.gl update elevations.
       getElevation: [
@@ -6387,7 +6400,7 @@ function createExtrusionSubLayer(
     extensions: [
       // Always present: a new list of extensions makes deck.gl compute all attributes again, and
       // the opacity can change with the zoom.
-      EXTRUSION_DEPTH_EXTENSION,
+      hasFeatureOpacity ? FEATURE_OPACITY_DEPTH_EXTENSION : EXTRUSION_DEPTH_EXTENSION,
       ...(baseProps.extensions || []),
       ...(props.projectedTile ? [PROJECTED_TILE_CLIP_EXTENSION] : []),
       // The pattern before the light, which shades it in the fragment stage on WebGPU.
@@ -6411,6 +6424,15 @@ function createExtrusionSubLayer(
   });
 }
 
+/**
+ * The fill color of an extrusion, with its opacity as the alpha. Only an opacity of 0 gives an alpha of 0:
+ * such an extrusion hides nothing (see `ExtrusionDepthExtension`).
+ */
+function getExtrusionColor([r, g, b]: number[], opacity: unknown): [number, number, number, number] {
+  const share = Math.min(Math.max(Number(opacity ?? 1), 0), 1);
+  return [r, g, b, share > 0 ? Math.max(1, Math.round(share * 255)) : 0];
+}
+
 /** `fill-extrusion-color` in 0-1. Its alpha is ignored, as in MapLibre. */
 const getExtrusionColorByZoom = createPaintByZoom(['fill-extrusion-color'], ([color]) => [
   ...(color ?? DEFAULT_COLOR).slice(0, 3).map((channel: number) => channel / 255), 1
@@ -6423,6 +6445,8 @@ const getExtrusionOpacityByZoom = createPaintByZoom(
 /** Shared by every extrusion sublayer, so deck.gl does not see their extensions change. */
 const FILL_EXTRUSION_LIGHTING_EXTENSION = new FillExtrusionLightingExtension();
 const EXTRUSION_DEPTH_EXTENSION = new ExtrusionDepthExtension();
+/** For a `fill-extrusion-opacity` that depends on the feature. */
+const FEATURE_OPACITY_DEPTH_EXTENSION = new ExtrusionDepthExtension({hidesTransparent: true});
 /** `fill-extrusion-pattern`'s walls and light, shared by every patterned extrusion. */
 const FILL_EXTRUSION_PATTERN_EXTENSION = new FillExtrusionPatternExtension();
 /** For buildings with rounded corners: the light goes smoothly around them. */
