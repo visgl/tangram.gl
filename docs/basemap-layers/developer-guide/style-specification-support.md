@@ -272,7 +272,10 @@ follows the view.
 
 Most other layout values use the integer zoom of the view, as the specification says. In a tilted view,
 MapLibre GL JS uses the zoom of each tile, and tiles far from the camera have a lower zoom. `BasemapLayer`
-does this only to place symbols along lines, for example with `symbol-spacing` and `text-max-angle`.
+does this only to place symbols along lines, for example with `symbol-spacing` and `text-max-angle`, and for
+`["zoom"]` in the filter of a symbol layer that also reads `["pitch"]`, `["bearing"]` or
+`["distance-from-camera"]`. There, a condition of the outer `all` that does not read the camera still uses the
+zoom of the view. The tiles of deck.gl get a lower zoom at a larger distance than those of MapLibre GL JS.
 
 ## Layer visibility and zoom range
 

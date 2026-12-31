@@ -33,22 +33,24 @@ function getCameraBearing(viewport: any): number {
  * Makes the test that `filter` applies to the symbols in `viewport`: whether a symbol of a feature
  * shows if the depth (clip-space w) of its anchor is `depth`. `["distance-from-camera"]` is this depth
  * divided by that of the center of the view, as in MapLibre GL JS: 1 at the center, less for nearer
- * symbols, and 1 everywhere in an orthographic view. `zoom` is the integer zoom of the tile filter.
+ * symbols, and 1 everywhere in an orthographic view. `getZoom` gives the integer zoom that
+ * the filter reads for the symbols of a tile.
  */
 export function createCameraFilterTest(
   filter: StyleFilterEvaluator,
   viewport: any,
-  zoom: number
-): (feature: StyleFeature, depth: number) => boolean {
+  getZoom: (tile: unknown) => number
+): (feature: StyleFeature, depth: number, tile?: unknown) => boolean {
   const isPerspective = viewport.projectionMatrix?.[11] !== 0;
   const referenceDepth = isPerspective ? getSymbolReferenceDepth(viewport) : 0;
   const globals = {
-    zoom,
+    zoom: 0,
     pitch: getCameraPitch(viewport),
     bearing: getCameraBearing(viewport),
     distanceFromCamera: 1
   };
-  return (feature, depth) => {
+  return (feature, depth, tile) => {
+    globals.zoom = getZoom(tile);
     globals.distanceFromCamera = referenceDepth > 0 ? depth / referenceDepth : 1;
     return filter.evaluate(
       globals,

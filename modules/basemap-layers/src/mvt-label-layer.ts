@@ -6378,6 +6378,27 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     return geometry;
   }
 
+  /**
+   * The integer zoom that the camera filter reads for the symbols of a tile (`__tile` of a row). As in
+   * MapLibre GL JS, this is the zoom of the tile, which is lower far from a tilted camera, and tiles at
+   * the source's `maxzoom` have the zoom of the view. deck.gl rounds the zoom of its tiles where MapLibre
+   * GL JS rounds down (at zoom 9.6: tiles of zoom 10, not 9), so it is at most the zoom of the view.
+   */
+  private getCameraFilterZooms(): (tile: unknown) => number {
+    const viewZoom = getFilterZoom(this.props.zoom || 0);
+    const getZoom = ({tileZoom, tileMaxZoom, tileSize}: ReturnType<MVTLabelLayer['getTileProps']>) =>
+      tileZoom == null || (tileMaxZoom != null && tileZoom >= tileMaxZoom)
+        ? viewZoom
+        : Math.min(viewZoom, getFilterZoom(tileZoom - Math.log2(512 / (tileSize || 512))));
+    const {tiles} = this.props;
+    if (!tiles) {
+      const zoom = getZoom(this.props);
+      return () => zoom;
+    }
+    const zooms = new Map(tiles.map(item => [item.tile, getZoom(item)]));
+    return tile => (tile ? zooms.get(tile) : undefined) ?? viewZoom;
+  }
+
   /** `PlacementLayer.getPlacementSymbols`: this layer's symbols, in MapLibre's order. */
   getPlacementSymbols(
     viewport: any,
@@ -6516,7 +6537,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
     };
     const cameraFilter = this.state.cameraFilter?.evaluator;
     const isShownByCamera = cameraFilter
-      ? createCameraFilterTest(cameraFilter, viewport, getFilterZoom(this.props.zoom || 0))
+      ? createCameraFilterTest(cameraFilter, viewport, this.getCameraFilterZooms())
       : null;
     for (const i of order) {
       const row = labelData[i];
@@ -6557,7 +6578,10 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         continue;
       }
       // As in MapLibre GL JS, a symbol that the camera filter hides does not collide.
-      if (isShownByCamera && !isShownByCamera((row as any).__source?.object ?? row, anchor.depth)) {
+      if (
+        isShownByCamera &&
+        !isShownByCamera((row as any).__source?.object ?? row, anchor.depth, (row as any).__tile)
+      ) {
         continue;
       }
       const t = i * 4;

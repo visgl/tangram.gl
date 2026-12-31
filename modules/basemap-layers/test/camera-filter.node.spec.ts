@@ -5,6 +5,7 @@
 import {FirstPersonViewport, _GlobeViewport as GlobeViewport, WebMercatorViewport} from '@deck.gl/core';
 import {describe, expect, test} from 'vitest';
 import {createCameraFilterTest} from '../src/camera-filter';
+import {MVTLabelLayer} from '../src/mvt-label-layer';
 import {querySourceFeaturesInTiles} from '../src/source-features';
 import {bindStyleGlobalState, getCameraFilter, getSymbolTileFilter} from '../src/style-expression';
 import {getTileFilterKey, TileFilters} from '../src/tile-filter';
@@ -130,7 +131,7 @@ describe('the camera that a filter reads', () => {
     while (high - low > 1e-4) {
       const middle = (low + high) / 2;
       const filter = getCameraFilter(['<', [expression], middle])!;
-      if (createCameraFilterTest(filter, viewport, 5)(feature, depth)) {
+      if (createCameraFilterTest(filter, viewport, () => 5)(feature, depth)) {
         high = middle;
       } else {
         low = middle;
@@ -176,5 +177,80 @@ describe('the camera that a filter reads', () => {
   test('all symbols of an orthographic view have the distance 1', () => {
     const viewport = new WebMercatorViewport({...SIZE, ...place, zoom: 9, orthographic: true});
     expect(read('distance-from-camera', viewport, getDepth(viewport, [10, 45.1]))).toBe(1);
+  });
+});
+
+describe('the zoom that a camera filter reads', () => {
+  /** The names of the symbols that a label layer places at zoom 10 and pitch 70, from its tiles. */
+  const getPlaced = (filter: unknown, props: object): string[] => {
+    const layer: any = new MVTLabelLayer({
+      id: 'labels',
+      config: {labels: true},
+      zoom: 10,
+      styleLayer: {filter, layout: {'text-field': '{name}', 'text-allow-overlap': true}},
+      ...props
+    } as any);
+    const viewport = new WebMercatorViewport({
+      width: 400,
+      height: 400,
+      longitude: 0,
+      latitude: 0,
+      zoom: 10,
+      pitch: 70
+    });
+    layer.context = {viewport};
+    layer.state = {};
+    layer.setState = (state: object) => Object.assign(layer.state, state);
+    layer.updateState({changeFlags: {}});
+    layer.internalState = {subLayers: []};
+    const symbols: any[] = [];
+    layer.getPlacementSymbols(viewport, 0, symbols);
+    const rows = layer.getRows();
+    return symbols.map(({slot}) => rows[slot].__source.object.properties.name).sort();
+  };
+
+  const createTile = (name: string, z: number, props: object = {}) => {
+    // The tile whose northwest corner is the center of the world, and a point near this corner.
+    const index = {x: 2 ** (z - 1), y: 2 ** (z - 1), z};
+    const position = 0.01 * 2 ** (z - 10);
+    const geometry = {type: 'Point', coordinates: [position, position]};
+    const features = [{type: 'Feature', properties: {name}, geometry}];
+    return {index, features, tileZoom: z, tileMaxZoom: 14, tileSize: 512, tile: {index}, ...props};
+  };
+
+  const isDetailed = ['any', ['>=', ['zoom'], 10], ['<', ['pitch'], 30]];
+
+  test.each([
+    ['a tile of the zoom of the view', 10, {}, true],
+    ['a tile of a lower zoom', 9, {}, false],
+    ['a tile of the `maxzoom` of the source', 9, {tileMaxZoom: 9}, true],
+    ['a tile of 256 pixels, one index zoom deeper', 11, {tileSize: 256}, true],
+    ['a tile of 256 pixels, of a lower zoom', 10, {tileSize: 256}, false]
+  ])('of %s', (_name, z, props, isShown) => {
+    const tile = createTile('a', z, props);
+    expect(getPlaced(isDetailed, {tiles: [tile]})).toEqual(isShown ? ['a'] : []);
+    expect(getPlaced(['any', ['<', ['zoom'], 10], ['<', ['pitch'], 30]], {tiles: [tile]})).toEqual(
+      isShown ? [] : ['a']
+    );
+  });
+
+  test('is not more than the zoom of the view', () => {
+    // deck.gl selects tiles of zoom 10 at zoom 9.6. MapLibre GL JS selects tiles of zoom 9.
+    expect(getPlaced(isDetailed, {zoom: 9.6, tiles: [createTile('a', 10)]})).toEqual([]);
+  });
+
+  test('is that of its own tile for each symbol of a layer', () => {
+    const far = createTile('far', 9);
+    far.index.x--;
+    (far.features[0].geometry.coordinates as number[])[0] = 0.99;
+    const tiles = [createTile('near', 10), far];
+    expect(getPlaced(['>=', ['pitch'], 0], {tiles})).toEqual(['far', 'near']);
+    expect(getPlaced(isDetailed, {tiles})).toEqual(['near']);
+  });
+
+  test('is that of the view for a layer without tiles', () => {
+    const data = [{type: 'Feature', properties: {name: 'a'}, geometry: {type: 'Point', coordinates: [0, 0]}}];
+    expect(getPlaced(isDetailed, {data})).toEqual(['a']);
+    expect(getPlaced(isDetailed, {data, tileZoom: 9, tileMaxZoom: 14})).toEqual([]);
   });
 });
