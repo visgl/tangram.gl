@@ -1378,27 +1378,29 @@ export class FillPatternExtension extends FillStyleExtension {
     return multiple === null ? null : [frame[0] * multiple, frame[1] * multiple];
   }
 
-  draw(this: Layer<FillPatternFadeProps & ZoomPaintExtensionProps>, params: any, extension: this): void {
-    super.draw.call(this as any, params, extension);
+  // `Layer<any>`: TypeScript 5.9 does not let a method ask for more props than its base.
+  draw(this: Layer<any>, params: any, extension: this): void {
+    super.draw.call(this, params, extension);
     if (!extension.isEnabled(this)) {
       return;
     }
-    const now = (this.props.fillPatternFadeClock || defaultPatternFadeClock)();
+    const props: FillPatternFadeProps & ZoomPaintExtensionProps = this.props;
+    const now = (props.fillPatternFadeClock || defaultPatternFadeClock)();
     const {zoom, ...crossfade} = getViewCrossfade(
       this,
       params,
       now,
-      this.props.fillPatternFadeDuration
+      props.fillPatternFadeDuration
     );
-    const patternZoom = this.props.fillPatternZoom ?? Math.floor(zoom);
+    const patternZoom = props.fillPatternZoom ?? Math.floor(zoom);
     const {fromScale, share} = getLayerFade(zoom, patternZoom, crossfade);
-    const hasFade = Boolean(this.props.getFillPatternFadeIn);
+    const hasFade = Boolean(props.getFillPatternFadeIn);
     // Added to the uniforms that `FillStyleExtension` has just set.
     const added = {
       fadeFromScale: fromScale,
       fadeShare: hasFade ? share : 1,
-      patternSdf: Boolean(this.props.fillPatternSdf),
-      patternTint: this.props.fillPatternTintAtZoom?.(getLayerPaintZoom(this, params)[0]) ?? NO_TINT,
+      patternSdf: Boolean(props.fillPatternSdf),
+      patternTint: props.fillPatternTintAtZoom?.(getLayerPaintZoom(this, params)[0]) ?? NO_TINT,
       ...(extension.isPlacedPerPixel(this) && extension.getGlobeUniforms(this, params))
     };
     this.setShaderModuleProps({fill: {added}} as any);
