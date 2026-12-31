@@ -759,6 +759,27 @@ function getFogIndex(
 }
 
 /**
+ * The style layers that the fog can be before: at each zoom, the first visible one after the last visible flat
+ * layer. They are the same at all zooms, because other runs would make new tile layers.
+ */
+function getFogCuts(
+  styleLayers: BasemapStyleLayer[],
+  isVisible: (styleLayer: BasemapStyleLayer, zoom: number) => boolean
+): Set<BasemapStyleLayer> {
+  const cuts = new Set<BasemapStyleLayer>();
+  // Between two limits, the same layers are visible.
+  for (const zoom of new Set([0, ...getStyleZoomLimits(styleLayers)])) {
+    const isVisibleAtZoom = (layer: BasemapStyleLayer) => isVisible(layer, zoom ?? 0);
+    const fogIndex = getFogIndex(styleLayers, isVisibleAtZoom);
+    const cut = fogIndex > 0 && styleLayers.slice(fogIndex).find(isVisibleAtZoom);
+    if (cut) {
+      cuts.add(cut);
+    }
+  }
+  return cuts;
+}
+
+/**
  * A style layer is visible unless its `layout.visibility` is `"none"`, and within its own
  * `minzoom`/`maxzoom` only, as in MapLibre. A source's `maxzoom` limits which tiles exist, not
  * which layers draw: past it, the tile layer overzooms. `visibility` is a constant in the style
@@ -7137,19 +7158,15 @@ function getStyleLayers({
   const cutBefore = new Set(
     insertions.map(insertion => styleLayers[insertion.index]).filter(layer => Boolean(layer))
   );
-  // The cut does not change with the zoom: other runs would make new tile layers. The fog is there, or before
-  // it when the last flat layers are hidden: at the next start of a run.
-  const fogCutIndex = fog ? getFogIndex(styleLayers, layer => layer.layout?.visibility !== 'none') : 0;
-  if (fogCutIndex > 0 && fogCutIndex < styleLayers.length) {
-    cutBefore.add(styleLayers[fogCutIndex]);
+  let fogIndex = 0;
+  if (fog) {
+    const isVisible = (layer: BasemapStyleLayer, layerZoom: number) =>
+      isStyleLayerVisibleAtZoom(layer, layerZoom) && styleLayerProps?.get(layer)?.visible !== false;
+    fogIndex = getFogIndex(styleLayers, layer => isVisible(layer, zoom));
+    for (const layer of getFogCuts(styleLayers, isVisible)) {
+      cutBefore.add(layer);
+    }
   }
-  const fogIndex = fog
-    ? getFogIndex(
-        styleLayers,
-        layer =>
-          isStyleLayerVisibleAtZoom(layer, zoom) && styleLayerProps?.get(layer)?.visible !== false
-      )
-    : 0;
   const allRuns = getStyleLayerRuns(styleLayers, styleDefinition, config, cutBefore);
   const runs = allRuns.filter(
     run =>

@@ -590,8 +590,6 @@ draw it. The prop defaults to `false`. A style without `sky` draws no sky, as in
     below zoom 12.
   - With a `MaskExtension` over an opaque layer below the basemap, the fog also covers that layer outside of
     the mask.
-  - When the last flat layers of the style are hidden at a zoom, the fog can also cover circles and labels
-    that have the same source as a flat layer before them.
   - Where the ground is below the sea level, MapLibre's fog can change suddenly when the center of
     the view moves to another DEM tile. The fog of `BasemapLayer` changes smoothly.
   - When `BasemapLayer` has [`extensions`][extensions], the fog is as transparent as what is below it.

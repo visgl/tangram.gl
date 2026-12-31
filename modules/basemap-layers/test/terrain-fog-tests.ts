@@ -255,7 +255,10 @@ export function defineTerrainFogTests(options: BackendPaintTestOptions): void {
         const layer = {id: type, type, source: 'area', paint: {...paint(type), ...extra}};
         // A flat layer after the others: the fog is drawn after it.
         const last = {id: 'last', type: 'fill', source: 'area', paint: {'fill-opacity': 0}};
-        const layers = type === 'circle' ? [layer] : [layer, last];
+        // The circles have the source of a flat layer before them, and of one that is hidden at this zoom.
+        const first = {...last, id: 'first'};
+        const hidden = {...last, minzoom: ZOOM + 1};
+        const layers = type === 'circle' ? [first, layer, hidden] : [layer, last];
         return render([createFlatBasemap(sky, {}, layers)], getView(-0.1));
       };
       const changed = async (type: string, extra?: object) => {

@@ -189,6 +189,22 @@ describe('the sky layers of getBasemapLayers', () => {
       expect(getIds([...STYLE.layers, symbol].reverse()).at(-1)).toBe('fog');
     });
 
+    test('is after the last visible flat layer of one source, with the same layers at all zooms', () => {
+      const circle = {id: 'circle', type: 'circle', source: 'data'};
+      const line = {id: 'line', type: 'line', source: 'data', minzoom: 8};
+      const layers = [...STYLE.layers, fill, circle, line];
+      const circles = 'test-data-"circle"';
+      expect(getIds(layers, {zoom: 5}).slice(-3)).toEqual(['test-data', 'fog', circles]);
+      expect(getIds(layers, {zoom: 9}).slice(-3)).toEqual(['test-data', circles, 'fog']);
+      // Without a zoom limit, nothing can be after the fog.
+      expect(getIds([...STYLE.layers, fill, circle, {...line, minzoom: 0}]).slice(-2)).toEqual([
+        'test-data',
+        'fog'
+      ]);
+      // Without fog, the layers of a source stay together.
+      expect(getIds(layers, {zoom: 5}, {sky: undefined}).at(-1)).toBe('test-data');
+    });
+
     test('is under the layers that an application inserts after it', () => {
       const inserted = {id: 'inserted'};
       const insertLayers = [{beforeId: 'symbol', layers: inserted}];
