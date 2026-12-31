@@ -7,8 +7,9 @@ Copyright (c) vis.gl contributors
 # Style Specification Support
 
 `BasemapLayer` draws styles of the [MapLibre Style Specification][spec]. This page lists the parts of
-the specification, version 26, and what the module does with each. It lists each root, layout and
-paint property. The notes compare the result with MapLibre GL JS 6.13.
+the specification, version 26.4.4, and what the module does with each. It lists each root, layout and
+paint property. The notes compare the result with MapLibre GL JS 6.13. For later versions, see
+[Newer versions of the specification](#newer-versions-of-the-specification).
 
 | Status        | Meaning                                                                            |
 | ------------- | ---------------------------------------------------------------------------------- |
@@ -29,6 +30,34 @@ paint property. The notes compare the result with MapLibre GL JS 6.13.
 
 All layer types, all other source types, and all layout and paint properties have an effect, or are
 ignored as in MapLibre GL JS. The notes in the tables show where the result is different.
+
+## Newer versions of the specification
+
+Versions 26.5 to 27.7 of the specification add the properties of this table. `BasemapLayer` does not
+support them: it ignores them, and some of them write a warning to the console.
+
+| Property                                                                                                                                                                                                 | Since | Notes                                                                             |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | --------------------------------------------------------------------------------- |
+| `fill-extrusion-roof-shape`, `fill-extrusion-roof-direction`, `fill-extrusion-roof-height`, `fill-extrusion-roof-color`                                                                                  | 27.1  | The roofs are flat.                                                               |
+| `fill-extrusion-ambient-occlusion-wall-intensity`, `fill-extrusion-ambient-occlusion-wall-radius`, `fill-extrusion-ambient-occlusion-ground-intensity`, `fill-extrusion-ambient-occlusion-ground-radius` | 27.2  | Experimental in the specification.                                                |
+| `shadow-intensity` of `light`                                                                                                                                                                            | 27.3  | Experimental in the specification.                                                |
+| `ambient-color`, `ambient-intensity` of `light`                                                                                                                                                          | 27.6  |                                                                                   |
+| `fill-layer-blend`, `line-layer-blend`                                                                                                                                                                   | 26.5  | The layers draw with the `normal` blend mode.                                     |
+| `raster-layer-blend`                                                                                                                                                                                     | 26.6  | The layers draw with the `normal` blend mode.                                     |
+| `fill-rounded-corner-distance`                                                                                                                                                                           | 26.10 | The corners are sharp.                                                            |
+| `heatmap-geometry-mode`                                                                                                                                                                                  | 27.5  | The heatmap uses the vertices of lines and polygons, as with the default `point`. |
+| `sparse` of a `vector` source                                                                                                                                                                            | 26.7  | Experimental in the specification.                                                |
+| `heightMode` of a `geojson` source                                                                                                                                                                       | 27.7  | Experimental in the specification.                                                |
+
+These versions also add values and expressions:
+
+- The colors `oklab()`, `oklch()` and `color(display-p3 …)`, and the expressions `interpolate-oklab`
+  and `interpolate-oklch`, need version 26.8 or later of `@maplibre/maplibre-gl-style-spec` in your
+  application. The colors are drawn in sRGB.
+- `fill-extrusion-opacity` can depend on the data. `BasemapLayer` uses one opacity for the whole layer.
+- `["elevation"]` in `fill-extrusion-color` is always 0, so a building has the color of the ground level.
+- `["pitch"]`, `["bearing"]` and `["distance-from-camera"]` in the `filter` of a symbol layer do not
+  follow the camera. Do not use them.
 
 ## Layer types
 
