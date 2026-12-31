@@ -9,7 +9,7 @@
 
 /**
  * @license
- * Portions of this file are adapted from MapLibre GL JS v6.13.0,
+ * Portions of this file are adapted from MapLibre GL JS v6.23.1,
  * src/shaders/glsl/color_relief.fragment.glsl and
  * src/style/style_layer/color_relief_style_layer.ts,
  * under these licenses (see also THIRD-PARTY-NOTICES.md):
@@ -251,7 +251,7 @@ function getTextureElevation(elevation: number): number {
  * The elevation texture of a DEM tile, `dim + 2` pixels square: the tile and a one-pixel border
  * from its loaded neighbors (see `getBorderedElevations`), RGBA. Elevations are encoded as
  * terrarium: `R * 256 + G + B / 256 - 32768`, whatever the source's encoding, which keeps their
- * linear filtering, and are clamped to that encoding's range.
+ * linear interpolation, and are clamped to that encoding's range.
  */
 export function prepareColorReliefTexture(
   dem: DemTile,
@@ -274,6 +274,8 @@ export type ColorReliefUniforms = {
   opacity: number;
   /** The number of stops in the ramp. */
   rampSize: number;
+  /** 1 for `resampling: nearest`, else 0. */
+  isNearest: number;
   colorReliefRamp?: Texture;
 };
 
@@ -283,6 +285,7 @@ const colorReliefModule = {
 layout(std140) uniform colorReliefUniforms {
   float opacity;
   float rampSize;
+  float isNearest;
 } colorRelief;
 
 // Colors in the first row, elevations in the second, encoded as the DEM texture encodes them.
@@ -293,13 +296,42 @@ float colorRelief_getStop(int stop) {
   return dot(data, vec3(256.0, 1.0, 1.0 / 256.0)) - 32768.0;
 }
 
+float colorRelief_getTexelElevation(sampler2D dem, ivec2 texel) {
+  vec3 data = texelFetch(dem, clamp(texel, ivec2(0), textureSize(dem, 0) - 1), 0).rgb * 255.0;
+  return dot(data, vec3(256.0, 1.0, 1.0 / 256.0)) - 32768.0;
+}
+
+/**
+ * The elevation at a position in texels, between the four texels around it. As in MapLibre, not from the
+ * filter of the GPU: some GPUs filter a channel in 1/16 of its steps, which is 16 meters of the red one.
+ */
+float colorRelief_getElevation(sampler2D dem, vec2 position) {
+  if (colorRelief.isNearest > 0.5) {
+    return colorRelief_getTexelElevation(dem, ivec2(floor(position)));
+  }
+  vec2 corner = floor(position - 0.5);
+  vec2 part = position - 0.5 - corner;
+  ivec2 texel = ivec2(corner);
+  return mix(
+    mix(
+      colorRelief_getTexelElevation(dem, texel),
+      colorRelief_getTexelElevation(dem, texel + ivec2(1, 0)),
+      part.x
+    ),
+    mix(
+      colorRelief_getTexelElevation(dem, texel + ivec2(0, 1)),
+      colorRelief_getTexelElevation(dem, texel + ivec2(1, 1)),
+      part.x
+    ),
+    part.y
+  );
+}
+
 // MapLibre GL JS's color-relief fragment shader. \`uv\` is the position in the tile.
 vec4 colorRelief_getColor(sampler2D dem, vec2 uv) {
   // The texture has a one-pixel border around the tile.
   vec2 size = vec2(textureSize(dem, 0));
-  vec4 data = texture(dem, (uv * (size - 2.0) + 1.0) / size) * 255.0;
-  data.a = -1.0;
-  float elevation = dot(data, vec4(256.0, 1.0, 1.0 / 256.0, 32768.0));
+  float elevation = colorRelief_getElevation(dem, uv * (size - 2.0) + 1.0);
 
   // Binary search for the stops around the elevation.
   int count = int(colorRelief.rampSize + 0.5);
@@ -338,6 +370,7 @@ vec4 colorRelief_getColor(sampler2D dem, vec2 uv) {
 struct ColorReliefUniforms {
   opacity: f32,
   rampSize: f32,
+  isNearest: f32,
 };
 
 @group(0) @binding(auto) var<uniform> colorRelief: ColorReliefUniforms;
@@ -350,12 +383,37 @@ fn colorRelief_getStop(stop: i32) -> f32 {
   return dot(data, vec3<f32>(256.0, 1.0, 1.0 / 256.0)) - 32768.0;
 }
 
-// The elevation texture is sampled from its first mip level: it has no others.
-fn colorRelief_getColor(dem: texture_2d<f32>, demSampler: sampler, uv: vec2<f32>) -> vec4<f32> {
+fn colorRelief_getTexelElevation(dem: texture_2d<f32>, texel: vec2<i32>) -> f32 {
+  let last = vec2<i32>(textureDimensions(dem, 0)) - 1;
+  let data = textureLoad(dem, clamp(texel, vec2<i32>(0), last), 0).rgb * 255.0;
+  return dot(data, vec3<f32>(256.0, 1.0, 1.0 / 256.0)) - 32768.0;
+}
+
+fn colorRelief_getElevation(dem: texture_2d<f32>, position: vec2<f32>) -> f32 {
+  if (colorRelief.isNearest > 0.5) {
+    return colorRelief_getTexelElevation(dem, vec2<i32>(floor(position)));
+  }
+  let corner = floor(position - 0.5);
+  let part = position - 0.5 - corner;
+  let texel = vec2<i32>(corner);
+  return mix(
+    mix(
+      colorRelief_getTexelElevation(dem, texel),
+      colorRelief_getTexelElevation(dem, texel + vec2<i32>(1, 0)),
+      part.x
+    ),
+    mix(
+      colorRelief_getTexelElevation(dem, texel + vec2<i32>(0, 1)),
+      colorRelief_getTexelElevation(dem, texel + vec2<i32>(1, 1)),
+      part.x
+    ),
+    part.y
+  );
+}
+
+fn colorRelief_getColor(dem: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
   let size = vec2<f32>(textureDimensions(dem, 0));
-  var data = textureSampleLevel(dem, demSampler, (uv * (size - 2.0) + 1.0) / size, 0.0) * 255.0;
-  data.a = -1.0;
-  let elevation = dot(data, vec4<f32>(256.0, 1.0, 1.0 / 256.0, 32768.0));
+  let elevation = colorRelief_getElevation(dem, uv * (size - 2.0) + 1.0);
 
   let count = i32(colorRelief.rampSize + 0.5);
   var r = count - 1;
@@ -389,7 +447,8 @@ fn colorRelief_getColor(dem: texture_2d<f32>, demSampler: sampler, uv: vec2<f32>
 `,
   uniformTypes: {
     opacity: 'f32',
-    rampSize: 'f32'
+    rampSize: 'f32',
+    isNearest: 'f32'
   }
 } as const;
 
@@ -398,6 +457,8 @@ export type ColorRampTexture = {texture: Texture; size: number};
 
 type ColorReliefBitmapLayerProps = {
   colorRampTexture: ColorRampTexture;
+  /** Whether `resampling` is `nearest`. */
+  colorReliefNearest: boolean;
   colorReliefOpacity: number;
 };
 
@@ -415,7 +476,7 @@ const WGSL_INJECTION = {
   // premultiplies the filtered color itself, so the premultiplied color is divided by its alpha
   // here. In picking, the shader returns its own color and ignores this one.
   'fs:DECKGL_FILTER_COLOR': /* wgsl */ `
-  let colorReliefColor = colorRelief_getColor(bitmapTexture, bitmapTextureSampler, geometry.uv) *
+  let colorReliefColor = colorRelief_getColor(bitmapTexture, geometry.uv) *
     layer.opacity;
   *color = vec4<f32>(
     select(vec3<f32>(0.0), colorReliefColor.rgb / colorReliefColor.a, colorReliefColor.a > 0.0),
@@ -444,10 +505,11 @@ class ColorReliefBitmapLayer extends ProjectedBitmapLayer<ColorReliefBitmapLayer
   }
 
   draw(options: any) {
-    const {colorRampTexture, colorReliefOpacity} = this.props;
+    const {colorRampTexture, colorReliefNearest, colorReliefOpacity} = this.props;
     const colorRelief: ColorReliefUniforms = {
       opacity: colorReliefOpacity,
       rampSize: colorRampTexture.size,
+      isNearest: colorReliefNearest ? 1 : 0,
       colorReliefRamp: colorRampTexture.texture
     };
     for (const model of this.getModels()) {
@@ -572,11 +634,12 @@ export class ColorReliefTileLayer extends DemTileLayer<ColorReliefTileLayerProps
     const textureParameters = colorReliefSubLayerProps?.textureParameters as
       | {magFilter?: string}
       | undefined;
+    const isNearest = textureParameters?.magFilter === 'nearest';
     return new ColorReliefBitmapLayer({
       ...props,
       ...colorReliefSubLayerProps,
       // A texture keeps the filter it was created with, so a filter change needs a new layer.
-      id: textureParameters?.magFilter === 'nearest' ? `${props.id}-nearest` : props.id,
+      id: isNearest ? `${props.id}-nearest` : props.id,
       parameters: {
         ...(colorReliefSubLayerProps?.parameters as object),
         ...PREMULTIPLIED_BLEND_PARAMETERS
@@ -587,6 +650,7 @@ export class ColorReliefTileLayer extends DemTileLayer<ColorReliefTileLayerProps
       image: prepared.image,
       bounds: [west, south, east, north],
       colorRampTexture: this.getColorRampTexture(),
+      colorReliefNearest: isNearest,
       colorReliefOpacity
     } as any);
   }

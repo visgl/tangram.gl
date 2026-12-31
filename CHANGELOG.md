@@ -17,6 +17,14 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the atmosphere of a globe in `BasemapLayer` as light that adds to the
   ground, and start the sky of a map where the ground ends when this is above the
   horizon line, as MapLibre GL JS 6.23 does.
+- Interpolate the elevations of a `color-relief` layer in the shader. Before, the
+  filter of some GPUs, for example those of Apple, made teeth along the edges of
+  the colors.
+- Join every line of a feature for labels along lines, draw moved text on a line
+  that turns straight back, and fit an icon to its text at each `icon-size`, as
+  MapLibre GL JS 6.23 does.
+- Draw all letters of a script with clusters, such as Devanagari and Thai, in the
+  fonts of the browser, also with `glyphs`.
 - Use version 27 of `@maplibre/maplibre-gl-style-spec` in `BasemapLayer`, as
   MapLibre GL JS 6.23 does. Styles can use the colors `oklab()`, `oklch()` and
   `color(display-p3 …)`, and the expressions `interpolate-oklab` and
