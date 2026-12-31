@@ -81,14 +81,13 @@ const CASES: LightingCase[] = [
 ];
 
 /**
- * The most the mean color of the building pixels may differ from MapLibre's, per channel, in
- * 0-255. deck.gl's lights missed it by 8 to 100. What is left comes from the cameras: deck.gl's
- * field of view differs from MapLibre's, so the two show walls and roofs in different shares.
+ * The most the mean color of the faces of the buildings may differ from MapLibre's, per channel, in
+ * 0-255. What is left comes from faces whose edges are more than a pixel apart.
  */
-const MEAN_TOLERANCE = 6;
+const MEAN_TOLERANCE = 4;
 
 /**
- * The most the median building pixel may differ from MapLibre's at the same place, as the sum of
+ * The most the median pixel of the faces may differ from MapLibre's at the same place, as the sum of
  * its RGB differences. A mean color can match with walls and roofs swapped: deck.gl's lights lit
  * the walls MapLibre leaves dark and darkened its bright roofs, which put the median at 165 with
  * a mean 8 off. Shaded as MapLibre, most pixels match exactly.
@@ -108,18 +107,46 @@ function getBuildingStyle(style: any, {paint = {}, light}: LightingCase): any {
   };
 }
 
+/** Whether the 3 x 3 pixels around `[x, y]` have one color: a face of a building, not an edge. */
+function isFacePixel(pixels: Uint8ClampedArray, x: number, y: number): boolean {
+  const {width, height} = VIEWPORT;
+  if (x < 1 || y < 1 || x >= width - 1 || y >= height - 1) {
+    return false;
+  }
+  const center = (y * width + x) * 4;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const index = center + (dy * width + dx) * 4;
+      for (let channel = 0; channel < 3; channel++) {
+        if (Math.abs(pixels[index + channel] - pixels[center + channel]) > 12) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 /**
- * Over the pixels that are not black in either render: the mean RGB of each render, and the
- * median of the pixels' summed RGB differences.
+ * Over the pixels that are not black in either render, on the faces of MapLibre's buildings: the
+ * mean RGB of each render, and the median of the pixels' summed RGB differences. The pixels at the
+ * edges do not count: deck.gl's edges are antialiased, and an edge can be a pixel apart. In this
+ * scene they are two thirds of the pixels, and dark walls next to bright roofs would decide the mean.
  */
-function getBuildingColors(reference: Uint8ClampedArray, candidate: Uint8ClampedArray) {
+function getFaceColors(reference: Uint8ClampedArray, candidate: Uint8ClampedArray) {
+  const {width} = VIEWPORT;
   const sums = [0, 0, 0, 0, 0, 0];
   const differences: number[] = [];
   let count = 0;
   for (let index = 0; index < reference.length; index += 4) {
     const drawn = (pixels: Uint8ClampedArray) =>
       pixels[index] + pixels[index + 1] + pixels[index + 2] > 24;
-    if (drawn(reference) && drawn(candidate)) {
+    const pixel = index / 4;
+    if (
+      drawn(reference) &&
+      drawn(candidate) &&
+      isFacePixel(reference, pixel % width, Math.floor(pixel / width))
+    ) {
       let difference = 0;
       for (let channel = 0; channel < 3; channel++) {
         sums[channel] += reference[index + channel];
@@ -172,9 +199,9 @@ describe('fill-extrusion lighting', () => {
     const problems = candidate.problems.filter(problem => !problem.startsWith('Missing fixture'));
     expect(problems).toEqual([]);
 
-    const colors = getBuildingColors(reference.pixels, candidate.pixels);
+    const colors = getFaceColors(reference.pixels, candidate.pixels);
     measured[lightingCase.id] = colors;
-    expect(colors.count, 'building pixels').toBeGreaterThan(20_000);
+    expect(colors.count, 'face pixels').toBeGreaterThan(20_000);
     for (let channel = 0; channel < 3; channel++) {
       const offset = Math.abs(colors.candidate[channel] - colors.reference[channel]);
       expect(offset, `mean ${'RGB'[channel]} offset from MapLibre`).toBeLessThanOrEqual(

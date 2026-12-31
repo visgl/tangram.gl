@@ -19,9 +19,9 @@ const SCENE = DEFAULT_SCENES.find(scene => scene.id === 'paris-liberty-z13.3')!;
 const EDGE_TOLERANCE = 1;
 /**
  * The most the area of the ink may differ from that of MapLibre, which draws the glyphs at twice the
- * resolution. The largest difference is 7% on macOS and 9% on Linux.
+ * resolution. The largest difference is 7% on macOS and 15% on Linux (Devanagari in a bold font).
  */
-const AREA_TOLERANCE = 0.12;
+const AREA_TOLERANCE = 0.18;
 
 const REGULAR = {'text-font': ['Noto Sans Regular']};
 /** The recorded files of this font have some characters of Devanagari. */

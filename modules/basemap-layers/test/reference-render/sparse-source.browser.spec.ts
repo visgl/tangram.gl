@@ -119,8 +119,11 @@ describe('a sparse vector source', () => {
     };
     const sparse = await draw({sparse: true});
     const missing = await draw({});
+    // The control draws the same ancestors without `sparse`: the difference of the renderers.
+    const control = await draw({maxzoom: maxZoom});
     const measured = {
       share: sparse.share,
+      controlShare: control.share,
       shareWithoutSparse: getDifferentShare(missing.pixels, sparse.reference),
       requests: sparse.requests,
       referenceRequests: sparse.referenceRequests
@@ -129,7 +132,9 @@ describe('a sparse vector source', () => {
     expect(sparse.problems).toEqual([]);
     // Without the ancestors, only the background draws.
     expect(measured.shareWithoutSparse).toBeGreaterThan(0.02);
-    expect(sparse.share).toBeLessThan(measured.shareWithoutSparse / 20);
+    expect(sparse.share - control.share, JSON.stringify(measured)).toBeLessThan(
+      measured.shareWithoutSparse / 20
+    );
 
     // A draw requests each tile one time. MapLibre GL JS requests an ancestor for each missing tile.
     const distinct = new Set(sparse.requests);
