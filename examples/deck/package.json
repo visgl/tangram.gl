@@ -26,7 +26,7 @@
     "@math.gl/core": "5.0.7",
     "@tangram.gl/tangram-layers": "workspace:^",
     "@tangram.gl/tangram-renderer": "workspace:^",
-    "maplibre-gl": "6.13.0",
+    "maplibre-gl": "6.23.1",
     "mjolnir.js": "^3.1.1"
   }
 }
