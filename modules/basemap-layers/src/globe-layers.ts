@@ -3345,7 +3345,10 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
     }
     // A projected view of another projection draws the same rows from other positions.
     const projection = this.getWorkerTrianglesProjection();
-    if (!this.props.mapFill && (dataChanged || projection !== state.fillProjection)) {
+    if (this.props.mapFill && !this.isPickedWithOutline()) {
+      // Another layer draws the fill. This one gets the triangles when it needs them for picking.
+      state.fillProjection = undefined;
+    } else if (dataChanged || projection !== state.fillProjection) {
       state.fillProjection = projection;
       this.updateFillTriangles(layerProps.polygons, state.fillRows, projection);
     }
@@ -3474,11 +3477,15 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
     return getFillProjection(this.context.viewport)?.crs;
   }
 
+  /** Whether a fill that another layer draws (`mapFill`) is still in this layer, for picking. */
+  private isPickedWithOutline(): boolean {
+    return Boolean(this.props.pickable && this.props.stroked);
+  }
+
   protected shouldRenderSubLayer(subLayerId: string, data: any): boolean {
-    const pickWithOutline = this.props.pickable && this.props.stroked;
     if (
       subLayerId.startsWith('points-') ||
-      (subLayerId === 'polygons-fill' && (!this.props.filled || (this.props.mapFill && !pickWithOutline))) ||
+      (subLayerId === 'polygons-fill' && (!this.props.filled || (this.props.mapFill && !this.isPickedWithOutline()))) ||
       (subLayerId === 'polygons-stroke' && !this.props.stroked) ||
       (subLayerId === 'linestrings' && !this.props.drawsLineStrings)
     ) {
@@ -6693,7 +6700,8 @@ export function getVectorTileLoader(
       } else {
         const content = await loadTileWithTask(data, tileTask.styleLayers, tile.signal, getPriority, {
           viewZoom: tileTask.zoom?.(),
-          sourceMaxZoom: source.maxzoom
+          sourceMaxZoom: source.maxzoom,
+          source
         });
         if (!Array.isArray(content)) {
           return content;

@@ -3,6 +3,7 @@
 // Copyright (c) vis.gl contributors
 
 import type {Task} from '@math.gl/tasks';
+import {getTileUnits, LOCAL_TILE_GRID, roundRing, type TileIndex} from './corner-arcs';
 import {getFillRings, MAX_FILL_RINGS} from './fill-rings';
 import {triangulateFillPolygons, type FillPolygons, type FillTriangles} from './fill-triangles';
 import {bindStyleGlobalState} from './style-expression';
@@ -30,6 +31,11 @@ export type TileTaskFilterGroup = {
   globalState?: Record<string, unknown>;
   /** Whether a flat `fill` style layer is in the group: its polygons are triangulated. */
   fill: boolean;
+  /**
+   * The distances of the `fill` style layers with a `fill-rounded-corner-distance`, in meters: the
+   * polygons with arcs are triangulated for each one. Such a layer does not set `fill`.
+   */
+  cornerDistances?: number[];
 };
 
 /** One tile for the worker: its bytes, how to decode them, and the style filters to run. */
@@ -81,6 +87,21 @@ export type TileTaskSelection = {
   selections: Uint32Array[];
 };
 
+/**
+ * The polygons with rounded corners of the features that fills with a `fill-rounded-corner-distance`
+ * draw, and their triangles. Feature `i` of `TileTaskResult.features` has the polygons
+ * `fillPolygonStarts[i]` to `fillPolygonStarts[i + 1]`.
+ */
+export type TileTaskCorners = {
+  /** The distance of the arcs, in meters. */
+  distance: number;
+  /** The tile that gave the arcs their size. */
+  tile: TileIndex;
+  fillPolygonStarts: Uint32Array;
+  polygons: FillPolygons;
+  triangles: FillTriangles;
+};
+
 /** What the worker returns for a tile, or why it could not. */
 export type TileTaskResult =
   | {
@@ -94,6 +115,8 @@ export type TileTaskResult =
        * feature of `features` its polygons: `fillPolygonStarts[i]` to `fillPolygonStarts[i + 1]`.
        */
       fills: {triangles: FillTriangles; fillPolygonStarts: Uint32Array} | null;
+      /** The polygons with rounded corners, for each distance of the groups, if there is one. */
+      corners?: TileTaskCorners[];
     }
   | {error: string};
 
@@ -297,6 +320,16 @@ function getGroupFilter(group: TileTaskFilterGroup): GroupFilter {
   return groupFilter;
 }
 
+/** The rings of a polygon as nested arrays, from the positions of the columns. */
+function getNestedRings(
+  positions: Float64Array,
+  rings: {start: number; length: number}[]
+): number[][][] {
+  return rings.map(({start, length}) =>
+    Array.from({length}, (_, i) => [positions[(start + i) * 2], positions[(start + i) * 2 + 1]])
+  );
+}
+
 /**
  * The polygons that the fills of the selected features draw, flat, from the columns of the
  * features: the same `FillPolygons` as `flattenFillPolygons` makes from the polygons of
@@ -307,7 +340,8 @@ class FillPolygonWriter {
   private readonly ringStarts = new List(Uint32Array);
   private readonly polygonStarts = new List(Uint32Array);
 
-  constructor() {
+  /** With `editRing`, the polygons have the rings that it returns. */
+  constructor(private readonly editRing?: (ring: number[][]) => number[][]) {
     this.polygonStarts.push(0);
   }
 
@@ -338,12 +372,21 @@ class FillPolygonWriter {
   }
 
   private addPolygon(positions: Float64Array, rings: {start: number; length: number}[]): void {
+    if (this.editRing) {
+      for (const ring of getFillRings(getNestedRings(positions, rings))) {
+        this.ringStarts.push(this.positions.length / 2);
+        for (const [x, y] of this.editRing(ring)) {
+          this.positions.push(x || 0);
+          this.positions.push(y || 0);
+        }
+      }
+      this.polygonStarts.push(this.ringStarts.length);
+      return;
+    }
     let kept = rings;
     if (rings.length > MAX_FILL_RINGS) {
       // The rings that `getFillRings` keeps of the same rings as nested arrays.
-      const nested = rings.map(({start, length}) =>
-        Array.from({length}, (_, i) => [positions[(start + i) * 2], positions[(start + i) * 2 + 1]])
-      );
+      const nested = getNestedRings(positions, rings);
       const keptRings = new Set(getFillRings(nested));
       kept = rings.filter((_, index) => keptRings.has(nested[index]));
     }
@@ -515,12 +558,24 @@ function processTile(
   // The features that some group selects, in tile order.
   const isSelected = new Uint8Array(features.length);
   const isFilled = new Uint8Array(features.length);
+  /** The features that fills with rounded corners draw, by distance. */
+  const roundedFeatures = new Map<number, Uint8Array>();
   for (const {group, selections} of groupSelections) {
+    // The arcs need the size of the tile, and positions from 0 to 1 across it.
+    const distances = tileIndex && mvt.coordinates === 'local' ? (group.cornerDistances ?? []) : [];
+    const drawn = distances.map(distance => {
+      const isRounded = roundedFeatures.get(distance) ?? new Uint8Array(features.length);
+      roundedFeatures.set(distance, isRounded);
+      return isRounded;
+    });
+    if (group.fill) {
+      drawn.push(isFilled);
+    }
     for (const selection of selections) {
       for (const index of selection) {
         isSelected[index] = 1;
-        if (group.fill) {
-          isFilled[index] = 1;
+        for (const isDrawn of drawn) {
+          isDrawn[index] = 1;
         }
       }
     }
@@ -538,17 +593,32 @@ function processTile(
   const indices = Uint32Array.from(selected);
   const columns = writeFeatures(features, indices, tile, layerNames, mvt.layerProperty, tile.decoded);
 
-  let fills: {triangles: FillTriangles; fillPolygonStarts: Uint32Array} | null = null;
-  const polygons = new FillPolygonWriter();
-  const fillPolygonStarts = new Uint32Array(selected.length + 1);
-  selected.forEach((index, local) => {
-    if (isFilled[index]) {
-      polygons.addFeature(columns, local);
+  /** The polygons of the features that `isDrawn` marks, and those of each feature. */
+  const writePolygons = (writer: FillPolygonWriter, isDrawn: Uint8Array) => {
+    const fillPolygonStarts = new Uint32Array(selected.length + 1);
+    selected.forEach((index, local) => {
+      if (isDrawn[index]) {
+        writer.addFeature(columns, local);
+      }
+      fillPolygonStarts[local + 1] = writer.polygonCount;
+    });
+    return writer.polygonCount > 0 ? {fillPolygonStarts, polygons: writer.toFillPolygons()} : null;
+  };
+  const filled = writePolygons(new FillPolygonWriter(), isFilled);
+  const fills = filled && {
+    triangles: triangulateFillPolygons(filled.polygons),
+    fillPolygonStarts: filled.fillPolygonStarts
+  };
+  const corners: TileTaskCorners[] = [];
+  for (const [distance, isRounded] of roundedFeatures) {
+    const tileUnits = getTileUnits(distance, tileIndex!);
+    const rounded = writePolygons(
+      new FillPolygonWriter(ring => roundRing(ring, tileUnits, LOCAL_TILE_GRID)),
+      isRounded
+    );
+    if (rounded) {
+      corners.push({distance, tile: tileIndex!, ...rounded, triangles: triangulateFillPolygons(rounded.polygons)});
     }
-    fillPolygonStarts[local + 1] = polygons.polygonCount;
-  });
-  if (polygons.polygonCount > 0) {
-    fills = {triangles: triangulateFillPolygons(polygons.toFillPolygons()), fillPolygonStarts};
   }
 
   return {
@@ -560,7 +630,8 @@ function processTile(
       zooms: groupZooms,
       selections: selections.map(selection => Uint32Array.from(selection, index => localIndices[index]))
     })),
-    fills
+    fills,
+    ...(corners.length > 0 ? {corners} : {})
   };
 }
 

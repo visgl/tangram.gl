@@ -144,6 +144,34 @@ describe('vector tiles of a map view in the tile worker', () => {
     expect(worker.queried).toEqual(mainThread.queried);
   }, 90_000);
 
+  test('draw rounded corners as tiles of the main thread', async () => {
+    const [background, box] = STYLE.layers;
+    // With an outline, a layer for picking also has the polygons.
+    const paint = {'fill-color': '#ff0000', 'fill-rounded-corner-distance': 2_000_000};
+    const style = {...STYLE, layers: [background, {...box, paint}]};
+    const worker = await drawBasemap({style});
+    const [content] = worker.contents as any[];
+    // The worker made the arcs, and not the triangles of the sharp corners.
+    expect(content.parts[0].result.corners).toMatchObject([{distance: 2_000_000}]);
+    expect(content.parts[0].result.fills).toBeNull();
+    const fills = (deck as any).layerManager.getLayers().filter((layer: any) => layer.id.endsWith('polygons-fill'));
+    expect(fills.length).toBeGreaterThan(0);
+    // The triangles of the worker: deck.gl does not make them again.
+    expect(fills.every((layer: any) => layer.props._normalize === false)).toBe(true);
+    expect(getPixel(worker.image, -45, 0)).toEqual([255, 0, 0]);
+    expect(getPixel(worker.image, -78, 39)).toEqual([0, 0, 0]);
+    expect(worker.picked?.object?.geometry.coordinates[0]).toHaveLength(5);
+    deck!.finalize();
+    deck = null;
+    unregisterBasemapProtocol('tiletask');
+
+    setFillWorkerEnabled(false);
+    const mainThread = await drawBasemap({style, ...MAIN_THREAD_DECODER});
+    expect(Array.isArray(mainThread.contents[0])).toBe(true);
+    const changed = worker.image.data.filter((value, i) => value !== mainThread.image.data[i]).length;
+    expect(changed).toBe(0);
+  }, 90_000);
+
   test('give arrays of features to an app that reads tile content', async () => {
     const loaded: unknown[] = [];
     const {contents, image} = await drawBasemap({

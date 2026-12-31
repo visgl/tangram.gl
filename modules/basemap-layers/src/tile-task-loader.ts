@@ -4,9 +4,10 @@
 
 import {log} from '@deck.gl/core';
 import {MVTLoader} from '@loaders.gl/tiles/mvt';
+import {getFillCornerDistance} from './fill-corners';
 import {getTileTaskPool} from './fill-worker';
 import {getFilterZoom} from './style-accessor';
-import type {ResolvedBasemapStyleLayer as BasemapStyleLayer} from './style-resolver';
+import type {BasemapSource, ResolvedBasemapStyleLayer as BasemapStyleLayer} from './style-resolver';
 import {getBoundGlobalState} from './style-expression';
 import {decodeTileFeatures, type TileDecodeOptions} from './tile-decode';
 import {TileFeatures, type TileZoomLoader} from './tile-features';
@@ -87,16 +88,28 @@ type VectorTileLoaderOptions = {
  * The filter groups of the style layers of a source (see `TileTaskFilterGroup`): one for each
  * source layer, filter and global state. A filter whose global state cannot be sent to a worker
  * is left out; such a style layer is filtered on the main thread. With `zooms`, so are the style
- * layers that do not draw at these filter zooms (see `isDrawnAtFilterZooms`).
+ * layers that do not draw at these filter zooms (see `isDrawnAtFilterZooms`). `getCornerDistance`
+ * gives the `fill-rounded-corner-distance` of a fill, or 0: the worker makes the arcs of these fills
+ * (see `TileTaskCorners`), and not the triangles of their sharp corners. A fill that draws at
+ * another zoom gets its polygons too if its filter is in a group: the worker runs a filter that does
+ * not read the zoom only once (see `TileFeatures.prepareForZoom`).
  */
 export function getTileTaskGroups(
   styleLayers: readonly BasemapStyleLayer[],
-  zooms?: readonly number[]
+  zooms?: readonly number[],
+  getCornerDistance?: (styleLayer: BasemapStyleLayer) => number
 ): TileTaskFilterGroup[] {
   const filters = new TileFilters();
   const groups = new Map<string, TileTaskFilterGroup>();
+  const laterFills: BasemapStyleLayer[] = [];
+  let hasCorners = false;
   for (const styleLayer of styleLayers) {
+    const distance = styleLayer.type === 'fill' ? getCornerDistance?.(styleLayer) : 0;
+    hasCorners ||= Boolean(distance);
     if (zooms && !isDrawnAtFilterZooms(styleLayer, zooms)) {
+      if (styleLayer.type === 'fill') {
+        laterFills.push(styleLayer);
+      }
       continue;
     }
     const snapshot = filters.getSnapshot(styleLayer);
@@ -123,9 +136,28 @@ export function getTileTaskGroups(
       }
       groups.set(key, group);
     }
-    group.fill ||= styleLayer.type === 'fill';
+    if (styleLayer.type === 'fill') {
+      addFill(group, distance);
+    }
+  }
+  for (const styleLayer of hasCorners ? laterFills : []) {
+    const key = getTileFilterKey(styleLayer, filters.getSnapshot(styleLayer));
+    const group = key === undefined ? undefined : groups.get(key);
+    const distance = getCornerDistance!(styleLayer);
+    if (group && (distance || group.cornerDistances)) {
+      addFill(group, distance);
+    }
   }
   return [...groups.values()];
+}
+
+/** Adds the polygons that a fill draws to its group: those with arcs of `distance`, or sharp ones. */
+function addFill(group: TileTaskFilterGroup, distance?: number): void {
+  if (!distance) {
+    group.fill = true;
+  } else if (!group.cornerDistances?.includes(distance)) {
+    group.cornerDistances = [...(group.cornerDistances ?? []), distance];
+  }
 }
 
 /**
@@ -228,7 +260,11 @@ export async function loadTileWithTask(
   getStyleLayers: () => readonly BasemapStyleLayer[],
   signal?: AbortSignal,
   getPriority?: () => number,
-  {viewZoom, sourceMaxZoom}: {viewZoom?: number; sourceMaxZoom?: number} = {}
+  {
+    viewZoom,
+    sourceMaxZoom,
+    source
+  }: {viewZoom?: number; sourceMaxZoom?: number; source?: BasemapSource} = {}
 ): Promise<TileFeatures | any[] | null> {
   const mvt = (data.options.mvt || {}) as TileDecodeOptions;
   const pool = data.bytes.byteLength > 0 && canSendToWorker(mvt) ? getTileTaskPool() : null;
@@ -236,7 +272,10 @@ export async function loadTileWithTask(
     const z = mvt.tileIndex?.z ?? 0;
     const isLastZoom = sourceMaxZoom === undefined || z >= sourceMaxZoom;
     const zooms = getTileFilterZooms(z, viewZoom, isLastZoom);
-    const groups = getTileTaskGroups(getStyleLayers(), zooms);
+    // The distance of the arcs at one zoom: that of the view, which draws the tile first.
+    const getCornerDistance = (zoom: number) =>
+      source && ((layer: BasemapStyleLayer) => getFillCornerDistance(layer, z, zoom, source));
+    const groups = getTileTaskGroups(getStyleLayers(), zooms, getCornerDistance(viewZoom ?? z));
     // The main thread keeps the bytes; the worker gets a copy.
     const result = await pool.run(
       () => ({bytes: data.bytes.slice(0), mvt, groups, zooms}),
@@ -248,9 +287,11 @@ export async function loadTileWithTask(
     }
     if (result && !('error' in result)) {
       const loadZooms: TileZoomLoader = async (nextZooms, skippedKeys, prepareSignal) => {
-        const nextGroups = getTileTaskGroups(getStyleLayers(), nextZooms).filter(
-          group => !skippedKeys.has(group.key)
-        );
+        const nextGroups = getTileTaskGroups(
+          getStyleLayers(),
+          nextZooms,
+          getCornerDistance(nextZooms[0])
+        ).filter(group => !skippedKeys.has(group.key));
         const nextResult =
           nextGroups.length > 0
             ? await getTileTaskPool()?.run(
