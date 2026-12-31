@@ -1258,6 +1258,15 @@ describe('icons along lines', () => {
         'icon-text-fit-padding': [0, 110, 0, 110]
       })
     ).toBe(1);
+    // This padding does not scale with `icon-size`, so the icon at `icon-size` 1 is shorter here.
+    expect(
+      getCount({
+        'icon-image': 'arrow',
+        'icon-size': 2,
+        'icon-text-fit': 'width',
+        'icon-text-fit-padding': [0, 110, 0, 110]
+      })
+    ).toBe(2);
   });
 
   test('places a symbol whose text has no size, with an icon or without one', () => {

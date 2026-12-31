@@ -71,15 +71,15 @@ const SYMBOLS: Record<string, SymbolCase> = {
     places: ['map']
   },
   'an icon fitted to text': {
-    // The icon has the size of the text, which does not change here, times `icon-size`.
+    // The icon covers the text at zoom 5, and has this size times `icon-size` over that of zoom 5.
     getLayout: size => ({
-      'text-field': 'HH',
-      'text-size': 16,
+      'text-field': 'HHHH',
+      'text-size': size(16),
       'icon-image': 'disc',
       'icon-size': size(2),
       'icon-text-fit': 'both'
     }),
-    paint: {'text-color': '#000000'},
+    paint: {'text-opacity': 0},
     places: ['map']
   }
 };

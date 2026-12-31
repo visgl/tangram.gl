@@ -3975,7 +3975,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       {left, top, right: left + w, bottom: top + h},
       textFit,
       padding,
-      offset
+      offset,
+      this.getSymbolSize('icon').getLayoutSize(feature)
     );
   }
 
@@ -4019,7 +4020,8 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
       const feature = (row as any).__source?.object ?? row;
       const iconSize = this.getIconScale(feature);
       const fitted = this.getFittedIcon(row, icon, textFit, measure, lineHeight);
-      const quads = getIconQuads(icon.entry, fitted);
+      const layoutSize = this.getSymbolSize('icon').getLayoutSize(feature);
+      const quads = getIconQuads(icon.entry, fitted, layoutSize);
       const stretchable = isStretchableIcon(icon.entry);
       return quads.map((quad, quadIndex): FittedIconPart => {
         const box = getIconQuadBox(quad, iconSize);
@@ -4249,15 +4251,19 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
         ? getVerticalLine(text!, context.measureText, letterSpacing || 0, this.getTextCodec()).length *
           textSize
         : textLength;
-    // MapLibre measures the icon at `icon-size` 1, or stretched to the text by `icon-text-fit`, and
-    // scales it with the text: an icon has its own length at a `text-size` of 24 pixels.
+    // MapLibre measures the icon at `icon-size` 1, or stretched to the text by `icon-text-fit` for
+    // the `icon-size` of the layout, and scales it with the text: an icon has its own length at a
+    // `text-size` of 24 pixels.
     let iconWidth = icon ? icon.entry.width / icon.entry.pixelRatio : 0;
     const textFit = this.getStyleProperty('icon-text-fit')?.evaluate(zoom);
     if (icon && text && (textFit === 'width' || textFit === 'both')) {
       const [, right, , left] = (this.getStyleProperty('icon-text-fit-padding')?.evaluate(zoom) ??
         getStylePropertyDefault('icon-text-fit-padding')) as number[];
       const emWidth = textSize > 0 ? textLength / textSize : 0;
-      iconWidth = emWidth * evaluate('text-size', zoom + 1) + left + right;
+      const layoutIconSize = evaluate('icon-size', zoom + 1);
+      iconWidth =
+        (emWidth * evaluate('text-size', zoom + 1) + left + right) /
+        (layoutIconSize > 0 ? layoutIconSize : 1);
     }
     const iconLength = (iconWidth * textSize) / GLYPH_SIZE;
     const spacing = evaluate('symbol-spacing');
@@ -4510,6 +4516,7 @@ export class MVTLabelLayer extends CompositeLayer<MVTLabelLayerProps> {
             // zoom do not fit the next.
             this.getStyleUpdateTrigger(
               'text-size',
+              'icon-size',
               'icon-text-fit',
               'icon-text-fit-padding',
               'symbol-spacing',

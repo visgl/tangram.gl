@@ -45,7 +45,8 @@ export type FittedIcon = SymbolBox & {
 /**
  * One rectangle of a stretched icon, drawn from one part of its image. Its corners are
  * `em * max(minScale, iconSize) + px` (see {@link getIconQuadBox}): the `em` part stretches with
- * the label and scales with `icon-size`, the `px` part keeps the fixed zones at their size.
+ * the label and scales with `icon-size`, the `px` part holds the fixed zones. These have their size
+ * at the `icon-size` of the layout, also while the map zooms.
  */
 export type IconQuad = {
   /**
@@ -64,35 +65,39 @@ export type IconQuad = {
  * `icon-text-fit-padding` (`[top, right, bottom, left]`), and moved by `icon-offset`. On an axis it
  * is not stretched along, the icon keeps its size, centered on the label. `icon-anchor` is not
  * read. The box is at `icon-size` 1; {@link getIconQuads} and {@link getFittedIconCollisionBox}
- * scale it.
+ * scale it. The text and the padding do not scale with the icon, so they are divided by `iconSize`,
+ * the `icon-size` that the icon is laid out at (see `SymbolSize.getLayoutSize`): there, the icon
+ * covers the padded label.
  */
 export function fitIconToText(
   image: StretchableImage,
   text: SymbolBox,
   textFit: IconTextFit,
   padding: readonly number[],
-  iconOffset: readonly number[]
+  iconOffset: readonly number[],
+  iconSize = 1
 ): FittedIcon {
   const width = image.width / image.pixelRatio;
   const height = image.height / image.pixelRatio;
+  const scale = iconSize > 0 ? 1 / iconSize : 1;
   const [padTop, padRight, padBottom, padLeft] = padding;
   const [offsetX, offsetY] = iconOffset;
   let left: number;
   let right: number;
   if (textFit === 'width' || textFit === 'both') {
-    left = offsetX + text.left - padLeft;
-    right = offsetX + text.right + padRight;
+    left = offsetX + (text.left - padLeft) * scale;
+    right = offsetX + (text.right + padRight) * scale;
   } else {
-    left = offsetX + (text.left + text.right - width) / 2;
+    left = offsetX + ((text.left + text.right) * scale - width) / 2;
     right = left + width;
   }
   let top: number;
   let bottom: number;
   if (textFit === 'height' || textFit === 'both') {
-    top = offsetY + text.top - padTop;
-    bottom = offsetY + text.bottom + padBottom;
+    top = offsetY + (text.top - padTop) * scale;
+    bottom = offsetY + (text.bottom + padBottom) * scale;
   } else {
-    top = offsetY + (text.top + text.bottom - height) / 2;
+    top = offsetY + ((text.top + text.bottom) * scale - height) / 2;
     bottom = top + height;
   }
   const {content, pixelRatio} = image;
@@ -187,11 +192,17 @@ function stretchZonesToCuts(
  * MapLibre's `getIconQuads` for an icon fitted with {@link fitIconToText}: the rectangles that draw
  * it. An image without stretch zones is one rectangle, its `content` (or all of it) stretched over
  * the box. An image with `stretchX` / `stretchY` is cut at the zones' edges: the stretched zones
- * share what the box adds, and the fixed zones and the border keep their size. Empty rectangles are
- * left out.
+ * share what the box adds, and the fixed zones and the border have the size of the image times
+ * `iconSize`, the `icon-size` that the icon is laid out at. Empty rectangles are left out.
  */
-export function getIconQuads(image: StretchableImage, fitted: FittedIcon): IconQuad[] {
-  const {width: imageWidth, height: imageHeight, pixelRatio, content} = image;
+export function getIconQuads(
+  image: StretchableImage,
+  fitted: FittedIcon,
+  iconSize = 1
+): IconQuad[] {
+  const {width: imageWidth, height: imageHeight, content} = image;
+  // The CSS pixels that a pixel of the image has in the fixed zones.
+  const pixelScale = iconSize / image.pixelRatio;
   const stretchX = image.stretchX?.length ? image.stretchX : null;
   const stretchY = image.stretchY?.length ? image.stretchY : null;
   const zonesX = stretchX || [[0, imageWidth] as [number, number]];
@@ -231,8 +242,8 @@ export function getIconQuads(image: StretchableImage, fitted: FittedIcon): IconQ
   const getPxOffset = (offset: number, size: number, stretch: number, stretchSize: number) =>
     offset - (stretchSize ? (size * stretch) / stretchSize : 0);
   const minScale: [number, number] = [
-    iconWidth ? fixedContentWidth / pixelRatio / iconWidth : 0,
-    iconHeight ? fixedContentHeight / pixelRatio / iconHeight : 0
+    iconWidth ? (fixedContentWidth * pixelScale) / iconWidth : 0,
+    iconHeight ? (fixedContentHeight * pixelScale) / iconHeight : 0
   ];
 
   const makeQuad = (left: Cut, top: Cut, right: Cut, bottom: Cut): IconQuad | null => {
@@ -255,11 +266,11 @@ export function getIconQuads(image: StretchableImage, fitted: FittedIcon): IconQ
     const emY = (cut: Cut) =>
       getEmOffset(cut.stretch - stretchOffsetY, stretchContentHeight, iconHeight, icon.top);
     const pxX = (cut: Cut) =>
-      getPxOffset(cut.fixed - fixedOffsetX, fixedContentWidth, cut.stretch, stretchWidth) /
-      pixelRatio;
+      getPxOffset(cut.fixed - fixedOffsetX, fixedContentWidth, cut.stretch, stretchWidth) *
+      pixelScale;
     const pxY = (cut: Cut) =>
-      getPxOffset(cut.fixed - fixedOffsetY, fixedContentHeight, cut.stretch, stretchHeight) /
-      pixelRatio;
+      getPxOffset(cut.fixed - fixedOffsetY, fixedContentHeight, cut.stretch, stretchHeight) *
+      pixelScale;
     return {
       image: {x, y, width: Math.max(1, toPixel(x2) - x), height: Math.max(1, toPixel(y2) - y)},
       em: {left: emX(left), top: emY(top), right: emX(right), bottom: emY(bottom)},
