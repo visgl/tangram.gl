@@ -161,6 +161,22 @@ describe('placeLineGlyphs, as MapLibre GL JS places glyphs along a line', () => 
     expectSameGlyphs({points: BEND, segment: 2, t: 0}, 1, false, 0, -5);
   });
 
+  test('places glyphs moved by text-offset on a line that turns straight back', () => {
+    // A dead end: up the street and back, not along an axis, so that a scale gives rounding errors.
+    const points = [0, 0, 21, 9, 49, 21, 21, 9, -7, -3];
+    for (const scale of [1, 1.1, 1.3, 1.7]) {
+      for (const [flip, lineOffsetY] of [[false, 8], [false, -8], [true, 8]] as const) {
+        expectSameGlyphs({points, segment: 1, t: 0.6}, scale, flip, 0, lineOffsetY);
+      }
+      // No glyph is far from the anchor.
+      const {glyphs} = placeLineGlyphs(
+        {points, segment: 1, t: 0.6},
+        {offsets: OFFSETS, scale, flip: false, lineOffsetY: 8}
+      )!;
+      expect(Math.max(...glyphs.filter((_, i) => i % 3 < 2).map(Math.abs))).toBeLessThan(40);
+    }
+  });
+
   test('places glyphs moved by text-offset on a line with two equal vertices', () => {
     const options = {offsets: OFFSETS, scale: 1, flip: false, lineOffsetY: 10};
     const place = (points: number[]) => placeLineGlyphs({points, segment: 0, t: 0.75}, options)!;
