@@ -9,6 +9,8 @@ Copyright (c) vis.gl contributors
 ## December 2026
 
 - With the `atmosphere` prop set to `true`, a pitched map without `terrain` has the fog of the style's `sky` on its ground, as in MapLibre GL JS 6.23. Before, only a `terrain` had it. To remove the fog, set `fog-ground-blend` to 1. See [Sky](./developer-guide/style-specification-support.md#sky).
+- The colors of `color-relief` layers have smooth edges on the GPUs of Apple. Before, they had teeth there.
+- An icon with `icon-text-fit` fits its text at each `icon-size`, and its `icon-text-fit-padding` and fixed parts grow with the size, as in MapLibre GL JS 6.23. Labels along lines join all lines of a `MultiLineString`, not only its first line, so a road can have more labels.
 - `BasemapLayer` uses version 27 of `@maplibre/maplibre-gl-style-spec`, as MapLibre GL JS 6.23 does. Styles can use the colors `oklab()`, `oklch()` and `color(display-p3 …)`, and the expressions `interpolate-oklab` and `interpolate-oklch`. For the new properties of this version, see [Style specification support](./developer-guide/style-specification-support.md#newer-versions-of-the-specification).
 - The style's `light` can have an `ambient-color` and an `ambient-intensity`: the light that reaches all faces of a building, as in MapLibre GL JS. Use them to make the dark walls lighter or to give them another color. On WebGL and WebGPU.
 - `fill-layer-blend`, `line-layer-blend` and `raster-layer-blend` blend a whole layer with the map below it, as in MapLibre GL JS 6.23. The modes `multiply`, `screen`, `plus-lighter`, `exclusion` and `hard-light` draw, on WebGL and WebGPU. The other modes draw as `normal`. See [Paint properties](./developer-guide/style-specification-support.md#paint-properties).
