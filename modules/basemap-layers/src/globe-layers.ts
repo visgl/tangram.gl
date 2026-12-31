@@ -3211,6 +3211,8 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
   linePixelSize?: number;
   /** How far the line of a feature reaches from its path: `CornerOptions`. */
   getLineReach?: number | ((feature: any) => number);
+  /** The offset of the line of a feature, at the integer zoom: `CornerOptions`. */
+  getLineCornerOffset?: number | ((feature: any) => number);
   /** Whether the fill has an opacity of 0 (see `isInvisibleFill`): the screen shows only its highlight. */
   isInvisible?: boolean;
 }> {
@@ -3331,6 +3333,7 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
       pathProjection?: string | null;
       linePixelSize?: number;
       lineReach?: number;
+      lineCornerOffset?: number;
     };
     const {binary, layerProps} = state;
     if (binary || !layerProps?.polygons) {
@@ -3379,24 +3382,29 @@ class StyledGeoJsonLayer extends GeoJsonLayer<any, ZoomPaintExtensionProps & Glo
       this.updateFillTriangles(layerProps.polygons, state.fillRows, projection);
     }
     const pathProjection = this.getWorkerPathsProjection();
-    const {linePixelSize = 0, getLineReach = 0, coordinateSystem} = this.props;
+    const {linePixelSize = 0, getLineReach = 0, getLineCornerOffset = 0, coordinateSystem} = this.props;
     // The accessors of a style are new functions at each update. Their trigger tells a change.
-    const lineReach = typeof getLineReach === 'function' ? undefined : getLineReach;
+    const [lineReach, lineCornerOffset] = [getLineReach, getLineCornerOffset].map(value =>
+      typeof value === 'function' ? undefined : value
+    );
     const {updateTriggersChanged} = params.changeFlags;
     if (
       outlineChanged ||
       pathProjection !== state.pathProjection ||
       linePixelSize !== state.linePixelSize ||
       lineReach !== state.lineReach ||
+      lineCornerOffset !== state.lineCornerOffset ||
       (updateTriggersChanged && (updateTriggersChanged.all || updateTriggersChanged.getLineReach))
     ) {
       state.pathProjection = pathProjection;
       state.linePixelSize = linePixelSize;
       state.lineReach = lineReach;
+      state.lineCornerOffset = lineCornerOffset;
       const corners = {
         pixelSize: linePixelSize,
         isGeographic: coordinateSystem === 'lnglat',
-        getReach: getLineReach
+        getReach: getLineReach,
+        getOffset: getLineCornerOffset
       };
       for (const key of ['lines', 'polygonsOutline'] as const) {
         if (layerProps[key]) {
@@ -5042,6 +5050,8 @@ type GeometryStyle = {
   linePatternWidth: StyleAccessor<number> | null;
   /** How far the line reaches from its path, for a gradient and a pattern: see `getLineReach`. */
   lineReach: StyleAccessor<number> | null;
+  /** The `line-offset` at the integer zoom, for the same lines. */
+  lineCornerOffset: StyleAccessor<number> | null;
   depthTest: DepthTest;
 };
 
@@ -5366,6 +5376,16 @@ function getGeometryStyle({
         )
       : null,
     lineReach: lineGradient || linePattern ? getLineReach(styleLayer, zoom, featureState) : null,
+    lineCornerOffset:
+      (lineGradient || linePattern) && styleLayer.paint?.['line-offset'] !== undefined
+        ? getStyleAccessor(
+            styleLayer,
+            ['line-offset'],
+            Math.floor(zoom),
+            ([offset]) => Number(offset ?? 0),
+            featureState
+          )
+        : null,
     depthTest
   };
 }
@@ -5847,6 +5867,7 @@ function createGeometrySubLayer({
     lineGradient,
     linePatternWidth,
     lineReach,
+    lineCornerOffset,
     zoom
   } = first;
   const linePattern = isFill ? undefined : pattern;
@@ -6084,7 +6105,8 @@ function createGeometrySubLayer({
           linePixelSize: getPathPixelSize(
             props.tile.index.z, zoom, baseProps.coordinateSystem === 'lnglat'
           ),
-          getLineReach: lineReach.value
+          getLineReach: lineReach.value,
+          ...(lineCornerOffset && {getLineCornerOffset: lineCornerOffset.value})
         }
       : {}),
     ...linePatternProps,
@@ -6119,6 +6141,7 @@ function createGeometrySubLayer({
       getLinePattern: linePattern ? Math.floor(zoom) : undefined,
       getLinePatternFades: linePattern ? Math.floor(zoom) : undefined,
       getLinePatternWidth: linePatternWidth?.updateTrigger,
+      // The reach reads the offset too.
       getLineReach: lineReach?.updateTrigger
     },
     lineWidthUnits: 'pixels',

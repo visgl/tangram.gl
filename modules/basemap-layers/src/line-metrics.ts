@@ -6,6 +6,7 @@ import {_deepEqual as deepEqual, createIterable} from '@deck.gl/core';
 import type {Attribute, Layer, UpdateParameters} from '@deck.gl/core';
 import {getFlatPositionProjector, wrapWorld} from './flat-positions';
 import {isGlobeViewport} from './is-globe-viewport';
+import type {DistanceShift} from './line-corners';
 import {isGeographicViewport, lngLatToMercatorWorld, MERCATOR_WORLD_SIZE} from './projected-viewport';
 import {getLastVertex} from './ring-vertices';
 
@@ -173,6 +174,15 @@ export function createSegmentAttributeUpdate(
         ends.push(distance);
         previous = segment;
         previousEnd = b;
+      }
+      // On a globe, deck.gl can add vertices to a path. Its shifts are then not for these segments.
+      const shifts: DistanceShift[] | undefined = object.distanceShifts;
+      if (shifts && segments.length === object.geometry.coordinates.length - 1) {
+        const lengths = shifts.map(({segment, share}) => share * (ends[segment] - starts[segment]));
+        shifts.forEach(({vertex}, index) => {
+          ends[vertex - 1] += lengths[index];
+          starts[vertex] += lengths[index];
+        });
       }
       const phase = segments.length ? getRingPhase(object, projectPosition, globeTile?.[2]) : 0;
       segments.forEach((segment, index) => {
