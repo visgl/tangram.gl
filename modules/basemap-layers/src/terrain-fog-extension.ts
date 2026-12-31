@@ -56,7 +56,7 @@ layout(std140) uniform terrainFogUniforms {
   float emptyGround;
 } terrainFog;
 
-// MapLibre GL JS's terrain fragment shader, for a color that is not premultiplied.
+// MapLibre GL JS's fog fragment shader and its blending over the ground, for a color that is not premultiplied.
 vec4 terrainFog_apply(vec4 color, float inverseDistance) {
   float depth = min(terrainFog.range.y * (1.0 - terrainFog.range.x * inverseDistance), 1.0);
   float start = terrainFog.range.z;
@@ -69,9 +69,9 @@ vec4 terrainFog_apply(vec4 color, float inverseDistance) {
   // For a fog as opaque as the ground, the fog blends with an opaque ground: then the opacity cuts both.
   float groundAlpha = mix(1.0, color.a, terrainFog.emptyGround);
   float cut = mix(color.a, 1.0, terrainFog.emptyGround);
-  // Mixed in linear light. MapLibre converts the premultiplied color, with its alpha.
-  vec4 ground = pow(vec4(color.rgb * groundAlpha, groundAlpha), vec4(2.2));
-  vec4 result = pow(mix(ground, fog, amount * amount * terrainFog.opacity), vec4(1.0 / 2.2));
+  // The colors of the fog mix in linear light, and the fog blends with the ground as a layer over it.
+  vec4 cover = pow(fog, vec4(1.0 / 2.2)) * (amount * amount * terrainFog.opacity);
+  vec4 result = cover + vec4(color.rgb * groundAlpha, groundAlpha) * (1.0 - cover.a);
   return vec4(result.a > 0.0 ? result.rgb / result.a : vec3(0.0), result.a * cut);
 }
 `;
@@ -102,8 +102,8 @@ fn terrainFog_apply(color: vec4<f32>, inverseDistance: f32) -> vec4<f32> {
   let amount = (depth - start) / (1.0 - start);
   let groundAlpha = mix(1.0, color.a, terrainFog.emptyGround);
   let cut = mix(color.a, 1.0, terrainFog.emptyGround);
-  let ground = pow(vec4<f32>(color.rgb * groundAlpha, groundAlpha), vec4<f32>(2.2));
-  let result = pow(mix(ground, fog, amount * amount * terrainFog.opacity), vec4<f32>(1.0 / 2.2));
+  let cover = pow(fog, vec4<f32>(1.0 / 2.2)) * (amount * amount * terrainFog.opacity);
+  let result = cover + vec4<f32>(color.rgb * groundAlpha, groundAlpha) * (1.0 - cover.a);
   return vec4<f32>(result.rgb / max(result.a, 0.000001), result.a * cut);
 }
 `;
@@ -254,15 +254,17 @@ function computeTerrainFogUniforms(viewport: Viewport, sky: unknown): TerrainFog
   }
   const values = evaluateStyleSky(sky, getStyleZoom(viewport));
   const fogStart = values['fog-ground-blend'];
+  const horizonStart = values['horizon-fog-blend'];
   if (fogStart >= 1) {
     return NO_FOG;
   }
   const [near, far] = getFogDistances(viewport as Viewport & {pitch: number});
   return {
     fogColor: getLinearColor(values['fog-color']),
-    horizonColor: getLinearColor(values['horizon-color']),
+    // With a `horizon-fog-blend` of 1, the ground does not take the color of the horizon.
+    horizonColor: getLinearColor(values[horizonStart < 1 ? 'horizon-color' : 'fog-color']),
     // The shader divides by the distance from the last one to 1.
-    range: [near, far / (far - near), fogStart, Math.min(values['horizon-fog-blend'], 1 - 1e-6)],
+    range: [near, far / (far - near), fogStart, Math.min(horizonStart, 1 - 1e-6)],
     opacity: Math.min((pitch - minPitch) / (maxPitch - minPitch), 1),
     emptyGround: 1
   };

@@ -93,7 +93,7 @@ function getGroundDistance(row: number): number {
 
 /**
  * MapLibre GL JS's color of the terrain at a distance along the axis of the view, over the distance
- * of the center of the view: its `terrain.fragment.glsl`, at the depth of its `_fogMatrix`. The ground and
+ * of the center of the view: its `fog.fragment.glsl`, at the depth of its `fogMatrix`. The ground and
  * the two colors of the fog have an opacity, and the page behind them is white.
  */
 function getReferenceColor(distance: number, opacity = 1, fogOpacity = 1): number[] {
@@ -110,21 +110,18 @@ function getReferenceColor(distance: number, opacity = 1, fogOpacity = 1): numbe
   const horizonStart = SKY['horizon-fog-blend'];
   const t = Math.min(Math.max((depth - horizonStart) / (1 - horizonStart), 0), 1);
   const horizonShare = t * t * (3 - 2 * t);
-  /** The value of a premultiplied channel, or of the alpha. */
-  const blend = (groundValue: number, fogValue: number, horizonValue: number) => {
-    const [ground, fog, horizon] = [
-      groundValue * opacity,
-      fogValue * fogOpacity,
-      horizonValue * fogOpacity
-    ].map(value => value ** 2.2);
-    const mixed = fog + (horizon - fog) * horizonShare;
-    return (ground + (mixed - ground) * amount) ** (1 / 2.2);
+  /** A premultiplied channel of the fog, or its alpha: the two colors mix in linear light. */
+  const getFog = (fogValue: number, horizonValue: number) => {
+    const [fog, horizon] = [fogValue, horizonValue].map(value => (value * fogOpacity) ** 2.2);
+    return (fog + (horizon - fog) * horizonShare) ** (1 / 2.2) * amount;
   };
-  const pageShare = 1 - blend(1, 1, 1);
-  return GROUND_COLOR.map(
-    (value, channel) =>
-      255 * (blend(value / 255, FOG_COLOR[channel] / 255, HORIZON_COLOR[channel] / 255) + pageShare)
-  );
+  // The fog is over the ground, and the ground over the page.
+  const fogAlpha = getFog(1, 1);
+  return GROUND_COLOR.map((value, channel) => {
+    const fog = getFog(FOG_COLOR[channel] / 255, HORIZON_COLOR[channel] / 255);
+    const ground = value * opacity + 255 * (1 - opacity);
+    return 255 * fog + ground * (1 - fogAlpha);
+  });
 }
 
 /** Registers the tests of the fog on the style's `terrain` for one GPU backend. */
@@ -143,7 +140,7 @@ export function defineTerrainFogTests(options: BackendPaintTestOptions): void {
         expectColor(pixel(image, SIZE / 2, row), getReferenceColor(getGroundDistance(row)), 3);
       }
       // The ground is hidden at the top, and clear at the bottom.
-      expect(getReferenceColor(getGroundDistance(FIRST_ROW))[0]).toBeGreaterThan(180);
+      expect(getReferenceColor(getGroundDistance(FIRST_ROW))[0]).toBeGreaterThan(170);
       expectColor(pixel(image, SIZE / 2, SIZE - 1), GROUND_COLOR);
     });
 
