@@ -259,3 +259,48 @@ test('the vector tiles decode in the worker of the app that `mvt.workerUrl` name
   }
   expect(foreignScripts).toEqual([]);
 }, 60_000);
+
+test.each([
+  ['on a map', MAP],
+  ['on a globe', GLOBE],
+  ['in a projected view', PROJECTED]
+])('the tile worker cuts the missing tiles of a sparse source %s', async (_, {view, viewState}) => {
+  const scene = {view, viewState: {...viewState, zoom: 3}};
+  const slices: any[] = [];
+  // The workers that an earlier test started have another subclass (see `watchWorkers`).
+  const workerPrototype = Object.getPrototypeOf(globalThis.Worker.prototype);
+  const {postMessage} = workerPrototype;
+  const spy = vi.spyOn(workerPrototype, 'postMessage').mockImplementation(function (
+    this: Worker,
+    message: any,
+    transfer: any
+  ) {
+    const find = (value: any): any =>
+      value && typeof value === 'object' && !ArrayBuffer.isView(value)
+        ? (value.slice?.target ? value.slice : Object.values(value).map(find).find(Boolean))
+        : undefined;
+    const slice = find(message);
+    if (slice) {
+      slices.push(slice);
+    }
+    return postMessage.call(this, message, transfer);
+  });
+  const style = {...STYLE, sources: {shapes: {type: 'vector', tiles: [TILE_URL], sparse: true}}};
+  const fetchSparseTile = async (url: string) =>
+    url === 'https://tiles.test/0/0/0.pbf' ? await fetchTile(url) : new Response('', {status: 404});
+  const loadOptions = {fetch: fetchSparseTile};
+  try {
+    const {image, picked} = await draw(scene, [createBasemap({style, loadOptions})]);
+    expect(getCenterPixel(image)).toEqual([255, 0, 0]);
+    expect(picked.object).toMatchObject({id: 1, properties: {layerName: 'shapes'}});
+    expect(slices.length).toBeGreaterThan(0);
+    expect(slices.every(({ancestor}) => ancestor.z === 0)).toBe(true);
+    const {length} = slices;
+    const options = {fetch: fetchSparseTile, core: {worker: false}};
+    const mainThread = await draw(scene, [createBasemap({style, loadOptions: options})]);
+    expect(slices).toHaveLength(length);
+    expect(countChanged(image, mainThread.image)).toBe(0);
+  } finally {
+    spy.mockRestore();
+  }
+}, 60_000);

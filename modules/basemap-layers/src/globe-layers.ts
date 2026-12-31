@@ -5,6 +5,7 @@
 import {shouldSkipShadowCaster} from './shadow-props';
 import type {GlyphStore} from './glyph-store';
 import {_getURLFromTemplate as getURLFromTemplate, _Tile2DLayer as Tile2DLayer} from '@deck.gl/geo-layers';
+import {parse} from '@loaders.gl/core';
 import type {Tileset2D, Tile2D, TileLoadProps} from '@loaders.gl/tiles/tileset-2d';
 import {isGlobeViewport} from './is-globe-viewport';
 import {getStyleZoom, isGeographicViewport, isProjectedViewport, MERCATOR_WORLD_SIZE} from './projected-viewport';
@@ -34,7 +35,8 @@ import {getExtrusionRowsInTile, getTileBoxInLngLat, type TileBox} from './extrus
 import {getPathPositionData} from './path-positions';
 import {getFillProjection} from './fill-projection';
 import {getTileTaskPool, triangulateTileFills} from './fill-worker';
-import {isTileBytes, loadTileWithTask, VectorTileLoader} from './tile-task-loader';
+import {isTileBytes, loadTileWithTask, TileBytesLoader, VectorTileLoader} from './tile-task-loader';
+import {isMissingTileError, SparseTileLoader} from './sparse-tile-loader';
 import {getBasemapTilesetAdapter} from './projected-tileset';
 import {RasterFadeExtension, RasterFadeTileLayer} from './raster-fade';
 import {getPassZoom, redrawCovers} from './terrain-cover';
@@ -6600,6 +6602,62 @@ export function isVectorTileSource(source: BasemapSource | undefined): boolean {
     : Boolean(source?.tiles) && source?.type === 'vector';
 }
 
+/** Loads a tile with one of the loaders of its source. */
+type LoadVectorTile = (
+  tileLoader: StyledMVTLayer,
+  tile: TileLoadProps,
+  getPriority?: () => number
+) => Promise<any>;
+
+/**
+ * Loads the tiles of a `sparse` source. A tile that the server does not have is cut from its nearest
+ * ancestor (see `SparseTileLoader`). It is then as another tile of the same loader: bytes for the tile
+ * worker, or features. `loader` is the loader of the source that gives features.
+ */
+function getSparseTileLoad(source: BasemapSource, loader: StyledMVTLayer): LoadVectorTile {
+  let sparseTiles: SparseTileLoader | undefined;
+  const mvtOptions = (loader.props.loadOptions as {mvt?: Record<string, unknown>} | undefined)?.mvt;
+  const workerUrl = mvtOptions?.workerUrl;
+  const createSparseTiles = () => {
+    // The same requests, but the bytes of the tiles. The worker of the app would decode them.
+    const bytesLoader = new StyledMVTLayer({
+      ...loader.props,
+      loaders: [TileBytesLoader],
+      loadOptions: {...loader.props.loadOptions, mvt: {...mvtOptions, workerUrl: undefined}}
+    } as any);
+    bytesLoader.context = loader.context;
+    return new SparseTileLoader(source.minzoom ?? 0, tile => bytesLoader.getTileData(tile as TileLoadProps));
+  };
+  return async (tileLoader, tile, getPriority) => {
+    try {
+      const data = await tileLoader.getTileData(tile);
+      // The server can have a tile now that was missing for an earlier search.
+      sparseTiles?.setExists(tile.index);
+      return data;
+    } catch (error) {
+      if (!isMissingTileError(error)) {
+        throw error;
+      }
+      sparseTiles ??= createSparseTiles();
+      const sparseTile = await sparseTiles.load(tile.index, tile.signal, getPriority);
+      // Without an ancestor, the tile is empty.
+      const content = sparseTile?.content ?? null;
+      if (!content || (tileLoader !== loader && !workerUrl)) {
+        return content;
+      }
+      if (content.bytes.byteLength === 0) {
+        return [];
+      }
+      const {options} = content;
+      const table: any = await parse(content.bytes, VectorTileLoader as any, {
+        ...options,
+        mvt: {...options.mvt, ...(workerUrl ? {workerUrl} : {})}
+      } as any);
+      return table.features;
+    }
+  };
+}
+
 /**
  * The `getTileData` of a vector tile source's tileset: `loader` fetches and decodes a vector
  * source's tiles, and a GeoJSON source's tiles are cut from its data, in the same tile-local
@@ -6616,8 +6674,10 @@ export function getVectorTileLoader(
   if (source.type === 'geojson') {
     return tile => getGeoJsonTileFeatures(source, tile.index, geoJson);
   }
+  const loadTile: LoadVectorTile =
+    source.sparse === true ? getSparseTileLoad(source, loader) : (tileLoader, tile) => tileLoader.getTileData(tile);
   if (!fills && !tileTask) {
-    return tile => loader.getTileData(tile);
+    return tile => loadTile(loader, tile);
   }
   return async tile => {
     const getPriority =
@@ -6626,7 +6686,7 @@ export function getVectorTileLoader(
     // In a map view, the tile worker decodes the tile, runs its filters and triangulates its
     // fills, where it can start (see `TileTask`).
     if (tileTask?.enabled() && fills?.target()?.projection === null && getTileTaskPool()) {
-      const data = await tileTask.loader.getTileData(tile);
+      const data = await loadTile(tileTask.loader, tile, getPriority);
       if (!isTileBytes(data)) {
         // A `fetch` of the app's that decodes the tile itself.
         features = data;
@@ -6641,7 +6701,7 @@ export function getVectorTileLoader(
         features = content;
       }
     } else {
-      features = await loader.getTileData(tile);
+      features = await loadTile(loader, tile, getPriority);
     }
     // In a map view and a projected view, the fills of the tile are triangulated in a worker
     // before it is drawn.

@@ -33,6 +33,10 @@ All notable changes to the Tangram layers packages are documented here.
 - Draw the `multiply`, `screen`, `plus-lighter`, `exclusion` and `hard-light` modes of
   `fill-layer-blend`, `line-layer-blend` and `raster-layer-blend` in `BasemapLayer`, as
   MapLibre GL JS does. The other modes draw as `normal`.
+- Read `sparse` of a `vector` source and of its TileJSON in `BasemapLayer`, as
+  MapLibre GL JS 6.23 does. A tile that answers 404 is cut from the nearest
+  ancestor that exists, at most 10 zoom levels up. Tiles share the requests of
+  their ancestors. A source without `sparse` has the same requests as before.
 
 ## 10.0.0-beta.3
 

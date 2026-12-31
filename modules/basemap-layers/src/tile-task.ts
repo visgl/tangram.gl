@@ -14,6 +14,7 @@ import {
 } from './tile-decode';
 import type {ResolvedBasemapStyleLayer as BasemapStyleLayer} from './style-resolver';
 import {TileFilters} from './tile-filter';
+import {sliceVectorTile, type VectorTileSlice} from './vector-tile-slice';
 import {readTaskTile, type TaskTile, TaskTileReadError} from './tile-task-decode';
 
 /**
@@ -563,10 +564,21 @@ function processTile(
   };
 }
 
+/** A tile to cut out of the bytes of an ancestor, for a missing tile of a `sparse` source. */
+export type TileSliceInput = {bytes: ArrayBuffer; slice: VectorTileSlice};
+
+/** The bytes of the cut tile (see `sliceVectorTile`). */
+export type TileSliceResult = {bytes: ArrayBuffer} | {error: string};
+
+function isSliceInput(input: TileTaskInput | TileSliceInput): input is TileSliceInput {
+  return 'slice' in input;
+}
+
 /**
  * Decodes a vector tile, runs the style filters on its features and triangulates its flat fills
  * in a worker (see `fill-worker.ts`), so that the main thread does not hold the tile's decode and
- * filters. Stateless: any worker of the pool can take any tile. The output is typed arrays, which
+ * filters. Stateless: any worker of the pool can take any tile. It also cuts the missing
+ * tiles of `sparse` sources out of their ancestors (see `TileSliceInput`). The output is typed arrays, which
  * the worker transfers, and the key and value tables of the selected features.
  */
 export const TileTask = {
@@ -577,7 +589,10 @@ export const TileTask = {
   },
   process: (input: TileTaskInput): TileTaskResult => {
     try {
-      return processTileTask(input);
+      // `sliceTileInWorker` sends the other input, and reads the other output.
+      return isSliceInput(input)
+        ? ({bytes: sliceVectorTile(input.bytes, input.slice)} as never)
+        : processTileTask(input);
     } catch (error) {
       return {error: error instanceof Error ? error.message : String(error)};
     }

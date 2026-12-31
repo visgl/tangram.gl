@@ -62,7 +62,7 @@ const textDecoder = new TextDecoder('utf-8');
 const shortTextDecoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
 
 /** A reader of protocol buffer fields, as the MVT decoder reads them. */
-class FieldReader {
+export class FieldReader {
   readonly bytes: Uint8Array;
   readonly view: DataView;
   pos = 0;
@@ -369,7 +369,7 @@ function readFeature(
 }
 
 /** The signed area of a ring of the MVT decoder (see its `classifyRings`). */
-function getRingArea(ring: number[][]): number {
+export function getRingArea(ring: number[][]): number {
   let sum = 0;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const p1 = ring[i];
@@ -411,7 +411,7 @@ function groupRings(rings: number[][][]): number[][][][] {
 }
 
 /** The lines of a geometry message, in tile units, as the MVT decoder reads them. */
-function readLines(reader: FieldReader, position: number): number[][][] {
+export function readLines(reader: FieldReader, position: number): number[][][] {
   reader.pos = position;
   const end = reader.end();
   let command = 1;
